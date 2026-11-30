@@ -2,6 +2,7 @@ import configparser
 import os
 import time
 import threading
+import uuid
 from .log_manager import global_logger as logger
 from utils.config_notifier import notify_config_change
 from utils.singleton import Singleton
@@ -344,15 +345,38 @@ class ConfigManager(Singleton):
     def clear_close_behavior(self):
         return self._window_layout_store.clear_close_behavior()
 
+    @staticmethod
+    def _assign_source_ids(sources: list) -> bool:
+        """为缺少稳定标识的源补 source_id，并消除重复。
+
+        source_id 是跨设备同步与增删重排的唯一依据，不能依赖数组下标。
+        返回是否有改动，调用方据此决定是否需要回写配置。
+        """
+        seen = set()
+        changed = False
+        for source in sources:
+            if not isinstance(source, dict):
+                continue
+            source_id = str(source.get('source_id') or '').strip()
+            if not source_id or source_id in seen:
+                source_id = uuid.uuid4().hex
+                source['source_id'] = source_id
+                changed = True
+            seen.add(source_id)
+        return changed
+
     def save_playlist_sources(self, sources: list):
         """保存多个直播源配置
 
         Args:
             sources: 直播源列表，每个元素为字典格式：
-                    {'url': str, 'name': str, 'enabled': bool, 'last_update': str|None}
+                    {'source_id': str, 'url': str, 'name': str,
+                     'enabled': bool, 'last_update': str|None}
         """
+        self._assign_source_ids(sources)
         self.set_value('PlaylistSources', 'count', str(len(sources)))
         for i, source in enumerate(sources):
+            self.set_value('PlaylistSources', f'source_id_{i}', source.get('source_id', ''))
             self.set_value('PlaylistSources', f'url_{i}', source.get('url', ''))
             self.set_value('PlaylistSources', f'name_{i}', source.get('name', f'Source {i+1}'))
             self.set_value('PlaylistSources', f'enabled_{i}', str(source.get('enabled', True)))
@@ -361,7 +385,9 @@ class ConfigManager(Singleton):
         self._cleanup_legacy_playlist_keys()
         return self.save_config()
 
-    def _cleanup_stale_indexed_keys(self, section: str, count: int, suffixes=('url', 'name', 'enabled', 'last_update')):
+    def _cleanup_stale_indexed_keys(
+            self, section: str, count: int,
+            suffixes=('url', 'name', 'enabled', 'last_update', 'source_id')):
         """删除序号 >= count 的残留键，避免配置文件随着增删条目无限膨胀"""
         with self._lock:
             if not self.config.has_section(section):
@@ -402,17 +428,25 @@ class ConfigManager(Singleton):
         Returns:
             直播源列表
         """
-        sources = []
-        count = self._parse_int(self.get_value('PlaylistSources', 'count', '0') or '0')
-        for i in range(count):
-            url = self.get_value('PlaylistSources', f'url_{i}')
-            if url:
-                sources.append({
-                    'url': url,
-                    'name': self.get_value('PlaylistSources', f'name_{i}', f'Source {i+1}'),
-                    'enabled': self._parse_bool(self.get_value('PlaylistSources', f'enabled_{i}', 'True'), True),
-                    'last_update': self.get_value('PlaylistSources', f'last_update_{i}', '') or None
-                })
+        with self._lock:
+            sources = []
+            count = self._parse_int(self.get_value('PlaylistSources', 'count', '0') or '0')
+            for i in range(count):
+                url = self.get_value('PlaylistSources', f'url_{i}')
+                if url:
+                    sources.append({
+                        'source_id': self.get_value('PlaylistSources', f'source_id_{i}', '') or '',
+                        'url': url,
+                        'name': self.get_value('PlaylistSources', f'name_{i}', f'Source {i+1}'),
+                        'enabled': self._parse_bool(
+                            self.get_value('PlaylistSources', f'enabled_{i}', 'True'), True),
+                        'last_update': self.get_value('PlaylistSources', f'last_update_{i}', '') or None
+                    })
+
+            # 老配置没有 source_id：一次性补齐并回写，之后增删/重排都不会改变已有源的标识
+            if sources and self._assign_source_ids(sources):
+                logger.info(f"配置管理-为 {len(sources)} 个直播源补齐 source_id")
+                self.save_playlist_sources(sources)
 
         if not sources:
             legacy_url = self.get_value('Playlist', 'url', '')
@@ -480,13 +514,16 @@ class ConfigManager(Singleton):
 
         Args:
             sources: EPG源列表，每个元素为字典格式：
-                    {'url': str, 'name': str, 'last_update': str|None}
+                    {'source_id': str, 'url': str, 'name': str, 'last_update': str|None}
         """
+        self._assign_source_ids(sources)
         self.set_value('EPGSources', 'count', str(len(sources)))
         for i, source in enumerate(sources):
+            self.set_value('EPGSources', f'source_id_{i}', source.get('source_id', ''))
             self.set_value('EPGSources', f'url_{i}', source.get('url', ''))
             self.set_value('EPGSources', f'name_{i}', source.get('name', f'EPG {i+1}'))
             self.set_value('EPGSources', f'last_update_{i}', source.get('last_update', '') or '')
+        self._cleanup_stale_indexed_keys('EPGSources', len(sources))
         self._cleanup_legacy_epg_keys()
         return self.save_config()
 
@@ -513,16 +550,22 @@ class ConfigManager(Singleton):
         Returns:
             EPG源列表
         """
-        sources = []
-        count = self._parse_int(self.get_value('EPGSources', 'count', '0') or '0')
-        for i in range(count):
-            url = self.get_value('EPGSources', f'url_{i}')
-            if url:
-                sources.append({
-                    'url': url,
-                    'name': self.get_value('EPGSources', f'name_{i}', f'EPG {i+1}'),
-                    'last_update': self.get_value('EPGSources', f'last_update_{i}', '') or None
-                })
+        with self._lock:
+            sources = []
+            count = self._parse_int(self.get_value('EPGSources', 'count', '0') or '0')
+            for i in range(count):
+                url = self.get_value('EPGSources', f'url_{i}')
+                if url:
+                    sources.append({
+                        'source_id': self.get_value('EPGSources', f'source_id_{i}', '') or '',
+                        'url': url,
+                        'name': self.get_value('EPGSources', f'name_{i}', f'EPG {i+1}'),
+                        'last_update': self.get_value('EPGSources', f'last_update_{i}', '') or None
+                    })
+
+            if sources and self._assign_source_ids(sources):
+                logger.info(f"配置管理-为 {len(sources)} 个 EPG 源补齐 source_id")
+                self.save_epg_sources(sources)
 
         if not sources:
             legacy_url = self.get_value('EPG', 'epg_url', '')
