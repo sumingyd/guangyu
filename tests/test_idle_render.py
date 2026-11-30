@@ -23,10 +23,17 @@ from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 from core.idle_render import IdleRenderController, POLICY_SLOW, POLICY_STOP  # noqa: E402
 
 
+# 模块结束后仍保留 QApplication 的强引用：PySide6 在 Python 包装对象被回收时
+# 会销毁底层 QApplication，后续测试模块再调用 QApplication.instance() 就会拿到
+# 悬空实例，在 processEvents() 时直接崩溃（Windows 上表现为 access violation）。
+_APP_REF = None
+
+
 @pytest.fixture(scope='module')
 def app():
-    instance = QApplication.instance() or QApplication([])
-    yield instance
+    global _APP_REF
+    _APP_REF = QApplication.instance() or QApplication([])
+    yield _APP_REF
 
 
 class _PlayerStub:
