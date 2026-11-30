@@ -302,3 +302,143 @@ def test_install_windows_starts_new_exe_with_clean_env(tmp_path, monkeypatch):
     assert captured['args'] == [str(target)]
     assert captured['env'] is not None
     assert '_PYI_APPLICATION_HOME_DIR' not in captured['env']
+
+
+class _FakeFinishedSignal:
+    """模拟 QThread.finished 的 connect 行为"""
+
+    def __init__(self):
+        self._slots = []
+
+    def connect(self, slot):
+        self._slots.append(slot)
+
+    def emit_finished(self):
+        for slot in list(self._slots):
+            slot()
+
+
+class _FakeCheckThread:
+    """替身：QThread 结束后 C++ 对象会销毁，这里用 finished 模拟该生命周期"""
+
+    def __init__(self):
+        self.update_found = MagicMock()
+        self.check_completed = MagicMock()
+        self.finished = _FakeFinishedSignal()
+        self.start = MagicMock()
+        self.deleteLater = MagicMock()
+        self.parent = None
+
+    def setParent(self, parent):
+        self.parent = parent
+
+    def isRunning(self):
+        return False
+
+    def requestInterruption(self):
+        pass
+
+    def wait(self, timeout=0):
+        return True
+
+    def finish(self):
+        self.finished.emit_finished()
+
+
+def _make_update_window():
+    window = MagicMock()
+    window.language_manager.tr = lambda key, default='': default
+    window.status_bar_show_message = MagicMock()
+    return window
+
+
+def _install_fake_check_threads(monkeypatch):
+    created = []
+
+    def _factory():
+        thread = _FakeCheckThread()
+        created.append(thread)
+        return thread
+
+    monkeypatch.setattr(uc, 'UpdateCheckThread', _factory)
+    return created
+
+
+def test_repeat_update_clicks_keep_working(monkeypatch):
+    """同一进程内反复点击更新：每次都要能真正发起检查，不能静默失败。"""
+    created = _install_fake_check_threads(monkeypatch)
+    logs = []
+    fake_logger = MagicMock()
+    fake_logger.error.side_effect = logs.append
+    monkeypatch.setattr(uc, 'logger', fake_logger)
+    # 未发现新版本时会给弹窗提示，测试里不需要真的弹
+    monkeypatch.setattr(uc, 'QMessageBox', MagicMock())
+
+    window = _make_update_window()
+    controller = uc.UpdateController(window)
+
+    for _ in range(3):
+        controller.download_and_install()
+        controller._on_update_check_completed(False, '版本检查失败')
+        created[-1].finish()  # 线程正常结束 → finished 触发清理
+
+    assert len(created) == 3, '每次点击都应发起一次新的版本检查'
+    assert controller._check_thread is None
+    assert not any('Internal C++ object' in m for m in logs)
+
+
+def test_stale_deleted_check_thread_is_tolerated(monkeypatch):
+    """旧线程 C++ 对象已销毁时，isRunning() 抛 RuntimeError 不能挡住新检查。"""
+    created = _install_fake_check_threads(monkeypatch)
+    fake_logger = MagicMock()
+    monkeypatch.setattr(uc, 'logger', fake_logger)
+
+    controller = uc.UpdateController(_make_update_window())
+    dead_thread = MagicMock()
+    dead_thread.isRunning.side_effect = RuntimeError(
+        'Internal C++ object (UpdateCheckThread) already deleted.'
+    )
+    controller._check_thread = dead_thread
+
+    controller.check_for_updates(force=True)
+
+    assert created, '必须仍然发起新的版本检查'
+    assert controller._check_thread is created[0]
+    fake_logger.error.assert_not_called()
+
+
+def test_check_start_failure_is_visible_and_retryable(monkeypatch):
+    """启动检查失败要给出界面提示，且允许再次点击重试。"""
+    class _BrokenCheckThread(_FakeCheckThread):
+        def __init__(self):
+            super().__init__()
+            # 实例属性会覆盖类方法，这里直接给替身注入抛错行为
+            self.start = MagicMock(side_effect=RuntimeError('boom'))
+
+    monkeypatch.setattr(uc, 'UpdateCheckThread', _BrokenCheckThread)
+    fake_logger = MagicMock()
+    monkeypatch.setattr(uc, 'logger', fake_logger)
+
+    window = _make_update_window()
+    controller = uc.UpdateController(window)
+
+    controller.download_and_install()
+    controller.download_and_install()
+
+    assert window.status_bar_show_message.call_count == 2, '两次点击都应有可见提示'
+    message = window.status_bar_show_message.call_args[0][0]
+    assert '检查更新失败' in message
+    assert controller._update_checked is False, '失败后不能被标记为已检查'
+
+
+def test_update_without_download_url_shows_explicit_message():
+    """检查到新版本但当前平台没有安装包时，必须弹明确提示。"""
+    controller = uc.UpdateController(_make_update_window())
+    controller._show_no_package_message = MagicMock()
+    controller._pending_download = True
+    controller._update_available = True
+    controller._download_url = ''
+
+    controller._on_update_check_completed(True, '发现新版本: 50.0.7.12')
+
+    controller._show_no_package_message.assert_called_once()

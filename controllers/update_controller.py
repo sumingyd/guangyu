@@ -654,21 +654,53 @@ class UpdateController:
         self._update_available = False
         try:
             old_thread = self._check_thread
-            if old_thread and old_thread.isRunning():
-                old_thread.requestInterruption()
-                old_thread.wait(2000)
+            if old_thread is not None:
+                # 线程结束后 C++ 对象已被 deleteLater 销毁，此时 isRunning()
+                # 会抛 RuntimeError；不能让它挡住下一次检查，否则同进程内
+                # 反复点击"在线更新"都会失败且只留一行日志。
+                try:
+                    still_running = old_thread.isRunning()
+                except RuntimeError:
+                    still_running = False
+                if still_running:
+                    try:
+                        old_thread.requestInterruption()
+                        old_thread.wait(2000)
+                    except RuntimeError:
+                        pass
 
-            self._check_thread = UpdateCheckThread()
-            self._check_thread.setParent(self.window)
-            self._check_thread.update_found.connect(self._on_update_found)
-            self._check_thread.check_completed.connect(self._on_update_check_completed)
-            self._check_thread.finished.connect(self._check_thread.deleteLater)
-            self._check_thread.start()
+            thread = UpdateCheckThread()
+            thread.setParent(self.window)
+            thread.update_found.connect(self._on_update_found)
+            thread.check_completed.connect(self._on_update_check_completed)
+            # 先清引用、再 deleteLater：否则 self._check_thread 会指向已销毁对象
+            thread.finished.connect(lambda t=thread: self._clear_check_thread(t))
+            thread.finished.connect(thread.deleteLater)
+            self._check_thread = thread
+            thread.start()
 
         except Exception as e:
             logger.error(f"启动版本检查失败: {str(e)}")
+            self._check_thread = None
             self._update_checking = False
-            self._update_checked = True
+            # 不能置为 True：否则本次进程内后续点击会被短路，表现仍是"没反应"
+            self._update_checked = False
+            self._pending_download = False
+            self._notify_update_check_failed()
+
+    def _clear_check_thread(self, thread):
+        """检查线程结束（含被中断）后清空引用并解除"检查中"状态。"""
+        if self._check_thread is thread:
+            self._check_thread = None
+            self._update_checking = False
+
+    def _notify_update_check_failed(self):
+        """检查更新失败必须在界面上可见，不能只写日志"""
+        text = self._message('update_check_failed', '检查更新失败，请检查网络')
+        try:
+            self.window.status_bar_show_message(text, 8000)
+        except Exception as e:
+            logger.debug(f"显示更新检查失败提示失败: {e}")
 
     def download_and_install(self):
         """下载并安装更新
