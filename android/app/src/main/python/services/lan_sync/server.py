@@ -36,11 +36,13 @@ class SyncServer:
     MAX_PORT_SHIFT = 10
 
     def __init__(self, engine, identity, peers, pair_confirm=None,
-                 host: str = '0.0.0.0', protocol: int = PROTOCOL_VERSION):
+                 host: str = '0.0.0.0', protocol: int = PROTOCOL_VERSION,
+                 on_applied=None):
         self.engine = engine
         self.identity = identity
         self.peers = peers
         self.pair_confirm = pair_confirm
+        self.on_applied = on_applied
         self.host = host
         self.protocol = protocol
         self.port = 0
@@ -221,11 +223,17 @@ class SyncServer:
             return _error(400, 'bad_records')
 
         try:
-            # 先把本机尚未记录的收藏变化补进同步记录，再合并对端
+            # 先把本机尚未记录的收藏/订阅源变化补进同步记录，再合并对端
             self.engine.capture_local()
             applied = self.engine.merge(records)
             if applied:
                 self.engine.apply()
+                handler = self.on_applied
+                if handler is not None:
+                    try:
+                        handler()
+                    except Exception:  # noqa: BLE001 - 回调失败不影响同步结果
+                        logger.warning('同步写回后通知本地界面失败', exc_info=True)
         except Exception:  # noqa: BLE001
             logger.exception('合并局域网同步记录失败')
             return _error(500, 'merge_failed')

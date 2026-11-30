@@ -85,6 +85,29 @@ def _confirm_pair(info: dict, sas: str) -> bool:
     return bool(holder.get('ok'))
 
 
+def _on_sources_applied():
+    """后台线程：远端改了订阅源，切回主线程按新配置重载频道列表。"""
+    window = _parent_widget
+    if window is None:
+        return
+
+    def _refresh():
+        ctrl = getattr(window, 'subscription_ctrl', None)
+        if ctrl is None:
+            return
+        try:
+            # 优先用本地缓存重建列表，避免每次远端增删源都强制重下当前启用源
+            ctrl.refresh_enabled_sources(force=False)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"同步后重载订阅源失败: {exc}")
+
+    try:
+        from utils.thread_safety import invoke_on_thread
+        invoke_on_thread(window, _refresh)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"调度订阅源重载失败: {exc}")
+
+
 def init_sync_service(config_manager, favorites_service, parent_widget=None):
     """应用启动时调用一次；返回同步管理器（可能未启动）。"""
     global _manager, _parent_widget
@@ -102,6 +125,8 @@ def init_sync_service(config_manager, favorites_service, parent_widget=None):
             data_dir=get_data_dir(),
             port=int(settings.get('port') or 8787),
             device_name=str(settings.get('device_name') or ''),
+            config_manager=config_manager,
+            on_sources_applied=_on_sources_applied,
         )
         _ensure_bridge()
         manager.pair_confirm = _confirm_pair

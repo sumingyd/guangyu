@@ -15,7 +15,7 @@ import time
 from utils.app_paths import get_config_dir, get_data_dir
 
 from .client import DEFAULT_SYNC_PORT, SyncClient, SyncError
-from .engine import FavoritesSyncEngine
+from .engine import SyncEngine
 from .hlc import HLC
 from .identity import DeviceIdentity
 from .peers import PeerStore
@@ -33,8 +33,11 @@ class SyncManager:
     def __init__(self, favorites_service, config_dir: str = None, data_dir: str = None,
                  port: int = DEFAULT_SYNC_PORT,
                  device_name: str = '', sync_interval: float = 20.0,
-                 pair_confirm=None):
+                 pair_confirm=None, config_manager=None, on_sources_applied=None):
         self._favorites = favorites_service
+        # 传入 ConfigManager 才会同步订阅源；只同步收藏时保持 None 即可
+        self._config_manager = config_manager
+        self.on_sources_applied = on_sources_applied
         self._config_dir = config_dir or get_config_dir()
         self._data_dir = data_dir or get_data_dir()
         self._port = DEFAULT_SYNC_PORT if port is None else int(port)
@@ -172,12 +175,15 @@ class SyncManager:
         self._peers = PeerStore(os.path.join(self._config_dir, 'sync_peers.json'))
         self._store = SyncStore(os.path.join(self._data_dir, 'sync.db'))
         self._hlc = HLC(self._identity.device_id, self._store.get_meta('hlc', '') or '')
-        self._engine = FavoritesSyncEngine(self._store, self._favorites, self._hlc)
+        self._engine = SyncEngine(
+            self._store, self._hlc, favorites_service=self._favorites,
+            config_manager=self._config_manager)
         self._wake = asyncio.Event()
         self._client = SyncClient(self._identity, self._peers)
         self._server = SyncServer(
             self._engine, self._identity, self._peers,
-            pair_confirm=self._handle_pair_confirm)
+            pair_confirm=self._handle_pair_confirm,
+            on_applied=self._handle_applied)
         actual_port = await self._server.start(port)
 
         # 启动时先补齐本机收藏记录，再把历史记录写回收藏，保证上次退出前的进度生效
@@ -294,9 +300,22 @@ class SyncManager:
         try:
             changed = self._engine.apply()
             if changed:
-                logger.debug('局域网同步写回收藏 %s 条', changed)
+                logger.debug('局域网同步写回 %s 条本地记录', changed)
         finally:
             self._applying = False
+        self._handle_applied()
+
+    def _handle_applied(self):
+        """本机已把远端改动写回订阅源时通知 UI 重载频道列表。"""
+        if not getattr(self._engine, 'sources_changed', 0):
+            return
+        handler = self.on_sources_applied
+        if handler is None:
+            return
+        try:
+            handler()
+        except Exception as exc:  # noqa: BLE001 - 通知失败不影响同步本身
+            logger.warning('通知订阅源变更失败: %s', exc)
 
     def _on_local_change(self):
         if self._applying:

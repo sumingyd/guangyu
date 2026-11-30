@@ -1128,7 +1128,7 @@ class SettingsFileOperations:
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(8)
 
-        group = QGroupBox(tr("lan_sync_settings", "局域网同步（仅收藏）"))
+        group = QGroupBox(tr("lan_sync_settings", "局域网同步（收藏与订阅源）"))
         layout = QVBoxLayout(group)
 
         enable_check = QCheckBox(tr("lan_sync_enable", "在本机开启局域网同步"))
@@ -1157,7 +1157,8 @@ class SettingsFileOperations:
 
         hint = QLabel(tr(
             "lan_sync_hint",
-            "只在本机局域网内生效，不经过互联网。配对后收藏会自动双向同步；"
+            "只在本机局域网内生效，不经过互联网。配对后收藏和订阅源会自动双向同步，"
+            "每条源的启用状态一起同步（可同时启用多个源聚合播放）；"
             "取消收藏不会因为另一台设备仍保留而被合并回来。"))
         hint.setWordWrap(True)
         hint.setStyleSheet(AppStyles.hint_label_style())
@@ -1321,7 +1322,7 @@ class SettingsFileOperations:
                 else:
                     QMessageBox.information(
                         self.window, tr("lan_sync_pair", "配对新设备"),
-                        tr("lan_sync_pair_ok", "已与「{name}」配对，收藏会自动同步。").format(
+                        tr("lan_sync_pair_ok", "已与「{name}」配对，收藏与订阅源会自动同步。").format(
                             name=peer.get("name") or str(peer.get("device_id", ""))[:8]))
                 refresh_peers()
                 refresh_status()
@@ -2539,6 +2540,7 @@ class SettingsFileOperations:
             playlist_changed, new_active_index = self._check_playlist_changed(old_playlist, new_playlist, old_active_index)
             if playlist_changed:
                 self._reload_playlist_async(new_playlist, new_active_index)
+                self._notify_sync_sources_changed()
 
             if self._check_epg_changed(old_epg, new_epg):
                 epg_thread = _EpgLoadThread(self.window)
@@ -3214,6 +3216,16 @@ class SettingsFileOperations:
             ctrl.refresh_enabled_sources(force=True)
         except Exception as e:
             logger.error(f"重新加载播放列表失败: {e}")
+
+    def _notify_sync_sources_changed(self):
+        """订阅源改完后立即唤醒一轮局域网同步，让其它在线设备尽快看到。"""
+        try:
+            from services.sync_service import get_sync_service
+            manager = get_sync_service()
+            if manager is not None and manager.is_running():
+                manager.request_sync()
+        except Exception as e:
+            logger.debug(f"通知局域网同步订阅源变更失败: {e}")
 
     def _apply_refresh_interval_changes(self):
         """更新间隔保存后立即重建订阅 / EPG 定时器"""
