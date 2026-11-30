@@ -167,7 +167,7 @@ class SyncEngine:
             if remote_key > local_last:
                 local_last = hlc_key(self._hlc.observe(record.get('hlc')))
         self._persist_hlc()
-        return self._store.merge_records(valid)
+        return self._store.merge_records(valid, detect_conflicts=True)
 
     # ----------------------------------------------------------------- apply
     def apply(self) -> int:

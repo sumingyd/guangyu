@@ -638,6 +638,7 @@ data class SyncStatus(
     @SerialName("device_id") val deviceId: String = "",
     @SerialName("peers") val peers: Int = 0,
     @SerialName("discovered") val discovered: Int = 0,
+    @SerialName("conflicts") val conflicts: Int = 0,
     @SerialName("syncing") val syncing: Boolean = false,
     @SerialName("last_sync") val lastSync: String = "",
     @SerialName("last_error") val lastError: String = "",
@@ -659,6 +660,15 @@ data class SyncPairRequest(
 @Serializable
 data class SyncOk(
     @SerialName("removed") val removed: Boolean = false,
+)
+
+/** 同步冲突摘要（get_sync_conflicts_json），summary 已由 Python 格式化为中文 */
+@Serializable
+data class SyncConflict(
+    @SerialName("id") val id: Int = 0,
+    @SerialName("summary") val summary: String = "",
+    @SerialName("winner") val winner: String = "",
+    @SerialName("created_at") val createdAt: String = "",
 )
 
 /** pair_sync_device / sync_now 的返回：{started} */

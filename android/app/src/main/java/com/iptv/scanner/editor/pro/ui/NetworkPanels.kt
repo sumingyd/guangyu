@@ -424,6 +424,7 @@ internal fun LanSyncSection(viewModel: AppViewModel) {
             InfoRow("已配对", "${st.peers} 台")
             InfoRow("发现设备", "${st.discovered} 台")
             InfoRow("最近同步", st.lastSync.ifBlank { "尚未同步" })
+            InfoRow("冲突", "${st.conflicts} 条")
             if (st.syncing) {
                 DescText("正在同步…")
             }

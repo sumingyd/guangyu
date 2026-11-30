@@ -38,6 +38,7 @@ import com.iptv.scanner.editor.pro.data.ChannelPlayerSettings
 import com.iptv.scanner.editor.pro.data.ScanResult
 import com.iptv.scanner.editor.pro.data.ScanStatus
 import com.iptv.scanner.editor.pro.data.SubtitleItem
+import com.iptv.scanner.editor.pro.data.SyncConflict
 import com.iptv.scanner.editor.pro.data.SyncDiscovered
 import com.iptv.scanner.editor.pro.data.SyncPairRequest
 import com.iptv.scanner.editor.pro.data.SyncPeer
@@ -1045,6 +1046,9 @@ internal suspend fun AppViewModel.fetchSyncPeers(): List<SyncPeer> =
 
 internal suspend fun AppViewModel.fetchSyncDiscovered(): List<SyncDiscovered> =
     repository.getSyncDiscovered().getOrDefault(emptyList())
+
+internal suspend fun AppViewModel.fetchSyncConflicts(limit: Int = 5): List<SyncConflict> =
+    repository.getSyncConflicts(limit).getOrDefault(emptyList())
 
 internal suspend fun AppViewModel.pairSyncDevice(host: String, port: Int): Boolean =
     repository.pairSyncDevice(host, port).isSuccess

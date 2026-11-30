@@ -620,6 +620,9 @@ class IptvRepository private constructor() {
     suspend fun getSyncDiscovered(): Result<List<SyncDiscovered>> =
         callPyTyped("get_sync_discovered_json")
 
+    suspend fun getSyncConflicts(limit: Int = 5): Result<List<SyncConflict>> =
+        callPyTyped("get_sync_conflicts_json", limit.toString())
+
     /** 发起配对；进度与验证码走 getSyncStatus().pairing 轮询 */
     suspend fun pairSyncDevice(host: String, port: Int): Result<SyncStarted> =
         callPyTyped("pair_sync_device", host, port)

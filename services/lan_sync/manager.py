@@ -410,6 +410,14 @@ class SyncManager:
         """当前在同一局域网内发现、尚未（或已经）配对的设备。"""
         return self._discovery.devices() if self._discovery is not None else []
 
+    def list_conflicts(self, limit: int = 20):
+        """合并对端记录时发生的字段冲突（新的在前），供界面展示。"""
+        return self._store.conflicts(limit) if self._store is not None else []
+
+    def clear_conflicts(self):
+        if self._store is not None:
+            self._store.clear_conflicts()
+
     def remove_peer(self, device_id: str) -> bool:
         if self._peers is None:
             return False
@@ -425,4 +433,6 @@ class SyncManager:
             data['peers'] = len(self._peers.all())
         if self._discovery is not None:
             data['discovered'] = len(self._discovery.devices())
+        if self._store is not None:
+            data['conflicts'] = self._store.count_conflicts()
         return data

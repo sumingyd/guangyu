@@ -1155,6 +1155,17 @@ class SettingsFileOperations:
         status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(status_label)
 
+        conflicts_label = QLabel(tr(
+            "lan_sync_conflicts",
+            "最近冲突（同一字段被多台设备同时修改时按较新操作保留）："))
+        conflicts_label.setWordWrap(True)
+        conflicts_label.setStyleSheet(AppStyles.hint_label_style())
+        layout.addWidget(conflicts_label)
+        conflict_list = QListWidget()
+        conflict_list.setObjectName("sync_conflict_list")
+        conflict_list.setMinimumHeight(70)
+        layout.addWidget(conflict_list)
+
         hint = QLabel(tr(
             "lan_sync_hint",
             "只在本机局域网内生效，不经过互联网；同网段会自动发现已开启同步的设备，"
@@ -1259,6 +1270,25 @@ class SettingsFileOperations:
                 if device.get("device_id") == selected_id:
                     discovered_list.setCurrentItem(item)
 
+        def refresh_conflicts():
+            conflict_list.clear()
+            if manager is None:
+                return
+            try:
+                entries = manager.list_conflicts(5)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(f"读取同步冲突记录失败: {exc}")
+                return
+            from services.lan_sync.conflicts import format_conflict
+            for entry in entries:
+                try:
+                    text = format_conflict(entry)
+                except Exception:  # noqa: BLE001
+                    text = str(entry)
+                item = QListWidgetItem(text)
+                item.setToolTip(str(entry.get("created_at") or ""))
+                conflict_list.addItem(item)
+
         def refresh_status():
             if manager is None:
                 status_label.setText(tr("lan_sync_unavailable", "同步服务不可用"))
@@ -1274,6 +1304,10 @@ class SettingsFileOperations:
                 )
                 if status.get("last_sync"):
                     text += f"\n{tr('lan_sync_last', '最近同步')}: {status.get('last_sync')}"
+                last_applied = int(status.get("last_applied") or 0)
+                if last_applied:
+                    text += f"  {tr('lan_sync_last_applied', '写回')}: {last_applied}"
+                text += f"  {tr('lan_sync_conflicts_count', '冲突')}: {status.get('conflicts', 0)}"
                 if status.get("syncing"):
                     text += f"  ({tr('lan_sync_syncing', '同步中…')})"
                 if status.get("last_error"):
@@ -1416,9 +1450,11 @@ class SettingsFileOperations:
         timer.setInterval(1000)
         timer.timeout.connect(refresh_status)
         timer.timeout.connect(refresh_discovered)
+        timer.timeout.connect(refresh_conflicts)
         timer.start()
         refresh_peers()
         refresh_discovered()
+        refresh_conflicts()
         refresh_status()
         return container
 

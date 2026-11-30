@@ -71,6 +71,7 @@ class _FakeManager:
             'device_id': 'dev-phone',
             'peers': 1,
             'discovered': 2,
+            'conflicts': 1,
             'syncing': False,
             'last_sync': '2026-01-01T00:00:00',
             'last_error': '',
@@ -81,6 +82,14 @@ class _FakeManager:
 
     def list_discovered(self):
         return [{'device_id': 'dev-pc', 'name': '客厅电脑', 'host': '192.168.1.2', 'port': 8787}]
+
+    def list_conflicts(self, limit=20):
+        return [{
+            'id': 1, 'entity': 'favorite', 'key': 'http://live/1.m3u8', 'field': 'name',
+            'winner': 'local', 'local_value': '本机名', 'remote_value': '对方名',
+            'local_hlc': '0000000002000-0000-deva', 'remote_hlc': '0000000001000-0000-devb',
+            'device': 'devb', 'created_at': '2026-01-01 00:00:00',
+        }]
 
     def request_sync(self):
         self.synced = True
@@ -138,10 +147,14 @@ def test_status_includes_peers_discovered_and_settings(monkeypatch):
     assert data['running'] is True
     assert data['peers'] == 1 and data['discovered'] == 2
     assert data['device_id'] == 'dev-phone'
+    assert data['conflicts'] == 1
     assert data['pairing']['active'] is False
 
     assert _loads(bridge.get_sync_peers_json())[0]['device_id'] == 'dev-pc'
     assert _loads(bridge.get_sync_discovered_json())[0]['host'] == '192.168.1.2'
+    conflict = _loads(bridge.get_sync_conflicts_json('5'))[0]
+    assert '保留本机' in conflict['summary']
+    assert conflict['created_at'] == '2026-01-01 00:00:00'
 
 
 def test_pairing_request_is_exposed_and_resolved(monkeypatch):

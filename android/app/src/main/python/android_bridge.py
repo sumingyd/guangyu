@@ -1033,6 +1033,7 @@ def _sync_status_data(manager=None):
         'device_id': '',
         'peers': 0,
         'discovered': 0,
+        'conflicts': 0,
         'syncing': False,
         'last_sync': '',
         'last_error': '',
@@ -1042,8 +1043,8 @@ def _sync_status_data(manager=None):
     target = manager if manager is not None else _sync_manager
     if target is not None:
         status = target.status() or {}
-        for key in ('running', 'device_id', 'peers', 'discovered', 'syncing',
-                    'last_sync', 'last_error'):
+        for key in ('running', 'device_id', 'peers', 'discovered', 'conflicts',
+                    'syncing', 'last_sync', 'last_error'):
             if key in status:
                 data[key] = status[key]
         data['port'] = int(status.get('port') or data['port'])
@@ -1176,6 +1177,28 @@ def get_sync_peers_json():
 def get_sync_discovered_json():
     manager = _sync_manager
     return _ok(manager.list_discovered() if manager is not None else [])
+
+
+def get_sync_conflicts_json(limit='10'):
+    """最近的合并冲突（哪一边胜出、旧值/新值），供界面展示。"""
+    manager = _sync_manager
+    if manager is None:
+        return _ok([])
+    try:
+        count = int(limit or 10)
+    except (TypeError, ValueError):
+        count = 10
+    from services.lan_sync.conflicts import format_conflict
+    entries = manager.list_conflicts(max(1, count))
+    return _ok([
+        {
+            'id': entry.get('id'),
+            'summary': format_conflict(entry),
+            'winner': entry.get('winner'),
+            'created_at': entry.get('created_at'),
+        }
+        for entry in entries
+    ])
 
 
 def pair_sync_device(host, port='8787'):

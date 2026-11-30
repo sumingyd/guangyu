@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.iptv.scanner.editor.pro.data.SyncConflict
 import com.iptv.scanner.editor.pro.data.SyncDiscovered
 import com.iptv.scanner.editor.pro.data.SyncPairRequest
 import com.iptv.scanner.editor.pro.data.SyncPeer
@@ -64,6 +65,7 @@ internal fun LanSyncLandscapeSection(viewModel: AppViewModel) {
     var status by remember { mutableStateOf<SyncStatus?>(null) }
     var peers by remember { mutableStateOf<List<SyncPeer>>(emptyList()) }
     var discovered by remember { mutableStateOf<List<SyncDiscovered>>(emptyList()) }
+    var conflicts by remember { mutableStateOf<List<SyncConflict>>(emptyList()) }
     var enabledInput by remember { mutableStateOf(false) }
     var deviceNameInput by remember { mutableStateOf("") }
     var portInput by remember { mutableStateOf("8787") }
@@ -81,6 +83,7 @@ internal fun LanSyncLandscapeSection(viewModel: AppViewModel) {
         status = viewModel.fetchSyncStatus()
         peers = viewModel.fetchSyncPeers()
         discovered = viewModel.fetchSyncDiscovered()
+        conflicts = viewModel.fetchSyncConflicts(3)
         pairRequest = viewModel.fetchSyncPairingRequest()
     }
 
@@ -90,6 +93,7 @@ internal fun LanSyncLandscapeSection(viewModel: AppViewModel) {
             status = viewModel.fetchSyncStatus()
             peers = viewModel.fetchSyncPeers()
             discovered = viewModel.fetchSyncDiscovered()
+            conflicts = viewModel.fetchSyncConflicts(3)
             pairRequest = viewModel.fetchSyncPairingRequest()
         }
     }
@@ -134,6 +138,7 @@ internal fun LanSyncLandscapeSection(viewModel: AppViewModel) {
             Spacer(modifier = Modifier.height(16.dp))
             LanSyncStatusCard(
                 status = status,
+                conflicts = conflicts,
                 onSyncNow = {
                     scope.launch {
                         if (viewModel.requestSyncNow()) {
@@ -251,7 +256,11 @@ private fun LanSyncSettingsCard(
 }
 
 @Composable
-private fun LanSyncStatusCard(status: SyncStatus?, onSyncNow: () -> Unit) {
+private fun LanSyncStatusCard(
+    status: SyncStatus?,
+    conflicts: List<SyncConflict>,
+    onSyncNow: () -> Unit
+) {
     SettingsGroup("同步状态") {
         if (status == null) {
             DescText("读取中…")
@@ -262,6 +271,7 @@ private fun LanSyncStatusCard(status: SyncStatus?, onSyncNow: () -> Unit) {
         InfoRow("已配对", "${status.peers} 台")
         InfoRow("发现设备", "${status.discovered} 台")
         InfoRow("最近同步", status.lastSync.ifBlank { "尚未同步" })
+        InfoRow("冲突", "${status.conflicts} 条")
 
         val pairing = status.pairing
         if (pairing.active && pairing.sas.isNotBlank()) {
@@ -292,6 +302,17 @@ private fun LanSyncStatusCard(status: SyncStatus?, onSyncNow: () -> Unit) {
                 color = MaterialTheme.colorScheme.error,
                 fontSize = 13.sp
             )
+        }
+        if (conflicts.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            DescText("最近冲突（已按较新操作保留）：")
+            conflicts.forEach { conflict ->
+                Text(
+                    text = "· ${conflict.summary}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+            }
         }
         Spacer(modifier = Modifier.height(10.dp))
         OutlinedButton(
