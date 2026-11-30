@@ -306,6 +306,11 @@ internal fun GithubProxyPanel(viewModel: AppViewModel) {
  */
 @Composable
 internal fun LanSyncSection(viewModel: AppViewModel) {
+    // 电视/车机/横屏一律走左右两栏布局，配对入口和状态不用一路往下滚
+    if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+        LanSyncLandscapeSection(viewModel)
+        return
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
