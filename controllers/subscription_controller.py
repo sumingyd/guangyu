@@ -715,6 +715,10 @@ class SubscriptionController:
             try:
                 if hasattr(self.window, '_populate_epg_list'):
                     self.window._populate_epg_list()
+                # 详情视图的下半行是当前节目，EPG 更新后同步重算
+                channel_ctrl = getattr(self.window, 'channel_ctrl', None)
+                if channel_ctrl is not None and hasattr(channel_ctrl, 'refresh_detail_subtitles'):
+                    channel_ctrl.refresh_detail_subtitles()
                 # 还没开始播放时同步刷新顶部当前节目；播放中不动进度/时间控件
                 player = getattr(self.window, 'player_controller', None)
                 if (not getattr(player, 'is_playing', False)

@@ -510,27 +510,53 @@ class ChannelMixin:
                         return
 
     def _set_channel_view_mode(self, mode, tab='sub'):
+        if mode not in ('list', 'grid', 'detail'):
+            return
+        self._apply_channel_view_mode_ui(mode, tab)
+        self._save_channel_view_mode(tab, mode)
+
+        source = 'subscription' if tab == 'sub' else 'local'
+        # 视图模式变化必须真正重建：仅切模式不会改变数据签名，走防抖会被跳过
+        self.populate_channel_list(source, force=True)
+
+        if mode == 'grid':
+            safe_single_shot(200, self, lambda: self._capture_visible_thumbnails(tab))
+
+    def _apply_channel_view_mode_ui(self, mode, tab):
+        """只应用视图模式的控件状态，不重建列表（启动恢复时数据还没加载）"""
         list_widget = self.sub_channel_list if tab == 'sub' else self.local_channel_list
         list_btn = getattr(self, f'{tab}_view_list_btn', None)
         grid_btn = getattr(self, f'{tab}_view_grid_btn', None)
+        detail_btn = getattr(self, f'{tab}_view_detail_btn', None)
+
+        # 详情视图复用列表模式，只把每行换成「台标 + 名称/节目」两行控件
+        list_widget._channel_view_detail = (mode == 'detail')
+        if list_btn:
+            list_btn.setChecked(mode == 'list')
+        if grid_btn:
+            grid_btn.setChecked(mode == 'grid')
+        if detail_btn:
+            detail_btn.setChecked(mode == 'detail')
 
         if mode == 'list':
-            if list_btn:
-                list_btn.setChecked(True)
-            if grid_btn:
-                grid_btn.setChecked(False)
             list_widget.setViewMode(QListWidget.ViewMode.ListMode)
             list_widget.setGridSize(QSize())
             list_widget.setIconSize(QSize())
             list_widget.setSpacing(2)
             list_widget.setWrapping(False)
+            list_widget.setWordWrap(False)
+            if hasattr(self, '_thumbnail_service'):
+                self._thumbnail_service.stop()
+        elif mode == 'detail':
+            list_widget.setViewMode(QListWidget.ViewMode.ListMode)
+            list_widget.setGridSize(QSize())
+            list_widget.setIconSize(QSize())
+            list_widget.setSpacing(2)
+            list_widget.setWrapping(False)
+            list_widget.setWordWrap(False)
             if hasattr(self, '_thumbnail_service'):
                 self._thumbnail_service.stop()
         elif mode == 'grid':
-            if list_btn:
-                list_btn.setChecked(False)
-            if grid_btn:
-                grid_btn.setChecked(True)
             list_widget.setViewMode(QListWidget.ViewMode.IconMode)
             list_widget.setGridSize(QSize(230, 160))
             list_widget.setIconSize(QSize(210, 110))
@@ -540,8 +566,28 @@ class ChannelMixin:
             list_widget.setWordWrap(True)
             list_widget.verticalScrollBar().setSingleStep(30)
 
-        source = 'subscription' if tab == 'sub' else 'local'
-        self.populate_channel_list(source)
+    def _view_mode_config_key(self, tab):
+        return 'sub_view_mode' if tab == 'sub' else 'local_view_mode'
 
+    def _save_channel_view_mode(self, tab, mode):
+        try:
+            self.config.set_value('UI', self._view_mode_config_key(tab), mode)
+            self.config.save_config()
+        except Exception as e:
+            logger.debug(f"保存视图样式失败: {e}")
+
+    def _restore_channel_view_mode(self, tab):
+        """启动时恢复上次选择的列表/宫格/详情样式"""
+        mode = 'list'
+        try:
+            mode = (self.config.get_value('UI', self._view_mode_config_key(tab), 'list')
+                    or 'list').strip().lower()
+        except Exception:
+            mode = 'list'
+        if mode not in ('list', 'grid', 'detail'):
+            mode = 'list'
+        self._apply_channel_view_mode_ui(mode, tab)
         if mode == 'grid':
-            safe_single_shot(200, self, lambda: self._capture_visible_thumbnails(tab))
+            # 启动时频道还没加载，等首次填充完成再抓缩略图
+            list_widget = self.sub_channel_list if tab == 'sub' else self.local_channel_list
+            list_widget._restored_view_mode = True

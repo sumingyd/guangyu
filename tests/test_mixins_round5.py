@@ -164,7 +164,7 @@ class TestPlaylistPanelMixin:
             result = self.host._create_channel_search_row(
                 self.host.language_manager.tr, '#fff', MagicMock(), 'sub'
             )
-        assert len(result) == 5
+        assert len(result) == 6
 
     def test_switch_playlist_tab(self):
         self.host.playlist_tab = MagicMock()

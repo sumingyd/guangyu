@@ -1052,15 +1052,22 @@ class UIController:
                 si = getattr(self.window, search_attr, None)
                 if si:
                     si.setStyleSheet(AppStyles.player_search_input_style())
-            for btn_attr in ['sub_view_grid_btn', 'local_view_grid_btn', 'sub_view_list_btn', 'local_view_list_btn']:
+            for btn_attr in ['sub_view_grid_btn', 'local_view_grid_btn', 'sub_view_list_btn',
+                             'local_view_list_btn', 'sub_view_detail_btn', 'local_view_detail_btn']:
                 vb = getattr(self.window, btn_attr, None)
                 if vb:
                     vb.setStyleSheet(AppStyles.player_button_style())
             btn_color = AppStyles.get_color('player_panel_text')
-            for btn_name in ['sub_view_list_btn', 'sub_view_grid_btn', 'local_view_list_btn', 'local_view_grid_btn']:
+            for btn_name in ['sub_view_list_btn', 'sub_view_grid_btn', 'sub_view_detail_btn',
+                             'local_view_list_btn', 'local_view_grid_btn', 'local_view_detail_btn']:
                 btn = getattr(self.window, btn_name, None)
                 if btn:
-                    icon_name = 'list_view' if 'list' in btn_name else 'grid_view'
+                    if 'detail' in btn_name:
+                        icon_name = 'detail_view'
+                    elif 'list' in btn_name:
+                        icon_name = 'list_view'
+                    else:
+                        icon_name = 'grid_view'
                     icon_path = AppStyles.get_icon(icon_name, btn_color)
                     if icon_path:
                         btn.setIcon(QIcon(icon_path))

@@ -3,6 +3,11 @@
 从 pyqt_player.py 提取的独立模块
 """
 
+import os
+import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 from typing import Dict, Any
 from datetime import datetime
 from collections import deque
@@ -20,7 +25,15 @@ from controllers.main_window_protocol import ChannelProtocol
 from services.stream_quality_scorer import StreamQualityScorer
 from services.logo_resolver import resolve_channel_logo
 from ui.quality_bar import QualityBarWidget
-from utils.thread_safety import safe_single_shot
+from utils.thread_safety import safe_single_shot, invoke_on_thread
+
+
+# 本地媒体时长缓存：url -> 秒。详情视图只在取得后显示，取不到先占位。
+_LOCAL_DURATION_CACHE: Dict[str, float] = {}
+_LOCAL_DURATION_PENDING = set()
+_LOCAL_DURATION_LOCK = threading.Lock()
+_LOCAL_DURATION_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix='local-duration')
 
 
 class ChannelController:
@@ -158,8 +171,11 @@ class ChannelController:
         from utils.platform_utils import get_effective_ui_scale
         from ui.typography import text_factor
         ui_scale = get_effective_ui_scale()
+        is_detail = bool(getattr(list_widget, '_channel_view_detail', False))
         # 行高必须跟文字一起放大：只按界面缩放放大时「特大」字号会挤爆两行内容
-        row_h = int(round(46 * ui_scale * max(1.0, text_factor())))
+        # 详情视图每行分上下两段，基础行高比普通列表更大
+        base_row_h = 62 if is_detail else 46
+        row_h = int(round(base_row_h * ui_scale * max(1.0, text_factor())))
 
         # 同名多路流（同一频道的不同分辨率/码流）在列表名称后追加分辨率后缀，
         # 让用户能区分两条同名频道；不影响频道数据本身
@@ -231,8 +247,18 @@ class ChannelController:
                     'name_counts': name_counts,
                     'row_h': row_h,
                     'ui_scale': ui_scale,
+                    'is_detail': is_detail,
                 }
                 self.decorate_visible_rows(list_widget)
+                # EPG 通常比频道列表晚十几秒加载完：详情视图等它就绪后原地刷新
+                self._schedule_detail_refresh_after_epg(list_widget)
+                # 启动时恢复成宫格的话，首次填充完再抓可见缩略图
+                if (list_widget.viewMode() == QListWidget.ViewMode.IconMode
+                        and getattr(list_widget, '_restored_view_mode', False)):
+                    list_widget._restored_view_mode = False
+                    tab = 'sub' if list_widget is getattr(w, 'sub_channel_list', None) else 'local'
+                    if hasattr(w, '_capture_visible_thumbnails'):
+                        safe_single_shot(300, w, lambda t=tab: w._capture_visible_thumbnails(t))
 
             empty_label = None
             if list_widget is getattr(w, 'sub_channel_list', None):
@@ -412,6 +438,10 @@ class ChannelController:
         state = getattr(item.listWidget(), '_channel_render', None) or {}
         ui_scale = state.get('ui_scale', 1.0)
 
+        # 详情视图：左边台标，右边上下两段（名称 / 当前节目或本地时长）
+        if getattr(item.listWidget(), '_channel_view_detail', False):
+            return self._build_channel_detail_widget(item, channel, ui_scale)
+
         item_widget = QtWidgets.QWidget()
         item_widget.style_type = 'channel_item'
         item_widget.setStyleSheet(AppStyles.transparent_style())
@@ -492,6 +522,299 @@ class ChannelController:
         outer_layout.addWidget(quality_bar, 0)
         return item_widget
 
+    def _build_channel_detail_widget(self, item, channel, ui_scale):
+        """详情行：左边台标，右边上为名称、下为当前节目或本地媒体时长。"""
+        from ui.styles import AppStyles
+        from ui.elided_label import ElidedLabel
+
+        item_widget = QtWidgets.QWidget()
+        item_widget.style_type = 'channel_item'
+        item_widget.setStyleSheet(AppStyles.transparent_style())
+        layout = QtWidgets.QHBoxLayout(item_widget)
+        margin = int(round(6 * ui_scale))
+        layout.setContentsMargins(margin, int(round(3 * ui_scale)), margin, int(round(3 * ui_scale)))
+        layout.setSpacing(int(round(10 * ui_scale)))
+
+        logo_label = QtWidgets.QLabel()
+        logo_label.setObjectName('channel_logo_label')
+        logo_label.setFixedSize(int(round(56 * ui_scale)), int(round(42 * ui_scale)))
+        logo_label.setStyleSheet(AppStyles.transparent_style())
+        logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo_label.setWordWrap(False)
+
+        right_layout = QtWidgets.QVBoxLayout()
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+
+        fallback_name = item.data(self.ROW_DISPLAY_ROLE) or item.text()
+        name_label = ElidedLabel(self._detail_display_name(channel, fallback_name))
+        name_label.setStyleSheet(AppStyles.player_channel_list_name_style())
+        name_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+
+        subtitle_text, subtitle_url = self._detail_subtitle(channel)
+        subtitle = ElidedLabel(subtitle_text)
+        subtitle.setObjectName('channel_detail_subtitle')
+        subtitle.setProperty('detail_url', subtitle_url)
+        subtitle.setStyleSheet(AppStyles.hint_label_style())
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+
+        right_layout.addWidget(name_label, 1)
+        right_layout.addWidget(subtitle, 1)
+        layout.addWidget(logo_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(right_layout, 1)
+        return item_widget
+
+    def _is_local_channel(self, channel) -> bool:
+        """判定本地媒体：先看协议，http 直播即使以 .ts 结尾也不算本地。"""
+        url = (channel.get('url') or '').strip()
+        if not url:
+            return False
+        low = url.lower()
+        if low.startswith('file://'):
+            return True
+        if low.startswith((
+                'http://', 'https://', 'rtmp://', 'rtsp://', 'rtp://',
+                'udp://', 'srt://', 'rist://', 'hls://', 'dash://', 'mms://')):
+            return False
+        # Windows 盘符路径 / UNC / POSIX 绝对路径
+        if len(low) >= 2 and low[1] == ':' and low[0].isalpha():
+            return True
+        if low.startswith(('/', '\\\\')):
+            return True
+        # 无协议的相对路径：按常见音视频后缀判定
+        path = low.split('?')[0]
+        return path.endswith((
+            '.mp4', '.mkv', '.avi', '.mov', '.flv', '.wmv', '.ts', '.webm',
+            '.mp3', '.wav', '.flac', '.aac', '.ogg', '.opus', '.m4a', '.ape',
+            '.alac', '.wv', '.tta', '.dts', '.ac3', '.mid', '.midi'))
+
+    def _detail_display_name(self, channel, fallback='') -> str:
+        """本地视频/音频显示文件名，其它频道保持频道名。"""
+        if self._is_local_channel(channel):
+            path = (channel.get('url') or '').strip()
+            if path.lower().startswith('file://'):
+                path = path[7:]
+            base = os.path.basename(path.replace('\\', '/'))
+            stem = os.path.splitext(base)[0]
+            if stem:
+                return stem
+        return (channel.get('name') or fallback or '').strip()
+
+    def _detail_subtitle(self, channel):
+        """返回 (副标题, 时长缓存键)。本地媒体显示时长，其它频道显示当前节目。"""
+        tr = self.window.language_manager.tr
+        if self._is_local_channel(channel):
+            url = channel.get('url', '') or ''
+            seconds = self._get_local_duration(channel)
+            if seconds > 0:
+                return self._format_duration_text(seconds), url
+            self._schedule_duration_probe(channel)
+            return '--:--', url
+
+        # EPG 还没加载完时如实说明，不要用「暂无节目信息」误导成频道没节目
+        if not self._has_epg_data():
+            return tr('epg_not_loaded', '节目单尚未加载'), ''
+        try:
+            channel_name = channel.get('name', '')
+            tvg_id = channel.get('tvg_id', '')
+            all_tags = channel.get('_all_tags') or {}
+            tvg_name = all_tags.get('tvg-name', '')
+            comma_name = ''
+            raw = channel.get('_raw_extinf', '') or ''
+            if raw and ',' in raw:
+                comma_name = raw.split(',', 1)[-1].strip().strip('"')
+
+            epg = self.window.epg_parser
+            detail_fn = getattr(epg, 'get_channel_epg_detail', None)
+            if callable(detail_fn):
+                programmes, meta = detail_fn(
+                    channel_name, tvg_id, tvg_name=tvg_name, comma_name=comma_name)
+                if meta is not None and not meta.get('matched', True):
+                    return tr('epg_no_match', '未匹配到节目单'), ''
+            else:
+                programme = epg.get_current_program(
+                    channel_name, tvg_id, tvg_name=tvg_name, comma_name=comma_name)
+                programmes = [programme] if programme else []
+
+            program = self._pick_current_program(programmes or [])
+            title = (program or {}).get('title', '') or ''
+            if title:
+                return title, ''
+            return tr('epg_no_current_program', '当前时段无节目'), ''
+        except Exception:
+            return tr('epg_not_loaded', '节目单尚未加载'), ''
+
+    def _has_epg_data(self) -> bool:
+        """EPG 是否已经加载过数据（用于区分「未加载」和「该频道无节目」）。"""
+        epg = getattr(self.window, 'epg_parser', None)
+        checker = getattr(epg, 'has_epg_data', None)
+        if callable(checker):
+            try:
+                return bool(checker())
+            except Exception:
+                return False
+        return True
+
+    @staticmethod
+    def _pick_current_program(programmes):
+        now = datetime.now()
+        for program in programmes:
+            try:
+                start_time = datetime.fromisoformat(program.get('start', ''))
+                end_time = datetime.fromisoformat(program.get('end', ''))
+                if start_time <= now <= end_time:
+                    return program
+            except Exception:
+                continue
+        return None
+
+    def _schedule_detail_refresh_after_epg(self, list_widget):
+        """详情行先于 EPG 加载时，轮询等待 EPG 就绪后原地刷新副标题。"""
+        if not getattr(list_widget, '_channel_view_detail', False):
+            return
+        if self._has_epg_data():
+            return
+        timer = getattr(list_widget, '_detail_epg_timer', None)
+        if timer is None:
+            timer = QTimer(list_widget)
+            timer.setInterval(1000)
+            list_widget._detail_epg_timer = timer
+
+            def _tick():
+                tries = getattr(list_widget, '_detail_epg_tries', 0) + 1
+                list_widget._detail_epg_tries = tries
+                if self._has_epg_data() or tries >= 90:
+                    timer.stop()
+                    self.refresh_detail_subtitles()
+            timer.timeout.connect(_tick)
+        list_widget._detail_epg_tries = 0
+        timer.start()
+
+    def _get_local_duration(self, channel) -> float:
+        url = channel.get('url', '') or ''
+        if not url:
+            return 0
+        with _LOCAL_DURATION_LOCK:
+            cached = _LOCAL_DURATION_CACHE.get(url)
+        if cached is not None:
+            return cached
+        # 播放过的本地文件断点记录里带总时长，可先直接使用
+        try:
+            entry = self.window.config.load_resume_position(url)
+            if entry:
+                seconds = float(entry.get('duration', 0) or 0)
+                if seconds > 0:
+                    with _LOCAL_DURATION_LOCK:
+                        _LOCAL_DURATION_CACHE[url] = seconds
+                    return seconds
+        except Exception:
+            pass
+        return 0
+
+    def _schedule_duration_probe(self, channel):
+        url = channel.get('url', '') or ''
+        if not url:
+            return
+        with _LOCAL_DURATION_LOCK:
+            if url in _LOCAL_DURATION_CACHE or url in _LOCAL_DURATION_PENDING:
+                return
+            _LOCAL_DURATION_PENDING.add(url)
+        _LOCAL_DURATION_EXECUTOR.submit(self._probe_duration_worker, url)
+
+    def _probe_duration_worker(self, url):
+        seconds = self._probe_local_duration(url)
+        with _LOCAL_DURATION_LOCK:
+            _LOCAL_DURATION_CACHE[url] = seconds
+            _LOCAL_DURATION_PENDING.discard(url)
+        if seconds > 0:
+            invoke_on_thread(
+                self.window,
+                lambda: self._update_detail_duration_labels(url, seconds),
+            )
+
+    @staticmethod
+    def _probe_local_duration(url) -> float:
+        path = url
+        if path.lower().startswith('file://'):
+            path = path[7:]
+            from urllib.parse import unquote
+            path = unquote(path)
+            if os.name == 'nt' and path.startswith('/') and len(path) > 3 and path[2] == ':':
+                path = path.lstrip('/')
+        try:
+            if not path or not os.path.isfile(path):
+                return 0
+            from utils.platform_utils import get_ffprobe_path, get_subprocess_creation_flags
+            ffprobe = get_ffprobe_path()
+            if not ffprobe:
+                return 0
+            proc = subprocess.run(
+                [ffprobe, '-v', 'error', '-show_entries', 'format=duration',
+                 '-of', 'default=noprint_wrappers=1:nokey=1', path],
+                capture_output=True, text=True, timeout=8,
+                creationflags=get_subprocess_creation_flags())
+            text = (proc.stdout or '').strip()
+            seconds = float(text) if text else 0.0
+            return seconds if seconds > 0 else 0
+        except Exception as e:
+            logger.debug(f"探测本地媒体时长失败: {path}: {e}")
+            return 0
+
+    def _update_detail_duration_labels(self, url, seconds):
+        text = self._format_duration_text(seconds)
+        for widget_name in ('sub_channel_list', 'local_channel_list'):
+            list_widget = getattr(self.window, widget_name, None)
+            if list_widget is None:
+                continue
+            for i in range(list_widget.count()):
+                item = list_widget.item(i)
+                if item is None:
+                    continue
+                row = list_widget.itemWidget(item)
+                if row is None:
+                    continue
+                label = row.findChild(QtWidgets.QLabel, 'channel_detail_subtitle')
+                if label is not None and label.property('detail_url') == url:
+                    label.setText(text)
+
+    def refresh_detail_subtitles(self):
+        """EPG 数据更新后，重算已显示详情行的副标题（节目/本地时长）。"""
+        for widget_name in ('sub_channel_list', 'local_channel_list'):
+            list_widget = getattr(self.window, widget_name, None)
+            if list_widget is None or not getattr(list_widget, '_channel_view_detail', False):
+                continue
+            timer = getattr(list_widget, '_detail_epg_timer', None)
+            if timer is not None and self._has_epg_data():
+                timer.stop()
+            channels = (getattr(list_widget, '_channel_render', None) or {}).get('channels') or []
+            for i in range(list_widget.count()):
+                item = list_widget.item(i)
+                if item is None:
+                    continue
+                idx = item.data(Qt.ItemDataRole.UserRole)
+                if not isinstance(idx, int) or idx >= len(channels):
+                    continue
+                row = list_widget.itemWidget(item)
+                if row is None:
+                    continue
+                label = row.findChild(QtWidgets.QLabel, 'channel_detail_subtitle')
+                if label is None:
+                    continue
+                text, url = self._detail_subtitle(channels[idx])
+                label.setText(text)
+                label.setProperty('detail_url', url)
+
+    @staticmethod
+    def _format_duration_text(seconds) -> str:
+        total = int(round(float(seconds or 0)))
+        if total <= 0:
+            return '--:--'
+        hours, rem = divmod(total, 3600)
+        minutes, secs = divmod(rem, 60)
+        if hours:
+            return f"{hours}:{minutes:02d}:{secs:02d}"
+        return f"{minutes}:{secs:02d}"
+
     def refresh_item_metrics(self, list_widget):
         """字号/缩放变更后更新已建频道项的行高与 logo 尺寸。
 
@@ -504,6 +827,9 @@ class ChannelController:
         from ui.typography import text_factor
         scale = get_effective_ui_scale()
         is_grid = list_widget.viewMode() == QListWidget.ViewMode.IconMode
+        is_detail = bool(getattr(list_widget, '_channel_view_detail', False))
+        base_row_h = 62 if is_detail else 46
+        logo_w, logo_h = (56, 42) if is_detail else (44, 32)
         for index in range(list_widget.count()):
             item = list_widget.item(index)
             if item is None:
@@ -511,17 +837,18 @@ class ChannelController:
             if is_grid:
                 item.setSizeHint(QSize(int(round(220 * scale)), int(round(150 * scale))))
                 continue
-            item.setSizeHint(QSize(0, int(round(46 * scale * max(1.0, text_factor())))))
+            item.setSizeHint(QSize(0, int(round(base_row_h * scale * max(1.0, text_factor())))))
             item_widget = list_widget.itemWidget(item)
             if item_widget is None:
                 continue
             for logo in item_widget.findChildren(QtWidgets.QLabel, "channel_logo_label"):
-                logo.setFixedSize(int(round(44 * scale)), int(round(32 * scale)))
+                logo.setFixedSize(int(round(logo_w * scale)), int(round(logo_h * scale)))
         # 之后按视口新建的行控件要用新尺寸
         state = getattr(list_widget, '_channel_render', None)
         if state and not is_grid:
             state['ui_scale'] = scale
-            state['row_h'] = int(round(46 * scale * max(1.0, text_factor())))
+            state['is_detail'] = is_detail
+            state['row_h'] = int(round(base_row_h * scale * max(1.0, text_factor())))
 
     def load_visible_icons(self, list_widget, channels):
         w = self.window

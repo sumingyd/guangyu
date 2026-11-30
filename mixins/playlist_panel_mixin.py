@@ -446,12 +446,23 @@ class PlaylistPanelMixin:
         grid_btn.clicked.connect(lambda: self._set_channel_view_mode('grid', view_scope))
         search_row.addWidget(grid_btn)
 
+        detail_btn = QToolButton()
+        detail_btn.setIcon(QIcon(AppStyles.get_icon('detail_view', view_icon_color)))
+        detail_btn.setIconSize(QSize(14, 14))
+        detail_btn.setFixedSize(24, 20)
+        detail_btn.setStyleSheet(AppStyles.player_button_style())
+        detail_btn.setCheckable(True)
+        detail_btn.setToolTip(tr("detail_view", "详情视图"))
+        detail_btn.clicked.connect(lambda: self._set_channel_view_mode('detail', view_scope))
+        search_row.addWidget(detail_btn)
+
         view_group = QButtonGroup(self)
         view_group.setExclusive(True)
         view_group.addButton(list_btn, 0)
         view_group.addButton(grid_btn, 1)
+        view_group.addButton(detail_btn, 2)
 
-        return search_row, search_input, list_btn, grid_btn, view_group
+        return search_row, search_input, list_btn, grid_btn, detail_btn, view_group
 
     def _create_sub_tab(self, tr):
         sub_tab = QWidget()
@@ -469,7 +480,8 @@ class PlaylistPanelMixin:
         sub_layout.addWidget(self.sub_group_combo)
 
         view_icon_color = AppStyles.get_color('player_panel_text')
-        search_row, self.sub_search_input, self.sub_view_list_btn, self.sub_view_grid_btn, self._sub_view_group = \
+        search_row, self.sub_search_input, self.sub_view_list_btn, self.sub_view_grid_btn, \
+            self.sub_view_detail_btn, self._sub_view_group = \
             self._create_channel_search_row(tr, view_icon_color, self._on_sub_search_changed, 'sub')
         sub_layout.addLayout(search_row)
 
@@ -495,6 +507,7 @@ class PlaylistPanelMixin:
             (tr("paste_subscription", "Paste address"), _paste_subscription),
         ])
 
+        self._restore_channel_view_mode('sub')
         return sub_tab
 
     def _create_local_tab(self, tr):
@@ -511,7 +524,8 @@ class PlaylistPanelMixin:
         local_layout.addWidget(self.local_group_combo)
 
         view_icon_color = AppStyles.get_color('player_panel_text')
-        search_row, self.local_search_input, self.local_view_list_btn, self.local_view_grid_btn, self._local_view_group = \
+        search_row, self.local_search_input, self.local_view_list_btn, self.local_view_grid_btn, \
+            self.local_view_detail_btn, self._local_view_group = \
             self._create_channel_search_row(tr, view_icon_color, self._on_local_search_changed, 'local')
         local_layout.addLayout(search_row)
 
@@ -530,6 +544,7 @@ class PlaylistPanelMixin:
             (tr("open_playlist_file", "Open file"), self.open_playlist),
         ])
 
+        self._restore_channel_view_mode('local')
         return local_tab
 
     def _create_fav_tab(self, tr):

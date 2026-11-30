@@ -201,6 +201,11 @@ class StylesIcons(StylesBase):
                 f'<rect x="{p}" y="{ri(h+s*0.04)}" width="{ri(h-p-s*0.04)}" height="{ri(h-p-s*0.04)}" rx="1" fill="{color}"/>'
                 f'<rect x="{ri(h+s*0.04)}" y="{ri(h+s*0.04)}" width="{ri(h-p-s*0.04)}" height="{ri(h-p-s*0.04)}" rx="1" fill="{color}"/>'
             ),
+            'detail_view': (
+                f'<rect x="{p}" y="{ri(h-s*0.2)}" width="{ri(s*0.3)}" height="{ri(s*0.4)}" rx="2" fill="{color}"/>'
+                f'<rect x="{ri(p+s*0.42)}" y="{ri(h-s*0.16)}" width="{ri(s-p-(p+s*0.42))}" height="{ri(s*0.1)}" rx="1" fill="{color}"/>'
+                f'<rect x="{ri(p+s*0.42)}" y="{ri(h+s*0.06)}" width="{ri((s-p-(p+s*0.42))*0.75)}" height="{ri(s*0.09)}" rx="1" fill="{color}"/>'
+            ),
             'pip': (
                 f'<rect x="{p}" y="{p}" width="{s-p*2}" height="{s-p*2}" rx="2" stroke="{color}" stroke-width="{ri(s*0.08)}" fill="none"/>'
                 f'<rect x="{ri(h+s*0.05)}" y="{ri(h+s*0.05)}" width="{ri(h-p-s*0.05)}" height="{ri(h-p-s*0.05)}" rx="1" fill="{color}"/>'

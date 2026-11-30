@@ -16,6 +16,11 @@ EPG_MAX_MB = EPG_MAX_BYTES // (1024 * 1024)
 # 直接复用刚完成的结果，避免同一个大文件被并行/连续下载多次。
 EPG_DOWNLOAD_REUSE_SECONDS = 60
 
+# EPG 缓存格式版本。2 起要求在解析前清空 EpgMatcher 缓存：
+# 早期版本在 EPG 为空时被 UI 查询过，负缓存会污染随后的频道表过滤，
+# 把 CCTV-1 等频道错误地排除出缓存，必须让旧缓存重下一次。
+EPG_CACHE_VERSION = 2
+
 
 class SubscriptionManager(Singleton):
 
@@ -765,6 +770,9 @@ class SubscriptionManager(Singleton):
         try:
             channel_names = self._scan_xmltv_channels(make_stream)
             total_channels = len(channel_names)
+            # 频道表过滤前必须清空匹配缓存：扫描期间 UI 可能已用空/旧 EPG
+            # 查询过频道，负缓存会让本次过滤把它们误判为“无匹配”而丢出缓存。
+            self._clear_epg_matcher_cache()
             target_ids, match_stats = self._resolve_epg_target_ids(channel_names)
 
             if not target_ids:
@@ -1107,6 +1115,10 @@ class SubscriptionManager(Singleton):
             matched / epg_id / epg_name / tier / source_name / source_url / ambiguous
         """
         with self._epg_lock:
+            # EPG 还没加载时直接返回未匹配，不能把空 EPG 下的负结果写进
+            # EpgMatcher 缓存，否则会影响后续按频道表过滤。
+            if not self._epg_data:
+                return [], self._build_epg_meta(None)
             for field, value, tier in (
                 ('tvg_id', tvg_id, 'tvg-id 精确'),
                 ('tvg_name', tvg_name, 'tvg-name 精确'),
@@ -1258,6 +1270,7 @@ class SubscriptionManager(Singleton):
                 channel_sources = dict(getattr(self, '_epg_channel_sources', {}) or {})
                 channel_icons = dict(self._epg_channel_icons)
             cache_payload = {
+                'cache_version': EPG_CACHE_VERSION,
                 'epg_data': data,
                 'channel_names': channel_names,
                 'channel_sources': channel_sources,
@@ -1300,7 +1313,17 @@ class SubscriptionManager(Singleton):
             logger.info(f"load_cached_epg_data: loading {file_size} bytes from {cache_file}")
             with open(cache_file, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-            
+
+            # 只校验新格式（含 epg_data）的缓存版本；更早的裸字典格式没有
+            # 频道表过滤，也就不存在负缓存污染问题，继续按旧逻辑读取。
+            if isinstance(data, dict) and 'epg_data' in data \
+                    and data.get('cache_version', 0) != EPG_CACHE_VERSION:
+                logger.info(
+                    f"EPG缓存版本过旧（{data.get('cache_version', 0)} != {EPG_CACHE_VERSION}），"
+                    "丢弃并按当前频道表重新下载"
+                )
+                return False
+
             with self._epg_lock:
                 if isinstance(data, dict) and 'epg_data' in data:
                     self._epg_data = data['epg_data']
