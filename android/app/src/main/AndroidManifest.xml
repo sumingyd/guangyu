@@ -13,6 +13,8 @@
     <!-- EPG 节目提醒系统通知（Android 13+ 运行时授权） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- 局域网同步：短时前台服务（dataSync 类型），Android 14+ 必须声明对应权限 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
@@ -129,5 +131,15 @@ android:largeHeap="true"
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- 局域网同步前台服务：M0 仅声明骨架，M3 接入实际的日志交换循环。
+             dataSync 类型受 Android 15 累计时长限制，因此只做短时同步，
+             不做常驻后台服务。 -->
+        <service
+            android:name=".sync.SyncService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
     </application>
 </manifest>
