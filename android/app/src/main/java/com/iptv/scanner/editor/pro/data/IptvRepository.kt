@@ -598,6 +598,45 @@ class IptvRepository private constructor() {
         callPyTyped("generate_thumbnail_bg", url)
 
     // -----------------------------------------------------------------
+    // 局域网同步（收藏与订阅源）
+    // -----------------------------------------------------------------
+
+    suspend fun getSyncSettings(): Result<SyncSettings> =
+        callPyTyped("get_sync_settings_json")
+
+    suspend fun setSyncSettings(
+        enabled: Boolean,
+        deviceName: String,
+        port: Int
+    ): Result<SyncStatus> =
+        callPyTyped("set_sync_settings", enabled.toString(), deviceName, port)
+
+    suspend fun getSyncStatus(): Result<SyncStatus> =
+        callPyTyped("get_sync_status_json")
+
+    suspend fun getSyncPeers(): Result<List<SyncPeer>> =
+        callPyTyped("get_sync_peers_json")
+
+    suspend fun getSyncDiscovered(): Result<List<SyncDiscovered>> =
+        callPyTyped("get_sync_discovered_json")
+
+    /** 发起配对；进度与验证码走 getSyncStatus().pairing 轮询 */
+    suspend fun pairSyncDevice(host: String, port: Int): Result<SyncStarted> =
+        callPyTyped("pair_sync_device", host, port)
+
+    suspend fun unpairSyncPeer(deviceId: String): Result<SyncOk> =
+        callPyTyped("unpair_sync_peer", deviceId)
+
+    suspend fun syncNow(): Result<SyncStarted> =
+        callPyTyped("sync_now")
+
+    suspend fun getSyncPairingRequest(): Result<SyncPairRequest> =
+        callPyTyped("get_sync_pairing_request_json")
+
+    suspend fun resolveSyncPairing(requestId: String, approved: Boolean): Result<SyncResolved> =
+        callPyTyped("resolve_sync_pairing", requestId, approved.toString())
+
+    // -----------------------------------------------------------------
     // 内部工具
     // -----------------------------------------------------------------
 

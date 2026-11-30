@@ -163,6 +163,11 @@ internal fun AppViewModel.startInitialization() {
             }
             Log.i(AppViewModel.TAG, "initContext OK, start polling status")
 
+            // 上次已开启局域网同步：进程启动后恢复前台服务；是否真正起同步由 Python 设置决定
+            if (repository.getSyncSettings().getOrNull()?.enabled == true) {
+                com.iptv.scanner.editor.pro.sync.SyncService.start(getApplication())
+            }
+
             // 记录 Python 回报的真实数据目录，并在首次启动时提示申请共享存储权限
             refreshStorageInfo()
             maybeShowStoragePermissionDialog()

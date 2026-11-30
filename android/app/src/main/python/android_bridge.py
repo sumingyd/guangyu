@@ -939,6 +939,323 @@ def replace_favorite_urls(urls_json):
         return _err(str(e))
 
 
+# -------------------------------------------------------------------
+# 局域网同步（Android）
+#
+# 复用 services/lan_sync：收藏与订阅源以 Python 为唯一真源，Kotlin 只做展示。
+# 配对确认走「挂起 + 轮询」：对端发起配对时 Python 阻塞等待 Kotlin 调用
+# resolve_sync_pairing()，既不引入额外回调通道，也不阻塞同步事件循环
+# （SyncServer 会在执行器线程里调用确认函数）。
+# -------------------------------------------------------------------
+
+_sync_manager = None
+_sync_manager_lock = _threading.Lock()
+_sync_state_lock = _threading.Lock()
+_sync_revision = 0
+_sync_pair_requests = {}
+_sync_pending_pair = None
+
+
+def _sync_bool(value):
+    if isinstance(value, bool):
+        return value
+    return str(value or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _on_sync_applied():
+    """远端改动已写回本地：立即落盘，并让 Kotlin 侧知道该重新拉取列表。"""
+    global _sync_revision
+    with _sync_state_lock:
+        _sync_revision += 1
+    _flush_config()
+
+
+def _sync_pair_confirm(hello, sas):
+    """对端发起配对：挂起等待 Kotlin 弹窗确认，最多 90 秒。"""
+    request_id = secrets.token_hex(4)
+    request = {
+        'id': request_id,
+        'name': str((hello or {}).get('name') or ''),
+        'device_id': str((hello or {}).get('device_id') or ''),
+        'sas': str(sas or ''),
+        'approved': None,
+        'event': _threading.Event(),
+    }
+    with _sync_state_lock:
+        _sync_pair_requests[request_id] = request
+    try:
+        request['event'].wait(90)
+        return bool(request['approved'])
+    finally:
+        with _sync_state_lock:
+            _sync_pair_requests.pop(request_id, None)
+
+
+def _get_sync_manager():
+    """懒加载同步管理器；与收藏共用同一个 FavoritesService 与 ConfigManager。"""
+    global _sync_manager
+    ctx = _get_ctx()
+    if ctx is None:
+        return None
+    with _sync_manager_lock:
+        if _sync_manager is not None:
+            return _sync_manager
+        config = ctx.get_config()
+        favorites = _get_favorites_service()
+        if config is None or favorites is None:
+            return None
+        settings = config.load_sync_settings()
+        from services.lan_sync.manager import SyncManager
+        from utils.app_paths import get_config_dir, get_data_dir
+        _sync_manager = SyncManager(
+            favorites,
+            config_dir=get_config_dir(),
+            data_dir=get_data_dir(),
+            port=int(settings.get('port') or 8787),
+            device_name=str(settings.get('device_name') or ''),
+            config_manager=config,
+            pair_confirm=_sync_pair_confirm,
+            on_sources_applied=_on_sync_applied,
+        )
+    return _sync_manager
+
+
+def _sync_status_data(manager=None):
+    ctx = _get_ctx()
+    config = ctx.get_config() if ctx else None
+    settings = config.load_sync_settings() if config else {
+        'enabled': False, 'device_name': '', 'port': 8787}
+    data = {
+        'enabled': bool(settings.get('enabled')),
+        'device_name': str(settings.get('device_name') or ''),
+        'port': int(settings.get('port') or 8787),
+        'running': False,
+        'device_id': '',
+        'peers': 0,
+        'discovered': 0,
+        'syncing': False,
+        'last_sync': '',
+        'last_error': '',
+        'sources_revision': _sync_revision,
+        'pairing': _sync_pairing_snapshot(),
+    }
+    target = manager if manager is not None else _sync_manager
+    if target is not None:
+        status = target.status() or {}
+        for key in ('running', 'device_id', 'peers', 'discovered', 'syncing',
+                    'last_sync', 'last_error'):
+            if key in status:
+                data[key] = status[key]
+        data['port'] = int(status.get('port') or data['port'])
+        data['device_name'] = status.get('device_name') or data['device_name']
+        data['sources_revision'] = _sync_revision
+    return data
+
+
+def _sync_pairing_snapshot():
+    with _sync_state_lock:
+        state = _sync_pending_pair
+    if not state:
+        return {'active': False, 'done': False, 'ok': False,
+                'host': '', 'port': 0, 'sas': '', 'name': '', 'error': ''}
+    future = state.get('future')
+    if not state.get('done') and future is not None and future.done():
+        state['done'] = True
+        try:
+            peer = future.result()
+            state['ok'] = True
+            state['name'] = str((peer or {}).get('name') or '')
+        except Exception as e:  # noqa: BLE001
+            state['error'] = str(e) or e.__class__.__name__
+    return {
+        'active': not state.get('done'),
+        'done': bool(state.get('done')),
+        'ok': bool(state.get('ok')),
+        'host': state.get('host', ''),
+        'port': state.get('port', 0),
+        'sas': state.get('sas', ''),
+        'name': state.get('name', ''),
+        'error': state.get('error', ''),
+    }
+
+
+def get_sync_settings_json():
+    """读取同步开关、设备名与端口（config.ini [Sync] 段）。"""
+    try:
+        ctx = _get_ctx()
+        config = ctx.get_config() if ctx else None
+        if config is None:
+            return _err('not inited')
+        return _ok(config.load_sync_settings())
+    except Exception as e:
+        _ab_logger.exception('get_sync_settings_json failed')
+        return _err(str(e))
+
+
+def set_sync_settings(enabled='false', device_name='', port='8787'):
+    """保存同步设置并按开关启停服务，返回最新状态。"""
+    try:
+        ctx = _get_ctx()
+        config = ctx.get_config() if ctx else None
+        if config is None:
+            return _err('not inited')
+        flag = _sync_bool(enabled)
+        try:
+            port_num = int(port or 8787)
+        except (TypeError, ValueError):
+            port_num = 8787
+        if not (1024 <= port_num <= 65535):
+            port_num = 8787
+        name = str(device_name or '').strip()
+        config.save_sync_settings(flag, name, port_num)
+        _flush_config()
+
+        manager = _get_sync_manager()
+        if manager is None:
+            return _err('not inited')
+        if flag:
+            if not manager.configure(True, port=port_num, device_name=name):
+                return _err(manager.start_error or '启动同步服务失败')
+        else:
+            manager.stop()
+        return _ok(_sync_status_data(manager))
+    except Exception as e:
+        _ab_logger.exception('set_sync_settings failed')
+        return _err(str(e))
+
+
+def start_lan_sync():
+    """前台服务启动时调用：仅当用户在设置里开启过同步才真正起服务。"""
+    try:
+        ctx = _get_ctx()
+        config = ctx.get_config() if ctx else None
+        if config is None:
+            return _err('not inited')
+        settings = config.load_sync_settings()
+        if not settings.get('enabled'):
+            return _ok(_sync_status_data())
+        manager = _get_sync_manager()
+        if manager is None:
+            return _err('not inited')
+        ok = manager.configure(True, port=int(settings.get('port') or 8787),
+                               device_name=str(settings.get('device_name') or ''))
+        if not ok:
+            return _err(manager.start_error or '启动同步服务失败')
+        return _ok(_sync_status_data(manager))
+    except Exception as e:
+        _ab_logger.exception('start_lan_sync failed')
+        return _err(str(e))
+
+
+def stop_lan_sync():
+    """前台服务销毁/用户关闭同步时调用。"""
+    global _sync_manager
+    try:
+        manager = _sync_manager
+        if manager is not None:
+            manager.stop()
+        return _ok(_sync_status_data(manager))
+    except Exception as e:
+        _ab_logger.exception('stop_lan_sync failed')
+        return _err(str(e))
+
+
+def get_sync_status_json():
+    try:
+        return _ok(_sync_status_data())
+    except Exception as e:
+        _ab_logger.exception('get_sync_status_json failed')
+        return _err(str(e))
+
+
+def get_sync_peers_json():
+    manager = _sync_manager
+    return _ok(manager.list_peers() if manager is not None else [])
+
+
+def get_sync_discovered_json():
+    manager = _sync_manager
+    return _ok(manager.list_discovered() if manager is not None else [])
+
+
+def pair_sync_device(host, port='8787'):
+    """向发现的设备发起配对；进度与验证码通过 get_sync_status_json 轮询。"""
+    global _sync_pending_pair
+    try:
+        manager = _sync_manager
+        if manager is None or not manager.is_running():
+            return _err('请先开启并保存局域网同步')
+        host = str(host or '').strip()
+        if not host:
+            return _err('host 不能为空')
+        try:
+            port_num = int(port or 8787)
+        except (TypeError, ValueError):
+            return _err('端口无效')
+
+        state = {
+            'host': host,
+            'port': port_num,
+            'sas': '',
+            'future': None,
+            'done': False,
+            'ok': False,
+            'name': '',
+            'error': '',
+        }
+
+        def _on_waiting(_hello, sas):
+            state['sas'] = str(sas or '')
+
+        state['future'] = manager.pair_async(host, port_num, on_waiting=_on_waiting)
+        with _sync_state_lock:
+            _sync_pending_pair = state
+        return _ok({'started': True, 'host': host, 'port': port_num})
+    except Exception as e:
+        _ab_logger.exception('pair_sync_device failed')
+        return _err(str(e))
+
+
+def unpair_sync_peer(device_id):
+    manager = _sync_manager
+    if manager is None:
+        return _ok({'removed': False})
+    return _ok({'removed': bool(manager.remove_peer(str(device_id or '')))})
+
+
+def sync_now():
+    manager = _sync_manager
+    if manager is None or not manager.is_running():
+        return _err('同步服务未开启')
+    manager.request_sync()
+    return _ok({'started': True})
+
+
+def get_sync_pairing_request_json():
+    """Kotlin 轮询：是否有对端发起的配对请求等待用户确认。"""
+    with _sync_state_lock:
+        request = next(iter(_sync_pair_requests.values()), None)
+    if request is None:
+        return _ok({'pending': False})
+    return _ok({
+        'pending': True,
+        'id': request['id'],
+        'name': request.get('name', ''),
+        'device_id': request.get('device_id', ''),
+        'sas': request.get('sas', ''),
+    })
+
+
+def resolve_sync_pairing(request_id, approved='false'):
+    with _sync_state_lock:
+        request = _sync_pair_requests.get(str(request_id or ''))
+    if request is None:
+        return _err('配对请求已过期')
+    request['approved'] = _sync_bool(approved)
+    request['event'].set()
+    return _ok({'resolved': True})
+
+
 def export_config():
     """导出所有可备份的配置为 JSON 字符串。
 

@@ -132,14 +132,14 @@ android:largeHeap="true"
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- 局域网同步前台服务：M0 仅声明骨架，M3 接入实际的日志交换循环。
-             dataSync 类型受 Android 15 累计时长限制，因此只做短时同步，
-             不做常驻后台服务。 -->
+        <!-- 局域网同步前台服务：接入 Python services/lan_sync 的配对与同步。
+             dataSync 类型受 Android 15 累计时长限制，因此只做短时同步；
+             stopWithTask=true：用户从最近任务划掉应用即停止同步，不做常驻后台服务。 -->
         <service
             android:name=".sync.SyncService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync"
-            android:stopWithTask="false" />
+            android:stopWithTask="true" />
     </application>
 </manifest>

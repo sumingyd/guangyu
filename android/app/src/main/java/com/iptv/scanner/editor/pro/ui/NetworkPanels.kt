@@ -10,6 +10,11 @@ import com.iptv.scanner.editor.pro.data.ReminderItem
 import com.iptv.scanner.editor.pro.data.ResumeItem
 import com.iptv.scanner.editor.pro.data.ScanResult
 import com.iptv.scanner.editor.pro.data.SubtitleItem
+import com.iptv.scanner.editor.pro.data.SyncDiscovered
+import com.iptv.scanner.editor.pro.data.SyncPairRequest
+import com.iptv.scanner.editor.pro.data.SyncPeer
+import com.iptv.scanner.editor.pro.data.SyncStatus
+import com.iptv.scanner.editor.pro.sync.SyncService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -106,6 +111,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -114,6 +120,7 @@ import com.iptv.scanner.editor.pro.data.MappingEntry
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import java.text.SimpleDateFormat
@@ -214,6 +221,8 @@ fun NetworkPanel(viewModel: AppViewModel) {
 
         Spacer(modifier = Modifier.height(8.dp))
         DescText("代理只支持 http:// 或 https://，socks5:// 会被拒绝；设置在下一次加载流时生效，当前播放不会立即应用。清除会同时移除 Referer、代理与自定义请求头。")
+
+        LanSyncSection(viewModel)
     }
 }
 
@@ -282,5 +291,307 @@ internal fun GithubProxyPanel(viewModel: AppViewModel) {
             }
             DescText("修改后立即生效，无需重启。")
         }
+    }
+}
+
+// -----------------------------------------------------------------
+// 局域网同步（收藏与订阅源）
+// -----------------------------------------------------------------
+
+/**
+ * 局域网同步面板：开关 / 设备名 / 端口、运行状态、发现的设备与已配对设备。
+ *
+ * 面板显示期间每 1 秒轮询一次状态、设备列表与配对请求，离开组合即停止。
+ * 同步本身由 Python 的 services/lan_sync 负责，这里只做展示与操作入口。
+ */
+@Composable
+internal fun LanSyncSection(viewModel: AppViewModel) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var status by remember { mutableStateOf<SyncStatus?>(null) }
+    var peers by remember { mutableStateOf<List<SyncPeer>>(emptyList()) }
+    var discovered by remember { mutableStateOf<List<SyncDiscovered>>(emptyList()) }
+    var enabledInput by remember { mutableStateOf(false) }
+    var deviceNameInput by remember { mutableStateOf("") }
+    var portInput by remember { mutableStateOf("8787") }
+    var errorText by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var pairRequest by remember { mutableStateOf<SyncPairRequest?>(null) }
+    var handledRequestId by remember { mutableStateOf("") }
+
+    // 首次进入：读设置并拉一次状态
+    LaunchedEffect(Unit) {
+        viewModel.loadSyncSettings()?.let {
+            enabledInput = it.enabled
+            deviceNameInput = it.deviceName
+            portInput = it.port.toString()
+        }
+        status = viewModel.fetchSyncStatus()
+        peers = viewModel.fetchSyncPeers()
+        discovered = viewModel.fetchSyncDiscovered()
+        pairRequest = viewModel.fetchSyncPairingRequest()
+    }
+
+    // 面板显示期间每秒轮询；面板关闭（离开组合）时协程自动取消
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            status = viewModel.fetchSyncStatus()
+            peers = viewModel.fetchSyncPeers()
+            discovered = viewModel.fetchSyncDiscovered()
+            pairRequest = viewModel.fetchSyncPairingRequest()
+        }
+    }
+
+    SettingsGroup("局域网同步（收藏与订阅源）") {
+        DescText("同一 Wi-Fi 下自动发现设备，配对后收藏和订阅源双向同步，可同时启用多个源。")
+        AptvSwitchRow(
+            Icons.Default.SyncAlt,
+            "开启同步",
+            checked = enabledInput,
+            onCheckedChange = { enabledInput = it }
+        )
+        OutlinedTextField(
+            value = deviceNameInput,
+            onValueChange = { deviceNameInput = it },
+            label = { Text("设备名（留空使用默认名）") },
+            modifier = Modifier.fillMaxWidth().tvTextField(),
+            singleLine = true
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = portInput,
+            onValueChange = { text -> portInput = text.filter { it.isDigit() }.take(5) },
+            label = { Text("端口（默认 8787）") },
+            modifier = Modifier.fillMaxWidth().tvTextField(),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                saving = true
+                errorText = ""
+                scope.launch {
+                    val port = portInput.trim().toIntOrNull() ?: 8787
+                    val saved = viewModel.saveSyncSettings(enabledInput, deviceNameInput.trim(), port)
+                    saving = false
+                    if (saved == null) {
+                        errorText = "保存失败，请确认同步服务已初始化"
+                    } else {
+                        status = saved
+                        portInput = saved.port.toString()
+                        // Python 侧已按开关启停同步服务，这里只同步前台服务的生命周期
+                        if (saved.enabled) {
+                            SyncService.start(context)
+                        } else {
+                            SyncService.stop(context)
+                        }
+                    }
+                }
+            },
+            enabled = !saving,
+            modifier = Modifier.fillMaxWidth().tvFocusBorder()
+        ) {
+            Text(
+                text = if (saving) "保存中…" else "保存并应用",
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        if (errorText.isNotBlank()) {
+            Text(
+                text = errorText,
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
+
+    SettingsGroup("同步状态") {
+        val st = status
+        if (st == null) {
+            DescText("读取中…")
+        } else {
+            InfoRow("服务", if (st.running) "运行中" else "已停止")
+            InfoRow("设备 ID", st.deviceId.take(8).ifBlank { "-" })
+            InfoRow("已配对", "${st.peers} 台")
+            InfoRow("发现设备", "${st.discovered} 台")
+            InfoRow("最近同步", st.lastSync.ifBlank { "尚未同步" })
+            if (st.syncing) {
+                DescText("正在同步…")
+            }
+            if (st.lastError.isNotBlank()) {
+                Text(
+                    text = "最近错误：${st.lastError}",
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 12.sp
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        if (viewModel.requestSyncNow()) {
+                            errorText = ""
+                            status = viewModel.fetchSyncStatus()
+                        } else {
+                            errorText = "立即同步失败，请确认同步服务在运行"
+                        }
+                    }
+                },
+                enabled = st.running,
+                modifier = Modifier.fillMaxWidth().tvFocusBorder()
+            ) {
+                Text("立即同步", color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+
+    SettingsGroup("发现的设备") {
+        val pairing = status?.pairing
+        if (pairing != null && pairing.active) {
+            Text(
+                text = "配对中：验证码 ${pairing.sas}",
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold
+            )
+            DescText("请在对方设备上确认相同验证码")
+        }
+        if (discovered.isEmpty()) {
+            DescText(if (status?.running == true) "暂未发现同一局域网内的设备" else "开启同步并保存后才会在局域网内搜索设备")
+        } else {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                discovered.forEach { device ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${device.name.ifBlank { device.deviceId.take(8) }} · ${device.host}:${device.port}",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    if (viewModel.pairSyncDevice(device.host, device.port)) {
+                                        errorText = ""
+                                        status = viewModel.fetchSyncStatus()
+                                    } else {
+                                        errorText = "发起配对失败，请确认同步服务在运行"
+                                    }
+                                }
+                            },
+                            enabled = status?.running == true,
+                            modifier = Modifier.tvFocusBorder()
+                        ) {
+                            Text("配对", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SettingsGroup("已配对设备") {
+        if (peers.isEmpty()) {
+            DescText("还没有配对设备，先在上面的列表里点「配对」")
+        } else {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                peers.forEach { peer ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${peer.name.ifBlank { peer.deviceId.take(8) }} · ${peer.host}:${peer.port}",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "最近同步：${peer.lastSync.ifBlank { "尚未同步" }}",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    if (viewModel.unpairSyncPeer(peer.deviceId)) {
+                                        errorText = ""
+                                        peers = viewModel.fetchSyncPeers()
+                                        status = viewModel.fetchSyncStatus()
+                                    } else {
+                                        errorText = "取消配对失败"
+                                    }
+                                }
+                            },
+                            modifier = Modifier.tvFocusBorder()
+                        ) {
+                            Text("取消配对", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val pendingRequest = pairRequest?.takeIf {
+        it.pending && it.id.isNotEmpty() && it.id != handledRequestId
+    }
+    if (pendingRequest != null) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("配对请求") },
+            text = {
+                Column {
+                    Text(
+                        text = "设备「${pendingRequest.name.ifBlank { pendingRequest.deviceId.take(8) }}」请求与本机同步收藏与订阅源。"
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "验证码：${pendingRequest.sas}",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    DescText("请确认对方设备上显示相同的验证码后再允许。")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val id = pendingRequest.id
+                        handledRequestId = id
+                        pairRequest = null
+                        scope.launch { viewModel.resolveSyncPairing(id, true) }
+                    }
+                ) { Text("允许") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        val id = pendingRequest.id
+                        handledRequestId = id
+                        pairRequest = null
+                        scope.launch { viewModel.resolveSyncPairing(id, false) }
+                    }
+                ) { Text("拒绝") }
+            }
+        )
     }
 }

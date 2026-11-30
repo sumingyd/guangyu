@@ -38,6 +38,11 @@ import com.iptv.scanner.editor.pro.data.ChannelPlayerSettings
 import com.iptv.scanner.editor.pro.data.ScanResult
 import com.iptv.scanner.editor.pro.data.ScanStatus
 import com.iptv.scanner.editor.pro.data.SubtitleItem
+import com.iptv.scanner.editor.pro.data.SyncDiscovered
+import com.iptv.scanner.editor.pro.data.SyncPairRequest
+import com.iptv.scanner.editor.pro.data.SyncPeer
+import com.iptv.scanner.editor.pro.data.SyncSettings
+import com.iptv.scanner.editor.pro.data.SyncStatus
 import com.iptv.scanner.editor.pro.data.UserPrefs
 import com.iptv.scanner.editor.pro.mpv.MpvController
 import com.iptv.scanner.editor.pro.player.CatchupHelper
@@ -1017,6 +1022,44 @@ internal fun AppViewModel.clearNetworkSettings() {
     mpv.setPropertyString("http-header-fields", "")
     showOsd("网络增强", "已清除")
 }
+
+// -----------------------------------------------------------------
+// 局域网同步（收藏与订阅源）
+// -----------------------------------------------------------------
+
+internal suspend fun AppViewModel.loadSyncSettings(): SyncSettings? =
+    repository.getSyncSettings().getOrNull()
+
+internal suspend fun AppViewModel.saveSyncSettings(
+    enabled: Boolean,
+    deviceName: String,
+    port: Int
+): SyncStatus? =
+    repository.setSyncSettings(enabled, deviceName, port).getOrNull()
+
+internal suspend fun AppViewModel.fetchSyncStatus(): SyncStatus? =
+    repository.getSyncStatus().getOrNull()
+
+internal suspend fun AppViewModel.fetchSyncPeers(): List<SyncPeer> =
+    repository.getSyncPeers().getOrDefault(emptyList())
+
+internal suspend fun AppViewModel.fetchSyncDiscovered(): List<SyncDiscovered> =
+    repository.getSyncDiscovered().getOrDefault(emptyList())
+
+internal suspend fun AppViewModel.pairSyncDevice(host: String, port: Int): Boolean =
+    repository.pairSyncDevice(host, port).isSuccess
+
+internal suspend fun AppViewModel.unpairSyncPeer(deviceId: String): Boolean =
+    repository.unpairSyncPeer(deviceId).isSuccess
+
+internal suspend fun AppViewModel.requestSyncNow(): Boolean =
+    repository.syncNow().isSuccess
+
+internal suspend fun AppViewModel.fetchSyncPairingRequest(): SyncPairRequest? =
+    repository.getSyncPairingRequest().getOrNull()
+
+internal suspend fun AppViewModel.resolveSyncPairing(id: String, approved: Boolean): Boolean =
+    repository.resolveSyncPairing(id, approved).isSuccess
 
 internal fun AppViewModel.copyBuiltinShaders(app: Application) {
     try {

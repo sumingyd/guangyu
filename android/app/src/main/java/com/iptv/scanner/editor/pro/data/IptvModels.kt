@@ -581,3 +581,94 @@ data class RecentEntry(
     val type: String,
     val timestamp: Long,
 )
+
+// -----------------------------------------------------------------
+// 局域网同步（与 PC 端 services/lan_sync 对齐）
+//
+// 收藏与订阅源以 Python 为唯一真源，Kotlin 只做展示与操作入口。
+// android_bridge.py 的 _ok(dict) 直接返回该 dict，peers / discovered 返回数组。
+// -----------------------------------------------------------------
+
+@Serializable
+data class SyncSettings(
+    @SerialName("enabled") val enabled: Boolean = false,
+    @SerialName("device_name") val deviceName: String = "",
+    @SerialName("port") val port: Int = 8787,
+)
+
+@Serializable
+data class SyncPeer(
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("name") val name: String = "",
+    @SerialName("host") val host: String = "",
+    @SerialName("port") val port: Int = 0,
+    @SerialName("last_sync") val lastSync: String = "",
+    @SerialName("last_error") val lastError: String = "",
+)
+
+@Serializable
+data class SyncDiscovered(
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("name") val name: String = "",
+    @SerialName("host") val host: String = "",
+    @SerialName("port") val port: Int = 0,
+    /** Python 端 discovery 下发的是协议版本号（当前为数字 1） */
+    @SerialName("protocol") val protocol: Int = 0,
+    @SerialName("last_seen") val lastSeen: String = "",
+)
+
+@Serializable
+data class SyncPairing(
+    @SerialName("active") val active: Boolean = false,
+    @SerialName("done") val done: Boolean = false,
+    @SerialName("ok") val ok: Boolean = false,
+    @SerialName("host") val host: String = "",
+    @SerialName("port") val port: Int = 0,
+    @SerialName("sas") val sas: String = "",
+    @SerialName("name") val name: String = "",
+    @SerialName("error") val error: String = "",
+)
+
+@Serializable
+data class SyncStatus(
+    @SerialName("enabled") val enabled: Boolean = false,
+    @SerialName("device_name") val deviceName: String = "",
+    @SerialName("port") val port: Int = 8787,
+    @SerialName("running") val running: Boolean = false,
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("peers") val peers: Int = 0,
+    @SerialName("discovered") val discovered: Int = 0,
+    @SerialName("syncing") val syncing: Boolean = false,
+    @SerialName("last_sync") val lastSync: String = "",
+    @SerialName("last_error") val lastError: String = "",
+    @SerialName("sources_revision") val sourcesRevision: Int = 0,
+    @SerialName("pairing") val pairing: SyncPairing = SyncPairing(),
+)
+
+/** 对端发起的配对请求（get_sync_pairing_request_json） */
+@Serializable
+data class SyncPairRequest(
+    @SerialName("pending") val pending: Boolean = false,
+    @SerialName("id") val id: String = "",
+    @SerialName("name") val name: String = "",
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("sas") val sas: String = "",
+)
+
+/** unpair_sync_peer 的返回：{removed} */
+@Serializable
+data class SyncOk(
+    @SerialName("removed") val removed: Boolean = false,
+)
+
+/** pair_sync_device / sync_now 的返回：{started} */
+@Serializable
+data class SyncStarted(
+    @SerialName("started") val started: Boolean = false,
+)
+
+/** resolve_sync_pairing 的返回：{resolved} */
+@Serializable
+data class SyncResolved(
+    @SerialName("resolved") val resolved: Boolean = false,
+)

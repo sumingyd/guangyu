@@ -6,34 +6,82 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.chaquo.python.Python
 import com.iptv.scanner.editor.pro.MainActivityCompose
 import com.iptv.scanner.editor.pro.R
 
 /**
  * 局域网同步前台服务。
  *
- * M0 只提供声明与最小骨架：Android 14+（targetSdk 35）要求 dataSync 类型的
- * 前台服务在清单中声明类型并持有 FOREGROUND_SERVICE_DATA_SYNC 权限，
- * 否则后续接入同步循环时会直接抛 SecurityException。
+ * 真正的同步逻辑（配对、UDP 发现、收藏与订阅源合并）全部在 Python 的
+ * services/lan_sync 里，本服务只负责让进程在同步期间保持前台存活：
+ * onCreate 起通知并调用 android_bridge.start_lan_sync()，
+ * onDestroy 调用 stop_lan_sync() 并撤掉通知。
  *
- * 实际同步（mDNS 发现、日志交换、离线补课）在 M3 接入；在此之前没有任何
- * 代码启动本服务，进程内不会常驻。dataSync 在 Android 15 有累计时长上限，
- * 因此设计上只做「应用在前台/刚唤醒时」的短时同步，不做常驻后台。
+ * dataSync 类型在 Android 15 有累计时长上限，因此清单里 stopWithTask=true：
+ * 用户从最近任务划掉应用即停止同步，不做常驻后台服务。
  */
 class SyncService : Service() {
+
+    private var multicastLock: WifiManager.MulticastLock? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannel()
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        } catch (e: Throwable) {
+            // Android 14+ 在后台或权限不足时可能拒绝 dataSync 前台服务
+            Log.e(TAG, "startForeground failed", e)
+            stopSelf()
+            return
+        }
+        // 部分 ROM 默认丢弃 UDP 广播，需要持有多播锁才能稳定收到设备发现
+        try {
+            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            multicastLock = wifi?.createMulticastLock("lan_sync_discovery")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "acquire multicast lock failed", e)
+        }
+        // Chaquopy 调用是阻塞的，不能占用主线程
+        Thread {
+            try {
+                Python.getInstance().getModule("android_bridge").callAttr("start_lan_sync")
+            } catch (e: Throwable) {
+                Log.e(TAG, "start_lan_sync failed", e)
+            }
+        }.start()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        try {
+            multicastLock?.release()
+        } catch (e: Throwable) {
+            Log.w(TAG, "release multicast lock failed", e)
+        }
+        multicastLock = null
+        Thread {
+            try {
+                Python.getInstance().getModule("android_bridge").callAttr("stop_lan_sync")
+            } catch (e: Throwable) {
+                Log.e(TAG, "stop_lan_sync failed", e)
+            }
+        }.start()
         stopForeground(Service.STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
@@ -68,7 +116,29 @@ class SyncService : Service() {
     }
 
     companion object {
+        private const val TAG = "SyncService"
         private const val CHANNEL_ID = "lan_sync"
         private const val NOTIFICATION_ID = 2002
+
+        /** 启动前台服务；捕获异常避免调用方崩溃（如系统限制后台启动前台服务） */
+        fun start(context: Context) {
+            try {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, SyncService::class.java)
+                )
+            } catch (e: Throwable) {
+                Log.e(TAG, "start SyncService failed", e)
+            }
+        }
+
+        /** 停止前台服务；onDestroy 里会调用 stop_lan_sync() 停掉 Python 侧同步 */
+        fun stop(context: Context) {
+            try {
+                context.stopService(Intent(context, SyncService::class.java))
+            } catch (e: Throwable) {
+                Log.e(TAG, "stop SyncService failed", e)
+            }
+        }
     }
 }
