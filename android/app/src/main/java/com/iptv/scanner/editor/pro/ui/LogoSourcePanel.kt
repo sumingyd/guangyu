@@ -187,6 +187,7 @@ internal fun LogoSourcePanel(
                 CompactButton(
                     text = if (saving) "保存中…" else "保存",
                     enabled = !saving,
+                    modifier = Modifier.rowStartFocus(),
                 ) {
                     if (order.isEmpty()) {
                         status = "请至少选择一个来源"
@@ -206,7 +207,7 @@ internal fun LogoSourcePanel(
                         saving = false
                     }
                 }
-                CompactButton(text = "清空缓存", enabled = !saving) {
+                CompactButton(text = "清空缓存", enabled = !saving, modifier = Modifier.rowEndFocus()) {
                     scope.launch {
                         status = "正在清空台标缓存…"
                         repo.clearCache("logo").fold(
@@ -305,13 +306,14 @@ private fun ReorderButton(
 private fun CompactButton(
     text: String,
     enabled: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     TextButton(
         onClick = onClick,
         enabled = enabled,
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-        modifier = Modifier.height(30.dp),
+        modifier = modifier.height(30.dp),
     ) {
         Text(text, fontSize = 13.sp)
     }

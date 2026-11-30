@@ -534,12 +534,25 @@ internal fun SelectionGroup(
             }
         }
     } else {
+        // 电视上给横向 chip 行加显式左右映射：左/右只在本行内移动，
+        // 最左/最右再按同方向时保持原地，不再靠几何搜索跳到页头按钮
+        // （播放设置里最右 chip 按右会落到右上「重置」）。
+        // 上下不设映射，保留默认搜索，焦点能正常离开本行到下一区块。
+        val chipRequesters = remember(options) { List(options.size) { FocusRequester() } }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            options.forEach { (key, label) ->
+            options.forEachIndexed { index, (key, label) ->
                 FilterChip(
                     selected = selectedKey == key,
                     onClick = { onSelect(key) },
-                    label = { Text(label) }
+                    label = { Text(label) },
+                    modifier = Modifier
+                        .focusRequester(chipRequesters[index])
+                        .focusProperties {
+                            // 行首按左 / 行尾按右时指向自身，焦点原地不动，
+                            // 不再越出本行跳到页头按钮（避免使用实验性的 Cancel）。
+                            left = chipRequesters[(index - 1).coerceAtLeast(0)]
+                            right = chipRequesters[(index + 1).coerceAtMost(options.lastIndex)]
+                        }
                 )
             }
         }

@@ -387,7 +387,7 @@ fun VideoSettingsPanel(viewModel: AppViewModel) {
                         mpv.set360View(yaw, pitch, roll, projection)
                         viewModel.showOsd("360° 视角", "已应用")
                     },
-                    modifier = Modifier.tvFocusBorder()
+                    modifier = Modifier.rowStartFocus().tvFocusBorder()
                 ) { Text("应用 360°") }
                 OutlinedButton(
                     onClick = {
@@ -395,7 +395,7 @@ fun VideoSettingsPanel(viewModel: AppViewModel) {
                         yaw = 0.0; pitch = 0.0; roll = 0.0
                         viewModel.showOsd("360° 视角", "已清除")
                     },
-                    modifier = Modifier.tvFocusBorder()
+                    modifier = Modifier.rowEndFocus().tvFocusBorder()
                 ) { Text("清除 360°") }
             }
         }
@@ -872,7 +872,7 @@ fun PlaybackPanel(viewModel: AppViewModel) {
                         mpv.setAbLoopA()
                         viewModel.showOsd("AB 循环", "A 点: ${"%.1f".format(abLoopA)}s")
                     },
-                    modifier = Modifier.tvFocusBorder()
+                    modifier = Modifier.rowStartFocus().tvFocusBorder()
                 ) { Text("设置 A 点") }
                 OutlinedButton(
                     onClick = {
@@ -888,7 +888,7 @@ fun PlaybackPanel(viewModel: AppViewModel) {
                         mpv.clearAbLoop()
                         viewModel.showOsd("AB 循环", "已清除")
                     },
-                    modifier = Modifier.tvFocusBorder()
+                    modifier = Modifier.rowEndFocus().tvFocusBorder()
                 ) { Text("清除") }
             }
             if (abLoopA != null || abLoopB != null) {
@@ -906,11 +906,11 @@ fun PlaybackPanel(viewModel: AppViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { mpv.frameBackStep() },
-                    modifier = Modifier.tvFocusBorder()
+                    modifier = Modifier.rowStartFocus().tvFocusBorder()
                 ) { Text("◀ 上一帧") }
                 OutlinedButton(
                     onClick = { mpv.frameStep() },
-                    modifier = Modifier.tvFocusBorder()
+                    modifier = Modifier.rowEndFocus().tvFocusBorder()
                 ) { Text("下一帧 ▶") }
             }
         }
@@ -927,11 +927,11 @@ fun PlaybackPanel(viewModel: AppViewModel) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { mpv.chapterPrev() },
-                        modifier = Modifier.tvFocusBorder()
+                        modifier = Modifier.rowStartFocus().tvFocusBorder()
                     ) { Text("◀ 上一章") }
                     OutlinedButton(
                         onClick = { mpv.chapterNext() },
-                        modifier = Modifier.tvFocusBorder()
+                        modifier = Modifier.rowEndFocus().tvFocusBorder()
                     ) { Text("下一章 ▶") }
                 }
             }
@@ -996,7 +996,7 @@ fun ViewSettingsPanel(viewModel: AppViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { viewModel.showOsd("播放时间", "${"%.0f".format(mpv.timePos.value)}秒") },
-                    modifier = Modifier.tvFocusBorder()
+                    modifier = Modifier.rowStartFocus().tvFocusBorder()
                 ) {
                     Text("显示时间")
                 }
@@ -1005,7 +1005,7 @@ fun ViewSettingsPanel(viewModel: AppViewModel) {
                         val filename = mpv.getPropertyString("filename") ?: mpv.getPropertyString("media-title") ?: ""
                         viewModel.showOsd("文件名", filename)
                     },
-                    modifier = Modifier.tvFocusBorder()
+                    modifier = Modifier.rowEndFocus().tvFocusBorder()
                 ) { Text("显示文件名") }
             }
         }
@@ -1090,13 +1090,13 @@ fun AvSyncPanel(viewModel: AppViewModel) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(onClick = { viewModel.adjustAudioDelay(-0.1) }, modifier = Modifier.weight(1f).tvFocusBorder()) {
+                    OutlinedButton(onClick = { viewModel.adjustAudioDelay(-0.1) }, modifier = Modifier.weight(1f).rowStartFocus().tvFocusBorder()) {
                         Text("-0.1s", color = MaterialTheme.colorScheme.onSurface)
                     }
                     OutlinedButton(onClick = { viewModel.adjustAudioDelay(0.1) }, modifier = Modifier.weight(1f).tvFocusBorder()) {
                         Text("+0.1s", color = MaterialTheme.colorScheme.onSurface)
                     }
-                    OutlinedButton(onClick = { viewModel.resetAudioDelay() }, modifier = Modifier.weight(1f).tvFocusBorder()) {
+                    OutlinedButton(onClick = { viewModel.resetAudioDelay() }, modifier = Modifier.weight(1f).rowEndFocus().tvFocusBorder()) {
                         Text("重置", color = MaterialTheme.colorScheme.onSurface)
                     }
                 }

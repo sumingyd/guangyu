@@ -494,11 +494,11 @@ internal fun PortraitLocalFileInfo(
                     ) {
                         TextButton(
                             onClick = { viewModel.toggleAudioSettings() },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).rowStartFocus()
                         ) { Text(stringResource(R.string.info_audio_settings), color = tvPalette.accentText) }
                         TextButton(
                             onClick = { viewModel.toggleSubtitleSettings() },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).rowEndFocus()
                         ) { Text(stringResource(R.string.info_subtitle_settings), color = tvPalette.accentText) }
                     }
                     Row(
@@ -507,11 +507,11 @@ internal fun PortraitLocalFileInfo(
                     ) {
                         TextButton(
                             onClick = { viewModel.togglePlaybackPanel() },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).rowStartFocus()
                         ) { Text(stringResource(R.string.info_playback_speed), color = tvPalette.accentText) }
                         TextButton(
                             onClick = { viewModel.toggleBookmarkPanel() },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).rowEndFocus()
                         ) { Text(stringResource(R.string.info_bookmark_manager), color = tvPalette.accentText) }
                     }
                 }

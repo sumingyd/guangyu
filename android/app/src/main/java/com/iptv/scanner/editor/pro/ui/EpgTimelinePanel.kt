@@ -42,7 +42,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -116,6 +118,8 @@ private fun EpgTimelinePanelInner(viewModel: AppViewModel) {
 
     // TV 焦点管理：面板打开时请求焦点到关闭按钮，确保 DPAD 可操作。
     val closeFocusRequester = remember { FocusRequester() }
+    // 网格横向铺满，默认二维搜索会跳过左侧筛选 chip；显式串起 关闭 → chip → 网格。
+    val firstChipFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(50)
         kotlin.runCatching { closeFocusRequester.requestFocus() }
@@ -221,6 +225,7 @@ maxLines = 1
                         modifier = Modifier
                             .tvFocusBorder(cornerRadius = 20, focusedScale = 1.18f)
                             .focusRequester(closeFocusRequester)
+                            .focusProperties { down = firstChipFocusRequester }
                     ) {
                         Icon(Icons.Default.Close, contentDescription = "关闭", tint = MaterialTheme.colorScheme.onSurface)
                     }
@@ -235,7 +240,10 @@ maxLines = 1
                     selected = range == EpgTimelineRange.ALL,
                     onClick = { viewModel.setEpgTimelineRange(EpgTimelineRange.ALL) },
                     label = { Text("全部频道", fontSize = 11.sp) },
-                    modifier = Modifier.tvFocusBorder(cornerRadius = 8, focusedScale = 1.15f)
+                    modifier = Modifier
+                        .focusRequester(firstChipFocusRequester)
+                        .focusProperties { left = firstChipFocusRequester }
+                        .tvFocusBorder(cornerRadius = 8, focusedScale = 1.15f)
                 )
                 FilterChip(
                     selected = range == EpgTimelineRange.FAVORITES,
@@ -247,7 +255,7 @@ maxLines = 1
                     selected = range == EpgTimelineRange.CURRENT_GROUP,
                     onClick = { viewModel.setEpgTimelineRange(EpgTimelineRange.CURRENT_GROUP) },
                     label = { Text("当前分组", fontSize = 11.sp) },
-                    modifier = Modifier.tvFocusBorder(cornerRadius = 8, focusedScale = 1.15f)
+                    modifier = Modifier.rowEndFocus().tvFocusBorder(cornerRadius = 8, focusedScale = 1.15f)
                 )
             }
 
@@ -300,7 +308,8 @@ maxLines = 1
                             handleTimelineProgramClick(program, viewModel)
                         },
                         // 平板（含电视切平板）：打开 EPG 时间线即把焦点交给网格
-                        autoFocusOnShow = viewModel.uiMode.collectAsState().value == UiMode.TABLET
+                        autoFocusOnShow = viewModel.uiMode.collectAsState().value == UiMode.TABLET,
+                        upFocusRequester = firstChipFocusRequester
                     )
                 }            }
         }
@@ -344,6 +353,8 @@ private fun EpgTimelinePanelAptvInner(viewModel: AppViewModel, glassContainer: B
     val currentIdx by viewModel.currentIdx.collectAsState()
     val density = LocalDensity.current
     val channelsCh by viewModel.channels.collectAsState()
+    // 筛选 chip 首项：供网格首行按上时回到 chips
+    val firstChipFocusRequester = remember { FocusRequester() }
 
     // 选中日期（基于今天 + offset）
     val selectedDate = remember(dateOffset) {
@@ -445,7 +456,10 @@ private fun EpgTimelinePanelAptvInner(viewModel: AppViewModel, glassContainer: B
                     selected = range == EpgTimelineRange.ALL,
                     onClick = { viewModel.setEpgTimelineRange(EpgTimelineRange.ALL) },
                     label = { Text("全部频道", fontSize = 11.sp) },
-                    modifier = Modifier.tvFocusBorder(cornerRadius = 8, focusedScale = 1.15f)
+                    modifier = Modifier
+                        .focusRequester(firstChipFocusRequester)
+                        .focusProperties { left = firstChipFocusRequester }
+                        .tvFocusBorder(cornerRadius = 8, focusedScale = 1.15f)
                 )
                 FilterChip(
                     selected = range == EpgTimelineRange.FAVORITES,
@@ -457,7 +471,7 @@ private fun EpgTimelinePanelAptvInner(viewModel: AppViewModel, glassContainer: B
                     selected = range == EpgTimelineRange.CURRENT_GROUP,
                     onClick = { viewModel.setEpgTimelineRange(EpgTimelineRange.CURRENT_GROUP) },
                     label = { Text("当前分组", fontSize = 11.sp) },
-                    modifier = Modifier.tvFocusBorder(cornerRadius = 8, focusedScale = 1.15f)
+                    modifier = Modifier.rowEndFocus().tvFocusBorder(cornerRadius = 8, focusedScale = 1.15f)
                 )
             }
 
@@ -510,7 +524,8 @@ private fun EpgTimelinePanelAptvInner(viewModel: AppViewModel, glassContainer: B
                             handleTimelineProgramClick(program, viewModel)
                         },
                         // 平板（含电视切平板）：打开 EPG 时间线即把焦点交给网格
-                        autoFocusOnShow = viewModel.uiMode.collectAsState().value == UiMode.TABLET
+                        autoFocusOnShow = viewModel.uiMode.collectAsState().value == UiMode.TABLET,
+                        upFocusRequester = firstChipFocusRequester
                     )
                 }            }
         }
@@ -557,6 +572,8 @@ private fun TimelineGrid(
     onVisibleRows: (Int, Int) -> Unit = { _, _ -> },
     onProgramClick: (IptvEpgProgram) -> Unit,
     autoFocusOnShow: Boolean = false,
+    // 首行按上时回到筛选 chip（视觉上 chips 就在网格正上方，避免斜跳到右上角日期按钮）
+    upFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -758,6 +775,15 @@ private fun TimelineGrid(
                     .horizontalScroll(horizontalScroll)
                     .verticalScroll(verticalScroll)
                     .focusRequester(gridFocusRequester)
+                    .onFocusChanged { state ->
+                        // 焦点进入网格时默认选中首行首节目，否则方向键进来后整块没有任何高亮，
+                        // 看不出当前选中位置。
+                        if (state.isFocused && selectedRowState.value < 0) {
+                            selectedRowState.value = 0
+                            selectedProgramIdxState.value = 0
+                        }
+                    }
+                    .then(if (upFocusRequester != null) Modifier.focusProperties { up = upFocusRequester } else Modifier)
                     .focusable()
                     .onPreviewKeyEvent { e ->
                         // OK 键在 KeyUp 统一触发点击（KeyDown 仅消费）。
@@ -1026,6 +1052,16 @@ private fun handleTimelineNavKey(
     if (e.type != KeyEventType.KeyDown) return false
     val selectedRow = selectedRowState.value
     val selectedProgramIdx = selectedProgramIdxState.value
+    // 焦点刚进入网格、还没有选中项时，按 下/左/右 先落在首行首节目；
+    // 否则 Row=-1 会让左右键直接逸出网格，向下则跳过第一行。
+    if (selectedRow < 0 && rows.isNotEmpty() &&
+        (e.key == Key.DirectionDown || e.key == Key.DirectionLeft || e.key == Key.DirectionRight)
+    ) {
+        selectedRowState.value = 0
+        selectedProgramIdxState.value = 0
+        scope.launch { kotlin.runCatching { verticalScroll.animateScrollTo(0) } }
+        return true
+    }
     return when (e.key) {
         Key.DirectionUp -> {
             if (selectedRow > 0) {

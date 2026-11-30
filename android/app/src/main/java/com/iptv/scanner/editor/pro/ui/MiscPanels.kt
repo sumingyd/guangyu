@@ -180,6 +180,7 @@ fun OpenUrlDialog(viewModel: AppViewModel) {
                             fontSize = 16.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
+                                .rowStartFocus()
                                 .tvFocusBorder(cornerRadius = 10)
                                 .clickable { viewModel.toggleOpenUrlDialog() }
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -191,6 +192,7 @@ fun OpenUrlDialog(viewModel: AppViewModel) {
                             fontWeight = FontWeight.Medium,
                             color = tvPalette.accentText,
                             modifier = Modifier
+                                .rowEndFocus()
                                 .tvFocusBorder(cornerRadius = 10)
                                 .clickable {
                                     viewModel.playUrl(url.trim())
@@ -238,7 +240,7 @@ fun OpenUrlDialog(viewModel: AppViewModel) {
                     ) {
                         TextButton(
                             onClick = { viewModel.toggleOpenUrlDialog() },
-                            modifier = Modifier.tvFocusBorder()
+                            modifier = Modifier.rowStartFocus().tvFocusBorder()
                         ) { Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         Spacer(modifier = Modifier.width(8.dp))
                         TextButton(
@@ -246,7 +248,7 @@ fun OpenUrlDialog(viewModel: AppViewModel) {
                                 viewModel.playUrl(url.trim())
                                 url = ""
                             },
-                            modifier = Modifier.tvFocusBorder()
+                            modifier = Modifier.rowEndFocus().tvFocusBorder()
                         ) { Text("播放", color = tvPalette.accentText) }
                     }
                 }
@@ -283,7 +285,7 @@ fun OpenUrlPanelContent(viewModel: AppViewModel) {
         ) {
             OutlinedButton(
                 onClick = { viewModel.toggleOpenUrlDialog() },
-                modifier = Modifier.tvFocusBorder()
+                modifier = Modifier.rowStartFocus().tvFocusBorder()
             ) { Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             Spacer(modifier = Modifier.width(8.dp))
             OutlinedButton(
@@ -293,7 +295,7 @@ fun OpenUrlPanelContent(viewModel: AppViewModel) {
                         url = ""
                     }
                 },
-                modifier = Modifier.tvFocusBorder()
+                modifier = Modifier.rowEndFocus().tvFocusBorder()
             ) { Text("播放", color = MaterialTheme.colorScheme.primary) }
         }
     }
@@ -1614,7 +1616,7 @@ fun LyricsPanel(viewModel: AppViewModel) {
             ) {
                 OutlinedButton(
                     onClick = { filePicker.launch(arrayOf("application/octet-stream", "text/plain", "*/*")) },
-                    modifier = Modifier.tvFocusBorder()
+                    modifier = Modifier.rowStartFocus().tvFocusBorder()
                 ) {
                     Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -1622,7 +1624,7 @@ fun LyricsPanel(viewModel: AppViewModel) {
                 }
                 OutlinedButton(
                     onClick = { viewModel.clearLyrics() },
-                    modifier = Modifier.tvFocusBorder()
+                    modifier = Modifier.rowEndFocus().tvFocusBorder()
                 ) {
                     Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))

@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -90,10 +91,9 @@ fun PlayerSettingsPanel(viewModel: AppViewModel) {
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize()
     ) {
-        val useDualColumn = maxWidth > 500.dp
-
-        // 弹窗玻璃底座由 PortraitPanelDialog 提供（TV/横屏静态玻璃、竖屏底部 sheet），
-        // 此处根容器必须透明，否则会盖住磨砂质感变回实底面板
+        // 单列布局：电视上两列独立 Column 的行高对不齐，几何焦点搜索会把
+        // 「下」判到另一列（视觉在右边）、「右」判到下一行（视觉往下），
+        // 按键方向与视觉位置错位。改成单列后「下」永远是下一区块，方向唯一确定。
         Surface(
             color = Color.Transparent,
             modifier = Modifier.fillMaxSize()
@@ -127,25 +127,11 @@ fun PlayerSettingsPanel(viewModel: AppViewModel) {
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                if (useDualColumn) {
-                    Row(
-                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            PlayerSettingsLeftColumn(viewModel)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            PlayerSettingsRightColumn(viewModel)
-                        }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                    ) {
-                        PlayerSettingsLeftColumn(viewModel)
-                        PlayerSettingsRightColumn(viewModel)
-                    }
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                ) {
+                    PlayerSettingsLeftColumn(viewModel)
+                    PlayerSettingsRightColumn(viewModel)
                 }
             }
         }
@@ -199,7 +185,8 @@ private fun PlayerSettingsLeftColumn(viewModel: AppViewModel) {
             modifier = Modifier
                 .tvFocusBorder()
                 .tvFocusLayoutScale()
-                .focusRequester(mpvChipFocus),
+                .focusRequester(mpvChipFocus)
+                .focusProperties { left = mpvChipFocus },
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.50f))
         )
         FilterChip(
@@ -209,7 +196,8 @@ private fun PlayerSettingsLeftColumn(viewModel: AppViewModel) {
             modifier = Modifier
                 .tvFocusBorder()
                 .tvFocusLayoutScale()
-                .focusRequester(exoChipFocus),
+                .focusRequester(exoChipFocus)
+                .focusProperties { right = exoChipFocus },
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.50f))
         )
     }
@@ -239,13 +227,13 @@ private fun PlayerSettingsLeftColumn(viewModel: AppViewModel) {
                 selected = exoSurfaceView,
                 onClick = { if (!exoSurfaceView) viewModel.setExoSurfaceView(true) },
                 label = { Text("SurfaceView（推荐）") },
-                modifier = Modifier.tvFocusBorder()
+                modifier = Modifier.rowStartFocus().tvFocusBorder()
             )
             FilterChip(
                 selected = !exoSurfaceView,
                 onClick = { if (exoSurfaceView) viewModel.setExoSurfaceView(false) },
                 label = { Text("TextureView") },
-                modifier = Modifier.tvFocusBorder()
+                modifier = Modifier.rowEndFocus().tvFocusBorder()
             )
         }
         Spacer(modifier = Modifier.height(20.dp))
@@ -262,13 +250,13 @@ private fun PlayerSettingsLeftColumn(viewModel: AppViewModel) {
             selected = false,
             onClick = { viewModel.setTimeoutSwitchSource((timeoutSwitch + 1) % 6) },
             label = { Text("超时换源: ${listOf("5s","8s","12s","15s","20s","30s")[timeoutSwitch]}") },
-            modifier = Modifier.tvFocusBorder()
+            modifier = Modifier.rowStartFocus().tvFocusBorder()
         )
         FilterChip(
             selected = false,
             onClick = { viewModel.setReconnectIndex((reconnectIdx + 1) % 6) },
             label = { Text("断线重连: ${listOf("关闭","3s","5s","10s","15s","20s")[reconnectIdx]}") },
-            modifier = Modifier.tvFocusBorder()
+            modifier = Modifier.rowEndFocus().tvFocusBorder()
         )
     }
     Spacer(modifier = Modifier.height(8.dp))
@@ -304,9 +292,9 @@ private fun PlayerSettingsLeftColumn(viewModel: AppViewModel) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            FilterChip(selected = currentVo == "gpu", onClick = { viewModel.setPlayerVo("gpu") }, label = { Text("GPU（EGL）") }, modifier = Modifier.tvFocusBorder())
+            FilterChip(selected = currentVo == "gpu", onClick = { viewModel.setPlayerVo("gpu") }, label = { Text("GPU（EGL）") }, modifier = Modifier.rowStartFocus().tvFocusBorder())
             FilterChip(selected = currentVo == "gpu-next", onClick = { viewModel.setPlayerVo("gpu-next") }, label = { Text("GPU-Next（EGL）") }, modifier = Modifier.tvFocusBorder())
-            FilterChip(selected = currentVo == "mediacodec_embed", onClick = { viewModel.setPlayerVo("mediacodec_embed") }, label = { Text("MediaCodec（实验）") }, modifier = Modifier.tvFocusBorder())
+            FilterChip(selected = currentVo == "mediacodec_embed", onClick = { viewModel.setPlayerVo("mediacodec_embed") }, label = { Text("MediaCodec（实验）") }, modifier = Modifier.rowEndFocus().tvFocusBorder())
         }
         Spacer(modifier = Modifier.height(6.dp))
         val voDesc = when (currentVo) {
@@ -349,14 +337,14 @@ private fun PlayerSettingsLeftColumn(viewModel: AppViewModel) {
                     // 电视/盒子：AImageReader 直通与 auto-copy 都会崩，只保留软解；
                     // 需要硬解时切到 MediaCodec（mediacodec_embed 直写 Surface）
                     if (!viewModel.isArm32TvDevice) {
-                        FilterChip(selected = currentHwdec == "mediacodec", onClick = { viewModel.setPlayerHwdec("mediacodec") }, label = { Text("mediacodec（硬解）") }, modifier = Modifier.tvFocusBorder())
+                        FilterChip(selected = currentHwdec == "mediacodec", onClick = { viewModel.setPlayerHwdec("mediacodec") }, label = { Text("mediacodec（硬解）") }, modifier = Modifier.rowStartFocus().tvFocusBorder())
                         FilterChip(selected = currentHwdec == "auto-copy", onClick = { viewModel.setPlayerHwdec("auto-copy") }, label = { Text("auto-copy（兼容）") }, modifier = Modifier.tvFocusBorder())
                         FilterChip(selected = currentHwdec == "auto", onClick = { viewModel.setPlayerHwdec("auto") }, label = { Text("auto（4K HDR）") }, modifier = Modifier.tvFocusBorder())
                     }
-                    FilterChip(selected = currentHwdec == "no", onClick = { viewModel.setPlayerHwdec("no") }, label = { Text("no（软解）") }, modifier = Modifier.tvFocusBorder())
+                    FilterChip(selected = currentHwdec == "no", onClick = { viewModel.setPlayerHwdec("no") }, label = { Text("no（软解）") }, modifier = (if (viewModel.isArm32TvDevice) Modifier.rowOnlyFocus() else Modifier.rowEndFocus()).tvFocusBorder())
                 }
                 "mediacodec_embed" -> {
-                    FilterChip(selected = currentHwdec == "mediacodec", onClick = { viewModel.setPlayerHwdec("mediacodec") }, label = { Text("mediacodec（固定）") }, modifier = Modifier.tvFocusBorder())
+                    FilterChip(selected = currentHwdec == "mediacodec", onClick = { viewModel.setPlayerHwdec("mediacodec") }, label = { Text("mediacodec（固定）") }, modifier = Modifier.rowOnlyFocus().tvFocusBorder())
                 }
             }
         }
@@ -369,7 +357,7 @@ private fun PlayerSettingsLeftColumn(viewModel: AppViewModel) {
                     viewModel.setPlayerHwdec("mediacodec")
                 },
                 label = { Text("重试硬件解码") },
-                modifier = Modifier.tvFocusBorder()
+                modifier = Modifier.rowOnlyFocus().tvFocusBorder()
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -402,8 +390,8 @@ private fun PlayerSettingsLeftColumn(viewModel: AppViewModel) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            FilterChip(selected = hardwareDecode, onClick = { viewModel.setHardwareDecode(true) }, label = { Text("硬件解码（推荐）") }, modifier = Modifier.tvFocusBorder())
-            FilterChip(selected = !hardwareDecode, onClick = { viewModel.setHardwareDecode(false) }, label = { Text("软件解码") }, modifier = Modifier.tvFocusBorder())
+            FilterChip(selected = hardwareDecode, onClick = { viewModel.setHardwareDecode(true) }, label = { Text("硬件解码（推荐）") }, modifier = Modifier.rowStartFocus().tvFocusBorder())
+            FilterChip(selected = !hardwareDecode, onClick = { viewModel.setHardwareDecode(false) }, label = { Text("软件解码") }, modifier = Modifier.rowEndFocus().tvFocusBorder())
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
@@ -440,7 +428,7 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
             selected = false,
             onClick = { viewModel.setEpgTimezoneOffset((epgTz + 1) % 26) },
             label = { Text("时区: ${if (epgTz == 0) "默认" else "UTC${if (epgTz > 13) "-" else "+"}${if (epgTz > 13) (26 - epgTz) else epgTz}"}") },
-            modifier = Modifier.tvFocusBorder()
+            modifier = Modifier.rowStartFocus().tvFocusBorder()
         )
         FilterChip(
             selected = false,
@@ -452,7 +440,7 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
             selected = false,
             onClick = { viewModel.setGroupMode((groupMd + 1) % 4) },
             label = { Text("分组: ${listOf("默认","二级分组","紧凑","展开")[groupMd]}") },
-            modifier = Modifier.tvFocusBorder()
+            modifier = Modifier.rowEndFocus().tvFocusBorder()
         )
     }
     Spacer(modifier = Modifier.height(20.dp))
@@ -463,13 +451,13 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
     Spacer(modifier = Modifier.height(8.dp))
     val surfaceDirect = actualVo == "mediacodec_embed"
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = currentDeinterlace == "no", onClick = { viewModel.setDeinterlace("no") }, label = { Text("关闭") }, modifier = Modifier.tvFocusBorder())
+        FilterChip(selected = currentDeinterlace == "no", onClick = { viewModel.setDeinterlace("no") }, label = { Text("关闭") }, modifier = Modifier.rowStartFocus().tvFocusBorder())
         FilterChip(
             selected = currentDeinterlace == "auto",
             onClick = { if (!surfaceDirect) viewModel.setDeinterlace("auto") },
             enabled = !surfaceDirect,
             label = { Text("自动") },
-            modifier = Modifier.tvFocusBorder()
+            modifier = Modifier.rowEndFocus().tvFocusBorder()
         )
     }
     if (surfaceDirect) {
@@ -499,9 +487,9 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        FilterChip(selected = hdrMode == HdrMode.DISABLE, onClick = { viewModel.setHdrMode(HdrMode.DISABLE) }, label = { Text("强制 SDR") }, modifier = Modifier.tvFocusBorder())
+        FilterChip(selected = hdrMode == HdrMode.DISABLE, onClick = { viewModel.setHdrMode(HdrMode.DISABLE) }, label = { Text("强制 SDR") }, modifier = Modifier.rowStartFocus().tvFocusBorder())
         FilterChip(selected = hdrMode == HdrMode.TONEMAP, onClick = { viewModel.setHdrMode(HdrMode.TONEMAP) }, label = { Text("色调映射") }, modifier = Modifier.tvFocusBorder())
-        FilterChip(selected = hdrMode == HdrMode.PASSTHROUGH, onClick = { viewModel.setHdrMode(HdrMode.PASSTHROUGH) }, label = { Text("直通") }, modifier = Modifier.tvFocusBorder())
+        FilterChip(selected = hdrMode == HdrMode.PASSTHROUGH, onClick = { viewModel.setHdrMode(HdrMode.PASSTHROUGH) }, label = { Text("直通") }, modifier = Modifier.rowEndFocus().tvFocusBorder())
     }
     Spacer(modifier = Modifier.height(6.dp))
     val hdrDesc = when (hdrMode) {
@@ -520,7 +508,7 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
         Switch(
             checked = colorCompatMode,
             onCheckedChange = { viewModel.setColorCompatMode(it) },
-            modifier = Modifier.tvFocusBorder()
+            modifier = Modifier.rowOnlyFocus().tvFocusBorder()
         )
         Spacer(modifier = Modifier.width(12.dp))
         Text(
@@ -565,8 +553,8 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
     SectionDesc("RTSP 流的传输方式。TCP 更稳定（防火墙穿透），UDP 延迟更低但可能丢包")
     Spacer(modifier = Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = currentRtspTransport == "tcp", onClick = { viewModel.setRtspTransport("tcp") }, label = { Text("TCP（推荐）") }, modifier = Modifier.tvFocusBorder())
-        FilterChip(selected = currentRtspTransport == "udp", onClick = { viewModel.setRtspTransport("udp") }, label = { Text("UDP（低延迟）") }, modifier = Modifier.tvFocusBorder())
+        FilterChip(selected = currentRtspTransport == "tcp", onClick = { viewModel.setRtspTransport("tcp") }, label = { Text("TCP（推荐）") }, modifier = Modifier.rowStartFocus().tvFocusBorder())
+        FilterChip(selected = currentRtspTransport == "udp", onClick = { viewModel.setRtspTransport("udp") }, label = { Text("UDP（低延迟）") }, modifier = Modifier.rowEndFocus().tvFocusBorder())
     }
     Spacer(modifier = Modifier.height(6.dp))
     val rtspDesc = when (currentRtspTransport) {
@@ -586,10 +574,10 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        FilterChip(selected = logLevel == "error", onClick = { viewModel.setLogLevel("error") }, label = { Text("错误") }, modifier = Modifier.tvFocusBorder())
+        FilterChip(selected = logLevel == "error", onClick = { viewModel.setLogLevel("error") }, label = { Text("错误") }, modifier = Modifier.rowStartFocus().tvFocusBorder())
         FilterChip(selected = logLevel == "warn", onClick = { viewModel.setLogLevel("warn") }, label = { Text("警告") }, modifier = Modifier.tvFocusBorder())
         FilterChip(selected = logLevel == "info", onClick = { viewModel.setLogLevel("info") }, label = { Text("信息") }, modifier = Modifier.tvFocusBorder())
-        FilterChip(selected = logLevel == "debug", onClick = { viewModel.setLogLevel("debug") }, label = { Text("调试") }, modifier = Modifier.tvFocusBorder())
+        FilterChip(selected = logLevel == "debug", onClick = { viewModel.setLogLevel("debug") }, label = { Text("调试") }, modifier = Modifier.rowEndFocus().tvFocusBorder())
     }
     Spacer(modifier = Modifier.height(6.dp))
     val logLevelDesc = when (logLevel) {

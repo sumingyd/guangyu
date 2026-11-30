@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -39,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +81,9 @@ fun SearchPanel(viewModel: AppViewModel) {
     // TV 焦点管理：面板打开时请求焦点到关闭按钮，确保 DPAD 可操作。
     // 不请求到搜索框，因为 OutlinedTextField 获得焦点会弹出软键盘，阻碍 DPAD 导航。
     val closeFocusRequester = remember { FocusRequester() }
+    // 搜索框与结果列表都会横向铺满，默认二维搜索会跳过左侧的筛选 chip，
+    // 导致遥控器无法把范围切到「频道 / 节目」；显式串起 输入框 → chip → 结果。
+    val firstChipFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(50)
         kotlin.runCatching { closeFocusRequester.requestFocus() }
@@ -139,7 +144,7 @@ fun SearchPanel(viewModel: AppViewModel) {
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().tvTextField(),
+                modifier = Modifier.fillMaxWidth().tvTextField().focusProperties { down = firstChipFocusRequester },
                 shape = RoundedCornerShape(8.dp),
                 singleLine = true
             )
@@ -159,7 +164,10 @@ fun SearchPanel(viewModel: AppViewModel) {
                         selected = scope == SearchScope.ALL,
                         onClick = { viewModel.setSearchScope(SearchScope.ALL) },
                         label = { Text("全部", fontSize = 11.sp) },
-                        modifier = Modifier.tvFocusBorder()
+                        modifier = Modifier
+                            .focusRequester(firstChipFocusRequester)
+                            .focusProperties { left = firstChipFocusRequester }
+                            .tvFocusBorder()
                     )
                     FilterChip(
                         selected = scope == SearchScope.CHANNELS,
@@ -171,7 +179,7 @@ fun SearchPanel(viewModel: AppViewModel) {
                         selected = scope == SearchScope.PROGRAMS,
                         onClick = { viewModel.setSearchScope(SearchScope.PROGRAMS) },
                         label = { Text("节目", fontSize = 11.sp) },
-                        modifier = Modifier.tvFocusBorder()
+                        modifier = Modifier.rowEndFocus().tvFocusBorder()
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -223,8 +231,13 @@ fun SearchPanel(viewModel: AppViewModel) {
                 }
                 else -> {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        items(items = results, key = { resultKey(it) }) { result ->
-                            SearchResultRow(result) { viewModel.onSearchResultClick(result) }
+                        itemsIndexed(items = results, key = { _, result -> resultKey(result) }) { index, result ->
+                            SearchResultRow(
+                                result = result,
+                                onClick = { viewModel.onSearchResultClick(result) },
+                                // 首行按上回到筛选 chip，和视觉位置一致（否则会跳过 chips 回到输入框）
+                                modifier = if (index == 0) Modifier.focusProperties { up = firstChipFocusRequester } else Modifier
+                            )
                         }
                     }
                 }
@@ -375,7 +388,7 @@ private fun SearchPanelAptv(viewModel: AppViewModel) {
                         )
                     ) {
                         items(items = results, key = { resultKey(it) }) { result ->
-                            SearchResultRow(result) { viewModel.onSearchResultClick(result) }
+                            SearchResultRow(result, onClick = { viewModel.onSearchResultClick(result) })
                         }
                     }
                 }
@@ -399,10 +412,11 @@ private fun resultKey(result: SearchResult): String = when (result) {
 @Composable
 private fun SearchResultRow(
     result: SearchResult,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .tvFocusBorder()
             .clickable(onClick = onClick)

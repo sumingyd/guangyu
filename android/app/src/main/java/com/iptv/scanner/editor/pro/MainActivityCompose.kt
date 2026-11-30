@@ -537,6 +537,28 @@ class MainActivityCompose : ComponentActivity() {
             screenSaverKeyCode = -1
             return true
         }
+        // 提醒弹窗显示时 BACK = 稍后（关闭弹窗），不要让 BACK 继续弹出退出确认。
+        if (event.action == KeyEvent.ACTION_DOWN &&
+            viewModel.triggeredReminder.value != null &&
+            event.keyCode == KeyEvent.KEYCODE_BACK
+        ) {
+            viewModel.dismissTriggeredReminder()
+            return true
+        }
+        // 提醒弹窗（节目即将开始）显示时，方向键/确认键必须交给弹窗自己的焦点组：
+        // 否则 TV 模式会继续按「上下换台、左右时移」消费按键，弹窗里的
+        // 「稍后 / 切换频道」根本选不中，按左右还会在背后快进快退。
+        if (event.action == KeyEvent.ACTION_DOWN &&
+            viewModel.triggeredReminder.value != null &&
+            (event.keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+                event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+                event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                event.keyCode == KeyEvent.KEYCODE_ENTER)
+        ) {
+            return super.dispatchKeyEvent(event)
+        }
         // 进度模式（只留进度条）下按其他任意键：退出进度模式，恢复常规底栏路由
         if (event.action == KeyEvent.ACTION_DOWN && viewModel.tvProgressOnly.value &&
             event.keyCode != KeyEvent.KEYCODE_DPAD_LEFT && event.keyCode != KeyEvent.KEYCODE_DPAD_RIGHT

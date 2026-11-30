@@ -118,6 +118,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.media3.ui.PlayerView
@@ -348,13 +349,15 @@ internal fun ReminderPopup(
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
-                        modifier = Modifier.weight(1f).tvFocusBorder()
+                        modifier = Modifier.weight(1f).rowStartFocus().tvFocusBorder()
                     ) {
                         Text("稍后", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Button(
                         onClick = onAccept,
-                        modifier = Modifier.weight(1f).tvFocusBorder().focusRequester(acceptFocusRequester)
+                        modifier = Modifier.weight(1f).tvFocusBorder()
+                            .focusRequester(acceptFocusRequester)
+                            .focusProperties { right = acceptFocusRequester }
                     ) {
                         Text("切换频道")
                     }

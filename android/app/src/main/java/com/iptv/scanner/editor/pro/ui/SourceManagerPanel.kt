@@ -272,12 +272,14 @@ fun SourceManagerPanel(viewModel: AppViewModel, focusUrlInput: Boolean = false) 
                 FilterChip(
                     selected = sourceTab == SourceTab.PLAYLIST,
                     onClick = { viewModel.setSourceTab(SourceTab.PLAYLIST) },
-                    label = { Text("频道源 (${sources.size})") }
+                    label = { Text("频道源 (${sources.size})") },
+                    modifier = Modifier.rowStartFocus()
                 )
                 FilterChip(
                     selected = sourceTab == SourceTab.EPG,
                     onClick = { viewModel.setSourceTab(SourceTab.EPG) },
-                    label = { Text("EPG 源 (${epgSources.size})") }
+                    label = { Text("EPG 源 (${epgSources.size})") },
+                    modifier = Modifier.rowEndFocus()
                 )
             }
 
@@ -416,7 +418,7 @@ private fun AddSourceRow(
                         url = pasted
                     }
                 },
-                modifier = Modifier.tvFocusBorder()
+                modifier = Modifier.rowStartFocus().tvFocusBorder()
             ) {
                 Text("读取剪贴板")
             }
@@ -429,7 +431,7 @@ private fun AddSourceRow(
                         name = ""
                     }
                 },
-                modifier = Modifier.tvFocusBorder()
+                modifier = Modifier.rowEndFocus().tvFocusBorder()
             ) {
                 Icon(Icons.Default.Add, contentDescription = "添加", tint = MaterialTheme.colorScheme.primary)
                 Spacer(modifier = Modifier.width(4.dp))
@@ -484,12 +486,13 @@ private fun SourceItem(
                         )
                     }
                 }
-                Switch(checked = source.enabled, onCheckedChange = onToggle, modifier = Modifier.tvFocusBorder())
+                // 行首/行尾锁左右：整行最右是删除按钮，按右会斜跳到标题栏关闭按钮
+                Switch(checked = source.enabled, onCheckedChange = onToggle, modifier = Modifier.tvFocusBorder().rowStartFocus())
                 Spacer(modifier = Modifier.width(4.dp))
                 IconButton(onClick = { editing = !editing; editUrl = source.url; editName = source.name }, modifier = Modifier.tvFocusBorder()) {
                     Icon(Icons.Default.Edit, contentDescription = "编辑", tint = MaterialTheme.colorScheme.primary)
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.tvFocusBorder()) {
+                IconButton(onClick = onDelete, modifier = Modifier.tvFocusBorder().rowEndFocus()) {
                     Icon(Icons.Default.Delete, contentDescription = "删除", tint = tvPalette.dangerSoft)
                 }
             }
@@ -510,8 +513,8 @@ private fun SourceItem(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onEdit(editUrl.trim(), editName.trim()); editing = false }) { Text("保存") }
-                    TextButton(onClick = { editing = false }) { Text("取消") }
+                    Button(onClick = { onEdit(editUrl.trim(), editName.trim()); editing = false }, modifier = Modifier.rowStartFocus()) { Text("保存") }
+                    TextButton(onClick = { editing = false }, modifier = Modifier.rowEndFocus()) { Text("取消") }
                 }
             }
         }
@@ -562,10 +565,10 @@ private fun EpgSourceItem(
                         )
                     }
                 }
-                IconButton(onClick = { editing = !editing; editUrl = source.url; editName = source.name }, modifier = Modifier.tvFocusBorder()) {
+                IconButton(onClick = { editing = !editing; editUrl = source.url; editName = source.name }, modifier = Modifier.tvFocusBorder().rowStartFocus()) {
                     Icon(Icons.Default.Edit, contentDescription = "编辑", tint = MaterialTheme.colorScheme.primary)
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.tvFocusBorder()) {
+                IconButton(onClick = onDelete, modifier = Modifier.tvFocusBorder().rowEndFocus()) {
                     Icon(Icons.Default.Delete, contentDescription = "删除", tint = tvPalette.dangerSoft)
                 }
             }
@@ -586,8 +589,8 @@ private fun EpgSourceItem(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onEdit(editUrl.trim(), editName.trim()); editing = false }) { Text("保存") }
-                    TextButton(onClick = { editing = false }) { Text("取消") }
+                    Button(onClick = { onEdit(editUrl.trim(), editName.trim()); editing = false }, modifier = Modifier.rowStartFocus()) { Text("保存") }
+                    TextButton(onClick = { editing = false }, modifier = Modifier.rowEndFocus()) { Text("取消") }
                 }
             }
         }
@@ -698,7 +701,7 @@ private fun LanAdminInfoBar(
                         modifier = Modifier.padding(end = 4.dp)
                     )
                 }
-                IconButton(onClick = { onToggleQr(!showQrCode) }, modifier = Modifier.tvFocusBorder()) {
+                IconButton(onClick = { onToggleQr(!showQrCode) }, modifier = Modifier.tvFocusBorder().rowOnlyFocus()) {
                     Icon(
                         Icons.Default.QrCode,
                         contentDescription = "二维码",
@@ -918,7 +921,7 @@ private fun BackupRestoreBar(viewModel: AppViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { viewModel.exportConfig() },
-                    modifier = Modifier.weight(1f).tvFocusBorder()
+                    modifier = Modifier.weight(1f).rowStartFocus().tvFocusBorder()
                 ) {
                     Icon(Icons.Default.Save, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(modifier = Modifier.width(4.dp))
@@ -926,7 +929,7 @@ private fun BackupRestoreBar(viewModel: AppViewModel) {
                 }
                 OutlinedButton(
                     onClick = { pickFileLauncher.launch(arrayOf("application/json")) },
-                    modifier = Modifier.weight(1f).tvFocusBorder()
+                    modifier = Modifier.weight(1f).rowEndFocus().tvFocusBorder()
                 ) {
                     Icon(
                         Icons.Default.SettingsBackupRestore,

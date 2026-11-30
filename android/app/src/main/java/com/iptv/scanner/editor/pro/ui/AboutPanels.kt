@@ -189,7 +189,7 @@ fun AboutPanel(viewModel: AppViewModel) {
                 ) {
                     OutlinedButton(
                         onClick = { viewModel.refreshStorageInfo() },
-                        modifier = Modifier.tvFocusBorder()
+                        modifier = Modifier.rowStartFocus().tvFocusBorder()
                     ) { Text("刷新") }
                     OutlinedButton(
                         onClick = {
@@ -197,12 +197,12 @@ fun AboutPanel(viewModel: AppViewModel) {
                             openDirHint = if (ok) null
                             else "系统没有可用的文件管理器，请在文件管理器中手动打开：${info.root}"
                         },
-                        modifier = Modifier.tvFocusBorder()
+                        modifier = (if (info.shared) Modifier.rowEndFocus() else Modifier).tvFocusBorder()
                     ) { Text("打开目录") }
                     if (!info.shared) {
                         OutlinedButton(
                             onClick = { viewModel.openStoragePermissionDialog() },
-                            modifier = Modifier.tvFocusBorder()
+                            modifier = Modifier.rowEndFocus().tvFocusBorder()
                         ) { Text("申请所有文件访问权限") }
                     }
                 }

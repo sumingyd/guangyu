@@ -473,7 +473,8 @@ fun ScanPanel(viewModel: AppViewModel) {
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
                         selectedLabelColor = MaterialTheme.colorScheme.primary
-                    )
+                    ),
+                    modifier = Modifier.rowStartFocus()
                 )
                 FilterChip(
                     selected = realProbe,
@@ -483,7 +484,8 @@ fun ScanPanel(viewModel: AppViewModel) {
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
                         selectedLabelColor = MaterialTheme.colorScheme.primary
-                    )
+                    ),
+                    modifier = Modifier.rowEndFocus()
                 )
                 DescText(if (realProbe) "使用 libmpv 拉流，并发 2–4" else "只看状态码与内容特征，适合大批量")
             }
@@ -512,7 +514,7 @@ fun ScanPanel(viewModel: AppViewModel) {
                             )
                         },
                         enabled = !scanLoading,
-                        modifier = Modifier.tvFocusBorder()
+                        modifier = Modifier.rowStartFocus().tvFocusBorder()
                     ) {
                         if (scanLoading) {
                             CircularProgressIndicator(
@@ -533,7 +535,7 @@ fun ScanPanel(viewModel: AppViewModel) {
                             )
                         },
                         enabled = !scanLoading,
-                        modifier = Modifier.tvFocusBorder()
+                        modifier = Modifier.rowEndFocus().tvFocusBorder()
                     ) {
                         Icon(Icons.Default.CheckCircle, contentDescription = null,
                             tint = tvPalette.success, modifier = Modifier.size(16.dp))
@@ -605,7 +607,8 @@ fun ScanPanel(viewModel: AppViewModel) {
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
                         selectedLabelColor = MaterialTheme.colorScheme.primary
-                    )
+                    ),
+                    modifier = Modifier.rowStartFocus()
                 )
                 // 排序：按延迟
                 FilterChip(
@@ -651,7 +654,7 @@ fun ScanPanel(viewModel: AppViewModel) {
                 // 清空结果
                 IconButton(
                     onClick = { viewModel.clearScanResults() },
-                    modifier = Modifier.tvFocusBorder().size(32.dp)
+                    modifier = Modifier.rowEndFocus().tvFocusBorder().size(32.dp)
                 ) {
                     Icon(Icons.Default.DeleteOutline, contentDescription = "清空结果",
                         tint = tvPalette.danger, modifier = Modifier.size(18.dp))

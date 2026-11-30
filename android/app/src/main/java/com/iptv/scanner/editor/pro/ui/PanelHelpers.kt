@@ -98,6 +98,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -116,6 +117,35 @@ import org.json.JSONArray
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/**
+ * 电视方向键焦点边界工具（各面板/弹窗共用）。
+ *
+ * 横向的可聚焦行（多个 chip / 按钮）里，Compose 默认的几何搜索在「本行右侧
+ * 没有候选」时会退化成最近的斜向元素（下一行偏右的按钮），表现为按「右」却
+ * 往下跳。给行首/行尾项显式指定指向自身的左右目标即可把左/右严格限制在本行：
+ * 行首按左、行尾按右时原地不动；上下不设限，仍可正常离开本行到下一区块。
+ */
+@Composable
+internal fun Modifier.rowStartFocus(): Modifier {
+    val req = remember { FocusRequester() }
+    return this.focusRequester(req).focusProperties { left = req }
+}
+
+/** 行尾项：按右时原地不动，避免斜跳到下一行。 */
+@Composable
+internal fun Modifier.rowEndFocus(): Modifier {
+    val req = remember { FocusRequester() }
+    return this.focusRequester(req).focusProperties { right = req }
+}
+
+/** 单选项行：左右都指向自身，避免从单选项行按左右跳到相邻区块。 */
+@Composable
+internal fun Modifier.rowOnlyFocus(): Modifier {
+    val req = remember { FocusRequester() }
+    return this.focusRequester(req).focusProperties { left = req; right = req }
+}
+
 /**
  * 更多功能面板集合：与 PC 端 controllers 对齐，直接调 MpvController。
  *

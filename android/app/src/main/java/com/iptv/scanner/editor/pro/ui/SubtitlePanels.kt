@@ -314,29 +314,30 @@ fun SubtitleSettingsPanel(viewModel: AppViewModel) {
             Spacer(modifier = Modifier.height(8.dp))
 
             // 快速预设
+            val presets = listOf(
+                "默认" to mapOf(
+                    "font-size" to "55", "color" to "#FFFFFFFF",
+                    "border-color" to "#FF000000", "border-size" to "2.5",
+                    "bold" to "1", "italic" to "0", "shadow-offset" to "0"
+                ),
+                "黄字黑边" to mapOf(
+                    "font-size" to "55", "color" to "#FFFFFF00",
+                    "border-color" to "#FF000000", "border-size" to "2.5",
+                    "bold" to "1", "italic" to "0", "shadow-offset" to "0"
+                ),
+                "白字大号" to mapOf(
+                    "font-size" to "72", "color" to "#FFFFFFFF",
+                    "border-color" to "#FF000000", "border-size" to "3",
+                    "bold" to "1", "italic" to "0", "shadow-offset" to "0"
+                ),
+                "无边框带阴影" to mapOf(
+                    "font-size" to "55", "color" to "#FFFFFFFF",
+                    "border-color" to "#FF000000", "border-size" to "0",
+                    "bold" to "1", "italic" to "0", "shadow-offset" to "2"
+                )
+            )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf(
-                    "默认" to mapOf(
-                        "font-size" to "55", "color" to "#FFFFFFFF",
-                        "border-color" to "#FF000000", "border-size" to "2.5",
-                        "bold" to "1", "italic" to "0", "shadow-offset" to "0"
-                    ),
-                    "黄字黑边" to mapOf(
-                        "font-size" to "55", "color" to "#FFFFFF00",
-                        "border-color" to "#FF000000", "border-size" to "2.5",
-                        "bold" to "1", "italic" to "0", "shadow-offset" to "0"
-                    ),
-                    "白字大号" to mapOf(
-                        "font-size" to "72", "color" to "#FFFFFFFF",
-                        "border-color" to "#FF000000", "border-size" to "3",
-                        "bold" to "1", "italic" to "0", "shadow-offset" to "0"
-                    ),
-                    "无边框带阴影" to mapOf(
-                        "font-size" to "55", "color" to "#FFFFFFFF",
-                        "border-color" to "#FF000000", "border-size" to "0",
-                        "bold" to "1", "italic" to "0", "shadow-offset" to "2"
-                    )
-                ).forEach { (name, style) ->
+                presets.forEachIndexed { index, (name, style) ->
                     OutlinedButton(
                         onClick = {
                             subFontSize = style["font-size"]?.toIntOrNull() ?: 55
@@ -349,7 +350,9 @@ fun SubtitleSettingsPanel(viewModel: AppViewModel) {
                             style.forEach { (k, v) -> mpv.setPropertyString("sub-$k", v) }
                             viewModel.showOsd("字幕样式", name)
                         },
-                        modifier = Modifier.tvFocusBorder()
+                        modifier = (if (index == 0) Modifier.rowStartFocus()
+                            else if (index == presets.lastIndex) Modifier.rowEndFocus()
+                            else Modifier).tvFocusBorder()
                     ) { Text(name, fontSize = 11.sp) }
                 }
             }
@@ -388,22 +391,28 @@ fun SubtitleSettingsPanel(viewModel: AppViewModel) {
 
             // 字幕颜色选择（预设色块）
             Text("字幕颜色", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            val subColorPresets = listOf(
+                "#FFFFFFFF" to MaterialTheme.colorScheme.onSurface, "#FFFFFF00" to Color.Yellow,
+                "#FFFF0000" to Color.Red, "#FF00FF00" to Color.Green,
+                "#FF00FFFF" to Color.Cyan, "#FF000000" to Color.Black
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
-                listOf(
-                    "#FFFFFFFF" to MaterialTheme.colorScheme.onSurface, "#FFFFFF00" to Color.Yellow,
-                    "#FFFF0000" to Color.Red, "#FF00FF00" to Color.Green,
-                    "#FF00FFFF" to Color.Cyan, "#FF000000" to Color.Black
-                ).forEach { (hex, color) ->
+                subColorPresets.forEachIndexed { index, (hex, color) ->
                     Surface(
                         color = color,
                         shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .size(28.dp)
+                            // 焦点修饰符必须在 clickable 之前：否则 tvFocusBorder 收不到焦点事件、
+                            // rowStart/rowEnd 的 FocusRequester 也绑不上（表现为色块有焦点但无框、按右会跳到上方样式）。
+                            .tvFocusBorder(cornerRadius = 4)
+                            .then(if (index == 0) Modifier.rowStartFocus()
+                                else if (index == subColorPresets.lastIndex) Modifier.rowEndFocus()
+                                else Modifier)
                             .clickable {
                                 subColor = hex
                                 mpv.setPropertyString("sub-color", hex)
                             }
-                            .tvFocusBorder()
                     ) {
                         if (subColor.equals(hex, ignoreCase = true)) {
                             Box(
@@ -419,22 +428,26 @@ fun SubtitleSettingsPanel(viewModel: AppViewModel) {
 
             // 边框颜色选择（预设色块）
             Text("边框颜色", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            val subBorderColorPresets = listOf(
+                "#FF000000" to Color.Black, "#FFFFFFFF" to MaterialTheme.colorScheme.onSurface,
+                "#FFFF0000" to Color.Red, "#FF0000FF" to Color.Blue,
+                "#FF00FF00" to Color.Green, "#00000000" to Color.Transparent
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
-                listOf(
-                    "#FF000000" to Color.Black, "#FFFFFFFF" to MaterialTheme.colorScheme.onSurface,
-                    "#FFFF0000" to Color.Red, "#FF0000FF" to Color.Blue,
-                    "#FF00FF00" to Color.Green, "#00000000" to Color.Transparent
-                ).forEach { (hex, color) ->
+                subBorderColorPresets.forEachIndexed { index, (hex, color) ->
                     Surface(
                         color = color,
                         shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .size(28.dp)
+                            .tvFocusBorder(cornerRadius = 4)
+                            .then(if (index == 0) Modifier.rowStartFocus()
+                                else if (index == subBorderColorPresets.lastIndex) Modifier.rowEndFocus()
+                                else Modifier)
                             .clickable {
                                 subBorderColor = hex
                                 mpv.setPropertyString("sub-border-color", hex)
                             }
-                            .tvFocusBorder()
                     ) {
                         if (subBorderColor.equals(hex, ignoreCase = true)) {
                             Box(
@@ -459,7 +472,7 @@ fun SubtitleSettingsPanel(viewModel: AppViewModel) {
                     Switch(
                         checked = subBold,
                         onCheckedChange = { subBold = it; mpv.setPropertyString("sub-bold", if (it) "1" else "0") },
-                        modifier = Modifier.tvFocusBorder()
+                        modifier = Modifier.tvFocusBorder().rowStartFocus()
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -468,7 +481,7 @@ fun SubtitleSettingsPanel(viewModel: AppViewModel) {
                     Switch(
                         checked = subItalic,
                         onCheckedChange = { subItalic = it; mpv.setPropertyString("sub-italic", if (it) "1" else "0") },
-                        modifier = Modifier.tvFocusBorder()
+                        modifier = Modifier.tvFocusBorder().rowEndFocus()
                     )
                 }
             }

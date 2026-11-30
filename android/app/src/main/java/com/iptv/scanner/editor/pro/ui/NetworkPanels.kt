@@ -192,7 +192,7 @@ fun NetworkPanel(viewModel: AppViewModel) {
                     referer = ""; proxy = ""; headers = ""; errorText = ""
                     viewModel.clearNetworkSettings()
                 },
-                modifier = Modifier.weight(1f).tvFocusBorder()
+                modifier = Modifier.weight(1f).rowStartFocus().tvFocusBorder()
             ) { Text("清除", color = MaterialTheme.colorScheme.onSurface) }
 
             OutlinedButton(
@@ -208,7 +208,7 @@ fun NetworkPanel(viewModel: AppViewModel) {
                     val ok = viewModel.saveNetworkSettings(referer, proxy, headers)
                     errorText = if (ok) "" else "代理地址需以 http:// 或 https:// 开头"
                 },
-                modifier = Modifier.weight(1f).tvFocusBorder()
+                modifier = Modifier.weight(1f).rowEndFocus().tvFocusBorder()
             ) { Text("保存", color = MaterialTheme.colorScheme.primary) }
         }
 
