@@ -1067,6 +1067,11 @@ class IPTVPlayer(
 
         self.favorites_ctrl.init_service(self.config)
         self.epg_reminder_ctrl.init_service(self.config)
+        try:
+            from services.sync_service import init_sync_service
+            init_sync_service(self.config, self.favorites_ctrl.service, self)
+        except Exception as e:
+            logger.error(f"初始化局域网同步失败: {e}")
         self._setup_system_tray()
 
 

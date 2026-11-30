@@ -1,0 +1,144 @@
+"""桌面端局域网同步入口（Qt 桥接）。
+
+职责只有三件事：
+1. 读取/保存 ``[Sync]`` 配置并启停 :class:`SyncManager`；
+2. 把后台线程里的配对请求转到主线程，弹出「允许/拒绝」确认框；
+3. 退出时关闭同步服务。
+
+同步协议与加密都在 ``services.lan_sync`` 中，不依赖 Qt。
+"""
+
+import atexit
+import threading
+
+from core.log_manager import global_logger as logger
+from utils.app_paths import get_config_dir, get_data_dir
+
+_manager = None
+_parent_widget = None
+_bridge = None
+_lock = threading.RLock()
+
+
+def _ensure_bridge():
+    global _bridge
+    if _bridge is not None:
+        return _bridge
+
+    from PySide6.QtCore import QObject, Signal
+
+    class _PairBridge(QObject):
+        pair_requested = Signal(object)
+
+    _bridge = _PairBridge()
+    _bridge.pair_requested.connect(_on_pair_requested)
+    return _bridge
+
+
+def _on_pair_requested(payload):
+    """主线程：显示配对确认框，把用户选择写回后台线程。"""
+    holder = payload.get('holder') or {}
+    done = payload.get('done')
+    try:
+        from PySide6.QtWidgets import QMessageBox
+
+        info = payload.get('info') or {}
+        name = str(info.get('name') or info.get('device_id', '')[:8] or '未知设备')
+        address = str(info.get('address') or '')
+        sas = str(payload.get('sas') or '')
+        text = (
+            f"设备「{name}」{('（' + address + '）') if address else ''} 请求与本机配对。\n\n"
+            f"验证码：{sas}\n\n"
+            "请确认该验证码与对方屏幕上显示的一致，再允许配对。"
+        )
+        result = QMessageBox.question(
+            _parent_widget,
+            '局域网同步配对',
+            text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        holder['ok'] = result == QMessageBox.StandardButton.Yes
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"显示配对确认框失败: {exc}")
+        holder['ok'] = False
+    finally:
+        if done is not None:
+            done.set()
+
+
+def _confirm_pair(info: dict, sas: str) -> bool:
+    """后台线程：等待用户在确认框上点一次「允许」。"""
+    bridge = _bridge
+    if bridge is None:
+        return False
+    done = threading.Event()
+    holder = {'ok': False}
+    bridge.pair_requested.emit({
+        'info': info,
+        'sas': sas,
+        'holder': holder,
+        'done': done,
+    })
+    if not done.wait(90):
+        logger.warning('等待用户确认局域网同步配对的超时')
+    return bool(holder.get('ok'))
+
+
+def init_sync_service(config_manager, favorites_service, parent_widget=None):
+    """应用启动时调用一次；返回同步管理器（可能未启动）。"""
+    global _manager, _parent_widget
+    with _lock:
+        _parent_widget = parent_widget
+        if _manager is not None:
+            return _manager
+
+        from services.lan_sync.manager import SyncManager
+
+        settings = config_manager.load_sync_settings()
+        manager = SyncManager(
+            favorites_service,
+            config_dir=get_config_dir(),
+            data_dir=get_data_dir(),
+            port=int(settings.get('port') or 8787),
+            device_name=str(settings.get('device_name') or ''),
+        )
+        _ensure_bridge()
+        manager.pair_confirm = _confirm_pair
+        _manager = manager
+        atexit.register(shutdown_sync_service)
+
+    if settings.get('enabled'):
+        if not manager.start():
+            logger.error(f"局域网同步服务自动启动失败: {manager.start_error}")
+    return manager
+
+
+def get_sync_service():
+    return _manager
+
+
+def apply_sync_settings(config_manager):
+    """设置页保存后立即生效；关闭时停止监听与后台同步。"""
+    manager = _manager
+    if manager is None:
+        return
+    settings = config_manager.load_sync_settings()
+    if not settings.get('enabled'):
+        manager.stop()
+        return
+    if not manager.configure(
+            enabled=True,
+            port=int(settings.get('port') or 8787),
+            device_name=str(settings.get('device_name') or '')):
+        logger.warning(f"局域网同步服务启动失败: {manager.start_error}")
+
+
+def shutdown_sync_service():
+    manager = _manager
+    if manager is None:
+        return
+    try:
+        manager.stop()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"关闭局域网同步服务失败: {exc}")

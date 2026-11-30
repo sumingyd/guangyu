@@ -14,6 +14,7 @@ from core.stores.bookmark_store import BookmarkStore
 from core.stores.video_eq_store import VideoEqStore
 from core.stores.audio_eq_store import AudioEqStore
 from core.stores.local_playlist_store import LocalPlaylistStore
+from core.stores.sync_settings_store import SyncSettingsStore
 
 
 class ConfigManager(Singleton):
@@ -46,6 +47,7 @@ class ConfigManager(Singleton):
         self._video_eq_store = VideoEqStore(self)
         self._audio_eq_store = AudioEqStore(self)
         self._local_playlist_store = LocalPlaylistStore(self)
+        self._sync_settings_store = SyncSettingsStore(self)
         self._initialized = True
 
     def save_window_layout(self, x, y, width, height, dividers):
@@ -325,6 +327,15 @@ class ConfigManager(Singleton):
 
     def load_server_settings(self) -> dict:
         return self._network_settings_store.load_server_settings()
+
+    def save_sync_settings(self, enabled: bool = False, device_name: str = '', port: int = 8787):
+        """保存局域网同步设置（默认关闭，开启后才会监听同步端口）。"""
+        return self._sync_settings_store.save_sync_settings(
+            enabled=enabled, device_name=device_name, port=port
+        )
+
+    def load_sync_settings(self) -> dict:
+        return self._sync_settings_store.load_sync_settings()
 
     def save_mapping_settings(self, enable_mapping: bool = True):
         return self._network_settings_store.save_mapping_settings(enable_mapping)

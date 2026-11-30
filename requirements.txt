@@ -17,6 +17,11 @@ requests==2.34.2
 urllib3==2.7.0
 aiohttp==3.14.3
 
+# 局域网同步：配对用 X25519 协商密钥、正文用 AES-GCM 加密（services/lan_sync）。
+# 仅桌面端同步服务使用；Android 端接入同步时需确认 Chaquopy 是否可用，
+# 届时可改为纯 Python 实现或平台密钥库，当前不影响 Android 构建。
+cryptography==49.0.0
+
 # 图像处理
 Pillow==12.3.0
 

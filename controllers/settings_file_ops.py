@@ -496,6 +496,20 @@ class SettingsFileOperations:
 
         tab_widget.addTab(appearance_tab, tr("appearance_settings_tab", "外观"))
 
+        # ===== Tab 6：局域网同步（仅收藏）=====
+        sync_tab = QWidget()
+        sync_tab_layout = QVBoxLayout(sync_tab)
+        sync_tab_layout.setContentsMargins(0, 0, 0, 0)
+
+        sync_section = self._build_sync_section(tr)
+        sync_scroll = QScrollArea()
+        sync_scroll.setWidgetResizable(True)
+        sync_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        sync_scroll.setWidget(sync_section)
+        sync_tab_layout.addWidget(sync_scroll)
+
+        tab_widget.addTab(sync_tab, tr("lan_sync_tab", "同步"))
+
         main_layout.addWidget(tab_widget, 1)
 
         # 记录打开对话框时的订阅配置，作为「保存」时判断是否需要重新下载的基线
@@ -537,7 +551,7 @@ class SettingsFileOperations:
         dialog.layout().activate()
         scroll_pages = [
             general_scroll, playback_scroll, network_scroll,
-            subscription_scroll, appearance_scroll,
+            subscription_scroll, appearance_scroll, sync_scroll,
         ]
         content_min_w = 0
         content_hint_w = 0
@@ -1096,6 +1110,236 @@ class SettingsFileOperations:
 
         group.setLayout(layout)
         return group
+
+    def _build_sync_section(self, tr):
+        """局域网同步：开关、设备名、本机端口、已配对设备与配对入口。
+
+        配对是「对方点一下允许」：本机输入对方 IP 发起请求，对方弹出的对话框
+        里核对 6 位验证码后点允许即可；之后不再需要每次输入 PIN。
+        """
+        from services.lan_sync.client import SyncError, parse_peer_address
+        from services.sync_service import get_sync_service
+
+        settings = self.window.config.load_sync_settings()
+        manager = get_sync_service()
+
+        container = QWidget()
+        outer = QVBoxLayout(container)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(8)
+
+        group = QGroupBox(tr("lan_sync_settings", "局域网同步（仅收藏）"))
+        layout = QVBoxLayout(group)
+
+        enable_check = QCheckBox(tr("lan_sync_enable", "在本机开启局域网同步"))
+        enable_check.setObjectName("sync_enable_check")
+        enable_check.setChecked(bool(settings.get("enabled")))
+        layout.addWidget(enable_check)
+
+        form = QFormLayout()
+        name_edit = QLineEdit(settings.get("device_name") or "")
+        name_edit.setObjectName("sync_device_name_edit")
+        name_edit.setPlaceholderText(tr("lan_sync_name_hint", "留空使用计算机名"))
+        form.addRow(QLabel(tr("lan_sync_device_name", "设备名称")), name_edit)
+
+        port_spin = QSpinBox()
+        port_spin.setObjectName("sync_port_spin")
+        port_spin.setRange(1024, 65535)
+        port_spin.setValue(int(settings.get("port") or 8787))
+        form.addRow(QLabel(tr("lan_sync_port", "本机端口")), port_spin)
+        layout.addLayout(form)
+
+        status_label = QLabel()
+        status_label.setObjectName("sync_status_label")
+        status_label.setWordWrap(True)
+        status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(status_label)
+
+        hint = QLabel(tr(
+            "lan_sync_hint",
+            "只在本机局域网内生效，不经过互联网。配对后收藏会自动双向同步；"
+            "取消收藏不会因为另一台设备仍保留而被合并回来。"))
+        hint.setWordWrap(True)
+        hint.setStyleSheet(AppStyles.hint_label_style())
+        layout.addWidget(hint)
+        outer.addWidget(group)
+
+        peers_group = QGroupBox(tr("lan_sync_peers", "已配对设备"))
+        peers_layout = QVBoxLayout(peers_group)
+        peer_list = QListWidget()
+        peer_list.setObjectName("sync_peer_list")
+        peer_list.setMinimumHeight(110)
+        peers_layout.addWidget(peer_list)
+
+        add_row = QHBoxLayout()
+        ip_edit = QLineEdit()
+        ip_edit.setObjectName("sync_peer_address_edit")
+        ip_edit.setPlaceholderText(tr(
+            "lan_sync_peer_hint", "对方设备 IP，例如 192.168.1.20 或 192.168.1.20:8787"))
+        add_row.addWidget(ip_edit, 1)
+        pair_button = QPushButton(tr("lan_sync_pair", "配对新设备"))
+        pair_button.setObjectName("sync_pair_button")
+        pair_button.setStyleSheet(AppStyles.common_button_style())
+        add_row.addWidget(pair_button)
+        peers_layout.addLayout(add_row)
+
+        button_row = QHBoxLayout()
+        button_row.addStretch()
+        sync_button = QPushButton(tr("lan_sync_now", "立即同步"))
+        sync_button.setObjectName("sync_now_button")
+        sync_button.setStyleSheet(AppStyles.common_button_style())
+        unpair_button = QPushButton(tr("lan_sync_unpair", "取消配对"))
+        unpair_button.setObjectName("sync_unpair_button")
+        unpair_button.setStyleSheet(AppStyles.common_button_style())
+        button_row.addWidget(sync_button)
+        button_row.addWidget(unpair_button)
+        peers_layout.addLayout(button_row)
+        outer.addWidget(peers_group)
+
+        def refresh_peers():
+            peer_list.clear()
+            if manager is None:
+                return
+            for peer in manager.list_peers():
+                name = peer.get("name") or tr("lan_sync_unnamed", "未命名设备")
+                address = f"{peer.get('host') or ''}:{peer.get('port') or ''}"
+                last = peer.get("last_sync") or tr("lan_sync_never", "尚未同步")
+                item = QListWidgetItem(f"{name}  ·  {address}  ·  {last}")
+                item.setData(Qt.ItemDataRole.UserRole, peer.get("device_id"))
+                if peer.get("last_error"):
+                    item.setToolTip(str(peer.get("last_error")))
+                peer_list.addItem(item)
+
+        def refresh_status():
+            if manager is None:
+                status_label.setText(tr("lan_sync_unavailable", "同步服务不可用"))
+                status_label.setStyleSheet(AppStyles.status_label_style(False))
+                return
+            status = manager.status()
+            if status.get("running"):
+                text = (
+                    f"● {tr('lan_sync_running', '同步已开启')}  "
+                    f"{tr('lan_sync_port_actual', '端口')}: {status.get('port')}  "
+                    f"{tr('lan_sync_peer_count', '已配对')}: {status.get('peers', 0)}"
+                )
+                if status.get("last_sync"):
+                    text += f"\n{tr('lan_sync_last', '最近同步')}: {status.get('last_sync')}"
+                if status.get("syncing"):
+                    text += f"  ({tr('lan_sync_syncing', '同步中…')})"
+                if status.get("last_error"):
+                    text += f"\n{tr('lan_sync_error', '异常')}: {status.get('last_error')}"
+                status_label.setStyleSheet(AppStyles.status_label_style(True))
+            else:
+                text = f"○ {tr('lan_sync_stopped', '同步未开启')}"
+                if getattr(manager, "start_error", ""):
+                    text += f"\n{tr('lan_sync_start_failed', '启动失败')}: {manager.start_error}"
+                status_label.setStyleSheet(AppStyles.status_label_style(False))
+            status_label.setText(text)
+
+        def _on_sync_now():
+            if manager is None:
+                return
+            if not manager.is_running():
+                self.window.status_bar_show_message(
+                    tr("lan_sync_need_enable", "请先勾选开启并保存设置"), 5000)
+                return
+            manager.request_sync()
+            self.window.status_bar_show_message(tr("lan_sync_triggered", "已触发同步"), 3000)
+
+        def _on_unpair():
+            if manager is None:
+                return
+            item = peer_list.currentItem()
+            if item is None:
+                return
+            device_id = item.data(Qt.ItemDataRole.UserRole)
+            if not device_id:
+                return
+            if QMessageBox.question(
+                    self.window, tr("lan_sync_unpair", "取消配对"),
+                    tr("lan_sync_unpair_confirm", "确定删除这台设备的配对？对方将无法再同步。"),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            manager.remove_peer(device_id)
+            refresh_peers()
+            refresh_status()
+
+        def _on_pair():
+            if manager is None:
+                return
+            if not enable_check.isChecked():
+                QMessageBox.information(self.window, tr("lan_sync_pair", "配对新设备"),
+                                        tr("lan_sync_need_enable", "请先勾选开启并保存设置"))
+                return
+            if not manager.is_running():
+                QMessageBox.information(
+                    self.window, tr("lan_sync_pair", "配对新设备"),
+                    tr("lan_sync_need_save", "请先点「保存」启动本机同步服务，再配对。"))
+                return
+            try:
+                host, port = parse_peer_address(ip_edit.text(), 8787)
+            except SyncError as exc:
+                QMessageBox.warning(self.window, tr("lan_sync_pair", "配对新设备"), str(exc))
+                return
+            pair_button.setEnabled(False)
+            waiting_code = {'sas': ''}
+
+            def _on_waiting(_hello, sas):
+                waiting_code['sas'] = sas
+
+            # 发起配对，并在等待对方确认期间展示 6 位验证码（双方应一致）
+            try:
+                future = manager.pair_async(host, port, on_waiting=_on_waiting)
+            except Exception as exc:  # noqa: BLE001
+                pair_button.setEnabled(True)
+                QMessageBox.warning(self.window, tr("lan_sync_pair", "配对新设备"), str(exc))
+                return
+
+            status_label.setText(tr(
+                "lan_sync_waiting", "已向 {addr} 发送配对请求，请在对方设备上点「允许」。").format(
+                addr=f"{host}:{port}"))
+            poll = QTimer(container)
+            poll.setInterval(300)
+
+            def _check():
+                if not future.done():
+                    if waiting_code['sas']:
+                        status_label.setText(tr(
+                            "lan_sync_code",
+                            "验证码 {sas}：请确认与对方屏幕一致，再由对方点「允许」。").format(
+                            sas=waiting_code['sas']))
+                    return
+                poll.stop()
+                pair_button.setEnabled(True)
+                try:
+                    peer = future.result()
+                except Exception as exc:  # noqa: BLE001
+                    QMessageBox.warning(
+                        self.window, tr("lan_sync_pair", "配对新设备"),
+                        f"{tr('lan_sync_pair_failed', '配对失败')}: {exc}")
+                else:
+                    QMessageBox.information(
+                        self.window, tr("lan_sync_pair", "配对新设备"),
+                        tr("lan_sync_pair_ok", "已与「{name}」配对，收藏会自动同步。").format(
+                            name=peer.get("name") or str(peer.get("device_id", ""))[:8]))
+                refresh_peers()
+                refresh_status()
+
+            poll.timeout.connect(_check)
+            poll.start()
+
+        pair_button.clicked.connect(_on_pair)
+        sync_button.clicked.connect(_on_sync_now)
+        unpair_button.clicked.connect(_on_unpair)
+
+        timer = QTimer(container)
+        timer.setInterval(1000)
+        timer.timeout.connect(refresh_status)
+        timer.start()
+        refresh_peers()
+        refresh_status()
+        return container
 
     def _build_protocol_groups(self, tr, playback_settings):
         """回放协议相关分组。
@@ -2287,6 +2531,7 @@ class SettingsFileOperations:
             self._save_screensaver_settings(dialog)
             self._save_github_proxy_settings(dialog)
             self._save_server_settings(dialog)
+            self._save_sync_settings(dialog)
             self._save_detailed_media_settings(dialog)
             self._apply_playback_settings(new_playback)
             self._save_theme_choices(dialog)
@@ -2586,6 +2831,24 @@ class SettingsFileOperations:
             host=combo.currentData() or '127.0.0.1',
             auto_start=auto_start
         )
+
+    def _save_sync_settings(self, dialog):
+        """写入局域网同步设置并立即生效（开启/关闭监听、端口变更重启）。"""
+        check = dialog.findChild(QCheckBox, "sync_enable_check")
+        name_edit = dialog.findChild(QLineEdit, "sync_device_name_edit")
+        port_spin = dialog.findChild(QSpinBox, "sync_port_spin")
+        if check is None:
+            return
+        self.window.config.save_sync_settings(
+            enabled=check.isChecked(),
+            device_name=(name_edit.text().strip() if name_edit is not None else ""),
+            port=(port_spin.value() if port_spin is not None else 8787),
+        )
+        try:
+            from services.sync_service import apply_sync_settings
+            apply_sync_settings(self.window.config)
+        except Exception as e:
+            logger.warning(f"应用局域网同步设置失败: {e}")
 
     def _save_general_app_settings(self, dialog):
         """写入常规页的语言与日志等级。"""

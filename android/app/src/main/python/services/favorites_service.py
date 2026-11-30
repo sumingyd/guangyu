@@ -19,7 +19,24 @@ class FavoritesService:
         self._play_history: List[Dict[str, Any]] = []
         self._favorites_url_set: set = set()
         self._data_dir = self._get_data_dir()
+        self._change_listener = None
         self._load_from_config()
+
+    def set_change_listener(self, callback):
+        """注册收藏变更回调（局域网同步用于即时触发一轮同步）。
+
+        回调只在内存里被调用，不能阻塞；None 表示取消监听。
+        """
+        self._change_listener = callback
+
+    def _notify_change(self):
+        callback = self._change_listener
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception as e:
+            logger.warning(f"收藏变更回调执行失败: {e}")
 
     def _get_data_dir(self):
         import sys
@@ -71,6 +88,7 @@ class FavoritesService:
                 for i in range(len(self._favorites), old_count + 1):
                     self._config.remove_option('Favorites', f'ch_{i}')
                 self._config.save_config()
+                self._notify_change()
             except Exception as e:
                 logger.error(f"保存收藏失败: {e}")
 
