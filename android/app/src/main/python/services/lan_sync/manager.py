@@ -187,7 +187,7 @@ class SyncManager:
         self._engine = SyncEngine(
             self._store, self._hlc, favorites_service=self._favorites,
             config_manager=self._config_manager)
-        self._wake = asyncio.Event()
+        self._wake = asyncio.Queue()
         self._client = SyncClient(self._identity, self._peers)
         self._server = SyncServer(
             self._engine, self._identity, self._peers,
@@ -260,10 +260,17 @@ class SyncManager:
         await self._safe_sync_round()
         while True:
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=self._sync_interval)
+                await asyncio.wait_for(self._wake.get(), timeout=self._sync_interval)
             except asyncio.TimeoutError:
                 pass
-            self._wake.clear()
+            else:
+                # 合并排队中的重复请求，只跑一轮；之后到达的请求留在队列里，
+                # 下一轮会立即取到，不会像 Event.clear() 那样把唤醒丢掉。
+                while not self._wake.empty():
+                    try:
+                        self._wake.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
             await self._safe_sync_round()
 
     async def _safe_sync_round(self):
@@ -355,7 +362,7 @@ class SyncManager:
         if loop is None or wake is None or loop.is_closed():
             return
         try:
-            loop.call_soon_threadsafe(wake.set)
+            loop.call_soon_threadsafe(wake.put_nowait, True)
         except RuntimeError:
             pass
 
