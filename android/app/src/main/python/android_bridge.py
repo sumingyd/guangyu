@@ -810,6 +810,135 @@ def get_sources_json():
         return _err(str(e))
 
 
+# -------------------------------------------------------------------
+# 收藏（Android 端唯一真源：Kotlin 侧只做展示缓存）
+# -------------------------------------------------------------------
+
+_favorites_service = None
+_favorites_service_lock = _threading.Lock()
+
+
+def _get_favorites_service():
+    """返回绑定当前 ConfigManager 的 FavoritesService（懒加载单例）。"""
+    global _favorites_service
+    ctx = _get_ctx()
+    if ctx is None:
+        return None
+    with _favorites_service_lock:
+        if _favorites_service is None:
+            config = ctx.get_config()
+            if config is None:
+                return None
+            from services.favorites_service import FavoritesService
+            _favorites_service = FavoritesService(config)
+    return _favorites_service
+
+
+def _flush_config():
+    """收藏写入后立即落盘：跨端同步以 Python 侧为真源，不能停留在 0.5s 防抖窗口里。"""
+    try:
+        ctx = _get_ctx()
+        config = ctx.get_config() if ctx else None
+        if config is not None:
+            config.flush()
+    except Exception as e:
+        _log(f'_flush_config failed: {e}', 'W')
+
+
+def get_favorites_json():
+    """返回收藏条目与 URL 列表（Kotlin 启动时据此回填本地展示缓存）。"""
+    try:
+        service = _get_favorites_service()
+        if service is None:
+            return _err('not inited')
+        favorites = service.get_favorites()
+        return _ok({
+            'favorites': favorites,
+            'urls': [f.get('url', '') for f in favorites if f.get('url')],
+        })
+    except Exception as e:
+        _ab_logger.exception('get_favorites_json failed')
+        return _err(str(e))
+
+
+def set_favorite(url, present, name='', logo='', group='', tvg_id=''):
+    """按 URL 幂等设置收藏状态，返回设置后的状态与收藏总数。"""
+    try:
+        service = _get_favorites_service()
+        if service is None:
+            return _err('not inited')
+        url = str(url or '').strip()
+        if not url:
+            return _err('url 不能为空')
+        flag = present if isinstance(present, bool) else \
+            str(present).strip().lower() in ('1', 'true', 'yes', 'on')
+        channel = {
+            'url': url,
+            'name': str(name or ''),
+            'logo': str(logo or ''),
+            'group': str(group or ''),
+            'tvg_id': str(tvg_id or ''),
+        }
+        state = service.set_favorite(channel, flag)
+        _flush_config()
+        return _ok({'url': url, 'present': state, 'count': len(service.get_favorites())})
+    except Exception as e:
+        _ab_logger.exception('set_favorite failed')
+        return _err(str(e))
+
+
+def replace_favorite_urls(urls_json):
+    """用 Android 本地收藏 URL 集合整体替换 Python 真源。
+
+    首次升级时把 Kotlin SharedPreferences 里的收藏迁移过来；备份恢复走同一入口。
+    能用当前频道表匹配到的 URL 会补齐名称/台标/分组，避免收藏列表出现空白名称。
+    """
+    try:
+        import json as _json
+        service = _get_favorites_service()
+        if service is None:
+            return _err('not inited')
+
+        raw = urls_json
+        if isinstance(raw, str):
+            raw = _json.loads(raw or '[]')
+        if not isinstance(raw, (list, tuple)):
+            return _err('参数格式错误')
+
+        channels_by_url = {}
+        try:
+            ctx = _get_ctx()
+            for channel in (ctx.get_all_channels() or []) if ctx else []:
+                if not isinstance(channel, dict):
+                    continue
+                channel_url = channel.get('url', '')
+                if channel_url and channel_url not in channels_by_url:
+                    channels_by_url[channel_url] = channel
+        except Exception as e:
+            _log(f'replace_favorite_urls: 频道表不可用，收藏只保留 URL: {e}', 'W')
+
+        entries = []
+        for item in raw:
+            channel_url = str(item or '').strip()
+            if not channel_url:
+                continue
+            channel = channels_by_url.get(channel_url) or {'url': channel_url}
+            entries.append({
+                'url': channel_url,
+                'name': channel.get('name', ''),
+                'logo': channel.get('logo', '') or channel.get('logo_url', ''),
+                'group': channel.get('group', ''),
+                'tvg_id': channel.get('tvg_id', ''),
+            })
+
+        count = service.replace_favorites(entries)
+        _flush_config()
+        return _ok({'count': count})
+    except Exception as e:
+        _ab_logger.exception('replace_favorite_urls failed')
+        return _err(str(e))
+
+
 def export_config():
     """导出所有可备份的配置为 JSON 字符串。
 

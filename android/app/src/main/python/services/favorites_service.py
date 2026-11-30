@@ -106,14 +106,7 @@ class FavoritesService:
                 self._save_favorites_to_config()
                 return False
             else:
-                entry = {
-                    'name': channel.get('name', ''),
-                    'url': key,
-                    'logo': channel.get('logo', '') or channel.get('logo_url', ''),
-                    'group': channel.get('group', ''),
-                    'tvg_id': channel.get('tvg_id', ''),
-                }
-                self._favorites.append(entry)
+                self._favorites.append(self._build_entry(channel))
                 self._favorites_url_set.add(key)
                 self._save_favorites_to_config()
                 return True
@@ -122,14 +115,7 @@ class FavoritesService:
         with self._lock:
             key = self._channel_key(channel)
             if key not in self._favorites_url_set:
-                entry = {
-                    'name': channel.get('name', ''),
-                    'url': key,
-                    'logo': channel.get('logo', '') or channel.get('logo_url', ''),
-                    'group': channel.get('group', ''),
-                    'tvg_id': channel.get('tvg_id', ''),
-                }
-                self._favorites.append(entry)
+                self._favorites.append(self._build_entry(channel))
                 self._favorites_url_set.add(key)
                 self._save_favorites_to_config()
 
@@ -140,6 +126,74 @@ class FavoritesService:
                 self._favorites = [f for f in self._favorites if f.get('url', '') != key]
                 self._favorites_url_set.discard(key)
                 self._save_favorites_to_config()
+
+    def set_favorite(self, channel: Dict[str, Any], present: bool) -> bool:
+        """按 URL 幂等设置收藏状态（同步层/Android 桥接使用的统一写入口）。
+
+        Returns:
+            设置后的收藏状态；url 为空时返回 False。
+        """
+        with self._lock:
+            key = self._channel_key(channel)
+            if not key:
+                return False
+            currently = key in self._favorites_url_set
+            if bool(present) == currently:
+                return currently
+            if present:
+                self._favorites.append(self._build_entry(channel))
+                self._favorites_url_set.add(key)
+            else:
+                self._favorites = [f for f in self._favorites if f.get('url', '') != key]
+                self._favorites_url_set.discard(key)
+            self._save_favorites_to_config()
+            return bool(present)
+
+    def replace_favorites(self, channels: List[Dict[str, Any]]) -> int:
+        """用给定条目替换全部收藏（保留同名 URL 的元数据与顺序）。
+
+        用于跨端收敛：Android 端首次升级时把本地 URL 收藏导入 Python 真源，
+        以及备份恢复时整体覆盖。
+        """
+        with self._lock:
+            existing = {f.get('url', ''): f for f in self._favorites if f.get('url')}
+            wanted = []
+            seen = set()
+            for channel in channels or []:
+                key = self._channel_key(channel)
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                old = existing.get(key) or {}
+                wanted.append({
+                    'name': channel.get('name') or old.get('name', ''),
+                    'url': key,
+                    'logo': (channel.get('logo') or channel.get('logo_url')
+                             or old.get('logo', '')),
+                    'group': channel.get('group') or old.get('group', ''),
+                    'tvg_id': channel.get('tvg_id') or old.get('tvg_id', ''),
+                })
+
+            if wanted != self._favorites:
+                self._favorites = wanted
+                self._favorites_url_set = seen
+                self._save_favorites_to_config()
+            return len(self._favorites)
+
+    def get_favorite_urls(self) -> List[str]:
+        """返回收藏的 URL 列表（用于跨端/本地缓存的轻量读取）。"""
+        with self._lock:
+            return [f.get('url', '') for f in self._favorites if f.get('url')]
+
+    @staticmethod
+    def _build_entry(channel: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            'name': channel.get('name', ''),
+            'url': channel.get('url', ''),
+            'logo': channel.get('logo', '') or channel.get('logo_url', ''),
+            'group': channel.get('group', ''),
+            'tvg_id': channel.get('tvg_id', ''),
+        }
 
     def get_favorites(self) -> List[Dict[str, Any]]:
         with self._lock:

@@ -397,6 +397,12 @@ val liveLatencyMap: StateFlow<Map<String, Int>> = _liveLatencyMap.asStateFlow()
     internal val _favorites = MutableStateFlow<Set<Int>>(emptySet())
     val favorites: StateFlow<Set<Int>> = _favorites.asStateFlow()
 
+    /** 收藏与 Python 真源的收敛是否在进行中（避免启动期重复触发） */
+    internal var favoritesConvergeInFlight: Boolean = false
+
+    /** 本地收藏写入代数：收敛读到旧快照时据此放弃覆盖本地缓存 */
+    internal var favoritesWriteGeneration: Long = 0
+
     internal val _history = MutableStateFlow<List<Int>>(emptyList())
     val history: StateFlow<List<Int>> = _history.asStateFlow()
 

@@ -154,6 +154,25 @@ data class IptvSourceStatus(
 )
 
 // -----------------------------------------------------------------
+// 收藏（Python 侧为唯一真源）
+// -----------------------------------------------------------------
+
+@Serializable
+data class IptvFavorite(
+    @SerialName("url") val url: String = "",
+    @SerialName("name") val name: String = "",
+    @SerialName("logo") val logo: String = "",
+    @SerialName("group") val group: String = "",
+    @SerialName("tvg_id") val tvgId: String = "",
+)
+
+@Serializable
+data class IptvFavorites(
+    @SerialName("favorites") val favorites: List<IptvFavorite> = emptyList(),
+    @SerialName("urls") val urls: List<String> = emptyList(),
+)
+
+// -----------------------------------------------------------------
 // EPG
 // -----------------------------------------------------------------
 

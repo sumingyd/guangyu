@@ -1622,13 +1622,25 @@ internal suspend fun AppViewModel.restoreFullBackup(json: String): Result<Unit> 
         if (pyResult.isFailure) return pyResult
 
         // 恢复 UserPrefs（URL 版优先：频道重排后仍能按 URL 匹配）
+        var restoredFavoriteUrls: Set<String>? = null
         backup.optJSONArray("favorites_urls")?.let { arr ->
             val set = (0 until arr.length()).mapNotNull { arr.optString(it, "").takeIf { s -> s.isNotEmpty() } }.toSet()
+            restoredFavoriteUrls = set
             userPrefs.setFavoriteUrls(set)
         }
         backup.optJSONArray("favorites")?.let { arr ->
             val set = (0 until arr.length()).mapNotNull { arr.optInt(it, -1).takeIf { i -> i >= 0 } }.toSet()
             userPrefs.setFavorites(set)
+            // 旧备份只有 idx 版：用当前频道表尽力换成 URL，再写入 Python 真源
+            if (restoredFavoriteUrls == null) {
+                val all = _channels.value
+                restoredFavoriteUrls = set.mapNotNull { all.getOrNull(it)?.url }.toSet()
+            }
+        }
+        restoredFavoriteUrls?.let { urls ->
+            val pyFav = repository.replaceFavoriteUrls(urls)
+            if (pyFav.isFailure) return pyFav.map { Unit }
+            userPrefs.markFavoritesMigrated()
         }
         backup.optJSONArray("history_urls")?.let { arr ->
             val list = (0 until arr.length()).mapNotNull { arr.optString(it, "").takeIf { s -> s.isNotEmpty() } }

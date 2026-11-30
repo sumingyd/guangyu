@@ -104,13 +104,8 @@ internal fun AppViewModel.toggleChannelInfo() {
 
 internal fun AppViewModel.isChannelFavorite(idx: Int): Boolean = _favorites.value.contains(idx)
 
-/** 切换指定频道收藏状态 */
-internal fun AppViewModel.toggleFavoriteByIndex(idx: Int): Boolean {
-    val added = userPrefs.toggleFavorite(idx)
-    _favorites.value = userPrefs.getFavorites()
-    showOsd(if (added) "已收藏" else "已取消收藏")
-    return added
-}
+/** 切换指定频道收藏状态（统一走 Python 真源写入口） */
+internal fun AppViewModel.toggleFavoriteByIndex(idx: Int): Boolean = toggleFavoriteChannel(idx)
 
 internal fun AppViewModel.setLandscapeSidebarVisible(visible: Boolean) {
     _landscapeSidebarVisible.value = visible
@@ -339,6 +334,8 @@ internal fun AppViewModel.loadChannels() {
             }
             // 收藏/历史/队列按 URL 重锚定（订阅重载后 idx 漂移会错位）
             reanchorUserListsToChannels()
+            // 重锚定后再与 Python 真源收敛：此时旧的 idx 收藏已转成 URL 收藏
+            convergeFavoritesWithPython()
             // 列表数据变化（冷启动/订阅刷新/本地增删）后校正页签：
             // 当前页签实际为空而另一页签有数据时切过去，避免停在空列表上
             reconcileListSourceTab()
@@ -386,6 +383,51 @@ internal fun AppViewModel.reanchorUserListsToChannels() {
         userPrefs.setQueueUrls(queueUrls)
     }
     _queue.value = queueUrls.mapNotNull { urlToIdx[it] }
+}
+
+/**
+ * 把 Kotlin 侧收藏缓存与 Python 真源收敛。
+ *
+ * - 未迁移过：Python 已有收藏则以 Python 为准；Python 为空而本地有 URL 收藏，
+ *   则把本地 URL 整体导入 Python（能匹配到时补齐名称/台标），再标记迁移完成。
+ * - 已迁移：一律以 Python 为准，本地只做展示缓存，避免出现两份互不相同的收藏。
+ */
+internal fun AppViewModel.convergeFavoritesWithPython() {
+    if (favoritesConvergeInFlight || _channels.value.isEmpty()) return
+    favoritesConvergeInFlight = true
+    viewModelScope.launch {
+        try {
+            val generation = favoritesWriteGeneration
+            val localUrls = userPrefs.getFavoriteUrls()
+            repository.getFavorites().onSuccess { data ->
+                // 收敛期间用户改过收藏：Python 已是最新，放弃用旧快照覆盖本地缓存
+                if (generation != favoritesWriteGeneration) return@onSuccess
+                val pythonUrls = data.urls.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                if (!userPrefs.isFavoritesMigrated()) {
+                    if (pythonUrls.isEmpty() && localUrls.isNotEmpty()) {
+                        repository.replaceFavoriteUrls(localUrls).onSuccess {
+                            userPrefs.markFavoritesMigrated()
+                            Log.i(AppViewModel.TAG, "favorites migrated to python: ${localUrls.size}")
+                        }.onFailure { e ->
+                            Log.w(AppViewModel.TAG, "favorites migration failed: ${e.message}")
+                        }
+                    } else {
+                        userPrefs.setFavorites(emptySet())
+                        userPrefs.setFavoriteUrls(pythonUrls)
+                        userPrefs.markFavoritesMigrated()
+                    }
+                } else {
+                    userPrefs.setFavorites(emptySet())
+                    userPrefs.setFavoriteUrls(pythonUrls)
+                }
+                reanchorUserListsToChannels()
+            }.onFailure { e ->
+                Log.w(AppViewModel.TAG, "load python favorites failed: ${e.message}")
+            }
+        } finally {
+            favoritesConvergeInFlight = false
+        }
+    }
 }
 
 internal fun AppViewModel.deleteChannel(idx: Int) {
@@ -496,6 +538,7 @@ internal fun AppViewModel.loadUserPrefs() {
     // 频道列表若已就绪则按 URL 重锚定（loadChannels 与本函数异步竞态，
     // 两个方向都要兜底保证最终一致）
     reanchorUserListsToChannels()
+    convergeFavoritesWithPython()
     // 启动提醒定时检查（与 PC 端 QTimer 10 秒间隔对齐）
     startReminderCheck()
     // 启动续播位置自动保存（10 秒间隔，与 Web 端 autoSaveResume 对齐）

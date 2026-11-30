@@ -1044,12 +1044,63 @@ internal fun AppViewModel.computeProgress(): ProgressHelper.ProgressInfo {
 internal fun AppViewModel.toggleFavorite(): Boolean {
     val idx = _currentIdx.value
     if (idx < 0) return false
-    val added = userPrefs.toggleFavorite(idx)
-    // 双写 URL 版本：订阅重载后按 URL 重锚定，idx 漂移不会错位
-    _channels.value.getOrNull(idx)?.let { userPrefs.toggleFavoriteUrl(it.url) }
-    _favorites.value = userPrefs.getFavorites()
-    showOsd(if (added) "已收藏" else "已取消收藏")
-    return added
+    return toggleFavoriteChannel(idx)
+}
+
+/**
+ * 切换频道收藏。
+ *
+ * Python 侧 FavoritesService 是唯一真源：先写 Python，成功后再更新 Kotlin
+ * 侧展示缓存（URL 缓存 + idx 缓存），失败时保持原状并提示，避免两端分叉。
+ */
+internal fun AppViewModel.toggleFavoriteChannel(idx: Int): Boolean {
+    val channel = _channels.value.getOrNull(idx) ?: return false
+    // 首次升级：先把本地存量收藏迁入 Python 真源，再执行本次切换，
+    // 否则本次切换会让 Python 出现非空收藏，导致后续收敛把本地存量当成过期数据丢掉。
+    if (!ensureFavoritesMigrated()) {
+        showOsd("收藏失败", "本地收藏迁移失败，请重试")
+        return false
+    }
+    val target = !userPrefs.isFavoriteUrl(channel.url)
+    val ok = repository.setFavoriteSync(
+        channel.url, target, channel.name, channel.logo, channel.group, channel.tvgId
+    )
+    if (!ok) {
+        showOsd("收藏失败", "本地保存失败，请重试")
+        return !target
+    }
+    favoritesWriteGeneration++
+    userPrefs.setFavoriteUrl(channel.url, target)
+    userPrefs.setFavorite(idx, target)
+    _favorites.value = _favorites.value.toMutableSet().apply {
+        if (target) add(idx) else remove(idx)
+    }
+    showOsd(if (target) "已收藏" else "已取消收藏")
+    return target
+}
+
+/**
+ * 确保 Kotlin 侧收藏已经并入 Python 真源（只做一次）。
+ * Python 已有收藏时以 Python 为准；Python 为空而本地有 URL 收藏时整体导入。
+ */
+private fun AppViewModel.ensureFavoritesMigrated(): Boolean {
+    if (userPrefs.isFavoritesMigrated()) return true
+    val pythonUrls = repository.readFavoriteUrlsSync() ?: return false
+    val localUrls = userPrefs.getFavoriteUrls().toMutableSet()
+    // 极早期点击收藏时 reanchor 可能还没跑：先把旧的 idx 收藏按 URL 转换
+    val legacyIdxs = userPrefs.getFavorites()
+    if (localUrls.isEmpty() && legacyIdxs.isNotEmpty()) {
+        legacyIdxs.forEach { i -> _channels.value.getOrNull(i)?.let { localUrls.add(it.url) } }
+        userPrefs.setFavoriteUrls(localUrls)
+    }
+    if (pythonUrls.isEmpty() && localUrls.isNotEmpty()) {
+        if (!repository.replaceFavoriteUrlsSync(localUrls)) return false
+    } else if (pythonUrls != localUrls) {
+        userPrefs.setFavorites(emptySet())
+        userPrefs.setFavoriteUrls(pythonUrls)
+    }
+    userPrefs.markFavoritesMigrated()
+    return true
 }
 
 internal fun AppViewModel.addToQueue(idx: Int) {

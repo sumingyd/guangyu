@@ -239,6 +239,80 @@ class IptvRepository private constructor() {
         callPyTyped("get_m3u_text", group, validOnly, search)
 
     // -----------------------------------------------------------------
+    // 收藏（Python 侧为唯一真源，Kotlin SharedPreferences 仅作展示缓存）
+    // -----------------------------------------------------------------
+
+    suspend fun getFavorites(): Result<IptvFavorites> =
+        callPyTyped("get_favorites_json")
+
+    /**
+     * 同步写入收藏状态。Chaquopy 调用是阻塞的，但只做一次小型配置写入；
+     * 供点击收藏这类低频操作在调用线程直接等待结果，避免本地缓存先改、
+     * Python 真源写失败造成两端不一致。
+     */
+    fun setFavoriteSync(
+        url: String,
+        present: Boolean,
+        name: String = "",
+        logo: String = "",
+        group: String = "",
+        tvgId: String = "",
+    ): Boolean {
+        if (url.isEmpty()) return false
+        return try {
+            val module = Python.getInstance().getModule("android_bridge")
+            val raw = module.callAttr(
+                "set_favorite", url, present.toString(), name, logo, group, tvgId
+            ).toString()
+            val element = json.parseToJsonElement(raw)
+            !(element is JsonObject && element.containsKey("error"))
+        } catch (e: Throwable) {
+            Log.e(TAG, "setFavoriteSync failed", e)
+            false
+        }
+    }
+
+    /** 同步读取 Python 收藏 URL；失败返回 null（与写入不同，本地无缓存可回退时才调用）。 */
+    fun readFavoriteUrlsSync(): Set<String>? {
+        return try {
+            val module = Python.getInstance().getModule("android_bridge")
+            val raw = module.callAttr("get_favorites_json").toString()
+            val element = json.parseToJsonElement(raw)
+            if (element is JsonObject) {
+                if (element.containsKey("error")) return null
+                val urls = element["urls"] as? JsonArray ?: return emptySet()
+                urls.mapNotNull { it.jsonPrimitive.contentOrNull }.filter { it.isNotEmpty() }.toSet()
+            } else {
+                null
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "readFavoriteUrlsSync failed", e)
+            null
+        }
+    }
+
+    /** 同步整体替换收藏 URL（首次迁移使用；备份恢复走 suspend 版本）。 */
+    fun replaceFavoriteUrlsSync(urls: Collection<String>): Boolean {
+        return try {
+            val module = Python.getInstance().getModule("android_bridge")
+            val raw = json.encodeToString(ListSerializer(String.serializer()), urls.toList())
+            val element = json.parseToJsonElement(
+                module.callAttr("replace_favorite_urls", raw).toString()
+            )
+            !(element is JsonObject && element.containsKey("error"))
+        } catch (e: Throwable) {
+            Log.e(TAG, "replaceFavoriteUrlsSync failed", e)
+            false
+        }
+    }
+
+    /** 用给定 URL 集合整体替换 Python 收藏（首次迁移与备份恢复使用）。 */
+    suspend fun replaceFavoriteUrls(urls: Collection<String>): Result<Int> {
+        val raw = json.encodeToString(ListSerializer(String.serializer()), urls.toList())
+        return callPyTyped<CountResponse>("replace_favorite_urls", raw).map { it.count }
+    }
+
+    // -----------------------------------------------------------------
     // 订阅源管理
     // -----------------------------------------------------------------
 

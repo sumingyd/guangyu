@@ -63,13 +63,20 @@ class UserPrefs private constructor() {
 
     fun getFavorites(): Set<Int> = favoriteStore.getFavorites()
     fun isFavorite(idx: Int): Boolean = favoriteStore.isFavorite(idx)
-    fun toggleFavorite(idx: Int): Boolean = favoriteStore.toggleFavorite(idx)
     fun setFavorites(favorites: Set<Int>) = favoriteStore.setFavorites(favorites)
 
     fun getFavoriteUrls(): Set<String> = favoriteStore.getFavoriteUrls()
     fun isFavoriteUrl(url: String): Boolean = favoriteStore.isFavoriteUrl(url)
-    fun toggleFavoriteUrl(url: String): Boolean = favoriteStore.toggleFavoriteUrl(url)
     fun setFavoriteUrls(urls: Set<String>) = favoriteStore.setFavoriteUrls(urls)
+    fun setFavoriteUrl(url: String, favorite: Boolean) = favoriteStore.setFavoriteUrl(url, favorite)
+    fun setFavorite(idx: Int, favorite: Boolean) = favoriteStore.setFavorite(idx, favorite)
+
+    /** Android 本地收藏是否已完成向 Python 真源的迁移（只迁移一次）。 */
+    fun isFavoritesMigrated(): Boolean = prefs.getBoolean(KEY_FAVORITES_MIGRATED, false)
+
+    fun markFavoritesMigrated() {
+        prefs.edit().putBoolean(KEY_FAVORITES_MIGRATED, true).apply()
+    }
 
     // -----------------------------------------------------------------
     // 历史（委托 HistoryStore）
@@ -578,6 +585,9 @@ class UserPrefs private constructor() {
 
         private const val KEY_ADMIN_AUTO_STOP = "admin_auto_stop"
         private const val DEFAULT_ADMIN_AUTO_STOP = true
+
+        /** 收藏已从 SharedPreferences 迁移到 Python 真源（M0 数据层收敛） */
+        private const val KEY_FAVORITES_MIGRATED = "favorites_migrated_to_python"
 
         private const val KEY_REMINDERS = "epg_reminders"
 

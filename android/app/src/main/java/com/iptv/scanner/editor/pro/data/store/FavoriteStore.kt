@@ -37,21 +37,6 @@ class FavoriteStore(private val prefs: SharedPreferences) {
 
     fun isFavorite(idx: Int): Boolean = ensureFavoritesCache().contains(idx)
 
-    fun toggleFavorite(idx: Int): Boolean {
-        synchronized(this) {
-            val cur = ensureFavoritesCache()
-            val added = if (cur.contains(idx)) {
-                cur.remove(idx)
-                false
-            } else {
-                cur.add(idx)
-                true
-            }
-            prefs.edit().putString(KEY_FAVORITES, JSONArray(cur.toList()).toString()).apply()
-            return added
-        }
-    }
-
     // 批量恢复用 commit()（同步写入）保证一致性，避免恢复过程中崩溃丢失数据
     fun setFavorites(favorites: Set<Int>) {
         synchronized(this) {
@@ -71,21 +56,32 @@ class FavoriteStore(private val prefs: SharedPreferences) {
 
     fun isFavoriteUrl(url: String): Boolean = getFavoriteUrls().contains(url)
 
-    fun toggleFavoriteUrl(url: String): Boolean {
-        val cur = getFavoriteUrls().toMutableSet()
-        val added = if (cur.contains(url)) {
-            cur.remove(url)
-            false
-        } else {
-            cur.add(url)
-            true
-        }
-        prefs.edit().putString(KEY_FAVORITES_URLS, JSONArray(cur.toList()).toString()).apply()
-        return added
-    }
-
     fun setFavoriteUrls(urls: Set<String>) {
         prefs.edit().putString(KEY_FAVORITES_URLS, JSONArray(urls.toList()).toString()).apply()
+    }
+
+    /** 幂等设置单个 URL 的收藏状态（Python 真源写入成功后的本地缓存更新）。 */
+    fun setFavoriteUrl(url: String, favorite: Boolean) {
+        if (url.isEmpty()) return
+        synchronized(this) {
+            val cur = getFavoriteUrls().toMutableSet()
+            val changed = if (favorite) cur.add(url) else cur.remove(url)
+            if (changed) {
+                prefs.edit().putString(KEY_FAVORITES_URLS, JSONArray(cur.toList()).toString()).apply()
+            }
+        }
+    }
+
+    /** 幂等设置单个下标的收藏状态（仅维护本地展示缓存）。 */
+    fun setFavorite(idx: Int, favorite: Boolean) {
+        if (idx < 0) return
+        synchronized(this) {
+            val cur = ensureFavoritesCache()
+            val changed = if (favorite) cur.add(idx) else cur.remove(idx)
+            if (changed) {
+                prefs.edit().putString(KEY_FAVORITES, JSONArray(cur.toList()).toString()).apply()
+            }
+        }
     }
 
     // -----------------------------------------------------------------
