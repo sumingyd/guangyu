@@ -159,6 +159,7 @@ HIDDEN_IMPORTS = [
     "services.lan_sync.peers",
     "services.lan_sync.store",
     "services.lan_sync.engine",
+    "services.lan_sync.discovery",
     "services.lan_sync.server",
     "services.lan_sync.client",
     "services.lan_sync.manager",

@@ -15,6 +15,7 @@ import time
 from utils.app_paths import get_config_dir, get_data_dir
 
 from .client import DEFAULT_SYNC_PORT, SyncClient, SyncError
+from .discovery import DEFAULT_DISCOVERY_PORT, DiscoveryService
 from .engine import SyncEngine
 from .hlc import HLC
 from .identity import DeviceIdentity
@@ -33,7 +34,9 @@ class SyncManager:
     def __init__(self, favorites_service, config_dir: str = None, data_dir: str = None,
                  port: int = DEFAULT_SYNC_PORT,
                  device_name: str = '', sync_interval: float = 20.0,
-                 pair_confirm=None, config_manager=None, on_sources_applied=None):
+                 pair_confirm=None, config_manager=None, on_sources_applied=None,
+                 discovery_port=DEFAULT_DISCOVERY_PORT, discovery_targets=None,
+                 discovery_interval: float = 5.0):
         self._favorites = favorites_service
         # 传入 ConfigManager 才会同步订阅源；只同步收藏时保持 None 即可
         self._config_manager = config_manager
@@ -43,6 +46,10 @@ class SyncManager:
         self._port = DEFAULT_SYNC_PORT if port is None else int(port)
         self._device_name = (device_name or '').strip()
         self._sync_interval = max(1.0, float(sync_interval))
+        # None 表示关闭自动发现（仅手动 IP 配对）
+        self._discovery_port = None if discovery_port is None else int(discovery_port)
+        self._discovery_targets = discovery_targets
+        self._discovery_interval = float(discovery_interval)
         self.pair_confirm = pair_confirm
 
         self._lock = threading.RLock()
@@ -56,6 +63,7 @@ class SyncManager:
         self._engine = None
         self._peers = None
         self._identity = None
+        self._discovery = None
         self._applying = False
         self._started = threading.Event()
         self._start_error = ''
@@ -66,6 +74,7 @@ class SyncManager:
             'device_id': '',
             'device_name': '',
             'peers': 0,
+            'discovered': 0,
             'syncing': False,
             'last_sync': '',
             'last_error': '',
@@ -186,6 +195,18 @@ class SyncManager:
             on_applied=self._handle_applied)
         actual_port = await self._server.start(port)
 
+        # 自动发现失败（端口被占用等）不影响手动 IP 配对与同步本身
+        if self._discovery_port is not None:
+            discovery = DiscoveryService(
+                self._identity, listen_port=self._discovery_port,
+                targets=self._discovery_targets, interval=self._discovery_interval)
+            try:
+                await discovery.start(actual_port)
+                self._discovery = discovery
+            except OSError as exc:
+                logger.warning('局域网自动发现启动失败（不影响手动配对）: %s', exc)
+                self._discovery = None
+
         # 启动时先补齐本机收藏记录，再把历史记录写回收藏，保证上次退出前的进度生效
         self._engine.capture_local()
         self._store.set_meta('hlc', self._hlc.last_hlc())
@@ -219,6 +240,12 @@ class SyncManager:
             except Exception as exc:  # noqa: BLE001
                 logger.warning('关闭同步端口失败: %s', exc)
             self._server = None
+        if self._discovery is not None:
+            try:
+                await self._discovery.stop()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning('关闭自动发现失败: %s', exc)
+            self._discovery = None
         if self._store is not None:
             try:
                 if self._hlc is not None:
@@ -379,6 +406,10 @@ class SyncManager:
     def list_peers(self):
         return self._peers.all() if self._peers is not None else []
 
+    def list_discovered(self):
+        """当前在同一局域网内发现、尚未（或已经）配对的设备。"""
+        return self._discovery.devices() if self._discovery is not None else []
+
     def remove_peer(self, device_id: str) -> bool:
         if self._peers is None:
             return False
@@ -392,4 +423,6 @@ class SyncManager:
             data = dict(self._status)
         if self._peers is not None:
             data['peers'] = len(self._peers.all())
+        if self._discovery is not None:
+            data['discovered'] = len(self._discovery.devices())
         return data

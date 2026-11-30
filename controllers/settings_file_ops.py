@@ -1157,7 +1157,8 @@ class SettingsFileOperations:
 
         hint = QLabel(tr(
             "lan_sync_hint",
-            "只在本机局域网内生效，不经过互联网。配对后收藏和订阅源会自动双向同步，"
+            "只在本机局域网内生效，不经过互联网；同网段会自动发现已开启同步的设备，"
+            "也可手动输入 IP 配对。配对后收藏和订阅源会自动双向同步，"
             "每条源的启用状态一起同步（可同时启用多个源聚合播放）；"
             "取消收藏不会因为另一台设备仍保留而被合并回来。"))
         hint.setWordWrap(True)
@@ -1171,6 +1172,23 @@ class SettingsFileOperations:
         peer_list.setObjectName("sync_peer_list")
         peer_list.setMinimumHeight(110)
         peers_layout.addWidget(peer_list)
+
+        discovered_label = QLabel(tr(
+            "lan_sync_discovered", "同一局域网内自动发现（选中后点配对）："))
+        discovered_label.setWordWrap(True)
+        peers_layout.addWidget(discovered_label)
+        discovered_list = QListWidget()
+        discovered_list.setObjectName("sync_discovered_list")
+        discovered_list.setMinimumHeight(90)
+        peers_layout.addWidget(discovered_list)
+        discovered_row = QHBoxLayout()
+        discovered_row.addStretch()
+        pair_discovered_button = QPushButton(
+            tr("lan_sync_pair_selected", "配对选中设备"))
+        pair_discovered_button.setObjectName("sync_pair_discovered_button")
+        pair_discovered_button.setStyleSheet(AppStyles.common_button_style())
+        discovered_row.addWidget(pair_discovered_button)
+        peers_layout.addLayout(discovered_row)
 
         add_row = QHBoxLayout()
         ip_edit = QLineEdit()
@@ -1211,6 +1229,36 @@ class SettingsFileOperations:
                     item.setToolTip(str(peer.get("last_error")))
                 peer_list.addItem(item)
 
+        def refresh_discovered():
+            if manager is None or not manager.is_running():
+                discovered_list.clear()
+                return
+            paired_ids = {peer.get("device_id") for peer in manager.list_peers()}
+            devices = manager.list_discovered()
+            signature = tuple(
+                (device.get("device_id"), device.get("name"), device.get("host"),
+                 device.get("port"), device.get("device_id") in paired_ids)
+                for device in devices)
+            if signature == getattr(discovered_list, "_last_signature", None):
+                return
+            discovered_list._last_signature = signature
+
+            current = discovered_list.currentItem()
+            selected_id = (current.data(Qt.ItemDataRole.UserRole) or {}).get(
+                "device_id") if current is not None else None
+            discovered_list.clear()
+            for device in devices:
+                name = device.get("name") or tr("lan_sync_unnamed", "未命名设备")
+                address = f"{device.get('host') or ''}:{device.get('port') or ''}"
+                suffix = (tr("lan_sync_already_paired", " · 已配对")
+                          if device.get("device_id") in paired_ids else "")
+                item = QListWidgetItem(f"{name}  ·  {address}{suffix}")
+                item.setData(Qt.ItemDataRole.UserRole, dict(device))
+                discovered_list.addItem(item)
+                # 每秒刷新时保留用户当前选中项，避免点选后又被清空
+                if device.get("device_id") == selected_id:
+                    discovered_list.setCurrentItem(item)
+
         def refresh_status():
             if manager is None:
                 status_label.setText(tr("lan_sync_unavailable", "同步服务不可用"))
@@ -1221,7 +1269,8 @@ class SettingsFileOperations:
                 text = (
                     f"● {tr('lan_sync_running', '同步已开启')}  "
                     f"{tr('lan_sync_port_actual', '端口')}: {status.get('port')}  "
-                    f"{tr('lan_sync_peer_count', '已配对')}: {status.get('peers', 0)}"
+                    f"{tr('lan_sync_peer_count', '已配对')}: {status.get('peers', 0)}  "
+                    f"{tr('lan_sync_discovered_count', '发现')}: {status.get('discovered', 0)}"
                 )
                 if status.get("last_sync"):
                     text += f"\n{tr('lan_sync_last', '最近同步')}: {status.get('last_sync')}"
@@ -1266,7 +1315,7 @@ class SettingsFileOperations:
             refresh_peers()
             refresh_status()
 
-        def _on_pair():
+        def _begin_pair(host, port):
             if manager is None:
                 return
             if not enable_check.isChecked():
@@ -1278,12 +1327,8 @@ class SettingsFileOperations:
                     self.window, tr("lan_sync_pair", "配对新设备"),
                     tr("lan_sync_need_save", "请先点「保存」启动本机同步服务，再配对。"))
                 return
-            try:
-                host, port = parse_peer_address(ip_edit.text(), 8787)
-            except SyncError as exc:
-                QMessageBox.warning(self.window, tr("lan_sync_pair", "配对新设备"), str(exc))
-                return
             pair_button.setEnabled(False)
+            pair_discovered_button.setEnabled(False)
             waiting_code = {'sas': ''}
 
             def _on_waiting(_hello, sas):
@@ -1294,6 +1339,7 @@ class SettingsFileOperations:
                 future = manager.pair_async(host, port, on_waiting=_on_waiting)
             except Exception as exc:  # noqa: BLE001
                 pair_button.setEnabled(True)
+                pair_discovered_button.setEnabled(True)
                 QMessageBox.warning(self.window, tr("lan_sync_pair", "配对新设备"), str(exc))
                 return
 
@@ -1313,6 +1359,7 @@ class SettingsFileOperations:
                     return
                 poll.stop()
                 pair_button.setEnabled(True)
+                pair_discovered_button.setEnabled(True)
                 try:
                     peer = future.result()
                 except Exception as exc:  # noqa: BLE001
@@ -1325,20 +1372,53 @@ class SettingsFileOperations:
                         tr("lan_sync_pair_ok", "已与「{name}」配对，收藏与订阅源会自动同步。").format(
                             name=peer.get("name") or str(peer.get("device_id", ""))[:8]))
                 refresh_peers()
+                refresh_discovered()
                 refresh_status()
 
             poll.timeout.connect(_check)
             poll.start()
 
+        def _on_pair():
+            if manager is None:
+                return
+            try:
+                host, port = parse_peer_address(ip_edit.text(), 8787)
+            except SyncError as exc:
+                QMessageBox.warning(self.window, tr("lan_sync_pair", "配对新设备"), str(exc))
+                return
+            _begin_pair(host, port)
+
+        def _on_pair_discovered():
+            item = discovered_list.currentItem()
+            if item is None:
+                return
+            device = item.data(Qt.ItemDataRole.UserRole) or {}
+            device_id = device.get("device_id")
+            if manager is None or not device_id:
+                return
+            if any(peer.get("device_id") == device_id for peer in manager.list_peers()):
+                QMessageBox.information(
+                    self.window, tr("lan_sync_pair", "配对新设备"),
+                    tr("lan_sync_already_paired_hint", "这台设备已经配对，无需重复操作。"))
+                return
+            try:
+                port = int(device.get("port") or 8787)
+            except (TypeError, ValueError):
+                port = 8787
+            _begin_pair(str(device.get("host") or ""), port)
+
         pair_button.clicked.connect(_on_pair)
+        pair_discovered_button.clicked.connect(_on_pair_discovered)
         sync_button.clicked.connect(_on_sync_now)
         unpair_button.clicked.connect(_on_unpair)
 
         timer = QTimer(container)
         timer.setInterval(1000)
         timer.timeout.connect(refresh_status)
+        timer.timeout.connect(refresh_discovered)
         timer.start()
         refresh_peers()
+        refresh_discovered()
         refresh_status()
         return container
 
