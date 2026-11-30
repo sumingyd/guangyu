@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication
 
 from core.idle_policy import IdlePolicy, IdleSnapshot
 from core.log_manager import global_logger as logger
+from utils.thread_safety import safe_single_shot
 
 __all__ = ['IdleRenderController', 'POLICY_STOP', 'POLICY_SLOW']
 
@@ -463,6 +464,9 @@ class IdleRenderController(QObject):
             if self._idle:
                 self._apply_active('input')
         elif etype in _WINDOW_STATE_EVENTS and obj is self._window:
-            # 最小化/恢复/显示/隐藏后立刻重算，不等下一轮轮询
-            QTimer.singleShot(0, self._evaluate)
+            # 最小化/恢复/显示/隐藏后立刻重算，不等下一轮轮询。
+            # 用带 shiboken 校验的延迟调用：窗口/控制器可能在本轮回调前已被销毁，
+            # 裸 QTimer.singleShot 会调用到已删除的 QObject，Windows 上表现为
+            # processEvents 阶段 access violation。
+            safe_single_shot(0, self, self._evaluate)
         return False

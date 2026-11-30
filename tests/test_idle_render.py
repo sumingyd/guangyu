@@ -17,7 +17,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 pytest.importorskip('PySide6.QtWidgets')
 
-from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtCore import QEvent, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from core.idle_render import IdleRenderController, POLICY_SLOW, POLICY_STOP  # noqa: E402
@@ -185,6 +185,25 @@ def test_status_snapshot_is_observable(app):
     assert status['idle'] is False
     assert status['registered'] == ['a']
     assert {'enter_count', 'exit_count', 'paused_timers', 'reason'} <= set(status)
+
+
+def test_window_state_event_defers_with_validity_guard(app, monkeypatch):
+    """窗口显隐后的立即重算必须走带对象有效性校验的延迟调用。
+
+    裸 QTimer.singleShot 在窗口/控制器先被销毁、事件稍后才处理时会调用到
+    已删除的 QObject；Windows CI 上表现为 processEvents 阶段的 access violation。
+    """
+    window = _WindowStub()
+    ctrl = _make_controller(window)
+    calls = []
+    monkeypatch.setattr('core.idle_render.safe_single_shot',
+                        lambda ms, target, cb: calls.append((ms, target, cb)))
+
+    ctrl.eventFilter(window, QEvent(QEvent.Type.Show))
+
+    assert calls and calls[0][0] == 0
+    assert calls[0][1] is ctrl
+    assert calls[0][2] == ctrl._evaluate
 
 
 class _BrokenPolicy:
