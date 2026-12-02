@@ -103,10 +103,11 @@ internal fun LanSyncLandscapeSection(viewModel: AppViewModel) {
         errorText = ""
         scope.launch {
             val port = portInput.trim().toIntOrNull() ?: 8787
-            val saved = viewModel.saveSyncSettings(enabledInput, deviceNameInput.trim(), port)
+            val result = viewModel.saveSyncSettings(enabledInput, deviceNameInput.trim(), port)
+            val saved = result.getOrNull()
             saving = false
             if (saved == null) {
-                errorText = "保存失败，请确认同步服务已初始化"
+                errorText = "保存失败：${result.exceptionOrNull()?.message ?: "未知错误"}"
             } else {
                 status = saved
                 portInput = saved.port.toString()

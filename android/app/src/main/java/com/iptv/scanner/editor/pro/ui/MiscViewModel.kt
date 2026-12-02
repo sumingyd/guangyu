@@ -1035,8 +1035,8 @@ internal suspend fun AppViewModel.saveSyncSettings(
     enabled: Boolean,
     deviceName: String,
     port: Int
-): SyncStatus? =
-    repository.setSyncSettings(enabled, deviceName, port).getOrNull()
+): Result<SyncStatus> =
+    repository.setSyncSettings(enabled, deviceName, port)
 
 internal suspend fun AppViewModel.fetchSyncStatus(): SyncStatus? =
     repository.getSyncStatus().getOrNull()
