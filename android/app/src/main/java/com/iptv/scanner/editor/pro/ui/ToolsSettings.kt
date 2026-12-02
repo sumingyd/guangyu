@@ -204,6 +204,7 @@ import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.SyncAlt
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
@@ -753,8 +754,8 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
     // 底栏 TAB 的 UP 落点 + 详情关闭后的焦点回归：设置列表每一行都挂 FocusRequester。
     // - 底栏居中悬浮、正上方是 Mini 播放条，几何 UP 永远只会回到播放条，入口必须显式注册；
     // - BACK 关闭右侧详情后，焦点回到「进入详情前那一行」，而不是永远回第一项。
-    val rowFocuses = remember { List(22) { FocusRequester() } }
-    val rowBrings = remember { List(22) { BringIntoViewRequester() } }
+    val rowFocuses = remember { List(23) { FocusRequester() } }
+    val rowBrings = remember { List(23) { BringIntoViewRequester() } }
     var showLogoSourcePanel by remember { mutableStateOf(false) }
     var lastFocusedRow by remember { mutableStateOf(0) }
     val scrollScope = rememberCoroutineScope()
@@ -978,10 +979,22 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
                 splitDetailOrToggle(isLandscape, viewModel.networkPanelOpen, { NetworkPanel(viewModel = viewModel) }) { viewModel.toggleNetworkPanel() }
             }
             AptvRow(
+                Icons.Default.SyncAlt,
+                "局域网同步",
+                "收藏与订阅源 / 多端同步",
+                modifier = rowModifier(20)
+            ) {
+                splitDetailOrToggle(
+                    isLandscape,
+                    viewModel.lanSyncPanelOpen,
+                    { LanSyncPanel(viewModel = viewModel) }
+                ) { viewModel.toggleLanSyncPanel() }
+            }
+            AptvRow(
                 Icons.Default.CloudSync,
                 "GitHub 加速代理",
                 value = if (githubProxyEnabled) "已开启 · $githubProxySelected" else "已关闭",
-                modifier = rowModifier(20)
+                modifier = rowModifier(21)
             ) {
                 splitDetailOrToggle(
                     isLandscape,
@@ -998,7 +1011,7 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
                 Icons.Default.Image,
                 "台标来源",
                 value = "本地 / M3U / EPG / 规则",
-                modifier = rowModifier(21)
+                modifier = rowModifier(22)
             ) {
                 showLogoSourcePanel = true
             }

@@ -131,6 +131,7 @@ enum class MenuActionId {
     TOGGLE_DISABLE_EPG,
     TOGGLE_DISABLE_FAVORITE,
     NETWORK,
+    LAN_SYNC,
     GITHUB_PROXY,
     TOOLS,
     SCREENSHOT,
@@ -598,6 +599,13 @@ object MenuCatalog {
                 action = MenuAction(MenuActionId.NETWORK)
             ),
             MenuEntryModel(
+                id = "network:lan-sync",
+                title = "局域网同步",
+                subtitle = "收藏与订阅源 / 多端同步",
+                icon = Icons.Default.SyncAlt,
+                action = MenuAction(MenuActionId.LAN_SYNC)
+            ),
+            MenuEntryModel(
                 id = "network:github-proxy",
                 title = "GitHub 加速代理",
                 subtitle = if (state.githubProxyEnabled) "已开启 · ${state.githubProxySelected}" else "已关闭",
@@ -862,6 +870,10 @@ fun AppViewModel.dispatchMenuAction(action: MenuAction, host: MenuHost) {
         MenuActionId.NETWORK -> {
             host.closeHost()
             toggleNetworkPanel()
+        }
+        MenuActionId.LAN_SYNC -> {
+            host.closeHost()
+            toggleLanSyncPanel()
         }
         MenuActionId.GITHUB_PROXY -> {
             host.closeHost()

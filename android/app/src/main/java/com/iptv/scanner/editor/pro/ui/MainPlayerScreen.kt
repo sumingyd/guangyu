@@ -232,6 +232,7 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     val mappingPanelOpen by viewModel.mappingPanelOpen.collectAsState()
     val avSyncPanelOpen by viewModel.avSyncPanelOpen.collectAsState()
     val networkPanelOpen by viewModel.networkPanelOpen.collectAsState()
+    val lanSyncPanelOpen by viewModel.lanSyncPanelOpen.collectAsState()
     val githubProxyPanelOpen by viewModel.githubProxyPanelOpen.collectAsState()
     val toolsPanelOpen by viewModel.toolsPanelOpen.collectAsState()
     val playerToolsOpen by viewModel.playerToolsOpen.collectAsState()
@@ -283,7 +284,7 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
             fileBrowserOpen || sourceManagerOpen || playerSettingsOpen || videoSettingsOpen ||
             audioSettingsOpen || subtitleSettingsOpen || subtitleSearchOpen || playbackPanelOpen ||
             screenshotPanelOpen || viewSettingsOpen || aboutPanelOpen || mappingPanelOpen ||
-            avSyncPanelOpen || networkPanelOpen || githubProxyPanelOpen || toolsPanelOpen || playerToolsOpen || scanPanelOpen ||
+            avSyncPanelOpen || networkPanelOpen || lanSyncPanelOpen || githubProxyPanelOpen || toolsPanelOpen || playerToolsOpen || scanPanelOpen ||
             reminderPanelOpen || resumePanelOpen || bookmarkPanelOpen || epgTimelineOpen ||
             searchPanelOpen || streamQualityPanelOpen || recentPanelOpen || clipExportPanelOpen ||
             audioVisualizerOpen || lyricsOpen || channelInfoOpen || openUrlDialogOpen -> {
@@ -410,7 +411,7 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
             menuPanelOpen || sourceManagerOpen || playerSettingsOpen ||
                     videoSettingsOpen || audioSettingsOpen || subtitleSettingsOpen || subtitleSearchOpen ||
                     playbackPanelOpen || screenshotPanelOpen || viewSettingsOpen || aboutPanelOpen ||
-                    mappingPanelOpen || avSyncPanelOpen || networkPanelOpen || githubProxyPanelOpen || toolsPanelOpen || playerToolsOpen || scanPanelOpen ||
+                    mappingPanelOpen || avSyncPanelOpen || networkPanelOpen || lanSyncPanelOpen || githubProxyPanelOpen || toolsPanelOpen || playerToolsOpen || scanPanelOpen ||
                     reminderPanelOpen || resumePanelOpen || bookmarkPanelOpen ||
                     epgTimelineOpen || searchPanelOpen || streamQualityPanelOpen ||
                     recentPanelOpen || clipExportPanelOpen || audioVisualizerOpen || lyricsOpen ||
@@ -1243,6 +1244,13 @@ viewModel.mpv.setMute(savedMute)
         if (networkPanelOpen) {
             PortraitPanelDialog(onDismiss = { viewModel.toggleNetworkPanel() }) {
                 NetworkPanel(viewModel = viewModel)
+            }
+        }
+
+        // 局域网同步（独立入口：主菜单 / 设置 → 网络 → 局域网同步）
+        if (lanSyncPanelOpen) {
+            PortraitPanelDialog(onDismiss = { viewModel.toggleLanSyncPanel() }) {
+                LanSyncPanel(viewModel = viewModel)
             }
         }
 

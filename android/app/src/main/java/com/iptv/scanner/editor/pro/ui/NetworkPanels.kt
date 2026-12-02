@@ -226,6 +226,21 @@ fun NetworkPanel(viewModel: AppViewModel) {
     }
 }
 
+/**
+ * 局域网同步独立面板：手机竖屏 / 电视车机横屏都从这里直接进入，
+ * 不再需要先打开「网络增强」再滚到底部。
+ */
+@Composable
+fun LanSyncPanel(viewModel: AppViewModel) {
+    PanelScaffold(
+        title = "局域网同步",
+        subtitle = "收藏与订阅源 / 同一 Wi-Fi 多端同步",
+        onClose = { viewModel.toggleLanSyncPanel() }
+    ) {
+        LanSyncSection(viewModel)
+    }
+}
+
 // -----------------------------------------------------------------
 // GitHub 加速代理（设置 -> 网络）
 // -----------------------------------------------------------------

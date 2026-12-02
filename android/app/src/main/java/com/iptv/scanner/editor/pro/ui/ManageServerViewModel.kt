@@ -741,6 +741,11 @@ internal fun AppViewModel.toggleNetworkPanel() {
     if (!_networkPanelOpen.value) showControlsAutoHide()
 }
 
+internal fun AppViewModel.toggleLanSyncPanel() {
+    _lanSyncPanelOpen.value = !_lanSyncPanelOpen.value
+    if (!_lanSyncPanelOpen.value) showControlsAutoHide()
+}
+
 internal fun AppViewModel.toggleGithubProxyPanel() {
     _githubProxyPanelOpen.value = !_githubProxyPanelOpen.value
     if (!_githubProxyPanelOpen.value) showControlsAutoHide()

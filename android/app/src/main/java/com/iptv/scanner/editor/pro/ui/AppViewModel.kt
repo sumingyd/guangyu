@@ -1017,6 +1017,10 @@ internal var _channelInputJob: kotlinx.coroutines.Job? = null
     internal val _networkPanelOpen = MutableStateFlow(false)
     val networkPanelOpen: StateFlow<Boolean> = _networkPanelOpen.asStateFlow()
 
+    // 局域网同步面板（独立入口，不再埋在「网络增强」底部）
+    internal val _lanSyncPanelOpen = MutableStateFlow(false)
+    val lanSyncPanelOpen: StateFlow<Boolean> = _lanSyncPanelOpen.asStateFlow()
+
     // GitHub 加速代理设置面板（设置 → 网络）
     internal val _githubProxyPanelOpen = MutableStateFlow(false)
     val githubProxyPanelOpen: StateFlow<Boolean> = _githubProxyPanelOpen.asStateFlow()
@@ -1423,7 +1427,7 @@ internal var currentIsLocalFile: Boolean
         _fileBrowserOpen, _sourceManagerOpen, _playerSettingsOpen, _videoSettingsOpen,
         _audioSettingsOpen, _subtitleSettingsOpen, _subtitleSearchOpen, _playbackPanelOpen,
         _screenshotPanelOpen, _viewSettingsOpen, _aboutPanelOpen, _mappingPanelOpen,
-        _avSyncPanelOpen, _networkPanelOpen, _githubProxyPanelOpen, _toolsPanelOpen, _scanPanelOpen,
+        _avSyncPanelOpen, _networkPanelOpen, _lanSyncPanelOpen, _githubProxyPanelOpen, _toolsPanelOpen, _scanPanelOpen,
         _reminderPanelOpen, _resumePanelOpen, _bookmarkPanelOpen, _epgTimelineOpen,
         _searchPanelOpen, _streamQualityPanelOpen, _recentPanelOpen, _clipExportPanelOpen,
         _audioVisualizerOpen, _lyricsOpen, _exitConfirmOpen, _channelInfoOpen,
@@ -1819,7 +1823,7 @@ internal var currentIsLocalFile: Boolean
                 _screenshotPanelOpen.value || _viewSettingsOpen.value ||
                 _aboutPanelOpen.value || _updateDialogOpen.value || _exitConfirmOpen.value || _openUrlDialogOpen.value ||
                 _mappingPanelOpen.value || _avSyncPanelOpen.value ||
-                _networkPanelOpen.value || _githubProxyPanelOpen.value || _toolsPanelOpen.value || _scanPanelOpen.value ||
+                _networkPanelOpen.value || _lanSyncPanelOpen.value || _githubProxyPanelOpen.value || _toolsPanelOpen.value || _scanPanelOpen.value ||
                 _reminderPanelOpen.value || _resumePanelOpen.value || _bookmarkPanelOpen.value ||
                 _epgTimelineOpen.value || _searchPanelOpen.value ||
                 _streamQualityPanelOpen.value ||
