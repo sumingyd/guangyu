@@ -1438,22 +1438,16 @@ internal var currentIsLocalFile: Boolean
         _openUrlDialogOpen, _updateDialogOpen, _landscapeSidebarVisible, _playerToolsOpen
     ) { arr -> arr.any { it } }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    /** PiP 回调（Activity 注入，ViewModel 不能直接调用 Activity 方法）
-     *  使用 WeakReference 防止 Configuration Change 后旧 Activity 泄漏 */
-    internal var _onEnterPip: java.lang.ref.WeakReference<() -> Unit>? = null
-    var onEnterPip: (() -> Unit)?
-        get() = _onEnterPip?.get()
-        set(value) {
-            _onEnterPip = if (value != null) java.lang.ref.WeakReference(value) else null
-        }
+    /**
+     * PiP / 全屏切换回调（Activity 注入，ViewModel 不能直接调用 Activity 方法）。
+     *
+     * 必须持有强引用：lambda 只被 WeakReference 引用时，除注入那一刻外没有任何强引用，
+     * 下一次 GC 就会被回收，之后点击画中画、双击视频、点全屏按钮全部静默失效。
+     * ViewModel 生命周期不超出宿主 Activity，在 Activity.onDestroy 中置空即可避免泄漏。
+     */
+    var onEnterPip: (() -> Unit)? = null
 
-    /** 全屏切换回调（Activity 注入，切换横竖屏） */
-    internal var _onToggleFullscreen: java.lang.ref.WeakReference<() -> Unit>? = null
-    var onToggleFullscreen: (() -> Unit)?
-        get() = _onToggleFullscreen?.get()
-        set(value) {
-            _onToggleFullscreen = if (value != null) java.lang.ref.WeakReference(value) else null
-        }
+    var onToggleFullscreen: (() -> Unit)? = null
 
     fun toggleFullscreen() {
         onToggleFullscreen?.invoke()
