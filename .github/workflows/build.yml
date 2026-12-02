@@ -169,7 +169,14 @@ jobs:
       - name: Run tests
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q
+        # Windows 不支持 fork，无法像 Linux 那样用 pytest-forked 隔离。
+        # 无头 Qt 在整场跑时会被前面测试遗留的 Qt 对象影响，processEvents()
+        # 偶发 access violation；这里把频谱测试单独起一个进程执行，
+        # 让两组测试各自拥有独立的 Qt 生命周期。
+        run: |
+          python -m pytest -q --ignore=tests/test_loopback_spectrum.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest -q tests/test_loopback_spectrum.py
 
       - name: Build executable
         run: python build.py
