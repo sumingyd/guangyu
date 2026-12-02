@@ -312,6 +312,9 @@ it.onRequestTextureViewFallback = {
     internal val _multiViewState = MutableStateFlow(MultiViewState())
     val multiViewState: StateFlow<MultiViewState> = _multiViewState.asStateFlow()
 
+    /** 进入多画面前 mpv 的静音状态（退出多画面时恢复，避免残留静音或误取消用户静音） */
+    internal var mpvMutedBeforeMultiView: Boolean? = null
+
     /** 副画面播放器实例池（key=视口索引，value=SubPlayer） */
     internal val subPlayers = mutableMapOf<Int, SubPlayer>()
 

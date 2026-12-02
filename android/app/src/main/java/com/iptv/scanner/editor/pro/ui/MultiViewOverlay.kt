@@ -318,7 +318,7 @@ private fun ViewportCell(
                     ) {
                         Icon(
                             if (viewport.isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                            contentDescription = if (viewport.isMuted) "取消静音" else "静音",
+                            contentDescription = if (viewport.isMuted) "把声音切到此画面" else "声音在此画面，点击恢复跟随焦点",
                             tint = if (viewport.isMuted) tvPalette.dangerSoft else Color.White,
                             modifier = Modifier.size(18.dp)
                         )

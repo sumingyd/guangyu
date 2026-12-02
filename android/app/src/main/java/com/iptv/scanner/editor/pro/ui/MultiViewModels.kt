@@ -37,7 +37,7 @@ enum class MultiViewLayout(val count: Int, val displayName: String) {
  * @param channelName 频道名（用于 UI 显示，空画面为"未播放"）
  * @param isError 播放错误标志（如协议不支持）
  * @param errorMessage 错误信息
- * @param isMuted 是否静音（主画面默认不静音，副画面默认静音；用户可手动切换）
+ * @param isMuted 是否静音（同一时刻只有音频归属视口不静音，见 [MultiViewState.audioOwnerIndex]）
  */
 data class MultiViewport(
     val index: Int,
@@ -58,19 +58,36 @@ data class MultiViewport(
  * @param layout 当前布局
  * @param viewports 视口列表（长度 = layout.count）
  * @param focusedIndex 焦点视口索引（TV 端 D-pad 切换焦点）
+ * @param audioPinnedIndex 音频锁定视口索引（null=声音跟随焦点；非 null=声音固定在该视口）
  * @param active 是否激活多画面模式
  */
 data class MultiViewState(
     val active: Boolean = false,
     val layout: MultiViewLayout = MultiViewLayout.DUAL,
     val viewports: List<MultiViewport> = emptyList(),
-    val focusedIndex: Int = 0
+    val focusedIndex: Int = 0,
+    val audioPinnedIndex: Int? = null
 ) {
     /** 主画面视口（index=0） */
     val primaryViewport: MultiViewport? get() = viewports.firstOrNull { it.isPrimary }
 
     /** 焦点视口 */
     val focusedViewport: MultiViewport? get() = viewports.getOrNull(focusedIndex)
+
+    /**
+     * 声音归属视口：锁定优先，否则跟随焦点。
+     * 同一时刻只有这一格出声，其余格一律静音（只改音量，不停播）。
+     * 焦点落在空画面时保持最近的有效归属（第一个有频道的视口），避免切换焦点把声音切没。
+     */
+    val audioOwnerIndex: Int
+        get() {
+            audioPinnedIndex?.let { p ->
+                if (viewports.getOrNull(p)?.isEmpty == false) return p
+            }
+            if (viewports.getOrNull(focusedIndex)?.isEmpty == false) return focusedIndex
+            viewports.firstOrNull { !it.isEmpty }?.let { return it.index }
+            return focusedIndex
+        }
 
     /** 第一个空闲视口（用于添加新频道） */
     val firstEmptyViewport: MultiViewport?

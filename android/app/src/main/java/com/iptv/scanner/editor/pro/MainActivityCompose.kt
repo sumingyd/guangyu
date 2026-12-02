@@ -857,7 +857,12 @@ class MainActivityCompose : ComponentActivity() {
                 return true
             }
             KeyEvent.KEYCODE_VOLUME_MUTE -> {
-                viewModel.mpv.toggleMute()
+                // 多画面模式下静音键用于切换「声音固定 / 跟随焦点」，直接静音 mpv 会与音频归属状态脱节
+                if (viewModel.multiViewState.value.active) {
+                    viewModel.toggleMultiViewAudioPin()
+                } else {
+                    viewModel.mpv.toggleMute()
+                }
                 return true
             }
         }
@@ -872,7 +877,8 @@ class MainActivityCompose : ComponentActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_M -> {
-                    viewModel.mpv.toggleMute()
+                    if (viewModel.multiViewState.value.active) viewModel.toggleMultiViewAudioPin()
+                    else viewModel.mpv.toggleMute()
                     return true
                 }
                 // 音量键交给系统处理（PHONE 模式不拦截，显示系统音量条）
@@ -992,7 +998,8 @@ class MainActivityCompose : ComponentActivity() {
                 return true
             }
             KeyEvent.KEYCODE_M -> {
-                viewModel.mpv.toggleMute()
+                if (viewModel.multiViewState.value.active) viewModel.toggleMultiViewAudioPin()
+                else viewModel.mpv.toggleMute()
                 return true
             }
             KeyEvent.KEYCODE_VOLUME_UP -> {

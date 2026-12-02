@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VideoSettings
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.ViewModule
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Web
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.iptv.scanner.editor.pro.data.IptvSource
@@ -117,6 +118,7 @@ enum class MenuActionId {
     PLAYBACK,
     MULTI_VIEW_ENTER,
     MULTI_VIEW_EXIT,
+    MULTI_VIEW_AUDIO_PIN,
     THEME_PICKER,
     TOGGLE_LIQUID_GLASS,
     TOGGLE_GLASS_REFRACTION,
@@ -196,6 +198,10 @@ data class MenuRuntimeState(
     val sources: List<IptvSource> = emptyList(),
     val selectedSource: String = "",
     val multiViewLayout: MultiViewLayout? = null,
+    /** 多画面音频锁定视口（null=跟随焦点） */
+    val multiViewAudioPinnedIndex: Int? = null,
+    /** 多画面当前焦点视口（用于文案展示） */
+    val multiViewFocusedIndex: Int = 0,
     val perChannelEnabled: Boolean = false,
     val hasChannelSettings: Boolean = false,
     val githubProxyEnabled: Boolean = false,
@@ -402,7 +408,18 @@ object MenuCatalog {
                 MultiViewLayout.NINE -> MultiViewLayout.DUAL
                 else -> MultiViewLayout.DUAL
             }
+            val pinned = state.multiViewAudioPinnedIndex
             listOf(
+                MenuEntryModel(
+                    id = "multiview:audio",
+                    title = if (pinned != null) "声音固定在画面 ${pinned + 1}" else "声音跟随焦点",
+                    subtitle = if (pinned != null) "点击恢复随焦点切换"
+                    else "点击固定到画面 ${state.multiViewFocusedIndex + 1}",
+                    icon = Icons.AutoMirrored.Filled.VolumeUp,
+                    action = MenuAction(MenuActionId.MULTI_VIEW_AUDIO_PIN),
+                    isToggle = true,
+                    toggleValue = pinned != null
+                ),
                 MenuEntryModel(
                     id = "multiview:switch",
                     title = "切换为${other.displayName}",
@@ -849,6 +866,8 @@ fun AppViewModel.dispatchMenuAction(action: MenuAction, host: MenuHost) {
             host.closeHost()
             exitMultiView()
         }
+        // 多画面音频开关：就地切换（固定到焦点格 / 恢复跟随），不关面板
+        MenuActionId.MULTI_VIEW_AUDIO_PIN -> toggleMultiViewAudioPin()
         // 弹窗类：纯 UI 状态，由宿主弹出
         MenuActionId.THEME_PICKER -> host.openThemePicker()
         MenuActionId.UI_MODE_PICKER -> host.openUiModePicker()

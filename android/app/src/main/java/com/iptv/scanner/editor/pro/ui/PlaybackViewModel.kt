@@ -1145,7 +1145,10 @@ internal fun AppViewModel.enterMultiView(layout: MultiViewLayout = MultiViewLayo
         showOsd("多画面", "请先选择一个频道")
         return
     }
+    // 记录进入前的 mpv 静音状态：进入后声音归主画面（必须解除静音，否则 UI 显示有声但实际无声），退出时还原
+    mpvMutedBeforeMultiView = _player.value.muted.value
     _multiViewState.value = MultiViewState.create(layout, primaryIdx, primaryName)
+    applyMultiViewAudio()
     closeAllPanels()
     // 隐藏控制层，让多画面网格完整可见（用户按 CENTER 可重新显示控制层）
     hideControls()
@@ -1157,6 +1160,16 @@ internal fun AppViewModel.exitMultiView() {
     releaseAllSubPlayers()
     _multiViewState.value = MultiViewState()
     _subPlayerStates.value = emptyMap()
+    // 还原进入前的 mpv 静音状态：多画面里可能把声音固定到副画面而静音了主画面
+    val restoreMute = mpvMutedBeforeMultiView
+    mpvMutedBeforeMultiView = null
+    if (restoreMute != null) {
+        try {
+            _player.value.setMute(restoreMute)
+        } catch (e: Throwable) {
+            Log.w(AppViewModel.TAG, "exitMultiView: restore mute failed: ${e.message}")
+        }
+    }
     // 退出多画面后显示控制层（自动隐藏），让用户看到操作选项
     showControlsAutoHide()
     showOsd("多画面", "已退出多画面模式")
@@ -1174,7 +1187,14 @@ internal fun AppViewModel.switchMultiViewLayout(layout: MultiViewLayout) {
     val newViewports = (0 until layout.count).map { i ->
         current.viewports.getOrNull(i) ?: MultiViewport(index = i)
     }
-    _multiViewState.value = current.copy(layout = layout, viewports = newViewports)
+    _multiViewState.value = current.copy(
+        layout = layout,
+        viewports = newViewports,
+        focusedIndex = current.focusedIndex.coerceIn(0, layout.count - 1),
+        // 锁定视口被裁掉时回到跟随焦点
+        audioPinnedIndex = current.audioPinnedIndex?.takeIf { it < layout.count }
+    )
+    applyMultiViewAudio()
     showOsd("多画面", "已切换到${layout.displayName}")
 }
 
@@ -1219,16 +1239,17 @@ internal fun AppViewModel.addChannelToMultiView(channelIdx: Int): Int {
             put(targetIdx, subPlayer.state.value)
         }
 
-        // 更新视口状态
+        // 更新视口状态。静音状态不能直接写死：该格可能正是音频归属视口，
+        // 且复用的 SubPlayer 可能仍处于上一频道的非静音音量，统一交给 applyMultiViewAudio 同步
         _multiViewState.value = state.copy(
             viewports = state.viewports.map {
                 if (it.index == targetIdx) it.copy(
                     channelIdx = channelIdx,
-                    channelName = channel.name,
-                    isMuted = true
+                    channelName = channel.name
                 ) else it
             }
         )
+        applyMultiViewAudio()
         showOsd("多画面", "${channel.name} → 画面 ${targetIdx + 1}")
 
         return targetIdx
@@ -1239,34 +1260,71 @@ internal fun AppViewModel.addChannelToMultiView(channelIdx: Int): Int {
     }
 }
 
+/**
+ * 把多画面的声音归属同步到播放器：归属视口取消静音，其余视口静音。
+ *
+ * 只改音量，不停播、不重建播放器；没有频道的视口不创建播放器。
+ */
+internal fun AppViewModel.applyMultiViewAudio(state: MultiViewState = _multiViewState.value) {
+    if (!state.active) return
+    val owner = state.audioOwnerIndex
+    // 同步 UI 静音标记，保证喇叭图标与实际出声一致
+    val synced = state.viewports.map { vp ->
+        val shouldMute = vp.index != owner
+        if (vp.isMuted == shouldMute) vp else vp.copy(isMuted = shouldMute)
+    }
+    if (synced != state.viewports) {
+        _multiViewState.value = state.copy(viewports = synced)
+    }
+    synced.forEach { vp ->
+        try {
+            if (vp.index == 0) {
+                _player.value.setMute(vp.isMuted)
+            } else {
+                subPlayers[vp.index]?.setMuted(vp.isMuted)
+            }
+        } catch (e: Throwable) {
+            Log.w(AppViewModel.TAG, "applyMultiViewAudio: viewport=${vp.index}, failed: ${e.message}")
+        }
+    }
+}
+
+/**
+ * 每格喇叭按钮：把声音切到该格并固定；对当前音频归属格再点一次则恢复跟随焦点。
+ */
 internal fun AppViewModel.toggleMultiViewMute(viewportIndex: Int) {
     val state = _multiViewState.value
     if (!state.active) return
     val viewport = state.viewports.getOrNull(viewportIndex) ?: return
     if (viewport.isEmpty) return  // 空画面无需静音
 
-    val newMuted = !viewport.isMuted
+    val newPin = if (state.audioPinnedIndex == viewportIndex) null else viewportIndex
+    _multiViewState.value = state.copy(audioPinnedIndex = newPin)
+    applyMultiViewAudio()
 
-    // 更新 UI 状态
-    _multiViewState.value = state.copy(
-        viewports = state.viewports.map {
-            if (it.index == viewportIndex) it.copy(isMuted = newMuted) else it
-        }
+    Log.i(AppViewModel.TAG, "toggleMultiViewMute: viewport=$viewportIndex, pinned=$newPin")
+    showOsd(
+        "多画面",
+        if (newPin == null) "声音跟随焦点"
+        else "声音固定到画面 ${viewportIndex + 1}"
     )
+}
 
-    // 应用到 Player
-    try {
-        if (viewportIndex == 0) {
-            _player.value.setMute(newMuted)
-        } else {
-            subPlayers[viewportIndex]?.setMuted(newMuted)
-        }
-    } catch (e: Throwable) {
-        Log.w(AppViewModel.TAG, "toggleMultiViewMute: viewport=$viewportIndex, failed: ${e.message}")
-    }
-
-    Log.i(AppViewModel.TAG, "toggleMultiViewMute: viewport=$viewportIndex, muted=$newMuted")
-    showOsd("多画面", "画面 ${viewportIndex + 1} ${if (newMuted) "已静音" else "已取消静音"}")
+/**
+ * 遥控器可达的音频开关：未固定时把声音固定到当前焦点格；已固定时恢复跟随焦点。
+ */
+internal fun AppViewModel.toggleMultiViewAudioPin() {
+    val state = _multiViewState.value
+    if (!state.active) return
+    val newPin = if (state.audioPinnedIndex != null) null else state.focusedIndex
+    _multiViewState.value = state.copy(audioPinnedIndex = newPin)
+    applyMultiViewAudio()
+    Log.i(AppViewModel.TAG, "toggleMultiViewAudioPin: pinned=$newPin, focus=${state.focusedIndex}")
+    showOsd(
+        "多画面",
+        if (newPin == null) "声音跟随焦点"
+        else "声音固定到画面 ${newPin + 1}"
+    )
 }
 
 internal fun AppViewModel.removeFromMultiView(viewportIndex: Int) {
@@ -1277,7 +1335,13 @@ internal fun AppViewModel.removeFromMultiView(viewportIndex: Int) {
     val newViewports = state.viewports.map { vp ->
         if (vp.index == viewportIndex) MultiViewport(index = viewportIndex) else vp
     }
-    _multiViewState.value = state.copy(viewports = newViewports)
+    _multiViewState.value = state.copy(
+        viewports = newViewports,
+        // 关闭的是焦点格/锁定格时回到主画面，避免声音归属指向空画面导致全部静音
+        focusedIndex = if (state.focusedIndex == viewportIndex) 0 else state.focusedIndex,
+        audioPinnedIndex = state.audioPinnedIndex?.takeIf { it != viewportIndex }
+    )
+    applyMultiViewAudio()
 }
 
 internal fun AppViewModel.getSubPlayer(viewportIndex: Int): SubPlayer? {
@@ -1308,7 +1372,10 @@ internal fun AppViewModel.setFocusedViewport(viewportIndex: Int) {
     val state = _multiViewState.value
     if (!state.active) return
     if (viewportIndex !in state.viewports.indices) return
+    if (state.focusedIndex == viewportIndex) return
     _multiViewState.value = state.copy(focusedIndex = viewportIndex)
+    // 未锁定时声音跟随焦点；已锁定时焦点移动不改声音
+    if (state.audioPinnedIndex == null) applyMultiViewAudio()
 }
 
 

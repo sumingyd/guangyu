@@ -1113,6 +1113,8 @@ private fun MenuColumn(
         sources = sources,
         selectedSource = selectedSource,
         multiViewLayout = if (multiViewState.active) multiViewState.layout else null,
+        multiViewAudioPinnedIndex = multiViewState.audioPinnedIndex,
+        multiViewFocusedIndex = multiViewState.focusedIndex,
         perChannelEnabled = perChannelEnabled,
         hasChannelSettings = hasChannelSettings,
         githubProxyEnabled = githubProxyEnabled,
