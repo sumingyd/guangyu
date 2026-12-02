@@ -31,10 +31,16 @@ import services.loopback_spectrum_service as svc  # noqa: E402
 from ui.screensaver_widget import ScreenSaverWidget  # noqa: E402
 
 
+# 与其它 Qt 测试模块一致：保留强引用，避免模块结束后 QApplication 被回收，
+# 导致后续 processEvents() 访问悬空实例（Windows 上表现为 access violation）。
+_APP_REF = None
+
+
 @pytest.fixture(scope='module', autouse=True)
 def app():
-    instance = QApplication.instance() or QApplication([])
-    yield instance
+    global _APP_REF
+    _APP_REF = QApplication.instance() or QApplication([])
+    yield _APP_REF
 
 
 @pytest.fixture

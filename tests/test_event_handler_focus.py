@@ -23,11 +23,18 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QPushButton, QWidget
 from controllers.event_handler import EventHandler
 
 
+# 模块结束后仍保留 QApplication 的强引用：PySide6 在 Python 包装对象被回收时
+# 会销毁底层 QApplication，后续测试模块再调用 processEvents() 会访问悬空实例，
+# 在 Windows 上表现为 access violation。
+_APP_REF = None
+
+
 @pytest.fixture(scope="module")
 def qapp():
     """复用（或创建）offscreen QApplication。"""
-    app = QApplication.instance() or QApplication([])
-    yield app
+    global _APP_REF
+    _APP_REF = QApplication.instance() or QApplication([])
+    yield _APP_REF
 
 
 def _make_main_window(qapp):
