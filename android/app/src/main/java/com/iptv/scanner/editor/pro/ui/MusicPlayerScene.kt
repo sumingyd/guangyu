@@ -61,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -105,7 +106,7 @@ import kotlin.random.Random
 
 /** 音乐播放页全屏背景可视化风格（与设置项 UserPrefs 中的 0..3 一一对应） */
 internal enum class MusicVisualizerStyle(val label: String, val shortLabel: String) {
-    RIDGES("频谱山脉", "山脉"),
+    SPECTRUM("极光频谱", "频谱"),
     RADIAL("环形脉冲", "脉冲"),
     PARTICLES("粒子流体", "粒子"),
     CURTAIN("流动极光", "极光");
@@ -115,12 +116,6 @@ internal enum class MusicVisualizerStyle(val label: String, val shortLabel: Stri
     }
 }
 
-private val RidgeColors = listOf(
-    Color(0xFF113247), Color(0xFF27327A), Color(0xFF7A2A7C), Color(0xFF080B12)
-)
-private val RidgeHighlights = listOf(
-    Color(0xFF2DD4BF), Color(0xFF818CF8), Color(0xFFE879F9), Color(0xFF1E293B)
-)
 private val AuroraRibbonColors = listOf(
     Color(0xFF2DD4BF), Color(0xFF4ADE80), Color(0xFFA78BFA),
     Color(0xFFF472B6), Color(0xFF38BDF8), Color(0xFFC084FC)
@@ -130,8 +125,8 @@ private val ParticleColors = listOf(
 )
 
 private fun visualizerBackground(style: MusicVisualizerStyle): Brush = when (style) {
-    MusicVisualizerStyle.RIDGES -> Brush.verticalGradient(
-        listOf(Color(0xFF0A1224), Color(0xFF04060C))
+    MusicVisualizerStyle.SPECTRUM -> Brush.verticalGradient(
+        listOf(Color(0xFF091428), Color(0xFF03050B))
     )
     MusicVisualizerStyle.RADIAL -> Brush.radialGradient(
         listOf(Color(0xFF2A1454), Color(0xFF0A0718), Color(0xFF04050A))
@@ -682,8 +677,8 @@ private fun FullScreenVisualizer(
     Canvas(modifier = modifier) {
         val t = time.floatValue
         when (style) {
-            MusicVisualizerStyle.RIDGES ->
-                drawSpectrumRidges(smoothed, stars, t, barCount, lowPower)
+            MusicVisualizerStyle.SPECTRUM ->
+                drawAuroraSpectrum(smoothed, stars, t, barCount, lowPower)
             MusicVisualizerStyle.RADIAL ->
                 drawRadialPulse(smoothed, stars, t, barCount, lowPower)
             MusicVisualizerStyle.PARTICLES ->
@@ -729,47 +724,126 @@ private fun DrawScope.drawStars(stars: FloatArray, t: Float, maxHeight: Float) {
     }
 }
 
-private fun DrawScope.drawSpectrumRidges(
+private fun DrawScope.drawAuroraSpectrum(
     smoothed: FloatArray,
     stars: FloatArray,
     t: Float,
     bars: Int,
     lowPower: Boolean,
 ) {
-    drawStars(stars, t, 0.52f)
-    val steps = if (lowPower) 40 else 64
-    for (layer in 0 until 4) {
-        val baseY = size.height * (0.55f + layer * 0.075f)
-        val amp = size.height * (0.085f + layer * 0.035f)
-        val fill = Path()
-        val top = Path()
-        var first = true
-        fill.moveTo(0f, size.height)
-        for (s in 0..steps) {
-            val x = size.width * s / steps
-            val bin = smoothed[((s * bars / (steps + 1)) + layer * 5) % bars]
-            val wave = (sin(s * 0.36f + t * (0.4f + layer * 0.09f) + layer * 1.9f) + 1f) * 0.5f
-            val level = (bin * 0.78f + wave * 0.22f).coerceIn(0f, 1f)
-            val y = baseY - level * amp
-            fill.lineTo(x, y)
-            if (first) {
-                top.moveTo(x, y)
-                first = false
-            } else {
-                top.lineTo(x, y)
-            }
-        }
-        fill.lineTo(size.width, size.height)
-        fill.close()
-        drawPath(fill, RidgeColors[layer])
-        if (!lowPower) {
-            drawPath(
-                top,
-                RidgeHighlights[layer].copy(alpha = 0.72f),
-                style = Stroke(width = 1.4.dp.toPx())
+    drawStars(stars, t, 0.46f)
+    if (bars <= 0) return
+    // 一根横向极光渐变贯穿整个频谱：每根柱子取自己所在位置的颜色，保持多色层次
+    val brush = Brush.horizontalGradient(AuroraRibbonColors, startX = 0f, endX = size.width)
+    val baseline = size.height * 0.57f
+    val maxBar = size.height * 0.27f
+    val slot = size.width / bars
+    val barWidth = (slot * 0.56f).coerceAtLeast(2.dp.toPx())
+    val minBar = 2.dp.toPx()
+    val capHeight = if (lowPower) 0f else 1.8.dp.toPx()
+
+    // 地平线光晕，压住柱脚并给画面一个发光基底
+    drawLine(
+        brush = brush,
+        start = Offset(0f, baseline),
+        end = Offset(size.width, baseline),
+        strokeWidth = 10.dp.toPx(),
+        cap = StrokeCap.Round,
+        alpha = 0.05f
+    )
+    drawLine(
+        brush = brush,
+        start = Offset(0f, baseline),
+        end = Offset(size.width, baseline),
+        strokeWidth = 3.dp.toPx(),
+        cap = StrokeCap.Round,
+        alpha = 0.12f
+    )
+    drawLine(
+        brush = brush,
+        start = Offset(0f, baseline),
+        end = Offset(size.width, baseline),
+        strokeWidth = 1.dp.toPx(),
+        cap = StrokeCap.Round,
+        alpha = 0.30f
+    )
+
+    // 光晕 / 柱体 / 倒影 / 柱顶 / 高光分别合并成一条 Path，
+    // 每帧固定 5~7 次 drawPath，避免几十根柱子逐根绘制拖慢低端设备
+    val glowPath = Path()
+    val bodyPath = Path()
+    val reflectionPath = Path()
+    val capPath = Path()
+    val corePath = Path()
+    val envelope = Path()
+    val glowWidth = (barWidth * 1.55f).coerceAtMost(slot * 0.92f)
+    for (i in 0 until bars) {
+        val level = spectrumLevel(smoothed, i, t)
+        val h = minBar + level * maxBar
+        val left = i * slot + (slot - barWidth) / 2f
+        val top = baseline - h
+        val radius = barWidth / 2f
+        val glowLeft = i * slot + (slot - glowWidth) / 2f
+        glowPath.addRoundRect(
+            RoundRect(
+                glowLeft, baseline - h, glowLeft + glowWidth, baseline,
+                glowWidth / 2f, glowWidth / 2f
             )
+        )
+        bodyPath.addRoundRect(
+            RoundRect(left, top, left + barWidth, baseline, radius, radius)
+        )
+        // 倒影只取柱高的一小段，避免和歌词/控制舱抢视觉
+        reflectionPath.addRoundRect(
+            RoundRect(
+                left, baseline + 1.dp.toPx(), left + barWidth,
+                baseline + 1.dp.toPx() + h * 0.38f, radius, radius
+            )
+        )
+        if (!lowPower) {
+            capPath.addRoundRect(
+                RoundRect(
+                    left + barWidth * 0.18f, top,
+                    left + barWidth * 0.82f, top + capHeight,
+                    capHeight / 2f, capHeight / 2f
+                )
+            )
+            corePath.moveTo(left + barWidth / 2f, top + capHeight * 2f)
+            corePath.lineTo(left + barWidth / 2f, baseline - 1.dp.toPx())
+        }
+        val centerX = left + barWidth / 2f
+        if (i == 0) {
+            envelope.moveTo(centerX, top)
+        } else {
+            envelope.lineTo(centerX, top)
         }
     }
+
+    drawPath(glowPath, brush, alpha = 0.09f)
+    drawPath(reflectionPath, brush, alpha = 0.16f)
+    drawPath(bodyPath, brush, alpha = 0.88f)
+    if (!lowPower) {
+        drawPath(capPath, Color.White.copy(alpha = 0.50f))
+        drawPath(
+            path = corePath,
+            color = Color.White.copy(alpha = 0.10f),
+            style = Stroke(width = 0.8.dp.toPx())
+        )
+    }
+    // 柱顶包络线：把离散频谱连成一条连续的极光波形
+    drawPath(
+        path = envelope,
+        brush = brush,
+        alpha = 0.55f,
+        style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+    )
+}
+
+/** 频谱柱高：真实频段 + 轻微呼吸，避免静音时整排柱子完全不动。 */
+private fun spectrumLevel(smoothed: FloatArray, index: Int, t: Float): Float {
+    val raw = smoothed[index].coerceIn(0f, 1f)
+    val motion = (sin(index * 0.55f + t * 1.35f) + 1f) * 0.5f
+    return (raw * 0.90f + 0.04f + motion * 0.06f).coerceIn(0.03f, 1f)
 }
 
 private fun DrawScope.drawRadialPulse(
