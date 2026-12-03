@@ -504,7 +504,15 @@ internal fun TvSplitLayout(
                             )
                         }
                         // 停止
-                        IconButton(onClick = { viewModel.stopPlay() }, modifier = Modifier.size(32.dp).tvFocusBorder()) {
+                        // 分屏播放页没有可继续停留的播放目标：停止后与竖屏一致回到频道列表首页，
+                        // 否则只剩「未选择频道」的空播放页，用户看不到任何频道入口。
+                        IconButton(
+                            onClick = {
+                                viewModel.stopPlay()
+                                viewModel.showHomeScreen()
+                            },
+                            modifier = Modifier.size(32.dp).tvFocusBorder()
+                        ) {
                             Icon(Icons.Default.Stop, "停止", tint = oc.iconTint, modifier = Modifier.size(17.dp))
                         }
                         Spacer(modifier = Modifier.weight(1f))
