@@ -62,6 +62,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -237,6 +239,14 @@ private fun VisualizerStyleSwitcher(
         onStyleChange(entries[next])
     }
     val dotBase = if (isTv) 9 else 6
+    // TV 上音频页覆盖在视频页之上，底层控件仍在组合树里；显式选中本入口，
+    // 保证遥控器可直接左右切换，不被底层不可见焦点抢走。
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(isTv) {
+        if (isTv) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
     Row(
         modifier = modifier
             .staticGlass(
@@ -245,6 +255,7 @@ private fun VisualizerStyleSwitcher(
                 glossAlpha = 0.10f,
                 rimAlphaScale = 0.85f
             )
+            .focusRequester(focusRequester)
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
