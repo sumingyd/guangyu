@@ -712,8 +712,7 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel) {
     // 全屏覆盖页（竖屏弹窗）：Dialog 独立窗口无法采样主窗口背景 —— 静态光泽玻璃，可模糊透出下层界面观感。
     // 分屏详情宿主内（LocalSplitDetailEmbedded）：不包整块玻璃底座，让 SettingsGroup 分组卡片一块一块呈现
     val liquidGlass = com.iptv.scanner.editor.pro.ui.LocalLiquidGlass.current
-    val useGlass = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported() &&
-        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val useGlass = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()
     val embedded = LocalSplitDetailEmbedded.current
     val body: @Composable () -> Unit = {
         Column(

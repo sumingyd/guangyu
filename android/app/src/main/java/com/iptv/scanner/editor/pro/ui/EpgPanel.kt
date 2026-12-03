@@ -67,9 +67,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.iptv.scanner.editor.pro.data.IptvEpgProgram
 import com.iptv.scanner.editor.pro.player.CatchupHelper
-import com.iptv.scanner.editor.pro.ui.theme.LocalHazeState
 import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
-import com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported
+import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 import kotlinx.coroutines.delay
@@ -272,8 +271,8 @@ private fun EpgPanelBody(viewModel: AppViewModel) {
 @Composable
 fun PortraitEpgBottomSheet(viewModel: AppViewModel) {
     val liquidGlass = LocalLiquidGlass.current
-    val hazeState = LocalHazeState.current
-    val useGlass = liquidGlass && isLiquidBlurSupported() && hazeState != null
+    // 静态玻璃不依赖采样，API29+ 即可渲染
+    val useGlass = liquidGlass && isLiquidGlassSupported()
 
     // 进入动画：蒙层淡入 + 卡片从底部滑入
     var visible by remember { mutableStateOf(false) }

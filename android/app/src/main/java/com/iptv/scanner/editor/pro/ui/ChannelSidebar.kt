@@ -443,7 +443,7 @@ internal fun PortraitListScreen(
                 // 底部弹窗玻璃化：独立窗口走静态玻璃（磨砂+光斑+描边）
                 com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
                     enabled = com.iptv.scanner.editor.pro.ui.LocalLiquidGlass.current &&
-                        com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported(),
+                        com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                     cornerRadius = 28.dp,
                     staticGlass = true,
                     fallbackColor = MaterialTheme.colorScheme.surface,
@@ -521,7 +521,7 @@ internal fun PortraitListScreen(
                 // 底部弹窗玻璃化：独立窗口走静态玻璃（磨砂+光斑+描边）
                 com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
                     enabled = com.iptv.scanner.editor.pro.ui.LocalLiquidGlass.current &&
-                        com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported(),
+                        com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                     cornerRadius = 28.dp,
                     staticGlass = true,
                     fallbackColor = MaterialTheme.colorScheme.surface,
@@ -608,7 +608,7 @@ internal fun PortraitListScreen(
                 // 底部弹窗玻璃化：独立窗口走静态玻璃（磨砂+光斑+描边）
                 com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
                     enabled = com.iptv.scanner.editor.pro.ui.LocalLiquidGlass.current &&
-                        com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported(),
+                        com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                     cornerRadius = 28.dp,
                     staticGlass = true,
                     fallbackColor = MaterialTheme.colorScheme.surface,
@@ -851,7 +851,7 @@ private fun ChannelListPanel(
 
             // 频道行：圆角玻璃卡片（磨砂+光斑+描边），当前播放行叠加品牌色高亮
             com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-                enabled = LocalLiquidGlass.current && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported(),
+                enabled = LocalLiquidGlass.current && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                 cornerRadius = 12.dp,
                 staticGlass = true,
                 fallbackColor = if (isCurrent) AptvAccent.copy(alpha = 0.12f)
@@ -1077,7 +1077,7 @@ internal fun ChannelThumbnailPanel(
 
             // 宫格卡：圆角玻璃卡片（磨砂+光斑+描边），当前播放卡叠加品牌色高亮
             com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-                enabled = LocalLiquidGlass.current && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported(),
+                enabled = LocalLiquidGlass.current && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                 cornerRadius = 12.dp,
                 staticGlass = true,
                 fallbackColor = if (isCurrent) AptvAccent.copy(alpha = 0.12f)

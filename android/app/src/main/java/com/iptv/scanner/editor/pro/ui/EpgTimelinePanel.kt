@@ -92,7 +92,7 @@ fun EpgTimelinePanel(viewModel: AppViewModel, glassContainer: Boolean = false) {
         // 拟态玻璃底座：与 TAB 栏一致的真模糊玻璃（haze 实时取景，非静态发暗玻璃）
         val liquidGlass by viewModel.liquidGlass.collectAsState()
         com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-            enabled = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported(),
+            enabled = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
             cornerRadius = 20.dp,
             fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
             modifier = Modifier.fillMaxSize()
@@ -330,7 +330,7 @@ private fun EpgTimelinePanelAptv(viewModel: AppViewModel, glassContainer: Boolea
         // 拟态玻璃底座：与 TAB 栏一致的真模糊玻璃（haze 实时取景，非静态发暗玻璃）
         val liquidGlass by viewModel.liquidGlass.collectAsState()
         com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-            enabled = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported(),
+            enabled = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
             cornerRadius = 20.dp,
             fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
             modifier = Modifier.fillMaxSize()

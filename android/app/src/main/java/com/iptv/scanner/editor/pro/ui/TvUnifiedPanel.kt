@@ -89,7 +89,7 @@ import com.iptv.scanner.editor.pro.ui.theme.tvGlassSelected
 import com.iptv.scanner.editor.pro.ui.theme.GlassPanel
 import com.iptv.scanner.editor.pro.ui.theme.DarkOverlayTheme
 import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
-import com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported
+import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
 import java.util.Locale
 
 // 侧边栏风格配色（主色统一为竖屏 APTV 橙红 AptvAccent）
@@ -539,7 +539,7 @@ private fun SourceSwitchColumn(
     modifier: Modifier = Modifier
 ) {
     LiquidGlassSurface(
-        enabled = liquidGlass && isLiquidBlurSupported(),
+        enabled = liquidGlass && isLiquidGlassSupported(),
         cornerRadius = 10.dp,
         staticGlass = true,
         overlayDark = true,
@@ -661,7 +661,7 @@ private fun QuickMenuColumn(
 ) {
     // 玻璃化：替换原 0x80222222 实底（与统一面板玻璃卡片同材质）
     LiquidGlassSurface(
-        enabled = liquidGlass && isLiquidBlurSupported(),
+        enabled = liquidGlass && isLiquidGlassSupported(),
         cornerRadius = 10.dp,
         staticGlass = true,
         overlayDark = true,

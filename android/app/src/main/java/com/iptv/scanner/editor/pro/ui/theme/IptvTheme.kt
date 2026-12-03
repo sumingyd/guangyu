@@ -251,7 +251,7 @@ fun GlassCard(
 ) {
     val oc = rememberPlayerOverlayColors()
     val liquidGlass = com.iptv.scanner.editor.pro.ui.LocalLiquidGlass.current
-    val enabled = liquidGlass && isLiquidBlurSupported()
+    val enabled = liquidGlass && isLiquidGlassSupported()
     Box(modifier = modifier) {
         LiquidGlassSurface(
             enabled = enabled,
@@ -278,7 +278,7 @@ fun GlassPanel(
     // 永远看起来是深色（用户切浅色后误以为没生效）。浅色主题改用亮玻璃 + 主题文字色。
     val useDarkOverlay = overlayDark && isDarkTheme()
     LiquidGlassSurface(
-        enabled = liquidGlass && isLiquidBlurSupported(),
+        enabled = liquidGlass && isLiquidGlassSupported(),
         cornerRadius = cornerRadius,
         staticGlass = true,
         overlayDark = useDarkOverlay,

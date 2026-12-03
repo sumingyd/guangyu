@@ -375,7 +375,7 @@ internal fun PortraitInfoBarV2(viewModel: AppViewModel) {
     // 标题栏：玻璃条（亮磨砂，跟随玻璃开关），降级为原实底
     val liquidGlass by viewModel.liquidGlass.collectAsState()
     LiquidGlassSurface(
-        enabled = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported(),
+        enabled = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
         cornerRadius = 14.dp,
         staticGlass = true,
         fallbackColor = oc.topBarBg.copy(alpha = 0.80f),
@@ -509,7 +509,7 @@ internal fun PortraitControlsV2(viewModel: AppViewModel) {
     // 控制条：玻璃条（亮磨砂，跟随玻璃开关），降级为原实底
     val liquidGlass by viewModel.liquidGlass.collectAsState()
     LiquidGlassSurface(
-        enabled = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported(),
+        enabled = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
         cornerRadius = 14.dp,
         staticGlass = true,
         fallbackColor = oc.infoBarBg.copy(alpha = 0.80f),

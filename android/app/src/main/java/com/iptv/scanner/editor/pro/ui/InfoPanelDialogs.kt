@@ -452,8 +452,7 @@ internal fun ChannelInfoDialog(viewModel: AppViewModel) {
     // 玻璃化弹窗（与退出确认弹窗同模式）：独立 window 走静态玻璃，
     // 非玻璃态由 fallbackColor 提供圆角实底，不叠加 background 防黑直角
     val glass = LocalLiquidGlass.current &&
-        com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported() &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()
     // TV/横屏遥控器：弹窗是独立 window，不主动抢焦点时方向键常留在下层界面上
     val closeFocusRequester = remember { FocusRequester() }
     LaunchedEffect(wide) {
@@ -739,7 +738,7 @@ internal fun PortraitMediaInfoBar(viewModel: AppViewModel) {
     // 媒体信息行：玻璃条（亮磨砂），降级为原实底
     val liquidGlass by viewModel.liquidGlass.collectAsState()
     com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-        enabled = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported(),
+        enabled = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
         cornerRadius = 12.dp,
         staticGlass = true,
         fallbackColor = oc.infoBarBg,

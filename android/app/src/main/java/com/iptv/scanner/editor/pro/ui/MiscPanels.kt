@@ -329,8 +329,7 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
 
     // iOS 风格玻璃退出弹窗：圆角玻璃卡片 + 居中标题 + 竖排选项（独立窗口走静态玻璃）
         val glass = LocalLiquidGlass.current &&
-            com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported() &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()
         Dialog(onDismissRequest = { viewModel.dismissExitConfirm() }) {
             LaunchedEffect(Unit) {
                 kotlinx.coroutines.delay(50)
@@ -465,8 +464,7 @@ fun DlnaCastPanel(viewModel: AppViewModel) {
     }
 
     val glass = LocalLiquidGlass.current &&
-        com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported() &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()
     Dialog(
         onDismissRequest = { viewModel.dismissDlnaPanel() },
         properties = DialogProperties(usePlatformDefaultWidth = false)

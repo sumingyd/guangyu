@@ -553,7 +553,7 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                     containerColor = Color.Transparent
                 ) {
                     com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-                        enabled = LocalLiquidGlass.current && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported(),
+                        enabled = LocalLiquidGlass.current && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                         cornerRadius = 28.dp,
                         staticGlass = true,
                         fallbackColor = MaterialTheme.colorScheme.surface,
@@ -621,7 +621,7 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                     containerColor = Color.Transparent
                 ) {
                     com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-                        enabled = LocalLiquidGlass.current && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported(),
+                        enabled = LocalLiquidGlass.current && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                         cornerRadius = 28.dp,
                         staticGlass = true,
                         fallbackColor = MaterialTheme.colorScheme.surface,

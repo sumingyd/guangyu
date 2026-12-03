@@ -97,7 +97,7 @@ internal fun AptvGlassChip(
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
 ) {
     val liquidGlass = LocalLiquidGlass.current
-    if (liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported()) {
+    if (liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()) {
         // 轻量单层玻璃（与玻璃按钮同风格）：小部件上叠加厚霜/双描边会出现「两层玻璃」观感
         // 浅色主题：白底上白描边不可见，描边改用深灰蓝低透明度提供轮廓（与 LightGlass 一致）
         // 亮玻璃 / 暗玻璃两套材质全部取自 palette token（effect.glass_*），
@@ -135,7 +135,7 @@ internal fun OutlinedButton(
     content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
 ) {
     val liquidGlass = LocalLiquidGlass.current
-    if (liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported()) {
+    if (liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()) {
         val contentColor = tvPalette.textPrimary
         val shape = RoundedCornerShape(50)
         Box(
@@ -191,7 +191,7 @@ internal fun Button(
     content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
 ) {
     val liquidGlass = LocalLiquidGlass.current
-    if (liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported()) {
+    if (liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()) {
         val shape = RoundedCornerShape(50)
         Box(
             modifier = modifier
@@ -242,7 +242,7 @@ internal fun IconButton(
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
 ) {
     val liquidGlass = LocalLiquidGlass.current
-    if (liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported()) {
+    if (liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()) {
         Box(
             modifier = modifier
                 .size(34.dp)
@@ -289,7 +289,7 @@ internal fun AptvGroupCard(
 ) {
     val liquidGlass = LocalLiquidGlass.current
     LiquidGlassSurface(
-        enabled = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidBlurSupported(),
+        enabled = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
         cornerRadius = 12.dp,
         staticGlass = true,
         // 关闭/降级：原 55% surfaceVariant 实底
