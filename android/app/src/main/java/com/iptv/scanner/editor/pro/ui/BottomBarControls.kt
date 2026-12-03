@@ -254,17 +254,9 @@ internal fun PortraitBottomTabBar(
                     .clip(RoundedCornerShape(10.dp))
                     .then(
                         if (isSelected) Modifier
-                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
                             .border(
                                 1.dp,
                                 MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
-                                RoundedCornerShape(10.dp)
-                            )
-                            .background(
-                                androidx.compose.ui.graphics.Brush.verticalGradient(
-                                    0f to tvPalette.glassGloss,
-                                    1f to Color.Transparent
-                                ),
                                 RoundedCornerShape(10.dp)
                             )
                         else Modifier

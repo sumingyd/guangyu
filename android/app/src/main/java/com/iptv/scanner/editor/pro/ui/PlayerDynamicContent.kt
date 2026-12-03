@@ -253,17 +253,9 @@ internal fun PortraitPlayerDynamicContent(viewModel: AppViewModel) {
                             .clip(tabShape)
                             .then(
                                 if (isSelected) Modifier
-                                    .background(MaterialTheme.colorScheme.surfaceVariant, tabShape)
                                     .border(
                                         1.dp,
                                         MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
-                                        tabShape
-                                    )
-                                    .background(
-                                        androidx.compose.ui.graphics.Brush.verticalGradient(
-                                            0f to tvPalette.glassGloss,
-                                            1f to Color.Transparent
-                                        ),
                                         tabShape
                                     )
                                 else Modifier
