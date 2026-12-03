@@ -559,7 +559,8 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                         fallbackColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(com.iptv.scanner.editor.pro.ui.theme.glassBaseScrim(0.78f))
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(com.iptv.scanner.editor.pro.ui.theme.glassPanelScrim(0.78f))
                     ) {
                         androidx.compose.foundation.lazy.LazyColumn(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
@@ -627,7 +628,8 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                         fallbackColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(com.iptv.scanner.editor.pro.ui.theme.glassBaseScrim(0.78f))
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(com.iptv.scanner.editor.pro.ui.theme.glassPanelScrim(0.78f))
                     ) {
                         androidx.compose.foundation.lazy.LazyColumn(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),

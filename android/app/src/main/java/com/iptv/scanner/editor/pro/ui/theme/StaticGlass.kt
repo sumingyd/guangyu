@@ -84,3 +84,27 @@ fun Modifier.staticGlass(
 fun glassBaseScrim(alpha: Float, base: Color = MaterialTheme.colorScheme.surface): Color =
     if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) base.copy(alpha = alpha)
     else Color.Transparent
+
+/**
+ * 浮层（底部弹窗/侧栏面板）衬底。
+ *
+ * 深色沿用原来的压暗衬底；浅色给一层低透明度浅色磨砂，
+ * 让弹窗和背后的频道墙拉开层级，但不会变成死白。
+ * 调用方必须先把 Modifier 裁成弹窗圆角，否则衬底会画成方角。
+ */
+@Composable
+fun glassPanelScrim(alpha: Float): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) {
+        Color(0xFF10131A).copy(alpha = alpha)
+    } else {
+        Color.White.copy(alpha = alpha)
+    }
+
+/** 底栏 TAB 的衬底：只压平背后滚动的频道卡，不做成实底 */
+@Composable
+fun glassBarScrim(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) {
+        Color(0xFF10131A).copy(alpha = 0.38f)
+    } else {
+        Color.White.copy(alpha = 0.34f)
+    }

@@ -314,6 +314,8 @@ internal fun PortraitBottomTabBar(
             .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
             .height(62.dp)
             .shadow(8.dp, tabShape)
+            .clip(tabShape)
+            .background(com.iptv.scanner.editor.pro.ui.theme.glassBarScrim())
     } else {
         modifier
             .fillMaxWidth()
@@ -322,6 +324,8 @@ internal fun PortraitBottomTabBar(
             .padding(bottom = 8.dp)
             .height(62.dp)
             .shadow(8.dp, tabShape)
+            .clip(tabShape)
+            .background(com.iptv.scanner.editor.pro.ui.theme.glassBarScrim())
     }
     val barContent: @Composable () -> Unit = {
         LiquidGlassSurface(
