@@ -302,34 +302,42 @@ private val OverlayGlass = GlassBase(
     edgeInnerDark = 0.16f
 )
 
-/** 浅色主题：薄白玻璃 + 阴影浮起 + 深色描边可辨 */
+/**
+ * 浅色主题：薄透玻璃 + 阴影浮起 + 深灰蓝细描边。
+ *
+ * 这里不能用高不透明度的白色霜层：浅色页底本身接近白色，再叠 60%~70% 的白
+ * 就会变成一块「垫了白底」的实心卡。改用 10%~14% 的浅色 tint，靠细描边和
+ * 阴影勾出轮廓，让画布/列表背景透出来。
+ */
 private val LightGlass = GlassBase(
     tintColor = Color.White,
-    tintAlpha = 0.16f,
-    canvasTintAlpha = 0.12f,
+    tintAlpha = 0.14f,
+    canvasTintAlpha = 0.10f,
+    // 采样层为空时仍保持半透，不铺白底
     noSampleBrush = Brush.verticalGradient(
-        listOf(Color(0xE0FFFFFF), Color(0xDBF2F4F8), Color(0xDBFFFFFF))
+        listOf(Color(0x33FFFFFF), Color(0x2EF2F4F8), Color(0x38FFFFFF))
     ),
-    saturation = 1.8f,
-    brightness = 1.04f,
+    saturation = 1.3f,
+    brightness = 1.02f,
     fallbackSolid = Color(0xFFE8EAF0),
     frostBrush = Brush.verticalGradient(
-        listOf(Color(0xBAFFFFFF), Color(0xA3FFFFFF), Color(0x99FFFFFF))
+        listOf(Color(0x24FFFFFF), Color(0x1AF2F4F8), Color(0x1FFFFFFF))
     ),
     glossBrush = Brush.verticalGradient(
-        0f to Color.White.copy(alpha = 0.22f),
-        0.35f to Color.White.copy(alpha = 0.06f),
+        0f to Color.White.copy(alpha = 0.10f),
+        0.35f to Color.White.copy(alpha = 0.03f),
         0.7f to Color.Transparent,
-        1f to Color.Black.copy(alpha = 0.03f)
+        1f to Color.Black.copy(alpha = 0.02f)
     ),
     shadowElevation = 8.dp,
     shadowAmbient = Color(0x1F000000),
     shadowSpot = Color(0x33000000),
     // 白底上白描边不可见，改用深灰蓝提供轮廓
-    borderTop = 0.30f, borderMid = 0.10f, borderBottom = 0.18f,
-    innerHighlight = 0.30f,
-    innerTopShadow = 0.06f, innerBottomShadow = 0.08f, innerTopSheen = 0.18f,
-    edgeInnerDark = 0.08f
+    borderTop = 0.28f, borderMid = 0.08f, borderBottom = 0.16f,
+    // 内侧白高光压到最低，避免叠出奶白边
+    innerHighlight = 0.10f,
+    innerTopShadow = 0.04f, innerBottomShadow = 0.05f, innerTopSheen = 0.06f,
+    edgeInnerDark = 0.06f
 )
 
 /**

@@ -1070,7 +1070,13 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel) {
             fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = if (useGlass) 0.82f else 1f))
+                .background(
+                    if (useGlass) {
+                        com.iptv.scanner.editor.pro.ui.theme.glassBaseScrim(0.82f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    }
+                )
         ) { body() }
     }
 }

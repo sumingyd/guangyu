@@ -2,11 +2,14 @@ package com.iptv.scanner.editor.pro.ui.theme
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -69,3 +72,15 @@ fun Modifier.staticGlass(
     .background(StaticGlass.tintBrush(tintAlpha))
     .background(StaticGlass.glossBrush(glossAlpha))
     .border(borderWidth, StaticGlass.rimBrush(rimAlphaScale), shape)
+
+/**
+ * 玻璃卡片下方的衬底。
+ *
+ * 深色主题保留原来的半透明压暗，保证视频/文字上的可读性；
+ * 浅色主题不再垫 surface 白底，交给玻璃自身的浅色 tint 与细描边，
+ * 让页面背景透出来。
+ */
+@Composable
+fun glassBaseScrim(alpha: Float, base: Color = MaterialTheme.colorScheme.surface): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) base.copy(alpha = alpha)
+    else Color.Transparent

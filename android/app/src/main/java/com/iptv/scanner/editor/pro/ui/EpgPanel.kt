@@ -317,7 +317,7 @@ fun PortraitEpgBottomSheet(viewModel: AppViewModel) {
                         .fillMaxWidth()
                         .fillMaxHeight(0.74f)
                         .clip(RoundedCornerShape(24.dp))
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                        .background(com.iptv.scanner.editor.pro.ui.theme.glassBaseScrim(0.72f))
                 ) {
                     LiquidGlassSurface(
                         enabled = useGlass,
