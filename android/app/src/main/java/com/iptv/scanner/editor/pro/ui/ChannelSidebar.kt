@@ -882,10 +882,7 @@ private fun ChannelListPanel(
                     Box(
                         modifier = Modifier
                             .size(72.dp, 40.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            // 用 playerPlaceholder token：浅色下曾是纯黑底板，卡片与分栏间隙相邻时
-                            // 会形成一条像「露底」的黑缝
-                            .background(tvPalette.playerPlaceholder),
+                            .clip(RoundedCornerShape(4.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         if (hasThumb) {
@@ -1112,8 +1109,6 @@ internal fun ChannelThumbnailPanel(
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
                             .clip(RoundedCornerShape(9.dp))
-                            // 纯黑底板在浅色主题下会在分栏边界形成硬黑条（会被误认为露底）
-                            .background(tvPalette.playerPlaceholder)
                     ) {
                         if (hasThumb) {
                             AsyncImage(
@@ -1241,7 +1236,8 @@ internal fun ChannelThumbnailPanel(
                                 modifier = Modifier
                                     .size(width = 42.dp, height = 26.dp)
                                     .clip(RoundedCornerShape(3.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    .background(tvPalette.glassFillSoft)
+                                    .border(1.dp, tvPalette.glassBorder.copy(alpha = 0.45f), RoundedCornerShape(3.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 AsyncImage(

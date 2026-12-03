@@ -238,7 +238,6 @@ internal fun PortraitAptvChannelCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .background(tvPalette.playerPlaceholder)
             ) {
                 when {
                     hasThumb -> coil.compose.AsyncImage(
