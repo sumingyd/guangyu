@@ -1,6 +1,7 @@
 package com.iptv.scanner.editor.pro
 
 import android.app.PictureInPictureParams
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -100,6 +101,15 @@ class MainActivityCompose : ComponentActivity() {
     private var touchDownY = 0f
     private var touchDownTime = 0L
     private val touchSlop = TOUCH_SLOP
+
+    /** 全屏竖滑分区：0=左侧亮度，1=中间换台，2=右侧音量 */
+    private var touchZone = 1
+    /** 本次手势起点的亮度/音量：按累计位移直接换算绝对值，重复计算不会叠加 */
+    private var touchStartBrightness = 0.5f
+    private var touchStartVolume = 0
+    private var touchMaxVolume = 1
+    /** 最近一次提示的百分比，避免同一数值重复刷 OSD */
+    private var touchLastFeedback = -1
 
     /**
      * 最近一次「单击/按键唤醒 OSD」的时间戳。
@@ -294,7 +304,9 @@ class MainActivityCompose : ComponentActivity() {
      */
     /** 横屏触控处理 */
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
-        if (isLandscapeMode()) {
+        // 伪全屏（如大屏设备不跟随 requestedOrientation）物理仍是竖屏，
+        // 但界面已经是横屏全屏布局，触控也必须走同一套横屏分区逻辑。
+        if (isLandscapeMode() || viewModel.forceLandscapeLayout.value) {
             val multiActive = viewModel.multiViewState.value.active
             // 横屏首页（左右双屏）：全 Compose 触控，不做分区呼出/暂停拦截
             if (viewModel.showHome.value && !multiActive) return super.dispatchTouchEvent(ev)
@@ -306,6 +318,50 @@ class MainActivityCompose : ComponentActivity() {
                     touchDownX = ev.x
                     touchDownY = ev.y
                     touchDownTime = System.currentTimeMillis()
+                    // 全屏竖滑分区：左 30% 亮度、中间换台、右 30% 音量
+                    val w = resources.displayMetrics.widthPixels
+                    touchZone = when {
+                        ev.x < w * LEFT_REGION_BOUND -> 0
+                        ev.x > w * RIGHT_REGION_BOUND -> 2
+                        else -> 1
+                    }
+                    touchLastFeedback = -1
+                    if (touchZone == 0) {
+                        val current = window.attributes.screenBrightness
+                        touchStartBrightness = if (current in 0f..1f) current else 0.5f
+                    } else if (touchZone == 2) {
+                        val am = getSystemService(AUDIO_SERVICE) as? AudioManager
+                        touchMaxVolume = (am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 1)
+                            .coerceAtLeast(1)
+                        touchStartVolume = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                    }
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    // 左右分区竖滑实时调节亮度/音量；中间分区留给 ACTION_UP 换台
+                    if (viewModel.showHome.value || viewModel.multiViewState.value.active) {
+                        return super.dispatchTouchEvent(ev)
+                    }
+                    if (viewModel.stylePickerOpen.value || viewModel.anyPanelOpenFlow.value) {
+                        return super.dispatchTouchEvent(ev)
+                    }
+                    // 竖屏进入的横屏全屏：portraitFullscreen 已覆盖分屏偏好，
+                    // 实际布局是全屏视频页，这里不能再把触控让给 Compose（全屏页没有手势层）。
+                    val splitLayout = viewModel.landscapeSplitMode.value && !viewModel.portraitFullscreen.value
+                    if (splitLayout) return super.dispatchTouchEvent(ev)
+                    val h = resources.displayMetrics.heightPixels
+                    if (viewModel.controlsVisible.value && ev.y > h * BOTTOM_REGION_BOUND) {
+                        return super.dispatchTouchEvent(ev)
+                    }
+                    val dx = ev.x - touchDownX
+                    val dy = ev.y - touchDownY
+                    if (touchZone != 1 &&
+                        kotlin.math.abs(dy) > kotlin.math.abs(dx) &&
+                        kotlin.math.abs(dy) > touchSlop
+                    ) {
+                        applyVerticalZoneGesture(dy, h)
+                        return true
+                    }
+                    return super.dispatchTouchEvent(ev)
                 }
                 android.view.MotionEvent.ACTION_UP -> {
                     val dx = ev.x - touchDownX
@@ -373,15 +429,26 @@ class MainActivityCompose : ComponentActivity() {
 
                     // ---- 非多画面模式 ----
                     val controlsVisible = viewModel.controlsVisible.value
+                    // 实际是否分屏布局：portraitFullscreen 会强制全屏视频页，
+                    // 此时即使横屏分屏偏好为 true 也没有 Compose 手势层，触控必须由 Activity 处理。
+                    val splitLayout = viewModel.landscapeSplitMode.value && !viewModel.portraitFullscreen.value
                     if (moved) {
                         // 面板打开时滚动手势交给面板内列表，不做切台判定
                         // （修复：面板列表滚动被误判为滑动切台且 UP 被吞）
                         if (anyPanelOpen) return super.dispatchTouchEvent(ev)
                         // 分屏模式：右侧面板滚动/视频区滑动手势全部交给 Compose
-                        if (viewModel.landscapeSplitMode.value) return super.dispatchTouchEvent(ev)
+                        if (splitLayout) return super.dispatchTouchEvent(ev)
                         // 控制条可见时，底栏区域的拖动（进度滑杆等）交给 Compose
                         if (controlsVisible && y > h * BOTTOM_REGION_BOUND) return super.dispatchTouchEvent(ev)
-                        // 上下滑动切换频道
+                        // 左右分区竖滑：亮度/音量（快速滑动可能没有 MOVE 事件，这里补算一次）
+                        if (touchZone != 1 &&
+                            kotlin.math.abs(dy) > kotlin.math.abs(dx) &&
+                            kotlin.math.abs(dy) > touchSlop
+                        ) {
+                            applyVerticalZoneGesture(dy, h)
+                            return true
+                        }
+                        // 中间分区：上下滑动切换频道
                         if (kotlin.math.abs(dy) > kotlin.math.abs(dx) && kotlin.math.abs(dy) > SLIDE_THRESHOLD) {
                             if (dy < 0) viewModel.prevChannel() else viewModel.nextChannel()
                             return true
@@ -416,7 +483,7 @@ class MainActivityCompose : ComponentActivity() {
                         viewModel.toggleMenuPanel()
                         return true
                     }
-                    if (viewModel.landscapeSplitMode.value) {
+                    if (splitLayout) {
                         // 分屏模式：右面板常驻、控制条常驻，视频区手势（暂停/双击全屏/上下滑切台）
                         // 由 Compose 视频触控层处理；触控全部放行，不做底栏呼出/分区拦截
                         return super.dispatchTouchEvent(ev)
@@ -457,6 +524,39 @@ class MainActivityCompose : ComponentActivity() {
             }
         }
         return super.dispatchTouchEvent(ev)
+    }
+
+    /**
+     * 全屏竖滑手势：左侧调亮度、右侧调音量。
+     *
+     * 位移从 ACTION_DOWN 起算并换算成绝对值，MOVE 与 UP 重复调用结果一致，
+     * 因此快速滑动丢掉 MOVE 事件时由 UP 兜底，也不会把一次滑动叠加两次。
+     */
+    private fun applyVerticalZoneGesture(totalDy: Float, height: Int) {
+        val safeHeight = height.coerceAtLeast(1).toFloat()
+        when (touchZone) {
+            0 -> {
+                val value = (touchStartBrightness - totalDy / safeHeight).coerceIn(0.05f, 1f)
+                val attrs = window.attributes
+                attrs.screenBrightness = value
+                window.attributes = attrs
+                val pct = (value * 100).toInt()
+                if (pct != touchLastFeedback) {
+                    touchLastFeedback = pct
+                    viewModel.showOsd("亮度", "$pct%")
+                }
+            }
+            2 -> {
+                val am = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
+                val delta = (-totalDy / safeHeight * touchMaxVolume).toInt()
+                val value = (touchStartVolume + delta).coerceIn(0, touchMaxVolume)
+                if (value != touchLastFeedback) {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0)
+                    touchLastFeedback = value
+                    viewModel.showOsd("音量", "${value * 100 / touchMaxVolume}%")
+                }
+            }
+        }
     }
 
     /** 根据点击位置计算多画面视口索引 */
