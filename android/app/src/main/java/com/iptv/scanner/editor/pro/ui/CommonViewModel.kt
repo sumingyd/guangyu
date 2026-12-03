@@ -3,7 +3,6 @@ package com.iptv.scanner.editor.pro.ui
 import android.app.Application
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
-import android.media.MediaMetadataRetriever
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -12,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
@@ -31,6 +31,9 @@ import com.iptv.scanner.editor.pro.data.RecentEntry
 import com.iptv.scanner.editor.pro.data.ResumeItem
 import com.iptv.scanner.editor.pro.data.BookmarkItem
 import com.iptv.scanner.editor.pro.data.ChannelPlayerSettings
+import com.iptv.scanner.editor.pro.data.AudioMetadataReader
+import com.iptv.scanner.editor.pro.data.audioDisplayName
+import com.iptv.scanner.editor.pro.data.cleanMediaTitle
 import com.iptv.scanner.editor.pro.data.store.DvProfileRegistry
 import com.iptv.scanner.editor.pro.data.ScanResult
 import com.iptv.scanner.editor.pro.data.ScanStatus
@@ -1055,6 +1058,83 @@ internal fun AppViewModel.isSafAvailable(): Boolean {
     return realActivities.isNotEmpty()
 }
 
+private fun resolveLocalSourceName(app: Application, uri: Uri): String {
+    if (uri.scheme == "content") {
+        var queried: String? = null
+        runCatching {
+            app.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    queried = cursor.getString(0)
+                }
+            }
+        }
+        if (!queried.isNullOrBlank()) return Uri.decode(queried)
+    }
+    val segment = uri.lastPathSegment ?: uri.toString()
+    return Uri.decode(segment)
+}
+
+private var localAudioNameRefreshJob: Job? = null
+
+/**
+ * 本地音频列表显示名回填：旧版本保存的是文件名/缓存名，
+ * 这里在频道加载后读取内嵌标题并同步数据库与当前列表。
+ */
+internal fun AppViewModel.refreshLocalAudioNames() {
+    val candidates = _channels.value.filter {
+        it.source.isEmpty() && it.url.startsWith("/") && isAudioUrl(it.url)
+    }
+    if (candidates.isEmpty()) return
+    localAudioNameRefreshJob?.cancel()
+    localAudioNameRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+        val renames = mutableListOf<Pair<IptvChannel, String>>()
+        for (channel in candidates.take(300)) {
+            val metadata = AudioMetadataReader.readLocal(channel.url) ?: continue
+            val name = audioDisplayName(
+                metadata,
+                channel.name.ifBlank { File(channel.url).name },
+                channel.group
+            )
+            if (name.isNotBlank() && name != channel.name) {
+                renames += channel to name
+            }
+        }
+        if (renames.isEmpty()) return@launch
+
+        for ((channel, name) in renames) {
+            val channelId = if (channel.id > 0) {
+                channel.id
+            } else {
+                _channels.value.indexOfFirst { it.url == channel.url }
+            }
+            if (channelId >= 0) {
+                repository.updateChannel(channelId, mapOf("name" to name))
+                    .onFailure { e ->
+                        Log.w(AppViewModel.TAG, "refreshLocalAudioNames update failed: ${e.message}")
+                    }
+            }
+        }
+
+        _channels.value = _channels.value.map { channel ->
+            val renamed = renames.firstOrNull { it.first.url == channel.url }?.second
+            if (renamed != null && renamed != channel.name) channel.copy(name = renamed) else channel
+        }
+        val current = _channels.value.getOrNull(_currentIdx.value)
+        if (current != null && _channelDisplayInfo.value.isLocal) {
+            val renamed = renames.firstOrNull { it.first.url == current.url }?.second
+            if (renamed != null) {
+                _channelDisplayInfo.value = _channelDisplayInfo.value.copy(name = renamed)
+            }
+        }
+    }
+}
+
 internal fun AppViewModel.playLocalVideo(uri: String) {
     Log.i(AppViewModel.TAG, "playLocalVideo: $uri")
 
@@ -1065,8 +1145,9 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
     val parsedUri = Uri.parse(uri)
     // 分类层：先按 MIME / 扩展名判定音频，后续起播、分组、播放页路由统一使用该结果
     val sourceMime = try { app.contentResolver.getType(parsedUri) } catch (_: Exception) { null }
-    val sourceName = parsedUri.lastPathSegment ?: uri
+    val sourceName = resolveLocalSourceName(app, parsedUri)
     val isAudioFile = isAudioMime(sourceMime) || isAudioUrl(sourceName) || isAudioUrl(uri)
+    val localGroup = if (isAudioFile) "本地音乐" else "本地视频"
     val isM3u = try {
         val isM3uMime = sourceMime != null && sourceMime.contains("mpegurl", ignoreCase = true)
         val fileName = parsedUri.lastPathSegment ?: ""
@@ -1087,8 +1168,10 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
     viewModelScope.launch {
         _currentIdx.value = -1
         _channelDisplayInfo.value = ChannelDisplayInfo(
-            name = uri.substringAfterLast('/').substringAfterLast('%'),
-            idx = -1, isLocal = true
+            name = cleanMediaTitle(sourceName).ifBlank { localGroup },
+            group = localGroup,
+            idx = -1,
+            isLocal = true
         )
         _playbackState.value = PlaybackState(mode = PlayMode.LIVE)
         currentIsLocalFile = true
@@ -1140,11 +1223,27 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
 
         // 续播位置：记录本地文件信息（用缓存文件路径，便于下次恢复）
         // 分类结果直接写入播放 URL 入口：音频文件从这里开始就按音频路由
+        // 音频优先读内嵌标签；无标签时用清洗后的文件名，避免列表/播放页显示缓存名
+        val audioMetadata = if (isAudioFile) {
+            withContext(Dispatchers.IO) { AudioMetadataReader.readLocal(playPath) }
+        } else {
+            null
+        }
+        val displayName = if (isAudioFile) {
+            audioDisplayName(audioMetadata, sourceName, localGroup)
+        } else {
+            sourceName
+        }
+        _channelDisplayInfo.value = ChannelDisplayInfo(
+            name = displayName,
+            group = localGroup,
+            idx = -1,
+            isLocal = true
+        )
         updateCurrentPlaybackUrl(playPath)
         if (isAudioFile) markAudioPlayback()
-        currentPlaybackName = playPath.substringAfterLast('/').substringAfterLast('%')
+        currentPlaybackName = displayName
         refreshCurrentBookmarks()
-        val localGroup = if (isAudioFile) "本地音乐" else "本地视频"
 
         try {
             mpv.playFile(playPath)
@@ -1154,7 +1253,7 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
 
             // 保存到历史记录和本地频道列表（source='' 标记为本地）
             try {
-                val fileName = currentPlaybackName.ifBlank { playPath.substringAfterLast('/') }
+                val fileName = displayName.ifBlank { playPath.substringAfterLast('/') }
                 val existingIdx = _channels.value.indexOfFirst { it.url == playPath }
                 if (existingIdx < 0) {
                     // 新文件：添加为本地频道（同步等待完成）
@@ -1184,8 +1283,20 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
                     userPrefs.addToHistory(existingIdx)
                     _history.value = userPrefs.getHistory()
                     _currentIdx.value = existingIdx
+                    val existing = _channels.value.getOrNull(existingIdx)
+                    // 旧版本保存的本地音频名可能是文件名/缓存名，读到标签后同步回列表
+                    if (isAudioFile && existing != null && existing.name != displayName) {
+                        val channelId = if (existing.id > 0) existing.id else existingIdx
+                        repository.updateChannel(channelId, mapOf("name" to displayName))
+                            .onFailure { e ->
+                                Log.w(AppViewModel.TAG, "playLocalVideo: updateChannel name failed: ${e.message}")
+                            }
+                        _channels.value = _channels.value.toMutableList().also {
+                            it[existingIdx] = existing.copy(name = displayName)
+                        }
+                    }
                     _channelDisplayInfo.value = ChannelDisplayInfo(
-                        name = _channels.value.getOrNull(existingIdx)?.name ?: "",
+                        name = if (isAudioFile) displayName else existing?.name?.ifBlank { displayName } ?: displayName,
                         group = localGroup, idx = existingIdx, isLocal = true
                     )
 

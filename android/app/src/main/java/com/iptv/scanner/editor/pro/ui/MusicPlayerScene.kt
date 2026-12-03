@@ -3,7 +3,6 @@ package com.iptv.scanner.editor.pro.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -89,13 +88,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.iptv.scanner.editor.pro.data.AudioFileMetadata
+import com.iptv.scanner.editor.pro.data.AudioMetadataReader
+import com.iptv.scanner.editor.pro.data.cleanMediaTitle
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import java.io.File
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -345,9 +346,10 @@ internal fun MusicPlayerPage(
     val spectrumError by viewModel.audioSpectrumError.collectAsState()
     val visualizerStyle by viewModel.visualizerStyle.collectAsState()
 
-    // 换台/换曲时重新读取当前 URL 与内嵌封面
+    // 换台/换曲时重新读取当前 URL、内嵌标签与封面
     val url = viewModel.getCurrentPlaybackUrl()
-    val cover = rememberEmbeddedCover(url, fileLoadSeq)
+    val audioInfo = rememberAudioPageMetadata(url, fileLoadSeq)
+    val cover = audioInfo?.cover
 
     // 自动加载歌词（内嵌 → 同名 .lrc）并保持播放同步；离开页面时释放引用
     LaunchedEffect(url, fileLoadSeq) { viewModel.autoLoadLyricsForCurrentFile() }
@@ -386,8 +388,24 @@ internal fun MusicPlayerPage(
         if (uri != null) viewModel.loadLyricsFromUri(uri.toString())
     }
 
-    val title = info.name.ifEmpty { mediaTitle }.ifEmpty { "正在播放" }
-    val subtitle = info.group.ifEmpty { if (isTv) "音乐播放" else "音乐" }
+    val tags = audioInfo?.tags
+    // 内嵌标题优先；mpv 标题可能是标签也可能是缓存文件名，清洗后再决定是否采用
+    val mpvTitle = cleanMediaTitle(mediaTitle)
+    val title = tags?.title?.takeIf { it.isNotBlank() }
+        ?: mpvTitle.takeIf { it.isNotBlank() && it != info.name }
+        ?: info.name.ifBlank { "正在播放" }
+    // 艺术家 · 专辑；没有标签时才回退到分组名
+    val tagSubtitle = listOfNotNull(tags?.artist, tags?.album)
+        .filter { it.isNotBlank() }
+        .joinToString(" · ")
+    val subtitle = tagSubtitle.ifBlank {
+        info.group.ifEmpty { if (isTv) "音乐播放" else "音乐" }
+    }
+    // 内嵌时长优先，无标签时回退到播放器上报时长
+    val playbackDuration = tags?.durationMs
+        ?.takeIf { it > 0 }
+        ?.div(1000.0)
+        ?: duration
     val style = MusicVisualizerStyle.of(visualizerStyle)
 
     Box(
@@ -524,7 +542,7 @@ internal fun MusicPlayerPage(
                             Spacer(modifier = Modifier.height(8.dp))
                             PlayerDock(
                                 timePos = timePos,
-                                duration = duration,
+                                duration = playbackDuration,
                                 paused = paused,
                                 error = spectrumError,
                                 onSeekPercent = { viewModel.seekProgress(it) },
@@ -564,7 +582,7 @@ internal fun MusicPlayerPage(
                         Spacer(modifier = Modifier.height(6.dp))
                         PlayerDock(
                             timePos = timePos,
-                            duration = duration,
+                            duration = playbackDuration,
                             paused = paused,
                             error = spectrumError,
                             onSeekPercent = { viewModel.seekProgress(it) },
@@ -1228,30 +1246,32 @@ private fun MusicControls(
     }
 }
 
-/** 读取本地音频文件的内嵌封面；网络流 / 无封面时返回 null，由界面显示音符占位图 */
+/** 本地音频的内嵌标签与封面；网络流 / 无标签时返回 null，由界面回退到文件名与占位图 */
+private data class AudioPageMetadata(
+    val tags: AudioFileMetadata,
+    val cover: ImageBitmap?,
+)
+
 @Composable
-private fun rememberEmbeddedCover(url: String, fileLoadSeq: Int): ImageBitmap? {
-    var cover by remember(url, fileLoadSeq) { mutableStateOf<ImageBitmap?>(null) }
+private fun rememberAudioPageMetadata(url: String, fileLoadSeq: Int): AudioPageMetadata? {
+    var info by remember(url, fileLoadSeq) { mutableStateOf<AudioPageMetadata?>(null) }
     LaunchedEffect(url, fileLoadSeq) {
-        cover = null
+        info = null
         val path = url.removePrefix("file://")
         if (path.isBlank() || !path.startsWith("/")) return@LaunchedEffect
-        cover = withContext(Dispatchers.IO) {
-            runCatching {
-                if (!File(path).isFile) return@runCatching null
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(path)
-                    val bytes = retriever.embeddedPicture ?: return@runCatching null
+        info = withContext(Dispatchers.IO) {
+            val metadata = AudioMetadataReader.readLocal(path, includeCover = true)
+                ?: return@withContext null
+            val cover = metadata.embeddedCover?.let { bytes ->
+                runCatching {
                     val options = BitmapFactory.Options().apply { inSampleSize = 2 }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
-                } finally {
-                    retriever.release()
-                }
-            }.getOrNull()
+                }.getOrNull()
+            }
+            AudioPageMetadata(metadata.copy(embeddedCover = null), cover)
         }
     }
-    return cover
+    return info
 }
 
 private fun formatMusicTime(seconds: Double): String {

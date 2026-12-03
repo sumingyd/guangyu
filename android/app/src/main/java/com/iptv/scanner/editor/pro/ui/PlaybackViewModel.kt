@@ -310,6 +310,8 @@ internal fun AppViewModel.loadChannels() {
                 .filter { it.isNotEmpty() }
                 .distinct()
             _groups.value = groupList
+            // 本地音频优先显示内嵌标题：后台回填旧频道名，不阻塞列表展示
+            refreshLocalAudioNames()
             Log.i(AppViewModel.TAG, "Loaded ${loaded.size} channels, ${groupList.size} groups")
             // 残留检测：历史版本删除订阅源时不清理频道缓存，分组列会残留已删源的分组。
             // 频道 source 不属于任何现有源 → 判定为残留，自动重载订阅源（桥端按现有源重建频道缓存）
