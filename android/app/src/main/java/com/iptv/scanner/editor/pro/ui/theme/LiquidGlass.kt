@@ -16,7 +16,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -132,12 +131,6 @@ fun LiquidGlassSurface(
     Box(
         modifier = if (enabled) {
             modifier
-                .shadow(
-                    elevation = glassBase.shadowElevation,
-                    shape = shape,
-                    ambientColor = glassBase.shadowAmbient,
-                    spotColor = glassBase.shadowSpot
-                )
                 .clip(shape)
         } else {
             modifier.clip(shape)
@@ -226,9 +219,6 @@ private class GlassBase(
     val fallbackSolid: Color,
     val frostBrush: Brush,
     val glossBrush: Brush,
-    val shadowElevation: Dp,
-    val shadowAmbient: Color,
-    val shadowSpot: Color,
     val borderTop: Float,
     val borderMid: Float,
     val borderBottom: Float,
@@ -267,9 +257,7 @@ private val DarkGlass = GlassBase(
     frostBrush = StaticGlass.tintBrush(),
     // 顶部 gloss 0.12，只在约一半高度内可见
     glossBrush = StaticGlass.glossBrush(),
-    shadowElevation = 10.dp,
-    shadowAmbient = Color(0x33000000),
-    shadowSpot = Color(0x4D000000),
+
     // 1dp 镜面外沿 0.50 / 0.10 / 0.22
     borderTop = StaticGlass.RIM_TOP,
     borderMid = StaticGlass.RIM_MID,
@@ -303,9 +291,6 @@ private val OverlayGlass = GlassBase(
         0.7f to Color.Transparent,
         1f to Color.Black.copy(alpha = 0.10f)
     ),
-    shadowElevation = 14.dp,
-    shadowAmbient = Color(0x40000000),
-    shadowSpot = Color(0x59000000),
     borderTop = 0.52f, borderMid = 0.10f, borderBottom = 0.24f,
     innerHighlight = 0.24f,
     innerTopShadow = 0.16f, innerBottomShadow = 0.22f, innerTopSheen = 0.14f,
@@ -313,11 +298,11 @@ private val OverlayGlass = GlassBase(
 )
 
 /**
- * 浅色主题：薄透玻璃 + 阴影浮起 + 深灰蓝细描边。
+ * 浅色主题：薄透玻璃 + 深灰蓝细描边。
  *
  * 这里不能用高不透明度的白色霜层：浅色页底本身接近白色，再叠 60%~70% 的白
- * 就会变成一块「垫了白底」的实心卡。改用 10%~14% 的浅色 tint，靠细描边和
- * 阴影勾出轮廓，让画布/列表背景透出来。
+ * 就会变成一块「垫了白底」的实心卡。改用 10%~14% 的浅色 tint，靠细描边
+ * 勾出轮廓，让画布/列表背景透出来。
  */
 private val LightGlass = GlassBase(
     tintColor = Color.White,
@@ -339,9 +324,6 @@ private val LightGlass = GlassBase(
         0.7f to Color.Transparent,
         1f to Color.Black.copy(alpha = 0.02f)
     ),
-    shadowElevation = 8.dp,
-    shadowAmbient = Color(0x1F000000),
-    shadowSpot = Color(0x33000000),
     // 白底上白描边不可见，改用深灰蓝提供轮廓
     borderTop = 0.28f, borderMid = 0.08f, borderBottom = 0.16f,
     // 内侧白高光压到最低，避免叠出奶白边
