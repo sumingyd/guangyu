@@ -100,11 +100,3 @@ fun glassPanelScrim(alpha: Float): Color =
         Color.White.copy(alpha = alpha)
     }
 
-/** 底栏 TAB 的衬底：只压平背后滚动的频道卡，不做成实底 */
-@Composable
-fun glassBarScrim(): Color =
-    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) {
-        Color(0xFF10131A).copy(alpha = 0.38f)
-    } else {
-        Color.White.copy(alpha = 0.34f)
-    }

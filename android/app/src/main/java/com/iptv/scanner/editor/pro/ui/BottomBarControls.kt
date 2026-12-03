@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.shadow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Brightness4
@@ -313,9 +312,7 @@ internal fun PortraitBottomTabBar(
             .widthIn(max = 520.dp)
             .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
             .height(62.dp)
-            .shadow(8.dp, tabShape)
             .clip(tabShape)
-            .background(com.iptv.scanner.editor.pro.ui.theme.glassBarScrim())
     } else {
         modifier
             .fillMaxWidth()
@@ -323,9 +320,7 @@ internal fun PortraitBottomTabBar(
             .navigationBarsPadding()
             .padding(bottom = 8.dp)
             .height(62.dp)
-            .shadow(8.dp, tabShape)
             .clip(tabShape)
-            .background(com.iptv.scanner.editor.pro.ui.theme.glassBarScrim())
     }
     val barContent: @Composable () -> Unit = {
         LiquidGlassSurface(
