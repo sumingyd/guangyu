@@ -70,7 +70,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -95,6 +94,8 @@ import com.iptv.scanner.editor.pro.data.AudioFileMetadata
 import com.iptv.scanner.editor.pro.data.AudioMetadataReader
 import com.iptv.scanner.editor.pro.data.MusicPlayMode
 import com.iptv.scanner.editor.pro.data.cleanMediaTitle
+import com.iptv.scanner.editor.pro.ui.theme.StaticGlass
+import com.iptv.scanner.editor.pro.ui.theme.staticGlass
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -141,49 +142,6 @@ private fun visualizerBackground(style: MusicVisualizerStyle): Brush = when (sty
         listOf(Color(0xFF071023), Color(0xFF02050C))
     )
 }
-
-/**
- * 静态玻璃的镜面外沿：左上亮、中间弱、右下回光。
- * 参数沿用评估稿：0.50 / 0.10 / 0.22。
- */
-private fun glassRimBrush(alphaScale: Float = 1f): Brush = Brush.linearGradient(
-    listOf(
-        Color.White.copy(alpha = 0.50f * alphaScale),
-        Color.White.copy(alpha = 0.10f * alphaScale),
-        Color.White.copy(alpha = 0.22f * alphaScale)
-    )
-)
-
-/**
- * 静态玻璃面板：深色 tint + 顶部 gloss + 1dp 镜面外沿。
- * 纯图层叠加，不做任何实时采样或模糊，所有设备成本一致。
- */
-private fun Modifier.staticGlass(
-    shape: Shape,
-    tintAlpha: Float = 0.40f,
-    glossAlpha: Float = 0.12f,
-    rimAlphaScale: Float = 1f,
-    borderWidth: Dp = 1.dp,
-): Modifier = this
-    .clip(shape)
-    .background(
-        Brush.verticalGradient(
-            listOf(
-                Color(0xFF1B2231).copy(alpha = tintAlpha),
-                Color(0xFF090B12).copy(alpha = tintAlpha * 0.95f)
-            )
-        )
-    )
-    .background(
-        Brush.verticalGradient(
-            colorStops = arrayOf(
-                0f to Color.White.copy(alpha = glossAlpha),
-                0.48f to Color.Transparent,
-                1f to Color.Transparent
-            )
-        )
-    )
-    .border(borderWidth, glassRimBrush(rimAlphaScale), shape)
 
 /** 圆形玻璃按钮：按下缩小、松手回弹，不做模糊 */
 @Composable
@@ -1083,7 +1041,7 @@ private fun CoverArt(cover: ImageBitmap?, size: Dp, cornerRadius: Dp) {
                 )
             )
             // 封面不做玻璃叠层，只补一圈外沿高光
-            .border(1.2.dp, glassRimBrush(1.1f), shape),
+            .border(1.2.dp, StaticGlass.rimBrush(1.1f), shape),
         contentAlignment = Alignment.Center
     ) {
         if (cover != null) {
