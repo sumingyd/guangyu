@@ -2087,6 +2087,10 @@ internal fun markAudioPlayback() {
     // 歌词 — 加载/显示/同步（与 PC 端 LyricsWidget 对齐）
 
     internal var lyricsSyncJob: kotlinx.coroutines.Job? = null
+    // 同步引用计数：音乐页常驻歌词与歌词面板可同时存活，最后一个使用方退出才停止
+    internal var lyricsSyncRefs = 0
+    // 当前歌词所属的播放 URL：换曲时据此清空并重新加载，避免沿用上一首歌词
+    internal var lyricsOwnerUrl: String = ""
 
     /** 从文件 URI 加载 LRC 歌词 */
 

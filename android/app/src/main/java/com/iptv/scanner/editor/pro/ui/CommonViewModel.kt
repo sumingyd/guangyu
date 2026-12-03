@@ -117,6 +117,7 @@ internal fun AppViewModel.loadLyricsFromUri(uri: String) {
                 return@launch
             }
             parseLrc(content)
+            lyricsOwnerUrl = currentPlaybackUrl
             showOsd("歌词", "已加载 ${_lyricsLines.value.size} 行")
         } catch (e: Exception) {
             showOsd("歌词", "加载失败: ${e.message}")
@@ -125,37 +126,46 @@ internal fun AppViewModel.loadLyricsFromUri(uri: String) {
 }
 
 internal fun AppViewModel.parseLrc(content: String) {
-    val lines = mutableListOf<LyricsLine>()
-    val pattern = Regex("""\[(\d+):(\d+)(?:\.(\d+))?\](.*)""")
+    val pattern = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]""")
+    val timed = mutableListOf<LyricsLine>()
     content.lines().forEach { line ->
         val matches = pattern.findAll(line)
-        val text = if (matches.none()) line.trim() else {
-            val lastMatch = matches.last()
-            lastMatch.groupValues[4].trim()
-        }
+        if (matches.none()) return@forEach
+        val lyricText = pattern.replace(line, "").trim()
+        if (lyricText.isEmpty()) return@forEach
         matches.forEach { m ->
             val min = m.groupValues[1].toLongOrNull() ?: 0L
             val sec = m.groupValues[2].toLongOrNull() ?: 0L
-            val ms = m.groupValues[3].let { if (it.isNotEmpty()) (it.toLongOrNull() ?: 0L) else 0L }
-            val time = (min * 60 + sec) * 1000 + ms
-            val lyricText = m.groupValues[4].trim()
-            if (lyricText.isNotEmpty()) {
-                lines.add(LyricsLine(time, lyricText))
+            // [mm:ss.xx] 两位是厘秒、三位是毫秒（与 PC 端 parse_lrc 一致）
+            val frac = m.groupValues[3]
+            val ms = when (frac.length) {
+                0 -> 0L
+                1 -> (frac.toLongOrNull() ?: 0L) * 100
+                2 -> (frac.toLongOrNull() ?: 0L) * 10
+                else -> frac.take(3).toLongOrNull() ?: 0L
             }
-        }
-        // 无时间标签的行（如歌曲信息）
-        if (matches.none() && text.isNotEmpty()) {
-            lines.add(LyricsLine(0, text))
+            timed.add(LyricsLine((min * 60 + sec) * 1000 + ms, lyricText))
         }
     }
-    lines.sortBy { it.time }
-    _lyricsLines.value = lines
+    if (timed.isNotEmpty()) {
+        _lyricsLines.value = timed.sortedBy { it.time }
+        _currentLyricLine.value = -1
+        return
+    }
+    // 纯文本歌词：按 PC 端规则每行 5 秒均分，保证仍能随播放高亮
+    _lyricsLines.value = content.lines()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .mapIndexed { index, text -> LyricsLine(index * 5000L, text) }
+    _currentLyricLine.value = -1
 }
 
 internal fun AppViewModel.startLyricsSync() {
-    lyricsSyncJob?.cancel()
+    // 引用计数：音乐页常驻歌词与歌词面板可能同时需要同步
+    lyricsSyncRefs++
+    if (lyricsSyncJob?.isActive == true) return
     lyricsSyncJob = viewModelScope.launch {
-        while (_lyricsOpen.value) {
+        while (true) {
             try {
                 if (mpv.fileLoaded.value && _lyricsLines.value.isNotEmpty()) {
                     val posMs = (mpv.timePos.value * 1000).toLong()
@@ -173,9 +183,68 @@ internal fun AppViewModel.startLyricsSync() {
 }
 
 internal fun AppViewModel.stopLyricsSync() {
+    lyricsSyncRefs = (lyricsSyncRefs - 1).coerceAtLeast(0)
+    if (lyricsSyncRefs > 0) return
     lyricsSyncJob?.cancel()
     lyricsSyncJob = null
     _currentLyricLine.value = -1
+}
+
+/**
+ * 音乐页自动加载歌词（与 PC 端 _auto_show_lyrics 对齐）：
+ * 1) 优先读取音频内嵌歌词（mpv metadata）；
+ * 2) 其次读取同目录同名 .lrc 文件；
+ * 3) 已有歌词（用户手动加载）时不覆盖。
+ */
+internal fun AppViewModel.autoLoadLyricsForCurrentFile() {
+    val url = currentPlaybackUrl
+    if (url.isEmpty() || lyricsOwnerUrl == url) return
+    // 换曲：先清掉上一首的歌词，再按当前文件重新加载
+    if (lyricsOwnerUrl.isNotEmpty()) {
+        _lyricsLines.value = emptyList()
+        _currentLyricLine.value = -1
+    }
+    lyricsOwnerUrl = url
+    viewModelScope.launch {
+        val text = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            readEmbeddedLyrics(url) ?: readSiblingLrc(url)
+        }
+        // 读取期间又换曲：丢弃过期结果
+        if (lyricsOwnerUrl != url) return@launch
+        if (!text.isNullOrBlank()) parseLrc(text)
+    }
+}
+
+/** 从 mpv metadata 读取内嵌歌词（ID3 USLT / Vorbis LYRICS 等） */
+private fun AppViewModel.readEmbeddedLyrics(url: String): String? {
+    if (!ProgressHelper.isLocalFile(url)) return null
+    val keys = listOf(
+        "metadata/by-key/lyrics",
+        "metadata/by-key/LYRICS",
+        "metadata/by-key/unsyncedlyrics",
+        "metadata/by-key/UNSYNCEDLYRICS"
+    )
+    for (key in keys) {
+        val value = try { mpv.getPropertyString(key) } catch (_: Exception) { null }
+        if (!value.isNullOrBlank()) return value
+    }
+    return null
+}
+
+/** 读取音频同目录同名 .lrc（PC 端外部歌词文件同款约定） */
+private fun readSiblingLrc(url: String): String? {
+    val path = url.removePrefix("file://").substringBefore('?').substringBefore('#')
+    if (!path.startsWith("/")) return null
+    val audio = java.io.File(path)
+    val base = audio.nameWithoutExtension
+    val dir = audio.parentFile ?: return null
+    for (name in listOf("$base.lrc", "$base.LRC")) {
+        val file = java.io.File(dir, name)
+        if (file.isFile) {
+            return try { file.readText() } catch (_: Exception) { null }
+        }
+    }
+    return null
 }
 
 internal fun AppViewModel.clearLyrics() {
