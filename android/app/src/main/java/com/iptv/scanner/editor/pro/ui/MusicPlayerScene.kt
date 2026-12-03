@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -71,6 +72,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -95,11 +101,11 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /** 音乐播放页全屏背景可视化风格（与设置项 UserPrefs 中的 0..3 一一对应） */
-internal enum class MusicVisualizerStyle(val label: String) {
-    RIDGES("频谱山脉"),
-    RADIAL("环形脉冲"),
-    PARTICLES("粒子流体"),
-    CURTAIN("流动极光");
+internal enum class MusicVisualizerStyle(val label: String, val shortLabel: String) {
+    RIDGES("频谱山脉", "山脉"),
+    RADIAL("环形脉冲", "脉冲"),
+    PARTICLES("粒子流体", "粒子"),
+    CURTAIN("流动极光", "极光");
 
     companion object {
         fun of(index: Int): MusicVisualizerStyle = entries.getOrElse(index) { CURTAIN }
@@ -210,6 +216,94 @@ private fun GlassCircleButton(
         contentAlignment = Alignment.Center
     ) {
         content()
+    }
+}
+
+/**
+ * 页内可视化风格入口：
+ * - 触屏点击循环下一个风格；
+ * - TV 焦点选中后左右方向键切换，立即生效并写回设置项。
+ */
+@Composable
+private fun VisualizerStyleSwitcher(
+    style: MusicVisualizerStyle,
+    isTv: Boolean,
+    onStyleChange: (MusicVisualizerStyle) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val step: (Int) -> Unit = { delta ->
+        val entries = MusicVisualizerStyle.entries
+        val next = (style.ordinal + delta + entries.size) % entries.size
+        onStyleChange(entries[next])
+    }
+    val dotBase = if (isTv) 9 else 6
+    Row(
+        modifier = modifier
+            .staticGlass(
+                shape = RoundedCornerShape(50),
+                tintAlpha = 0.34f,
+                glossAlpha = 0.10f,
+                rimAlphaScale = 0.85f
+            )
+            .onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (event.key) {
+                    Key.DirectionLeft -> {
+                        step(-1)
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        step(1)
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { step(1) }
+            .tvFocusBorder(cornerRadius = 18)
+            .padding(
+                horizontal = if (isTv) 16.dp else 12.dp,
+                vertical = if (isTv) 10.dp else 8.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            MusicVisualizerStyle.entries.forEachIndexed { index, entry ->
+                Box(
+                    modifier = Modifier
+                        .width(if (isTv) 4.dp else 3.dp)
+                        .height((dotBase + index * 2).dp)
+                        .background(
+                            color = if (entry == style) {
+                                Color.White
+                            } else {
+                                Color.White.copy(alpha = 0.26f)
+                            },
+                            shape = RoundedCornerShape(2.dp)
+                        )
+                )
+            }
+        }
+        Text(
+            text = style.shortLabel,
+            color = Color.White,
+            fontSize = if (isTv) 14.sp else 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
+        Icon(
+            Icons.Default.KeyboardArrowRight,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.55f),
+            modifier = Modifier.size(if (isTv) 16.dp else 12.dp)
+        )
     }
 }
 
@@ -359,6 +453,12 @@ internal fun MusicPlayerPage(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
+                VisualizerStyleSwitcher(
+                    style = style,
+                    isTv = isTv,
+                    onStyleChange = { viewModel.setVisualizerStyle(it.ordinal) }
+                )
             }
 
             BoxWithConstraints(
