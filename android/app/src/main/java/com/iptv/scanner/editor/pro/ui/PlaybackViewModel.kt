@@ -492,15 +492,17 @@ internal fun AppViewModel.restoreLastChannel(autoPlayFirstFallback: Boolean) {
     val channels = _channels.value
     if (channels.isEmpty()) return
 
-    // 启动自动续播关闭：启动时不自动播放任何频道（横屏/TV 也走无播放态，
-    // 由播放页自动弹出频道列表让用户选台），避免关闭后仍自动起播
-    if (!userPrefs.isAutoResumeOnStart()) {
+    // 启动自动续播关闭：竖屏停留首页，不自动播放（由用户自行选台）。
+    // 横屏/TV 没有独立首页，关闭续播仍要回退播放第一个频道，否则启动即黑屏，
+    // 只能看到「按 OK 打开频道列表」的提示。
+    val autoResume = userPrefs.isAutoResumeOnStart()
+    if (!autoResume && !autoPlayFirstFallback) {
         Log.i(AppViewModel.TAG, "restoreLastChannel: auto resume disabled, skip startup autoplay")
         return
     }
 
     // 开启了自动续播且能找到上次频道 → 恢复上次频道
-    val lastUrl = userPrefs.getLastChannelUrl()
+    val lastUrl = if (autoResume) userPrefs.getLastChannelUrl() else ""
     if (lastUrl.isNotEmpty()) {
         val lastIdx = channels.indexOfFirst { it.url == lastUrl }
         if (lastIdx >= 0) {
@@ -520,7 +522,7 @@ internal fun AppViewModel.restoreLastChannel(autoPlayFirstFallback: Boolean) {
         }
         Log.i(AppViewModel.TAG, "restoreLastChannel: last URL '$lastUrl' not found in ${channels.size} channels, playing first")
     }
-    // 已开启续播但找不到上次频道：仅横屏（TV 风格）默认播放第一个频道，
+    // 无上次频道（或未开启续播）：仅横屏（TV 风格）默认播放第一个频道，
     // 避免黑屏等待；竖屏停留在频道列表首页，由用户自行选台进入播放页
     // （playChannel 会将 showHome 置 false，竖屏自动播放会直接跳进播放页，体验突兀）
     if (!autoPlayFirstFallback) {

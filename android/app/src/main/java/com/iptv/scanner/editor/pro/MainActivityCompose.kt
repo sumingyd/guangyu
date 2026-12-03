@@ -248,10 +248,13 @@ class MainActivityCompose : ComponentActivity() {
                         }
                         if (viewModel.channels.value.isNotEmpty() && viewModel.currentIdx.value < 0) {
                             // 优先按 URL 恢复上次播放的频道；未开启续播时仅横屏（TV 风格）
-                            // 回退播放第一个频道，竖屏停留首页由用户自行选台
+                            // 回退播放第一个频道，竖屏停留首页由用户自行选台。
+                            // TV 无独立首页，即使物理方向上报竖屏也必须自动起播，避免启动黑屏。
                             val isLandscape = resources.configuration.orientation ==
                                 android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                            viewModel.restoreLastChannel(autoPlayFirstFallback = isLandscape)
+                            viewModel.restoreLastChannel(
+                                autoPlayFirstFallback = isLandscape || viewModel.uiMode.value.isTV
+                            )
                             Log.i(TAG, "Auto-restored last channel")
                         }
                     }
