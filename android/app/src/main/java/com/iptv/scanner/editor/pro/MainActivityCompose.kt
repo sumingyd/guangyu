@@ -176,6 +176,8 @@ class MainActivityCompose : ComponentActivity() {
         viewModel.onEnterPip = { enterPipManual() }
         // 注入全屏切换回调（竖屏→强制横屏，横屏→跟随传感器）
         viewModel.onToggleFullscreen = { toggleFullscreen() }
+        // 注入退出竖屏全屏回调（转回竖屏并恢复自动旋转）
+        viewModel.onExitPortraitFullscreen = { leavePortraitFullscreen() }
 
         // 界面模式 → 屏幕方向：手动指定 TV / 平板必须横屏。
         // 之前只切了布局分支，没锁方向，手机竖屏下会渲染竖屏页面且切不出去（死界面）。
@@ -765,6 +767,11 @@ class MainActivityCompose : ComponentActivity() {
                 viewModel.exitCatchup()
                 return true
             }
+            // 竖屏进入的横屏全屏：BACK 直接退出回竖屏播放页
+            if (viewModel.portraitFullscreen.value) {
+                viewModel.exitPortraitFullscreen()
+                return true
+            }
             // 播放器模式返回首页（横屏：全屏→回分屏，分屏→回首页；竖屏直接回首页）
             // TV 无独立首页：全屏即主页，分屏是最后一层可关闭的层，退回全屏后再按 BACK
             // 必须落到退出确认（此前这里无条件重新打开侧边栏，导致 BACK 在
@@ -1112,7 +1119,7 @@ class MainActivityCompose : ComponentActivity() {
         applyUiModeOrientation(viewModel.uiModePref.value)
     }
 
-    /** 全屏切换：竖屏→强制横屏，横屏→跟随传感器（可回竖屏）。
+    /** 全屏切换：竖屏→强制横屏（落全屏视频页而不是分屏页），横屏→跟随传感器（可回竖屏）。
      * 大屏设备（sw>=600dp）系统会忽略 requestedOrientation，此时由
      * forceLandscapeLayout 驱动应用内伪横屏布局，保证全屏按钮始终有效。 */
     fun toggleFullscreen() {
@@ -1123,16 +1130,79 @@ class MainActivityCompose : ComponentActivity() {
                 Log.i(TAG, "toggleFullscreen: forced ${pref.storageValue}, keep landscape")
                 return
             }
+            // 已处于竖屏进入的全屏：再次触发等同于退出回竖屏
+            if (viewModel.portraitFullscreen.value) {
+                Log.i(TAG, "toggleFullscreen: exit portrait fullscreen")
+                viewModel.exitPortraitFullscreen()
+                return
+            }
             val portrait = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
             Log.i(TAG, "toggleFullscreen: portrait=$portrait -> forceLandscape=$portrait")
-            viewModel.setForceLandscapeLayout(portrait)
             if (portrait) {
+                // 竖屏全屏必须落传统全屏视频页：横屏默认是分屏模式，这里临时关掉
+                viewModel.enterPortraitFullscreen()
+                viewModel.setForceLandscapeLayout(true)
+                cancelPortraitOrientationUnlock()
                 requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             } else {
+                viewModel.setForceLandscapeLayout(false)
                 requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         } catch (e: Exception) {
             Log.w(TAG, "toggleFullscreen failed: ${e.message}")
+        }
+    }
+
+    /** 退出竖屏全屏后等待「设备转正」再恢复自动旋转的监听器 */
+    private var portraitOrientationUnlock: android.view.OrientationEventListener? = null
+
+    private fun cancelPortraitOrientationUnlock() {
+        portraitOrientationUnlock?.disable()
+        portraitOrientationUnlock = null
+    }
+
+    /**
+     * 退出竖屏进入的横屏全屏：强制转回竖屏。
+     *
+     * 不能只 setForceLandscapeLayout(false) + UNSPECIFIED：退出时用户通常仍横握手机，
+     * 传感器会立刻把界面转回横屏，看起来像没退出；也不能一直锁竖屏，否则之后手动横屏
+     * 就看不到分屏页。所以先强制竖屏，等设备物理转正后再恢复跟随传感器。
+     */
+    private fun leavePortraitFullscreen() {
+        try {
+            cancelPortraitOrientationUnlock()
+            val autoRotate = android.provider.Settings.System.getInt(
+                contentResolver,
+                android.provider.Settings.System.ACCELEROMETER_ROTATION,
+                0
+            ) == 1
+            if (!autoRotate) {
+                // 自动旋转关闭：直接恢复系统方向偏好（此时用户偏好就是竖屏）
+                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                return
+            }
+            requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            val listener = object : android.view.OrientationEventListener(this) {
+                override fun onOrientationChanged(orientation: Int) {
+                    if (orientation == ORIENTATION_UNKNOWN) return
+                    val physicallyPortrait = orientation < 45 || orientation > 315
+                    if (physicallyPortrait) {
+                        cancelPortraitOrientationUnlock()
+                        if (requestedOrientation != android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                            requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        }
+                    }
+                }
+            }
+            if (listener.canDetectOrientation()) {
+                portraitOrientationUnlock = listener
+                listener.enable()
+            } else {
+                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "leavePortraitFullscreen failed: ${e.message}")
+            requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
@@ -1331,6 +1401,9 @@ class MainActivityCompose : ComponentActivity() {
         // 回调持有 Activity 强引用：这里先解除，避免 ViewModel 在极端情况下比 Activity 活得更久。
         viewModel.onEnterPip = null
         viewModel.onToggleFullscreen = null
+        viewModel.onExitPortraitFullscreen = null
+        portraitOrientationUnlock?.disable()
+        portraitOrientationUnlock = null
         // 停止并释放当前活跃播放器（MPV）
         // 注意：MPVView.destroy()（销毁 mpv 原生实例）由 AndroidView 的 onRelease 处理
         // 这里 stop + detach 当前播放器，避免 native 资源（解码器/缓冲队列/observer）泄漏

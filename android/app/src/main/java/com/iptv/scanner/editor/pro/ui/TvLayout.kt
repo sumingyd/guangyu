@@ -145,9 +145,11 @@ fun TvPlayerLayout(
     val oc = rememberPlayerOverlayColors()
     // 横屏分屏模式（默认开启）：左视频+控制条 / 右常驻面板。
     // 多画面模式保持全屏（MultiViewOverlay 需要整个屏幕网格）。
+    // 竖屏点全屏进入的横屏必须是全屏视频页，即使横屏默认分屏也不进分屏。
     val splitModePref by viewModel.landscapeSplitMode.collectAsState()
     val multiActive by viewModel.multiViewState.collectAsState()
-    val useSplitTarget = splitModePref && !multiActive.active
+    val portraitFullscreen by viewModel.portraitFullscreen.collectAsState()
+    val useSplitTarget = splitModePref && !multiActive.active && !portraitFullscreen
 
     // movableContent 视频节点（AndroidView）跨布局迁移必须两帧完成：
     // 同帧「移除旧布局树 + 插入新布局树 + 搬迁节点」会触发 Compose
@@ -915,7 +917,7 @@ private fun TvBottomBarStyleA(
                         }
                         Spacer(modifier = Modifier.width(2.dp))
                         // 返回分屏：从全屏一键回到左右分屏播放页（不用记忆 BACK 链路）
-                        IconButton(onClick = { viewModel.setLandscapeSplitMode(true) }, modifier = Modifier.size(30.dp).tvFocusBorder()) {
+                        IconButton(onClick = { viewModel.exitFullscreenOrSplit() }, modifier = Modifier.size(30.dp).tvFocusBorder()) {
                             Icon(Icons.Default.FullscreenExit, "返回分屏", tint = oc.iconTint, modifier = Modifier.size(16.dp))
                         }
                         Spacer(modifier = Modifier.width(2.dp))
@@ -1090,7 +1092,7 @@ private fun TvBottomBarStyleB(
             IconButton(onClick = { viewModel.stopPlay() }, modifier = Modifier.size(30.dp).tvFocusBorder()) {
                 Icon(Icons.Default.Stop, "停止", tint = oc.iconTint, modifier = Modifier.size(15.dp))
             }
-            IconButton(onClick = { viewModel.setLandscapeSplitMode(true) }, modifier = Modifier.size(30.dp).tvFocusBorder()) {
+            IconButton(onClick = { viewModel.exitFullscreenOrSplit() }, modifier = Modifier.size(30.dp).tvFocusBorder()) {
                 Icon(Icons.Default.FullscreenExit, "返回分屏", tint = oc.iconTint, modifier = Modifier.size(15.dp))
             }
             }
@@ -1187,7 +1189,7 @@ private fun TvBottomBarStyleC(
                 IconButton(onClick = { viewModel.stopPlay() }, modifier = Modifier.size(36.dp).tvFocusBorder()) {
                     Icon(Icons.Default.Stop, "停止", tint = oc.textSecondary, modifier = Modifier.size(20.dp))
                 }
-                IconButton(onClick = { viewModel.setLandscapeSplitMode(true) }, modifier = Modifier.size(36.dp).tvFocusBorder()) {
+                IconButton(onClick = { viewModel.exitFullscreenOrSplit() }, modifier = Modifier.size(36.dp).tvFocusBorder()) {
                     Icon(Icons.Default.FullscreenExit, "返回分屏", tint = oc.textSecondary, modifier = Modifier.size(20.dp))
                 }
             }
@@ -1325,7 +1327,7 @@ private fun TvBottomBarStyleD(
                 IconButton(onClick = { viewModel.stopPlay() }, modifier = Modifier.size(30.dp).tvFocusBorder()) {
                     Icon(Icons.Default.Stop, "停止", tint = oc.iconTint, modifier = Modifier.size(16.dp))
                 }
-                IconButton(onClick = { viewModel.setLandscapeSplitMode(true) }, modifier = Modifier.size(30.dp).tvFocusBorder()) {
+                IconButton(onClick = { viewModel.exitFullscreenOrSplit() }, modifier = Modifier.size(30.dp).tvFocusBorder()) {
                     Icon(Icons.Default.FullscreenExit, "返回分屏", tint = oc.iconTint, modifier = Modifier.size(16.dp))
                 }
             }
@@ -1492,7 +1494,7 @@ private fun TvBarControls(
         IconButton(onClick = { viewModel.stopPlay() }, modifier = Modifier.size(buttonSize).tvFocusBorder()) {
             Icon(Icons.Default.Stop, "停止", tint = oc.iconTint, modifier = Modifier.size(iconSize))
         }
-        IconButton(onClick = { viewModel.setLandscapeSplitMode(true) }, modifier = Modifier.size(buttonSize).tvFocusBorder()) {
+        IconButton(onClick = { viewModel.exitFullscreenOrSplit() }, modifier = Modifier.size(buttonSize).tvFocusBorder()) {
             Icon(Icons.Default.FullscreenExit, "返回分屏", tint = oc.iconTint, modifier = Modifier.size(iconSize))
         }
     }
@@ -2232,7 +2234,7 @@ private fun TvBottomBarStyleJ(
                     IconButton(onClick = { viewModel.stopPlay() }, modifier = Modifier.size(28.dp).tvFocusBorder()) {
                         Icon(Icons.Default.Stop, "停止", tint = oc.iconTint, modifier = Modifier.size(15.dp))
                     }
-                    IconButton(onClick = { viewModel.setLandscapeSplitMode(true) }, modifier = Modifier.size(28.dp).tvFocusBorder()) {
+                    IconButton(onClick = { viewModel.exitFullscreenOrSplit() }, modifier = Modifier.size(28.dp).tvFocusBorder()) {
                         Icon(Icons.Default.FullscreenExit, "返回分屏", tint = oc.iconTint, modifier = Modifier.size(15.dp))
                     }
                 }
@@ -2446,7 +2448,7 @@ private fun TvBottomBarStyleL(
                         Icon(Icons.Default.Stop, "停止", tint = oc.iconTint, modifier = Modifier.size(16.dp))
                     }
                 }
-                IconButton(onClick = { viewModel.setLandscapeSplitMode(true) }, modifier = Modifier.size(32.dp).tvFocusBorder()) {
+                IconButton(onClick = { viewModel.exitFullscreenOrSplit() }, modifier = Modifier.size(32.dp).tvFocusBorder()) {
                     Icon(Icons.Default.FullscreenExit, "返回分屏", tint = oc.iconTint, modifier = Modifier.size(17.dp))
                 }
             }
@@ -2895,7 +2897,7 @@ private fun TvBottomBarStyleQ(
                         IconButton(onClick = { viewModel.stopPlay() }, modifier = Modifier.size(26.dp).tvFocusBorder()) {
                             Icon(Icons.Default.Stop, "停止", tint = oc.iconTint, modifier = Modifier.size(14.dp))
                         }
-                        IconButton(onClick = { viewModel.setLandscapeSplitMode(true) }, modifier = Modifier.size(26.dp).tvFocusBorder()) {
+                        IconButton(onClick = { viewModel.exitFullscreenOrSplit() }, modifier = Modifier.size(26.dp).tvFocusBorder()) {
                             Icon(Icons.Default.FullscreenExit, "返回分屏", tint = oc.iconTint, modifier = Modifier.size(14.dp))
                         }
                     }

@@ -1449,6 +1449,9 @@ internal var currentIsLocalFile: Boolean
 
     var onToggleFullscreen: (() -> Unit)? = null
 
+    /** 退出「竖屏进入的横屏全屏」回调（Activity 注入，负责解锁方向并转回竖屏） */
+    var onExitPortraitFullscreen: (() -> Unit)? = null
+
     fun toggleFullscreen() {
         onToggleFullscreen?.invoke()
     }
@@ -1664,6 +1667,55 @@ internal var currentIsLocalFile: Boolean
     internal val _landscapeSplitMode =
         MutableStateFlow(_uiMode.value != UiMode.TV && userPrefs.getLandscapeSplitMode())
     val landscapeSplitMode: StateFlow<Boolean> = _landscapeSplitMode.asStateFlow()
+
+    /**
+     * 是否处于「竖屏点全屏/双击进入的横屏全屏」。
+     *
+     * 竖屏全屏与普通横屏的区别：普通横屏默认落分屏播放页（landscapeSplitMode 默认 true），
+     * 而竖屏点全屏的意图是看全屏视频，必须落传统全屏页；退出时（BACK / 返回分屏按钮）
+     * 也要回到竖屏播放页，而不是留在横屏。
+     *
+     * 该标记只作为布局覆盖层（TvPlayerLayout 里 `!portraitFullscreen` 才进分屏），
+     * 不改写、不落盘 landscapeSplitMode，退出竖屏后用户的横屏分屏偏好原样保留。
+     */
+    internal val _portraitFullscreen = MutableStateFlow(false)
+    val portraitFullscreen: StateFlow<Boolean> = _portraitFullscreen.asStateFlow()
+
+    /** 竖屏进入横屏全屏：横屏后落全屏视频页 */
+    fun enterPortraitFullscreen() {
+        _portraitFullscreen.value = true
+    }
+
+    /**
+     * 退出竖屏进入的横屏全屏：转回竖屏。
+     *
+     * 这里先不清标记：横屏转竖屏有几百毫秒过渡，提前清掉会让界面先闪一下分屏页。
+     * 等竖屏布局真正生效后由 [onPortraitLayoutVisible] 清除。
+     */
+    fun exitPortraitFullscreen() {
+        if (!_portraitFullscreen.value) return
+        _forceLandscapeLayout.value = false
+        onExitPortraitFullscreen?.invoke()
+    }
+
+    /** 竖屏布局已生效：移除竖屏全屏标记，恢复横屏分屏偏好 */
+    fun onPortraitLayoutVisible() {
+        if (_portraitFullscreen.value && !_forceLandscapeLayout.value) {
+            _portraitFullscreen.value = false
+        }
+    }
+
+    /**
+     * 横屏全屏页的「返回分屏/退出全屏」按钮：
+     * 竖屏进入的全屏回竖屏播放页；普通横屏仍按原逻辑回分屏页。
+     */
+    fun exitFullscreenOrSplit() {
+        if (_portraitFullscreen.value) {
+            exitPortraitFullscreen()
+        } else {
+            setLandscapeSplitMode(true)
+        }
+    }
 
     /**
      * 分屏播放页"焦点归零"重置信号：Compose 焦点系统无活跃焦点节点时（初焦被异步

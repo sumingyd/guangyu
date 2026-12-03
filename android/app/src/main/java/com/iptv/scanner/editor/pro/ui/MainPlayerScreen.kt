@@ -265,6 +265,8 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     val multiViewState by viewModel.multiViewState.collectAsState()
     // 应用内伪全屏：大屏设备忽略 requestedOrientation 时仍渲染横屏布局
     val forceLandscape by viewModel.forceLandscapeLayout.collectAsState()
+    // 竖屏点全屏进入的横屏全屏：BACK 要回竖屏，而不是横屏分屏/首页链路
+    val portraitFullscreen by viewModel.portraitFullscreen.collectAsState()
 
     // 横竖屏判定（供 BACK 处理使用；横屏 TV 风格无首页 UI）
     val isLandscape =
@@ -272,6 +274,13 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
         android.content.res.Configuration.ORIENTATION_LANDSCAPE
     /** 布局横屏 = 真实横屏 或 应用内伪全屏 */
     val layoutLandscape = isLandscape || forceLandscape
+
+    // 退出竖屏全屏后，等竖屏布局真正生效再移除标记，避免旋屏过渡期间闪一下分屏页
+    LaunchedEffect(layoutLandscape, portraitFullscreen) {
+        if (!layoutLandscape && portraitFullscreen) {
+            viewModel.onPortraitLayoutVisible()
+        }
+    }
 
     // 系统返回键处理：右侧详情面板→侧边栏→退出伪全屏→退出多画面→返回首页→退出确认
     BackHandler(enabled = true) {
@@ -289,6 +298,10 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
             searchPanelOpen || streamQualityPanelOpen || recentPanelOpen || clipExportPanelOpen ||
             audioVisualizerOpen || lyricsOpen || channelInfoOpen || openUrlDialogOpen -> {
                 viewModel.closeAllPanels()
+            }
+            portraitFullscreen -> {
+                // 竖屏进入的横屏全屏：BACK 退出回竖屏播放页
+                viewModel.exitPortraitFullscreen()
             }
             forceLandscape && !isLandscape -> {
                 // 伪全屏（物理竖屏 + 横屏布局）：BACK 先退出伪全屏回竖屏布局
