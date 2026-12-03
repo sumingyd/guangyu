@@ -407,6 +407,44 @@ internal fun parseTracks(trackListJson: String, type: String): List<Pair<Int, St
         emptyList()
     }
 }
+
+/** 音频文件扩展名（与 PC 端 AUDIO_EXTENSIONS / 文件浏览器保持一致） */
+internal val AUDIO_FILE_EXTS = setOf(
+    "mp3", "flac", "wav", "aac", "ogg", "opus", "wma", "m4a",
+    "ape", "alac", "wv", "tta", "dts", "ac3", "mid", "midi"
+)
+
+/**
+ * 当前加载内容是否为纯音频（音乐界面判定）。
+ *
+ * 优先用 mpv track-list：有音频轨且没有「非 albumart」的视频轨，
+ * 这样无扩展名的电台/纯音频 HLS 流也能识别；mp3 内嵌封面在 mpv 里是
+ * albumart 视频轨，必须排除，否则会被误判成视频。
+ * track-list 尚未就绪时（起播瞬间 / EXO 内核）按 URL 扩展名回退。
+ */
+internal fun isAudioOnlyPlayback(trackListJson: String, url: String): Boolean {
+    if (trackListJson.isNotBlank()) {
+        try {
+            val arr = JSONArray(trackListJson)
+            var hasAudio = false
+            var hasRealVideo = false
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                when (obj.optString("type")) {
+                    "audio" -> hasAudio = true
+                    "video" -> if (!obj.optBoolean("albumart", false)) hasRealVideo = true
+                }
+            }
+            if (hasAudio || hasRealVideo) return hasAudio && !hasRealVideo
+        } catch (_: Exception) {
+            // JSON 解析失败时继续按扩展名判断
+        }
+    }
+    val path = url.substringBefore('?').substringBefore('#')
+    val ext = path.substringAfterLast('.', "").lowercase()
+    return ext in AUDIO_FILE_EXTS
+}
+
 @Composable
 internal fun InfoRow(label: String, value: String) {
     Row(
