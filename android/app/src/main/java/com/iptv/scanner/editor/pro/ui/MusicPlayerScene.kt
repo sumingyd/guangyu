@@ -7,11 +7,16 @@ import android.media.MediaMetadataRetriever
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -60,10 +65,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -126,6 +133,84 @@ private fun visualizerBackground(style: MusicVisualizerStyle): Brush = when (sty
     MusicVisualizerStyle.CURTAIN -> Brush.verticalGradient(
         listOf(Color(0xFF071023), Color(0xFF02050C))
     )
+}
+
+/**
+ * 静态玻璃的镜面外沿：左上亮、中间弱、右下回光。
+ * 参数沿用评估稿：0.50 / 0.10 / 0.22。
+ */
+private fun glassRimBrush(alphaScale: Float = 1f): Brush = Brush.linearGradient(
+    listOf(
+        Color.White.copy(alpha = 0.50f * alphaScale),
+        Color.White.copy(alpha = 0.10f * alphaScale),
+        Color.White.copy(alpha = 0.22f * alphaScale)
+    )
+)
+
+/**
+ * 静态玻璃面板：深色 tint + 顶部 gloss + 1dp 镜面外沿。
+ * 纯图层叠加，不做任何实时采样或模糊，所有设备成本一致。
+ */
+private fun Modifier.staticGlass(
+    shape: Shape,
+    tintAlpha: Float = 0.40f,
+    glossAlpha: Float = 0.12f,
+    rimAlphaScale: Float = 1f,
+    borderWidth: Dp = 1.dp,
+): Modifier = this
+    .clip(shape)
+    .background(
+        Brush.verticalGradient(
+            listOf(
+                Color(0xFF1B2231).copy(alpha = tintAlpha),
+                Color(0xFF090B12).copy(alpha = tintAlpha * 0.95f)
+            )
+        )
+    )
+    .background(
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to Color.White.copy(alpha = glossAlpha),
+                0.48f to Color.Transparent,
+                1f to Color.Transparent
+            )
+        )
+    )
+    .border(borderWidth, glassRimBrush(rimAlphaScale), shape)
+
+/** 圆形玻璃按钮：按下缩小、松手回弹，不做模糊 */
+@Composable
+private fun GlassCircleButton(
+    size: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = 0.42f, stiffness = 640f),
+        label = "glassPress"
+    )
+    Box(
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .staticGlass(CircleShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
+            .tvFocusBorder(cornerRadius = (size.value / 2f).toInt()),
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+    }
 }
 
 /**
@@ -234,7 +319,7 @@ internal fun MusicPlayerPage(
                 .fillMaxHeight(0.56f)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.84f))
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.60f))
                     )
                 )
         )
@@ -247,14 +332,15 @@ internal fun MusicPlayerPage(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.size(40.dp).tvFocusBorder()
+                GlassCircleButton(
+                    size = 40.dp,
+                    onClick = onBack
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "返回频道列表",
-                        tint = Color.White
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
@@ -741,9 +827,7 @@ private fun PlayerDock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(Color(0xFF0B0D14).copy(alpha = 0.42f))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
+            .staticGlass(RoundedCornerShape(22.dp))
             .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
         if (error.isNotEmpty()) {
@@ -782,7 +866,9 @@ private fun CoverArt(cover: ImageBitmap?, size: Dp, cornerRadius: Dp) {
                 Brush.linearGradient(
                     listOf(Color(0xFF3A4C6B), Color(0xFF1B2433))
                 )
-            ),
+            )
+            // 封面不做玻璃叠层，只补一圈外沿高光
+            .border(1.2.dp, glassRimBrush(1.1f), shape),
         contentAlignment = Alignment.Center
     ) {
         if (cover != null) {
@@ -868,26 +954,56 @@ private fun LyricsBlock(
     ) {
         for (index in start..end) {
             val distance = abs(index - anchor)
-            Text(
-                text = lyrics[index].text,
-                color = when {
-                    index == currentLine -> Color.White
-                    distance == 1 -> Color.White.copy(alpha = 0.55f)
-                    else -> Color.White.copy(alpha = 0.32f)
-                },
-                fontSize = when {
-                    index == currentLine -> 17.sp
-                    distance == 1 -> 14.sp
-                    else -> 12.sp
-                },
-                fontWeight = if (index == currentLine) FontWeight.SemiBold else FontWeight.Normal,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 3.dp)
-            )
+            val isCurrent = index == currentLine
+            val textColor = when {
+                isCurrent -> Color.White
+                distance == 1 -> Color.White.copy(alpha = 0.55f)
+                else -> Color.White.copy(alpha = 0.32f)
+            }
+            val textSize = when {
+                isCurrent -> 17.sp
+                distance == 1 -> 14.sp
+                else -> 12.sp
+            }
+            if (isCurrent) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .staticGlass(
+                            shape = RoundedCornerShape(50),
+                            tintAlpha = 0.18f,
+                            glossAlpha = 0.06f,
+                            rimAlphaScale = 0.50f
+                        )
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = lyrics[index].text,
+                        color = textColor,
+                        fontSize = textSize,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            } else {
+                Text(
+                    text = lyrics[index].text,
+                    color = textColor,
+                    fontSize = textSize,
+                    fontWeight = FontWeight.Normal,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp)
+                )
+            }
         }
     }
 }
@@ -971,19 +1087,15 @@ private fun MusicControls(
                 modifier = Modifier.size(28.dp)
             )
         }
-        IconButton(
-            onClick = onTogglePlay,
-            modifier = Modifier
-                .size(54.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.16f))
-                .tvFocusBorder()
+        GlassCircleButton(
+            size = 54.dp,
+            onClick = onTogglePlay
         ) {
             Icon(
                 imageVector = if (paused) Icons.Default.PlayArrow else Icons.Default.Pause,
                 contentDescription = if (paused) "播放" else "暂停",
                 tint = Color.White,
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(32.dp)
             )
         }
         IconButton(onClick = onNext, modifier = Modifier.size(46.dp).tvFocusBorder()) {
