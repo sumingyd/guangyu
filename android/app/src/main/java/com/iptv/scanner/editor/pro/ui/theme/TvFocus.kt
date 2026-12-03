@@ -123,11 +123,7 @@ fun Modifier.tvFocusBorder(cornerRadius: Int = 8, focusedScale: Float = 1.07f): 
             if (isFocused) {
                 val stroke = 2.5.dp.toPx()
                 val pal = TvColors.p
-                // 半透明底蒙层 + 聚焦描边，均取自 palette 的 focus token
-                drawRoundRect(
-                    color = pal.focusRing,
-                    cornerRadius = CornerRadius(cornerRadius.dp.toPx())
-                )
+                // 只画聚焦描边，不铺半透明底色：玻璃上的焦点态不能出现色块
                 drawRoundRect(
                     color = pal.focusIndicator,
                     topLeft = Offset(stroke / 2f, stroke / 2f),
@@ -220,10 +216,7 @@ fun Modifier.tvFocusable(cornerRadius: Int = 8, focusedScale: Float = 1.07f): Mo
             if (isFocused) {
                 val stroke = 2.5.dp.toPx()
                 val pal = TvColors.p
-                drawRoundRect(
-                    color = pal.focusRing,
-                    cornerRadius = CornerRadius(cornerRadius.dp.toPx())
-                )
+                // 只画聚焦描边，不铺半透明底色：玻璃上的焦点态不能出现色块
                 drawRoundRect(
                     color = pal.focusIndicator,
                     topLeft = Offset(stroke / 2f, stroke / 2f),
