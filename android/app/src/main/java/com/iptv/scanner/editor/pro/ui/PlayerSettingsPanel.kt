@@ -412,6 +412,7 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
     val currentVo by viewModel.currentVo.collectAsState()
     val actualVo by viewModel.actualVo.collectAsState()
     val colorCompatMode by viewModel.colorCompatMode.collectAsState()
+    val visualizerStyle by viewModel.visualizerStyle.collectAsState()
     val epgTz by viewModel.epgTimezoneOffset.collectAsState()
     val epgCache by viewModel.epgCacheSchedule.collectAsState()
     val groupMd by viewModel.groupMode.collectAsState()
@@ -498,6 +499,38 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
         HdrMode.PASSTHROUGH -> "直通：按片源元数据输出 HDR，需要电视开启 HDR；杜比视界按 HDR10 基础层处理"
     }
     Text(text = hdrDesc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
+    Spacer(modifier = Modifier.height(20.dp))
+
+    SectionTitle("可视化风格")
+    Spacer(modifier = Modifier.height(4.dp))
+    SectionDesc("音乐播放页的全屏背景可视化。切换后立即生效并保存，竖屏、横屏、TV 全屏与分屏共用")
+    Spacer(modifier = Modifier.height(8.dp))
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        MusicVisualizerStyle.entries.forEachIndexed { index, style ->
+            val focusModifier = when (index) {
+                0 -> Modifier.rowStartFocus()
+                MusicVisualizerStyle.entries.lastIndex -> Modifier.rowEndFocus()
+                else -> Modifier
+            }
+            FilterChip(
+                selected = visualizerStyle == style.ordinal,
+                onClick = { viewModel.setVisualizerStyle(style.ordinal) },
+                label = { Text(style.label) },
+                modifier = focusModifier.tvFocusBorder()
+            )
+        }
+    }
+    Spacer(modifier = Modifier.height(6.dp))
+    Text(
+        text = "当前：${MusicVisualizerStyle.of(visualizerStyle).label}。TV / 低端设备会自动降采样并限制到 24fps",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 12.sp,
+        modifier = Modifier.padding(horizontal = 4.dp)
+    )
     Spacer(modifier = Modifier.height(20.dp))
 
     SectionTitle("色彩兼容模式")
@@ -674,6 +707,7 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel) {
     val epgCache by viewModel.epgCacheSchedule.collectAsState()
     val groupMd by viewModel.groupMode.collectAsState()
     val perChannelEnabled by viewModel.perChannelSettingsEnabled.collectAsState()
+    val visualizerStyle by viewModel.visualizerStyle.collectAsState()
 
     // 全屏覆盖页（竖屏弹窗）：Dialog 独立窗口无法采样主窗口背景 —— 静态光泽玻璃，可模糊透出下层界面观感。
     // 分屏详情宿主内（LocalSplitDetailEmbedded）：不包整块玻璃底座，让 SettingsGroup 分组卡片一块一块呈现
@@ -759,6 +793,22 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel) {
                     onCheckedChange = { viewModel.setScreenLock(it) }
                 )
 
+            }
+
+            SettingsGroup("音乐可视化") {
+                SelectionGroup(
+                    title = "背景风格",
+                    options = MusicVisualizerStyle.entries.map { it.ordinal.toString() to it.label },
+                    selectedKey = visualizerStyle.toString(),
+                    onSelect = { viewModel.setVisualizerStyle(it.toInt()) }
+                )
+                AptvRowDivider()
+                Text(
+                    text = "音乐播放页全屏背景可视化，切换立即生效并保存；竖屏、横屏、TV 全屏与分屏共用。TV / 低端设备自动降采样并限制帧率",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
             }
 
             if (currentPlayerType == PlayerType.MPV) {

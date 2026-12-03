@@ -1614,6 +1614,12 @@ internal fun markAudioPlayback() {
     )
     val colorCompatMode: StateFlow<Boolean> = _colorCompatMode.asStateFlow()
 
+    /** 音乐播放页全屏可视化风格：0=频谱山脉 1=环形脉冲 2=粒子流体 3=流动极光 */
+    internal val _visualizerStyle = MutableStateFlow(
+        runCatching { userPrefs.getMusicVisualizerStyle() }.getOrDefault(3)
+    )
+    val visualizerStyle: StateFlow<Int> = _visualizerStyle.asStateFlow()
+
     // 初始化流程
 
     // 频道列表加载

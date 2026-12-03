@@ -4,10 +4,13 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,16 +47,23 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -65,9 +76,57 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
+
+/** 音乐播放页全屏背景可视化风格（与设置项 UserPrefs 中的 0..3 一一对应） */
+internal enum class MusicVisualizerStyle(val label: String) {
+    RIDGES("频谱山脉"),
+    RADIAL("环形脉冲"),
+    PARTICLES("粒子流体"),
+    CURTAIN("流动极光");
+
+    companion object {
+        fun of(index: Int): MusicVisualizerStyle = entries.getOrElse(index) { CURTAIN }
+    }
+}
+
+private val RidgeColors = listOf(
+    Color(0xFF113247), Color(0xFF27327A), Color(0xFF7A2A7C), Color(0xFF080B12)
+)
+private val RidgeHighlights = listOf(
+    Color(0xFF2DD4BF), Color(0xFF818CF8), Color(0xFFE879F9), Color(0xFF1E293B)
+)
+private val AuroraRibbonColors = listOf(
+    Color(0xFF2DD4BF), Color(0xFF4ADE80), Color(0xFFA78BFA),
+    Color(0xFFF472B6), Color(0xFF38BDF8), Color(0xFFC084FC)
+)
+private val ParticleColors = listOf(
+    Color(0xFF7DD3FC), Color(0xFFE0F2FE), Color(0xFF67E8F9), Color(0xFFF0ABFC)
+)
+
+private fun visualizerBackground(style: MusicVisualizerStyle): Brush = when (style) {
+    MusicVisualizerStyle.RIDGES -> Brush.verticalGradient(
+        listOf(Color(0xFF0A1224), Color(0xFF04060C))
+    )
+    MusicVisualizerStyle.RADIAL -> Brush.radialGradient(
+        listOf(Color(0xFF2A1454), Color(0xFF0A0718), Color(0xFF04050A))
+    )
+    MusicVisualizerStyle.PARTICLES -> Brush.verticalGradient(
+        listOf(Color(0xFF061018), Color(0xFF02070B))
+    )
+    MusicVisualizerStyle.CURTAIN -> Brush.verticalGradient(
+        listOf(Color(0xFF071023), Color(0xFF02050C))
+    )
+}
 
 /**
  * 完整的音乐播放页（与 PC 端音频播放界面一致）。
@@ -93,8 +152,8 @@ internal fun MusicPlayerPage(
     val fileLoadSeq by viewModel.fileLoadSeq.collectAsState()
     val lyricsLines by viewModel.lyricsLines.collectAsState()
     val currentLine by viewModel.currentLyricLine.collectAsState()
-    val spectrum by viewModel.audioSpectrum.collectAsState()
     val spectrumError by viewModel.audioSpectrumError.collectAsState()
+    val visualizerStyle by viewModel.visualizerStyle.collectAsState()
 
     // 换台/换曲时重新读取当前 URL 与内嵌封面
     val url = viewModel.getCurrentPlaybackUrl()
@@ -139,18 +198,47 @@ internal fun MusicPlayerPage(
 
     val title = info.name.ifEmpty { mediaTitle }.ifEmpty { "正在播放" }
     val subtitle = info.group.ifEmpty { if (isTv) "音乐播放" else "音乐" }
+    val style = MusicVisualizerStyle.of(visualizerStyle)
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF1D2533), Color(0xFF0C1017))
-                )
-            )
+            .background(visualizerBackground(style))
             // 整页覆盖在视频页之上：吞掉空白区域点击，避免触到下层隐藏的视频手势层
             .pointerInput(Unit) { detectTapGestures { } }
     ) {
+        // 全屏背景可视化：手机 30fps / TV 与旧机 24fps，内部自动降采样
+        FullScreenVisualizer(
+            style = style,
+            spectrumFlow = viewModel.audioSpectrum,
+            isTv = isTv,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 可读性遮罩：顶部标题、底部歌词与播放控制
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.22f)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = 0.64f), Color.Transparent)
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.56f)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.84f))
+                    )
+                )
+        )
+
         Column(modifier = Modifier.fillMaxSize()) {
             // 顶部栏：返回频道列表 + 曲名
             Row(
@@ -196,7 +284,20 @@ internal fun MusicPlayerPage(
                 // 先在 BoxWithConstraints 作用域内算好尺寸，避免在嵌套 Row/Column 里丢失隐式接收者
                 val wideCoverSize = minOf(200.dp, maxHeight * 0.66f).coerceAtLeast(96.dp)
                 val tallCoverSize = minOf(maxWidth * 0.44f, maxHeight * 0.2f).coerceAtLeast(96.dp)
+                val compactLyrics = maxHeight < 420.dp
                 if (wide) {
+                    // 横屏文字在右半区，单独给右侧压暗，避免遮住左侧封面
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .fillMaxWidth(0.64f)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f))
+                                )
+                            )
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
@@ -215,6 +316,7 @@ internal fun MusicPlayerPage(
                             LyricsBlock(
                                 lyrics = lyricsLines,
                                 currentLine = currentLine,
+                                compact = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f),
@@ -222,23 +324,13 @@ internal fun MusicPlayerPage(
                                     lrcPicker.launch(arrayOf("text/plain", "application/octet-stream", "*/*"))
                                 }
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            VisualizerBlock(
-                                spectrum = spectrum,
-                                error = spectrumError,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            MusicProgress(
+                            Spacer(modifier = Modifier.height(8.dp))
+                            PlayerDock(
                                 timePos = timePos,
                                 duration = duration,
-                                onSeekPercent = { viewModel.seekProgress(it) }
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            MusicControls(
                                 paused = paused,
+                                error = spectrumError,
+                                onSeekPercent = { viewModel.seekProgress(it) },
                                 onPrev = { viewModel.prevChannel() },
                                 onTogglePlay = { viewModel.mpv.togglePause() },
                                 onNext = { viewModel.nextChannel() },
@@ -260,10 +352,11 @@ internal fun MusicPlayerPage(
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         MusicTitle(title = title, subtitle = subtitle, large = false)
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         LyricsBlock(
                             lyrics = lyricsLines,
                             currentLine = currentLine,
+                            compact = compactLyrics,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f),
@@ -272,22 +365,12 @@ internal fun MusicPlayerPage(
                             }
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        VisualizerBlock(
-                            spectrum = spectrum,
-                            error = spectrumError,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        MusicProgress(
+                        PlayerDock(
                             timePos = timePos,
                             duration = duration,
-                            onSeekPercent = { viewModel.seekProgress(it) }
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        MusicControls(
                             paused = paused,
+                            error = spectrumError,
+                            onSeekPercent = { viewModel.seekProgress(it) },
                             onPrev = { viewModel.prevChannel() },
                             onTogglePlay = { viewModel.mpv.togglePause() },
                             onNext = { viewModel.nextChannel() },
@@ -297,6 +380,394 @@ internal fun MusicPlayerPage(
                 }
             }
         }
+    }
+}
+
+private class SpectrumHolder(var value: FloatArray = FloatArray(0))
+
+/**
+ * 全屏背景可视化画布。
+ *
+ * 性能策略：
+ * - 手机 30fps；TV / Android 9 及以下 24fps；
+ * - 频谱条数 56 → 40，粒子 68 → 40，极光 6 条 → 4 条，山脉 64 段 → 40 段；
+ * - 频谱数据通过引用收集，不跟随每次采样重组整页；只在 draw 阶段读取时间；
+ * - 不使用实时模糊，光晕用多层描边近似。
+ */
+@Composable
+private fun FullScreenVisualizer(
+    style: MusicVisualizerStyle,
+    spectrumFlow: StateFlow<FloatArray>,
+    isTv: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val lowPower = isTv || Build.VERSION.SDK_INT <= 28
+    val barCount = if (lowPower) 40 else 56
+    val time = remember { mutableFloatStateOf(0f) }
+    val smoothed = remember(barCount) { FloatArray(barCount) }
+    val starCount = if (lowPower) 26 else 44
+    val stars = remember(starCount) {
+        val rnd = Random(7)
+        FloatArray(starCount * 3) { rnd.nextFloat() }
+    }
+    val particleCount = if (lowPower) 40 else 68
+    val particles = remember(particleCount) {
+        val rnd = Random(11)
+        FloatArray(particleCount * 4) { i ->
+            when (i % 4) {
+                0, 1 -> rnd.nextFloat()
+                2 -> rnd.nextFloat()
+                else -> 0.16f + rnd.nextFloat() * 0.38f
+            }
+        }
+    }
+    val spectrumHolder = remember { SpectrumHolder() }
+    LaunchedEffect(spectrumFlow) {
+        spectrumFlow.collect { spectrumHolder.value = it }
+    }
+
+    LaunchedEffect(style, isTv) {
+        val frameNs = when {
+            isTv -> 41_666_667L
+            lowPower -> 40_000_000L
+            else -> 33_333_333L
+        }
+        var last = 0L
+        var t = time.floatValue
+        while (isActive) {
+            // 跟帧时钟对齐：页面不可见时不会像 delay 循环那样持续唤醒 CPU
+            withFrameNanos { now ->
+                if (last == 0L) last = now
+                val elapsed = now - last
+                if (elapsed >= frameNs) {
+                    val dt = (elapsed / 1_000_000_000f).coerceAtMost(0.12f)
+                    last = now
+                    val src = spectrumHolder.value
+                    if (src.isNotEmpty()) {
+                        for (i in 0 until barCount) {
+                            val idx = (i * src.size / barCount).coerceIn(0, src.lastIndex)
+                            val value = src[idx].coerceIn(0f, 1f)
+                            smoothed[i] = if (value > smoothed[i]) value else smoothed[i] * 0.86f
+                        }
+                    } else {
+                        for (i in 0 until barCount) smoothed[i] *= 0.9f
+                    }
+                    if (style == MusicVisualizerStyle.PARTICLES) {
+                        var bass = 0f
+                        for (i in 0 until 6) bass += smoothed[i]
+                        updateParticles(particles, dt, t, bass / 6f)
+                    }
+                    t += dt
+                    time.floatValue = t
+                }
+            }
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        val t = time.floatValue
+        when (style) {
+            MusicVisualizerStyle.RIDGES ->
+                drawSpectrumRidges(smoothed, stars, t, barCount, lowPower)
+            MusicVisualizerStyle.RADIAL ->
+                drawRadialPulse(smoothed, stars, t, barCount, lowPower)
+            MusicVisualizerStyle.PARTICLES ->
+                drawParticleFlow(particles, smoothed, t, lowPower)
+            MusicVisualizerStyle.CURTAIN ->
+                drawAuroraCurtain(smoothed, stars, t, lowPower)
+        }
+    }
+}
+
+private fun updateParticles(p: FloatArray, dt: Float, t: Float, energy: Float) {
+    var i = 0
+    while (i < p.size) {
+        var x = p[i]
+        var y = p[i + 1]
+        val seed = p[i + 2]
+        val speed = p[i + 3]
+        val angle = sin(x * 5.1f + t * 0.35f + seed * 4.3f) +
+            cos(y * 4.3f - t * 0.27f + seed * 2.7f)
+        val v = speed * dt * (0.45f + energy * 1.5f)
+        x += cos(angle) * v
+        y += sin(angle) * v
+        if (x < 0f) x += 1f else if (x > 1f) x -= 1f
+        if (y < 0f) y += 1f else if (y > 1f) y -= 1f
+        p[i] = x
+        p[i + 1] = y
+        i += 4
+    }
+}
+
+private fun DrawScope.drawStars(stars: FloatArray, t: Float, maxHeight: Float) {
+    var i = 0
+    while (i < stars.size) {
+        val x = stars[i] * size.width
+        val y = stars[i + 1] * size.height * maxHeight
+        val twinkle = 0.3f + 0.6f * abs(sin(t * 0.8f + stars[i + 2] * 6.28f))
+        drawCircle(
+            color = Color.White.copy(alpha = twinkle * 0.55f),
+            radius = 1.1.dp.toPx(),
+            center = Offset(x, y)
+        )
+        i += 3
+    }
+}
+
+private fun DrawScope.drawSpectrumRidges(
+    smoothed: FloatArray,
+    stars: FloatArray,
+    t: Float,
+    bars: Int,
+    lowPower: Boolean,
+) {
+    drawStars(stars, t, 0.52f)
+    val steps = if (lowPower) 40 else 64
+    for (layer in 0 until 4) {
+        val baseY = size.height * (0.55f + layer * 0.075f)
+        val amp = size.height * (0.085f + layer * 0.035f)
+        val fill = Path()
+        val top = Path()
+        var first = true
+        fill.moveTo(0f, size.height)
+        for (s in 0..steps) {
+            val x = size.width * s / steps
+            val bin = smoothed[((s * bars / (steps + 1)) + layer * 5) % bars]
+            val wave = (sin(s * 0.36f + t * (0.4f + layer * 0.09f) + layer * 1.9f) + 1f) * 0.5f
+            val level = (bin * 0.78f + wave * 0.22f).coerceIn(0f, 1f)
+            val y = baseY - level * amp
+            fill.lineTo(x, y)
+            if (first) {
+                top.moveTo(x, y)
+                first = false
+            } else {
+                top.lineTo(x, y)
+            }
+        }
+        fill.lineTo(size.width, size.height)
+        fill.close()
+        drawPath(fill, RidgeColors[layer])
+        if (!lowPower) {
+            drawPath(
+                top,
+                RidgeHighlights[layer].copy(alpha = 0.72f),
+                style = Stroke(width = 1.4.dp.toPx())
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawRadialPulse(
+    smoothed: FloatArray,
+    stars: FloatArray,
+    t: Float,
+    bars: Int,
+    lowPower: Boolean,
+) {
+    drawStars(stars, t, 0.35f)
+    val cx = size.width * 0.5f
+    val cy = size.height * 0.43f
+    val base = minOf(size.width, size.height) * 0.15f
+
+    for (i in 1..4) {
+        drawCircle(
+            color = Color(0xFF8B5CF6).copy(alpha = 0.10f),
+            radius = base * (1.3f + i * 0.42f),
+            center = Offset(cx, cy),
+            style = Stroke(width = 1.dp.toPx())
+        )
+    }
+    for (k in 0..2) {
+        val phase = ((t * 0.22f + k / 3f) % 1f)
+        drawCircle(
+            color = Color(0xFF22D3EE).copy(alpha = (1f - phase) * 0.18f),
+            radius = base * (1.4f + phase * 2.4f),
+            center = Offset(cx, cy),
+            style = Stroke(width = 2.dp.toPx())
+        )
+    }
+
+    val n = if (lowPower) 48 else 72
+    for (i in 0 until n) {
+        val angle = i * (2f * PI.toFloat() / n) + t * 0.06f
+        val value = smoothed[(i * bars / n) % bars]
+        val inner = base * 1.55f
+        val outer = inner + size.height * 0.025f + value * size.height * 0.16f
+        val color = blendColor(Color(0xFF22D3EE), Color(0xFFE879F9), i.toFloat() / n)
+        drawLine(
+            color = color.copy(alpha = 0.72f),
+            start = Offset(cx + cos(angle) * inner, cy + sin(angle) * inner),
+            end = Offset(cx + cos(angle) * outer, cy + sin(angle) * outer),
+            strokeWidth = 1.8.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+    }
+
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(Color(0xFF60A5FA), Color(0xFF7C3AED), Color(0xFF1E1B4B)),
+            center = Offset(cx, cy),
+            radius = base
+        ),
+        radius = base,
+        center = Offset(cx, cy)
+    )
+    drawCircle(Color(0xFF0B0716), radius = base * 0.30f, center = Offset(cx, cy))
+    drawCircle(Color(0xFFE9D5FF).copy(alpha = 0.9f), radius = base * 0.07f, center = Offset(cx, cy))
+}
+
+private fun DrawScope.drawParticleFlow(
+    particles: FloatArray,
+    smoothed: FloatArray,
+    t: Float,
+    lowPower: Boolean,
+) {
+    var energy = 0f
+    for (v in smoothed) energy += v
+    energy /= smoothed.size
+
+    val ribbons = if (lowPower) 2 else 3
+    val steps = if (lowPower) 20 else 32
+    for (k in 0 until ribbons) {
+        val path = Path()
+        for (s in 0..steps) {
+            val x = size.width * s / steps
+            val y = size.height * (0.22f + k * 0.18f) +
+                sin(s * 0.42f + t * (0.35f + k * 0.08f) + k * 2f) * size.height * 0.055f
+            if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(
+            path,
+            Color(0xFF38BDF8).copy(alpha = 0.08f + energy * 0.06f),
+            style = Stroke(width = (1.2f + k * 0.4f).dp.toPx())
+        )
+    }
+
+    var i = 0
+    var index = 0
+    while (i < particles.size) {
+        val x = particles[i]
+        val y = particles[i + 1]
+        val seed = particles[i + 2]
+        val speed = particles[i + 3]
+        val angle = sin(x * 5.1f + t * 0.35f + seed * 4.3f) +
+            cos(y * 4.3f - t * 0.27f + seed * 2.7f)
+        val len = 0.012f + speed * 0.035f + energy * 0.02f
+        val sx = x * size.width
+        val sy = y * size.height
+        val color = ParticleColors[index % ParticleColors.size]
+        drawLine(
+            color = color.copy(alpha = 0.28f + seed * 0.45f),
+            start = Offset(sx, sy),
+            end = Offset(
+                sx - cos(angle) * len * size.width,
+                sy - sin(angle) * len * size.height
+            ),
+            strokeWidth = 1.2.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+        i += 4
+        index++
+    }
+}
+
+private fun DrawScope.drawAuroraCurtain(
+    smoothed: FloatArray,
+    stars: FloatArray,
+    t: Float,
+    lowPower: Boolean,
+) {
+    drawStars(stars, t, 0.8f)
+    var rms = 0f
+    for (v in smoothed) rms += v
+    rms /= smoothed.size
+
+    val count = if (lowPower) 4 else 6
+    val steps = if (lowPower) 14 else 22
+    for (i in 0 until count) {
+        val baseX = size.width * (0.07f + i * (0.86f / (count - 1)))
+        val amp = size.width * (0.035f + (i % 3) * 0.012f)
+        val speed = 0.22f + (i % 4) * 0.07f
+        val path = Path()
+        for (s in 0..steps) {
+            val y = -size.height * 0.05f + size.height * 1.1f * s / steps
+            val x = baseX +
+                sin(y * 0.0055f + t * speed + i * 1.7f) * amp +
+                sin(y * 0.014f - t * 0.6f + i * 2.3f) * amp * 0.45f
+            if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        val color = AuroraRibbonColors[i % AuroraRibbonColors.size]
+        val alpha = 0.05f + rms * 0.05f
+        drawPath(
+            path,
+            color.copy(alpha = alpha * 1.1f),
+            style = Stroke(width = (if (lowPower) 42f else 58f).dp.toPx(), cap = StrokeCap.Round)
+        )
+        drawPath(
+            path,
+            color.copy(alpha = alpha * 1.8f),
+            style = Stroke(width = (if (lowPower) 18f else 26f).dp.toPx(), cap = StrokeCap.Round)
+        )
+        if (!lowPower) {
+            drawPath(
+                path,
+                color.copy(alpha = 0.20f + rms * 0.25f),
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            )
+        }
+    }
+}
+
+private fun blendColor(a: Color, b: Color, t: Float): Color = Color(
+    red = a.red + (b.red - a.red) * t,
+    green = a.green + (b.green - a.green) * t,
+    blue = a.blue + (b.blue - a.blue) * t,
+    alpha = a.alpha + (b.alpha - a.alpha) * t
+)
+
+/** 底部播放控制舱：进度 + 控制 + 可视化异常提示，半透明深色保证在背景上的可读性 */
+@Composable
+private fun PlayerDock(
+    timePos: Double,
+    duration: Double,
+    paused: Boolean,
+    error: String,
+    onSeekPercent: (Float) -> Unit,
+    onPrev: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onStop: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xFF0B0D14).copy(alpha = 0.42f))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        if (error.isNotEmpty()) {
+            Text(
+                text = error,
+                color = Color(0xFFFFD166).copy(alpha = 0.85f),
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        MusicProgress(
+            timePos = timePos,
+            duration = duration,
+            onSeekPercent = onSeekPercent
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        MusicControls(
+            paused = paused,
+            onPrev = onPrev,
+            onTogglePlay = onTogglePlay,
+            onNext = onNext,
+            onStop = onStop
+        )
     }
 }
 
@@ -362,6 +833,7 @@ private fun MusicTitle(title: String, subtitle: String, large: Boolean) {
 private fun LyricsBlock(
     lyrics: List<LyricsLine>,
     currentLine: Int,
+    compact: Boolean = false,
     onLoadLrc: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -386,8 +858,9 @@ private fun LyricsBlock(
         return
     }
     val anchor = if (currentLine >= 0) currentLine else 0
-    val start = (anchor - 2).coerceAtLeast(0)
-    val end = (anchor + 2).coerceAtMost(lyrics.lastIndex)
+    val span = if (compact) 1 else 2
+    val start = (anchor - span).coerceAtLeast(0)
+    val end = (anchor + span).coerceAtMost(lyrics.lastIndex)
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.Center,
@@ -414,38 +887,6 @@ private fun LyricsBlock(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 3.dp)
-            )
-        }
-    }
-}
-
-/** 页内实时频谱（对应 PC 端覆盖在 video_frame 上的 AudioVisualWidget） */
-@Composable
-private fun VisualizerBlock(
-    spectrum: FloatArray,
-    error: String,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.06f)),
-        contentAlignment = Alignment.Center
-    ) {
-        if (error.isNotEmpty()) {
-            Text(
-                text = error,
-                color = Color.White.copy(alpha = 0.5f),
-                fontSize = 11.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 12.dp)
-            )
-        } else {
-            SpectrumCanvas(
-                spectrum = spectrum,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
             )
         }
     }

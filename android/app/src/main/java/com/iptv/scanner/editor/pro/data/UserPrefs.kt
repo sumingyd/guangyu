@@ -329,6 +329,16 @@ class UserPrefs private constructor() {
     }
 
     // -----------------------------------------------------------------
+    // 音乐播放页全屏可视化风格（0=频谱山脉 1=环形脉冲 2=粒子流体 3=流动极光）
+    // -----------------------------------------------------------------
+
+    fun getMusicVisualizerStyle(): Int =
+        prefs.getInt(KEY_MUSIC_VISUALIZER_STYLE, DEFAULT_MUSIC_VISUALIZER_STYLE).coerceIn(0, 3)
+    fun setMusicVisualizerStyle(value: Int) {
+        prefs.edit().putInt(KEY_MUSIC_VISUALIZER_STYLE, value.coerceIn(0, 3)).apply()
+    }
+
+    // -----------------------------------------------------------------
     // 日志等级
     // -----------------------------------------------------------------
 
@@ -563,6 +573,8 @@ class UserPrefs private constructor() {
         private const val KEY_LANDSCAPE_SPLIT_MODE = "landscape_split_mode"
         private const val KEY_BOTTOM_BAR_STYLE = "bottom_bar_style"
         private const val KEY_GROUP_MODE = "group_mode"
+        private const val KEY_MUSIC_VISUALIZER_STYLE = "music_visualizer_style"
+        private const val DEFAULT_MUSIC_VISUALIZER_STYLE = 3
         private const val DEFAULT_GROUP_MODE = 3
 
         private const val KEY_LOG_LEVEL = "log_level"

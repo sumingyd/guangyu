@@ -322,6 +322,15 @@ internal fun AppViewModel.setColorCompatMode(enabled: Boolean) {
     Log.i(AppViewModel.TAG, "色彩兼容模式切换：$enabled")
 }
 
+internal fun AppViewModel.setVisualizerStyle(style: Int) {
+    val value = style.coerceIn(0, 3)
+    if (_visualizerStyle.value == value) return
+    userPrefs.setMusicVisualizerStyle(value)
+    _visualizerStyle.value = value
+    showOsd("可视化风格", MusicVisualizerStyle.of(value).label)
+    Log.i(AppViewModel.TAG, "音乐可视化风格切换：$value")
+}
+
 /** 片源参数复查节奏（与 PC 端 MpvHdr._RECHECK_DELAYS_MS 保持一致） */
 private val HDR_RECHECK_DELAYS_MS = longArrayOf(700, 1600, 3200)
 
