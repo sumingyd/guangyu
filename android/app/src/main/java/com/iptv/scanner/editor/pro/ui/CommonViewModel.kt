@@ -985,9 +985,12 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
     // 检测方式：MIME 类型包含 mpegurl，或文件名以 .m3u/.m3u8 结尾。
     val app = getApplication<Application>()
     val parsedUri = Uri.parse(uri)
+    // 分类层：先按 MIME / 扩展名判定音频，后续起播、分组、播放页路由统一使用该结果
+    val sourceMime = try { app.contentResolver.getType(parsedUri) } catch (_: Exception) { null }
+    val sourceName = parsedUri.lastPathSegment ?: uri
+    val isAudioFile = isAudioMime(sourceMime) || isAudioUrl(sourceName) || isAudioUrl(uri)
     val isM3u = try {
-        val mime = app.contentResolver.getType(parsedUri)
-        val isM3uMime = mime != null && mime.contains("mpegurl", ignoreCase = true)
+        val isM3uMime = sourceMime != null && sourceMime.contains("mpegurl", ignoreCase = true)
         val fileName = parsedUri.lastPathSegment ?: ""
         val isM3uExt = fileName.endsWith(".m3u", ignoreCase = true) ||
                        fileName.endsWith(".m3u8", ignoreCase = true)
@@ -1020,18 +1023,24 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
                     val resolver = app.contentResolver
                     val cacheDir = app.cacheDir
                     // 从 MIME 类型推断扩展名（mpv 需要正确扩展名识别容器格式）
-                    val mime = try { resolver.getType(Uri.parse(uri)) } catch (_: Exception) { null }
+                    val mime = sourceMime
                     val ext = when {
-                        mime == null -> ".mp4"
-                        mime.contains("matroska") -> ".mkv"
-                        mime.contains("mp4") -> ".mp4"
-                        mime.contains("mpeg") -> ".mpg"
-                        mime.contains("webm") -> ".webm"
+                        mime == null -> if (isAudioFile) ".mp3" else ".mp4"
+                        // 音频 MIME 必须先于通用的 mpeg/mp4 判断，否则 audio/mpeg 会被写成 .mpg
                         mime.contains("audio/mpeg") -> ".mp3"
+                        mime.contains("flac") -> ".flac"
+                        mime.contains("wav") -> ".wav"
+                        mime.contains("ogg") -> ".ogg"
+                        mime.contains("opus") -> ".opus"
+                        mime.contains("aac") -> ".aac"
+                        mime.contains("matroska") -> ".mkv"
+                        mime.contains("mp4") -> if (isAudioFile) ".m4a" else ".mp4"
+                        mime.contains("webm") -> ".webm"
+                        mime.contains("mpeg") -> ".mpg"
                         mime.contains("audio/") -> ".m4a"
-                        else -> ".mp4"
+                        else -> if (isAudioFile) ".mp3" else ".mp4"
                     }
-                    val tempFile = File(cacheDir, "local_video_${System.currentTimeMillis()}$ext")
+                    val tempFile = File(cacheDir, "local_media_${System.currentTimeMillis()}$ext")
                     resolver.openInputStream(Uri.parse(uri))?.use { input ->
                         tempFile.outputStream().use { input.copyTo(it) }
                     } ?: return@withContext null
@@ -1052,13 +1061,16 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
         }
 
         // 续播位置：记录本地文件信息（用缓存文件路径，便于下次恢复）
-        currentPlaybackUrl = playPath
+        // 分类结果直接写入播放 URL 入口：音频文件从这里开始就按音频路由
+        updateCurrentPlaybackUrl(playPath)
+        if (isAudioFile) markAudioPlayback()
         currentPlaybackName = playPath.substringAfterLast('/').substringAfterLast('%')
         refreshCurrentBookmarks()
+        val localGroup = if (isAudioFile) "本地音乐" else "本地视频"
 
         try {
             mpv.playFile(playPath)
-            showOsd("本地文件", currentPlaybackName)
+            showOsd(if (isAudioFile) "本地音乐" else "本地文件", currentPlaybackName)
             closeAllPanels()
             _showHome.value = false  // 切换到播放器界面
 
@@ -1068,11 +1080,11 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
                 val existingIdx = _channels.value.indexOfFirst { it.url == playPath }
                 if (existingIdx < 0) {
                     // 新文件：添加为本地频道（同步等待完成）
-                    val addResult = repository.addChannel(playPath, fileName, "本地视频")
+                    val addResult = repository.addChannel(playPath, fileName, localGroup)
                     addResult.onSuccess { addedIdx ->
                         // 直接在当前频道列表中追加，不依赖异步 loadChannels
                         val newChannel = IptvChannel(
-                            name = fileName, url = playPath, group = "本地视频",
+                            name = fileName, url = playPath, group = localGroup,
                             source = ""
                         )
                         _channels.value = _channels.value + newChannel
@@ -1080,7 +1092,7 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
                         if (newIdx >= 0) {
                             _currentIdx.value = newIdx
                             _channelDisplayInfo.value = ChannelDisplayInfo(
-                                name = fileName, group = "本地视频", idx = newIdx, isLocal = true
+                                name = fileName, group = localGroup, idx = newIdx, isLocal = true
                             )
 
                             userPrefs.addToHistory(newIdx)
@@ -1096,7 +1108,7 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
                     _currentIdx.value = existingIdx
                     _channelDisplayInfo.value = ChannelDisplayInfo(
                         name = _channels.value.getOrNull(existingIdx)?.name ?: "",
-                        group = "本地视频", idx = existingIdx, isLocal = true
+                        group = localGroup, idx = existingIdx, isLocal = true
                     )
 
                     Log.i(AppViewModel.TAG, "playLocalVideo: existing channel idx=$existingIdx")
@@ -1135,7 +1147,7 @@ internal fun AppViewModel.playUrl(url: String) {
         }
     }
     _playbackState.value = PlaybackState(mode = PlayMode.LIVE)
-    currentPlaybackUrl = url
+    updateCurrentPlaybackUrl(url)
     currentPlaybackName = url
     currentIsLocalFile = true
     refreshCurrentBookmarks()

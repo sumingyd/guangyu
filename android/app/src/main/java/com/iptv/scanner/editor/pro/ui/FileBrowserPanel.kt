@@ -63,11 +63,9 @@ import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import kotlinx.coroutines.delay
 import java.io.File
 
-// 与 PC 端 file_ops_mixin.py 对齐的扩展名
+// 与 PC 端 file_ops_mixin.py 对齐的扩展名；音频扩展名统一走 PanelHelpers.AUDIO_FILE_EXTS
 private val VIDEO_EXTS = setOf("mp4", "mkv", "avi", "mov", "flv", "wmv", "ts", "m2ts", "webm")
-private val AUDIO_EXTS = setOf("mp3", "flac", "wav", "aac", "ogg", "opus", "wma", "m4a",
-    "ape", "alac", "wv", "tta", "dts", "ac3", "mid", "midi")
-private val MEDIA_EXTS = VIDEO_EXTS + AUDIO_EXTS
+private val MEDIA_EXTS = VIDEO_EXTS + AUDIO_FILE_EXTS
 
 /**
  * 文件浏览器面板：当系统 SAF 不可用时（Android TV 无文件选择器），
@@ -344,7 +342,7 @@ Surface(
                             FileBrowserMode.MEDIA -> ext in MEDIA_EXTS
                         }
                         val isVideo = ext in VIDEO_EXTS
-                        val isAudio = ext in AUDIO_EXTS
+                        val isAudio = ext in AUDIO_FILE_EXTS
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

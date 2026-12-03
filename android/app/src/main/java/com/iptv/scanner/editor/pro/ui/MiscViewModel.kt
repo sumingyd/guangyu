@@ -710,7 +710,7 @@ internal fun AppViewModel.handleRemoteCommand(cmd: String) {
                 Log.i(AppViewModel.TAG, "Remote play_url: $url")
                 _currentIdx.value = -1
                 _playbackState.value = PlaybackState(mode = PlayMode.LIVE)
-                currentPlaybackUrl = url
+                updateCurrentPlaybackUrl(url)
                 currentPlaybackName = "TEST: $url"
                 mpv.playFile(url)
                 startTimeoutSwitchSource(-1)

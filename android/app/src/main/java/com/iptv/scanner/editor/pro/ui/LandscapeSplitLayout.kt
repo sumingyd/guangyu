@@ -105,9 +105,7 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun TvSplitLayout(
     viewModel: AppViewModel,
-    primaryPlayer: @Composable () -> Unit,
-    /** 纯音频时的音乐界面覆盖层（渲染在左侧视频窗口内） */
-    musicScene: (@Composable () -> Unit)? = null
+    primaryPlayer: @Composable () -> Unit
 ) {
     val oc = rememberPlayerOverlayColors()
     val liquidGlass by viewModel.liquidGlass.collectAsState()
@@ -386,14 +384,10 @@ internal fun TvSplitLayout(
                         .background(Color.Black)
                 ) {
                     primaryPlayer()
-                    // 纯音频：视频窗口内改显示音乐界面（封面/曲名/进度/控制）
-                    if (musicScene != null) {
-                        Box(modifier = Modifier.fillMaxSize()) { musicScene() }
-                    }
                     // 视频触控层：单击暂停/恢复 + 双击全屏 + 上下滑切台（与竖屏一致）
                     // 门控放宽：只有「从未起播」才不挂手势层；换台加载中仍允许上下滑切台，
-                    // 单击暂停在未起播时忽略。音乐界面自带控件，手势层不再叠加。
-                    if ((fileLoaded || hasEverLoaded) && musicScene == null) {
+                    // 单击暂停在未起播时忽略。
+                    if (fileLoaded || hasEverLoaded) {
                         val haptic = LocalHapticFeedback.current
                         Box(
                             modifier = Modifier

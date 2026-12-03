@@ -657,7 +657,7 @@ internal fun AppViewModel.playChannel(
     _currentIdx.value = idx
     _playbackState.value = PlaybackState(mode = PlayMode.LIVE)
     _showHome.value = false
-    currentPlaybackUrl = channel.url
+    updateCurrentPlaybackUrl(channel.url)
     currentPlaybackName = channel.name
     currentIsLocalFile = false
 

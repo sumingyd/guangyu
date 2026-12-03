@@ -251,7 +251,7 @@ internal fun AppViewModel.stopPlay() {
     stopBufferWatch()
     cancelTvSeekHold()
     // 清除当前播放 URL，防止 mpv.stop() 触发的 onFileError 回调自动重连
-    currentPlaybackUrl = ""
+    updateCurrentPlaybackUrl("")
     // 先置 IDLE 再 stop：确保 mpv.stop() 触发的任何同步事件都能看到已停止状态
     _playbackState.value = PlaybackState(mode = PlayMode.IDLE)
     mpv.stop()
@@ -430,8 +430,9 @@ internal fun AppViewModel.seekProgress(percent: Float) {
             mpv.seekAbsolute(targetSec)
         }
         PlayMode.TIMESHIFT, PlayMode.LIVE -> {
-            // 无频道（本地视频/网络流）：VOD seek，直接按 duration 比例 seek
-            if (channel == null) {
+            // 无频道（网络流）或本地文件（本地视频/音乐）：没有时移概念，按 duration 直接 seek
+            // 本地音频已被加入频道列表，不能因为 channel 非空就走 handleLiveSeek（会提示不支持时移）
+            if (channel == null || ProgressHelper.isLocalFile(currentPlaybackUrl)) {
                 val duration = mpv.duration.value
                 if (duration > 0) {
                     mpv.seekAbsolute((percent / 100f * duration).toDouble())

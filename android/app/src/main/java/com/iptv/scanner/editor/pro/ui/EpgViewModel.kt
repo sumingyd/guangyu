@@ -219,7 +219,7 @@ internal fun AppViewModel.playResume(item: ResumeItem) {
         }
     } else {
         // 本地视频：直接 playFile 后延迟 seek
-        currentPlaybackUrl = item.url
+        updateCurrentPlaybackUrl(item.url)
         currentPlaybackName = item.name
         currentIsLocalFile = true
         _currentIdx.value = -1
@@ -372,7 +372,7 @@ internal fun AppViewModel.gotoBookmark(item: BookmarkItem) {
     } else {
         // 本地视频或网络流（不在频道列表中）
         skipNextResume()
-        currentPlaybackUrl = item.url
+        updateCurrentPlaybackUrl(item.url)
         currentPlaybackName = item.name
         currentIsLocalFile = true
         _currentIdx.value = -1
@@ -804,7 +804,7 @@ internal fun AppViewModel.playRecent(entry: RecentEntry) {
         "url" -> {
             _currentIdx.value = -1
             _playbackState.value = PlaybackState(mode = PlayMode.LIVE)
-            currentPlaybackUrl = entry.uri
+            updateCurrentPlaybackUrl(entry.uri)
             currentPlaybackName = entry.name
             currentIsLocalFile = true
             mpv.playFile(entry.uri)

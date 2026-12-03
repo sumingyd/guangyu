@@ -1083,6 +1083,24 @@ internal var currentIsLocalFile: Boolean
     get() = _isLocalVideoPlaying.value
     set(value) { _isLocalVideoPlaying.value = value }
 
+/**
+ * 当前播放内容是否为音频（分类层在起播时确定，播放页据此直接路由到音乐页，
+ * 而不是先进入视频播放页再叠加音乐界面）。
+ */
+internal val _isAudioPlayback = MutableStateFlow(false)
+val isAudioPlayback: StateFlow<Boolean> = _isAudioPlayback.asStateFlow()
+
+/** 切换播放 URL 的唯一入口：同步刷新音频/视频分类 */
+internal fun updateCurrentPlaybackUrl(url: String) {
+    currentPlaybackUrl = url
+    _isAudioPlayback.value = isAudioUrl(url)
+}
+
+/** 播放内核确认纯音频（无扩展名的电台流等）后回填分类 */
+internal fun markAudioPlayback() {
+    _isAudioPlayback.value = true
+}
+
     /** 跳过下次自动恢复（队列/书签切换时设置） */
     internal var skipNextResumeFlag: Boolean = false
 

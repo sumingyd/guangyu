@@ -414,6 +414,17 @@ internal val AUDIO_FILE_EXTS = setOf(
     "ape", "alac", "wv", "tta", "dts", "ac3", "mid", "midi"
 )
 
+/** 按 URL / 文件名扩展名判断是否为音频（分类层统一入口） */
+internal fun isAudioUrl(url: String): Boolean {
+    val path = url.substringBefore('?').substringBefore('#')
+    val ext = path.substringAfterLast('.', "").lowercase()
+    return ext in AUDIO_FILE_EXTS
+}
+
+/** 按 MIME 判断是否为音频（SAF 选中的 content:// 文件没有可靠扩展名） */
+internal fun isAudioMime(mime: String?): Boolean =
+    mime?.startsWith("audio/", ignoreCase = true) == true
+
 /**
  * 当前加载内容是否为纯音频（音乐界面判定）。
  *
@@ -440,9 +451,7 @@ internal fun isAudioOnlyPlayback(trackListJson: String, url: String): Boolean {
             // JSON 解析失败时继续按扩展名判断
         }
     }
-    val path = url.substringBefore('?').substringBefore('#')
-    val ext = path.substringAfterLast('.', "").lowercase()
-    return ext in AUDIO_FILE_EXTS
+    return isAudioUrl(url)
 }
 
 @Composable

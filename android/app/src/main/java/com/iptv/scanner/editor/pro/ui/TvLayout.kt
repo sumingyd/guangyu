@@ -140,9 +140,7 @@ fun TvPlayerLayout(
     viewModel: AppViewModel,
     primaryPlayer: @Composable () -> Unit,
     videoAspectRatio: Float,
-    homeOverlay: Boolean = false,
-    /** 纯音频时的音乐界面覆盖层（渲染在视频区之上） */
-    musicScene: (@Composable () -> Unit)? = null
+    homeOverlay: Boolean = false
 ) {
     val oc = rememberPlayerOverlayColors()
     // 横屏分屏模式（默认开启）：左视频+控制条 / 右常驻面板。
@@ -199,8 +197,7 @@ fun TvPlayerLayout(
             androidx.compose.runtime.CompositionLocalProvider(LocalAptvStyle provides true) {
                 TvSplitLayout(
                     viewModel = viewModel,
-                    primaryPlayer = { if (playerPlacedState.value) primaryPlayer() },
-                    musicScene = musicScene
+                    primaryPlayer = { if (playerPlacedState.value) primaryPlayer() }
                 )
             }
         }
@@ -289,10 +286,6 @@ fun TvPlayerLayout(
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (playerPlacedState.value) primaryPlayer()
-        // 纯音频没有画面：用音乐界面铺满整个视频区（横屏全屏 / TV 全屏）
-        if (musicScene != null) {
-            Box(modifier = Modifier.fillMaxSize()) { musicScene() }
-        }
 
         // 触控分区由 Activity dispatchTouchEvent 处理（Compose 无法拦截 AndroidView 触控）
         // 多画面模式下 dispatchTouchEvent 跳过分区toggle，触控直接传递给 MultiViewOverlay

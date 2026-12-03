@@ -267,6 +267,8 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     val forceLandscape by viewModel.forceLandscapeLayout.collectAsState()
     // 竖屏点全屏进入的横屏全屏：BACK 要回竖屏，而不是横屏分屏/首页链路
     val portraitFullscreen by viewModel.portraitFullscreen.collectAsState()
+    // 音频分类（起播入口同步写入；BACK / 布局路由都要用）
+    val isAudioMode by viewModel.isAudioPlayback.collectAsState()
 
     // 横竖屏判定（供 BACK 处理使用；横屏 TV 风格无首页 UI）
     val isLandscape =
@@ -298,6 +300,10 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
             searchPanelOpen || streamQualityPanelOpen || recentPanelOpen || clipExportPanelOpen ||
             audioVisualizerOpen || lyricsOpen || channelInfoOpen || openUrlDialogOpen -> {
                 viewModel.closeAllPanels()
+            }
+            // 音乐播放页没有视频页的「全屏/分屏」层级：BACK 直接回频道列表（TV 走退出确认）
+            isAudioMode && !showHome -> {
+                if (uiMode.isTV) viewModel.showExitConfirm() else viewModel.showHomeScreen()
             }
             portraitFullscreen -> {
                 // 竖屏进入的横屏全屏：BACK 退出回竖屏播放页
@@ -381,12 +387,14 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
         }
     }
 
-    // 纯音频判定：mpv track-list（有音频轨、无非 albumart 视频轨）优先，
-    // 起播瞬间 track-list 未就绪时按 URL 扩展名回退。
-    // 纯音频没有画面，各布局都要用音乐界面替代黑屏视频区。
+    // 音频分类：起播入口（本地文件 / 频道 URL）已同步写入 isAudioPlayback；
+    // 无扩展名的纯音频流在 mpv track-list 到达后回填。
+    // 播放页据此直接整页路由到音乐页，不再进入视频播放页。
     val trackListJson by player.trackListJson.collectAsState()
-    val audioOnlyPlayback = remember(fileLoaded, fileLoadSeq, trackListJson) {
-        fileLoaded && isAudioOnlyPlayback(trackListJson, viewModel.getCurrentPlaybackUrl())
+    LaunchedEffect(fileLoaded, fileLoadSeq, trackListJson) {
+        if (fileLoaded && isAudioOnlyPlayback(trackListJson, viewModel.getCurrentPlaybackUrl())) {
+            viewModel.markAudioPlayback()
+        }
     }
 
     // 所有模式初始自动隐藏控制面板（几秒后自动隐藏，避免一直显示）
@@ -739,17 +747,8 @@ viewModel.mpv.setMute(savedMute)
                                 .background(Color.Black)
                         ) {
                             primaryPlayer()
-                            // 纯音频：视频区没有画面，用音乐界面铺满（封面/曲名/进度/控制）
-                            if (audioOnlyPlayback) {
-                                MusicPlayerScene(
-                                    viewModel = viewModel,
-                                    compact = true,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
                             // 竖屏视频覆盖层：单击切换控制层 + 双击全屏 + 上下滑动换台
-                            // 音乐界面自带按钮与进度条，覆盖层会让点击落在黑色遮罩上，故跳过
-                            if (!showHome && !anyPanelOpen && !audioOnlyPlayback) {
+                            if (!showHome && !anyPanelOpen) {
                                 var controlsVisible by remember { mutableStateOf(false) }
                                 var gestureHint by remember { mutableStateOf<String?>(null) }
                                 val pausedState by viewModel.mpv.paused.collectAsState()
@@ -1074,6 +1073,22 @@ viewModel.mpv.setMute(savedMute)
                             }
                         }
                     }
+                    // 音频：整页音乐播放器覆盖视频页（视频 Surface 仍挂载，音频继续播放）
+                    if (isAudioMode && !showHome) {
+                        MusicPlayerPage(
+                            viewModel = viewModel,
+                            isTv = uiMode.isTV,
+                            onBack = {
+                                if (uiMode.isTV) viewModel.toggleTvUnifiedPanel()
+                                else viewModel.showHomeScreen()
+                            },
+                            onStop = {
+                                viewModel.stopPlay()
+                                if (!uiMode.isTV) viewModel.showHomeScreen()
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             } else {
                 // ---- 横屏模式（手机横屏 + TV横屏统一） ----
@@ -1086,10 +1101,10 @@ viewModel.mpv.setMute(savedMute)
                 // 换台时触发整页重组，故只在横屏分支内按需订阅。
                 val videoWidth by player.videoWidth.collectAsState()
                 val videoHeight by player.videoHeight.collectAsState()
-                val aspectRatio = if (!audioOnlyPlayback && videoWidth > 0 && videoHeight > 0) {
+                val aspectRatio = if (videoWidth > 0 && videoHeight > 0) {
                     videoWidth.toFloat() / videoHeight.toFloat()
                 } else {
-                    16f / 9f  // 默认 16:9（未加载 / 纯音频不跟随内嵌封面尺寸）
+                    16f / 9f  // 默认 16:9（未加载时）
                 }
 
                 if (multiViewState.active) {
@@ -1118,12 +1133,26 @@ viewModel.mpv.setMute(savedMute)
                         viewModel = viewModel,
                         primaryPlayer = { primaryPlayer() },
                         videoAspectRatio = aspectRatio,
-                        homeOverlay = showHome && !uiMode.isTV,
-                        // 纯音频：横屏全屏 / 竖屏点全屏 / TV 全屏共用音乐界面
-                        musicScene = if (audioOnlyPlayback) {
-                            { MusicPlayerScene(viewModel = viewModel) }
-                        } else null
+                        homeOverlay = showHome && !uiMode.isTV
                     )
+                    // 音频：整页音乐播放器覆盖全屏 / 分屏（视频 Surface 仍挂载，音频继续播放）
+                    if (isAudioMode && !showHome) {
+                        MusicPlayerPage(
+                            viewModel = viewModel,
+                            isTv = uiMode.isTV,
+                            onBack = {
+                                if (uiMode.isTV) viewModel.toggleTvUnifiedPanel()
+                                else viewModel.showHomeScreen()
+                            },
+                            onStop = {
+                                viewModel.stopPlay()
+                                if (!uiMode.isTV) viewModel.showHomeScreen()
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .systemBarsPadding()
+                        )
+                    }
                     // 横屏首页：左右双屏（左宫格 + 右EPG + 玻璃TAB），覆盖在播放层上
                     // （播放器保持组合树中，Surface 不销毁，与竖屏首页策略一致）
                     // TV 无独立首页：直接进入全屏模式（全屏自带频道列表/菜单/底栏）
