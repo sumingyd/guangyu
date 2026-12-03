@@ -524,8 +524,13 @@ internal fun PortraitControlsV2(viewModel: AppViewModel) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 停止按钮（不需要暂停按钮）
+            // 竖屏播放页没有常驻频道列表：停止后必须回到首页频道列表，
+            // 否则只剩黑底播放页，用户看不到任何频道入口。
             IconButton(
-                onClick = { viewModel.stopPlay() },
+                onClick = {
+                    viewModel.stopPlay()
+                    viewModel.showHomeScreen()
+                },
                 modifier = Modifier.size(36.dp).tvFocusBorder()
             ) {
                 Icon(
