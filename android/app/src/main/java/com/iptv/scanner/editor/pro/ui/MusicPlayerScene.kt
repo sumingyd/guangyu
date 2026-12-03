@@ -35,6 +35,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
@@ -91,6 +93,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.iptv.scanner.editor.pro.data.AudioFileMetadata
 import com.iptv.scanner.editor.pro.data.AudioMetadataReader
+import com.iptv.scanner.editor.pro.data.MusicPlayMode
 import com.iptv.scanner.editor.pro.data.cleanMediaTitle
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import kotlinx.coroutines.Dispatchers
@@ -340,6 +343,7 @@ internal fun MusicPlayerPage(
     val currentLine by viewModel.currentLyricLine.collectAsState()
     val spectrumError by viewModel.audioSpectrumError.collectAsState()
     val visualizerStyle by viewModel.visualizerStyle.collectAsState()
+    val musicPlayMode by viewModel.musicPlayMode.collectAsState()
 
     // 换台/换曲时重新读取当前 URL、内嵌标签与封面
     val url = viewModel.getCurrentPlaybackUrl()
@@ -539,11 +543,13 @@ internal fun MusicPlayerPage(
                                 timePos = timePos,
                                 duration = playbackDuration,
                                 paused = paused,
+                                playMode = musicPlayMode,
                                 error = spectrumError,
                                 onSeekPercent = { viewModel.seekProgress(it) },
                                 onPrev = { viewModel.prevChannel() },
                                 onTogglePlay = { viewModel.mpv.togglePause() },
                                 onNext = { viewModel.nextChannel() },
+                                onTogglePlayMode = { viewModel.toggleMusicPlayMode() },
                                 onStop = onStop
                             )
                         }
@@ -579,11 +585,13 @@ internal fun MusicPlayerPage(
                             timePos = timePos,
                             duration = playbackDuration,
                             paused = paused,
+                            playMode = musicPlayMode,
                             error = spectrumError,
                             onSeekPercent = { viewModel.seekProgress(it) },
                             onPrev = { viewModel.prevChannel() },
                             onTogglePlay = { viewModel.mpv.togglePause() },
                             onNext = { viewModel.nextChannel() },
+                            onTogglePlayMode = { viewModel.toggleMusicPlayMode() },
                             onStop = onStop
                         )
                     }
@@ -1020,11 +1028,13 @@ private fun PlayerDock(
     timePos: Double,
     duration: Double,
     paused: Boolean,
+    playMode: MusicPlayMode,
     error: String,
     onSeekPercent: (Float) -> Unit,
     onPrev: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
+    onTogglePlayMode: () -> Unit,
     onStop: () -> Unit,
 ) {
     Column(
@@ -1050,9 +1060,11 @@ private fun PlayerDock(
         Spacer(modifier = Modifier.height(6.dp))
         MusicControls(
             paused = paused,
+            playMode = playMode,
             onPrev = onPrev,
             onTogglePlay = onTogglePlay,
             onNext = onNext,
+            onTogglePlayMode = onTogglePlayMode,
             onStop = onStop
         )
     }
@@ -1272,14 +1284,16 @@ private fun MusicProgress(
 @Composable
 private fun MusicControls(
     paused: Boolean,
+    playMode: MusicPlayMode,
     onPrev: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
+    onTogglePlayMode: () -> Unit,
     onStop: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(onClick = onPrev, modifier = Modifier.size(46.dp).tvFocusBorder()) {
@@ -1315,6 +1329,36 @@ private fun MusicControls(
                 contentDescription = "停止",
                 tint = Color.White.copy(alpha = 0.86f),
                 modifier = Modifier.size(26.dp)
+            )
+        }
+        // 播放模式：手机点击切换，TV 焦点态左右方向键或确认键切换
+        GlassCircleButton(
+            size = 40.dp,
+            onClick = onTogglePlayMode,
+            modifier = Modifier.onKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown &&
+                    (event.key == Key.DirectionLeft || event.key == Key.DirectionRight)
+                ) {
+                    onTogglePlayMode()
+                    true
+                } else {
+                    false
+                }
+            }
+        ) {
+            Icon(
+                imageVector = if (playMode == MusicPlayMode.SHUFFLE) {
+                    Icons.Default.Shuffle
+                } else {
+                    Icons.Default.Repeat
+                },
+                contentDescription = if (playMode == MusicPlayMode.SHUFFLE) {
+                    "随机播放，点击切换为顺序播放"
+                } else {
+                    "顺序播放，点击切换为随机播放"
+                },
+                tint = Color.White,
+                modifier = Modifier.size(20.dp)
             )
         }
     }

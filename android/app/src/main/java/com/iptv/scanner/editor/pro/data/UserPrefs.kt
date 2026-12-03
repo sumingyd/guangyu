@@ -339,6 +339,16 @@ class UserPrefs private constructor() {
     }
 
     // -----------------------------------------------------------------
+    // 音乐播放模式（0=顺序播放 1=随机播放）
+    // -----------------------------------------------------------------
+
+    fun getMusicPlayMode(): Int =
+        prefs.getInt(KEY_MUSIC_PLAY_MODE, DEFAULT_MUSIC_PLAY_MODE).coerceIn(0, 1)
+    fun setMusicPlayMode(value: Int) {
+        prefs.edit().putInt(KEY_MUSIC_PLAY_MODE, value.coerceIn(0, 1)).apply()
+    }
+
+    // -----------------------------------------------------------------
     // 日志等级
     // -----------------------------------------------------------------
 
@@ -575,6 +585,8 @@ class UserPrefs private constructor() {
         private const val KEY_GROUP_MODE = "group_mode"
         private const val KEY_MUSIC_VISUALIZER_STYLE = "music_visualizer_style"
         private const val DEFAULT_MUSIC_VISUALIZER_STYLE = 3
+        private const val KEY_MUSIC_PLAY_MODE = "music_play_mode"
+        private const val DEFAULT_MUSIC_PLAY_MODE = 0
         private const val DEFAULT_GROUP_MODE = 3
 
         private const val KEY_LOG_LEVEL = "log_level"

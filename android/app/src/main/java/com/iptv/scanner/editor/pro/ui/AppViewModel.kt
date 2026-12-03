@@ -29,6 +29,7 @@ import com.iptv.scanner.editor.pro.data.IptvSource
 import com.iptv.scanner.editor.pro.data.IptvStatus
 import com.iptv.scanner.editor.pro.data.LogoFallbackBus
 import com.iptv.scanner.editor.pro.data.MappingEntry
+import com.iptv.scanner.editor.pro.data.MusicPlayMode
 import com.iptv.scanner.editor.pro.data.ReminderItem
 import com.iptv.scanner.editor.pro.data.RecentEntry
 import com.iptv.scanner.editor.pro.data.ResumeItem
@@ -1619,6 +1620,17 @@ internal fun markAudioPlayback() {
         runCatching { userPrefs.getMusicVisualizerStyle() }.getOrDefault(3)
     )
     val visualizerStyle: StateFlow<Int> = _visualizerStyle.asStateFlow()
+
+    /** 音乐播放模式：只作用于音频列表，持久化后重启仍保留 */
+    internal val _musicPlayMode = MutableStateFlow(
+        MusicPlayMode.entries.getOrElse(
+            runCatching { userPrefs.getMusicPlayMode() }.getOrDefault(0)
+        ) { MusicPlayMode.SEQUENTIAL }
+    )
+    val musicPlayMode: StateFlow<MusicPlayMode> = _musicPlayMode.asStateFlow()
+    internal val musicShuffleHistory = mutableListOf<Int>()
+    internal val musicShuffleBackStack = mutableListOf<Int>()
+    internal val musicShuffleHistoryMax = 50
 
     // 初始化流程
 

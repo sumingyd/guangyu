@@ -18,6 +18,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.iptv.scanner.editor.pro.data.IptvChannel
+import com.iptv.scanner.editor.pro.data.MusicPlayMode
 import com.iptv.scanner.editor.pro.data.EpgMatchMeta
 import com.iptv.scanner.editor.pro.data.IptvEpgList
 import com.iptv.scanner.editor.pro.data.IptvEpgProgram
@@ -130,6 +131,11 @@ internal fun AppViewModel.toggleShuffleMode(): Boolean {
 }
 
 internal fun AppViewModel.prevChannel() {
+    // 音频页只允许在音乐之间切换，任何入口都不能把上一首切到视频
+    if (_isAudioPlayback.value) {
+        prevMusic()
+        return
+    }
     val cur = _currentIdx.value
     val all = _channels.value
     // 停止播放后 _currentIdx=-1：此时播放页只剩黑底，方向键不能变成“无响应”，
@@ -159,6 +165,11 @@ internal fun AppViewModel.prevChannel() {
 }
 
 internal fun AppViewModel.nextChannel() {
+    // 同上：音频模式下的下一首/自动连播必须保持音频路由
+    if (_isAudioPlayback.value) {
+        nextMusic()
+        return
+    }
     val cur = _currentIdx.value
     val all = _channels.value
     // 同上：未选台（停止后 idx=-1）时按“下一个”起播第一个频道，避免黑屏下按键看似失效
@@ -184,6 +195,67 @@ internal fun AppViewModel.nextChannel() {
         else -> cur
     }
     if (next != cur && next in _channels.value.indices) playChannelDebounced(next)
+}
+
+/** 当前音乐列表：只包含音频 URL 的频道，视频永远不会进入候选。 */
+internal fun AppViewModel.musicChannelIndices(): List<Int> {
+    val all = _channels.value
+    return all.indices.filter { isAudioUrl(all[it].url) }
+}
+
+internal fun AppViewModel.nextMusic() {
+    val cur = _currentIdx.value
+    val pool = musicChannelIndices()
+    if (pool.isEmpty()) return
+    if (cur < 0) {
+        playChannelDebounced(pool.first())
+        return
+    }
+    if (_musicPlayMode.value == MusicPlayMode.SHUFFLE) {
+        var candidates = pool.filter { it != cur && it !in musicShuffleHistory }
+        if (candidates.isEmpty()) candidates = pool.filter { it != cur }
+        val picked = candidates.randomOrNull() ?: return
+        musicShuffleHistory.add(picked)
+        if (musicShuffleHistory.size > musicShuffleHistoryMax) {
+            repeat(musicShuffleHistory.size - musicShuffleHistoryMax / 2) {
+                musicShuffleHistory.removeAt(0)
+            }
+        }
+        musicShuffleBackStack.add(cur)
+        if (musicShuffleBackStack.size > musicShuffleHistoryMax) {
+            musicShuffleBackStack.removeAt(0)
+        }
+        playChannelDebounced(picked)
+        return
+    }
+    val pos = pool.indexOf(cur)
+    val next = if (pos >= 0) pool[(pos + 1) % pool.size] else pool.first()
+    if (next != cur) playChannelDebounced(next)
+}
+
+internal fun AppViewModel.prevMusic() {
+    val cur = _currentIdx.value
+    val pool = musicChannelIndices()
+    if (pool.isEmpty()) return
+    if (cur < 0) {
+        playChannelDebounced(pool.last())
+        return
+    }
+    if (_musicPlayMode.value == MusicPlayMode.SHUFFLE && musicShuffleBackStack.isNotEmpty()) {
+        val prev = musicShuffleBackStack.removeAt(musicShuffleBackStack.lastIndex)
+        if (prev in pool) {
+            musicShuffleHistory.add(cur)
+            if (musicShuffleHistory.size > musicShuffleHistoryMax) {
+                musicShuffleHistory.removeAt(0)
+            }
+            playChannelDebounced(prev)
+            return
+        }
+        // 频道列表增删后旧索引可能指向视频，丢弃并回退到顺序上一首
+    }
+    val pos = pool.indexOf(cur)
+    val prev = if (pos >= 0) pool[(pos - 1 + pool.size) % pool.size] else pool.last()
+    if (prev != cur) playChannelDebounced(prev)
 }
 
 internal fun AppViewModel.playChannelDebounced(idx: Int) {

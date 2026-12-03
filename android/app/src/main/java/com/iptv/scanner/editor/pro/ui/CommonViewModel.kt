@@ -31,6 +31,7 @@ import com.iptv.scanner.editor.pro.data.RecentEntry
 import com.iptv.scanner.editor.pro.data.ResumeItem
 import com.iptv.scanner.editor.pro.data.BookmarkItem
 import com.iptv.scanner.editor.pro.data.ChannelPlayerSettings
+import com.iptv.scanner.editor.pro.data.MusicPlayMode
 import com.iptv.scanner.editor.pro.data.AudioMetadataReader
 import com.iptv.scanner.editor.pro.data.audioDisplayName
 import com.iptv.scanner.editor.pro.data.cleanMediaTitle
@@ -332,6 +333,20 @@ internal fun AppViewModel.setVisualizerStyle(style: Int) {
     _visualizerStyle.value = value
     showOsd("可视化风格", MusicVisualizerStyle.of(value).label)
     Log.i(AppViewModel.TAG, "音乐可视化风格切换：$value")
+}
+
+internal fun AppViewModel.toggleMusicPlayMode() {
+    val next = if (_musicPlayMode.value == MusicPlayMode.SHUFFLE) {
+        MusicPlayMode.SEQUENTIAL
+    } else {
+        MusicPlayMode.SHUFFLE
+    }
+    _musicPlayMode.value = next
+    userPrefs.setMusicPlayMode(next.ordinal)
+    musicShuffleHistory.clear()
+    musicShuffleBackStack.clear()
+    showOsd("播放模式", next.label)
+    Log.i(AppViewModel.TAG, "音乐播放模式切换：${next.label}")
 }
 
 /** 片源参数复查节奏（与 PC 端 MpvHdr._RECHECK_DELAYS_MS 保持一致） */
