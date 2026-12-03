@@ -124,6 +124,10 @@ fun LiquidGlassSurface(
         GlassRefractionSettings.enabled && Build.VERSION.SDK_INT in
         (Build.VERSION_CODES.S..(Build.VERSION_CODES.TIRAMISU - 1))
     val tintAlpha = if (onCanvas) glassBase.canvasTintAlpha else glassBase.tintAlpha
+    // 静态玻璃（开关关闭/低版本/卡片/弹窗）不再画顶/底内阴影与内圈描边：
+    // 这些矩形层会在圆角玻璃里勾出一块边缘发方的内底板。
+    // 只有真正采样到背景的实时玻璃、以及视频覆盖层保留厚度层。
+    val showDepth = overlayDark || useRefraction || useSampled
 
     Box(
         modifier = if (enabled) {
@@ -185,12 +189,18 @@ fun LiquidGlassSurface(
                 modifier = Modifier
                     .matchParentSize()
                     .drawBehind {
-                        drawGlassDepth(size = size, radiusPx = radiusPx, base = glassBase)
+                        drawGlassDepth(
+                            size = size,
+                            radiusPx = radiusPx,
+                            base = glassBase,
+                            drawDepth = showDepth
+                        )
                         drawGlassEdges(
                             size = size,
                             radiusPx = radiusPx,
                             base = glassBase,
-                            borderTint = glassBase.borderTint ?: tvPalette.glassBorder
+                            borderTint = glassBase.borderTint ?: tvPalette.glassBorder,
+                            innerDepth = showDepth
                         )
                     }
             )
@@ -350,8 +360,10 @@ private val LightGlass = GlassBase(
 private fun DrawScope.drawGlassDepth(
     size: Size,
     radiusPx: Float,
-    base: GlassBase
+    base: GlassBase,
+    drawDepth: Boolean
 ) {
+    if (!drawDepth) return
     // 顶部内阴影：从面板上沿向下快速衰减的暗带
     val topBand = (size.height * 0.35f).coerceAtMost(18.dp.toPx())
     if (base.innerTopShadow > 0f && topBand > 1f) {
@@ -410,7 +422,8 @@ private fun DrawScope.drawGlassEdges(
     size: Size,
     radiusPx: Float,
     base: GlassBase,
-    borderTint: Color
+    borderTint: Color,
+    innerDepth: Boolean
 ) {
     if (size.width <= 2f || size.height <= 2f) return
     // palette 里的描边色自带 alpha（如 0x4DFFFFFF），这里先归一化再按位置施加 alpha，
@@ -459,6 +472,8 @@ private fun DrawScope.drawGlassEdges(
         )
     }
 
+    // 静态玻璃只保留外沿镜面线，不再画内圈暗边/内侧高光，避免圆角内出现方形内框
+    if (!innerDepth) return
     val inset = line
     if (size.width <= inset * 2 || size.height <= inset * 2) return
     // ④ 内圈暗边：断面的"厚度"靠这道内暗线读出来
