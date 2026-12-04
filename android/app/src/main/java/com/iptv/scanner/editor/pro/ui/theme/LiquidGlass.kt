@@ -18,13 +18,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -131,6 +135,8 @@ fun LiquidGlassSurface(
     Box(
         modifier = if (enabled) {
             modifier
+                // 外投影只画在形状之外，不会透进半透玻璃内部；深色为 0，保持原观感
+                .drawBehind { drawGlassOuterShadow(size, radiusPx, glassBase.outerShadowAlpha) }
                 .clip(shape)
         } else {
             modifier.clip(shape)
@@ -219,6 +225,8 @@ private class GlassBase(
     val fallbackSolid: Color,
     val frostBrush: Brush,
     val glossBrush: Brush,
+    /** 外投影强度：0 表示不画（深色），浅色用适度外投影在浅底上勾出边界 */
+    val outerShadowAlpha: Float,
     val borderTop: Float,
     val borderMid: Float,
     val borderBottom: Float,
@@ -257,6 +265,7 @@ private val DarkGlass = GlassBase(
     frostBrush = StaticGlass.tintBrush(),
     // 顶部 gloss 0.12，只在约一半高度内可见
     glossBrush = StaticGlass.glossBrush(),
+    outerShadowAlpha = 0f,
 
     // 1dp 镜面外沿 0.50 / 0.10 / 0.22
     borderTop = StaticGlass.RIM_TOP,
@@ -291,6 +300,7 @@ private val OverlayGlass = GlassBase(
         0.7f to Color.Transparent,
         1f to Color.Black.copy(alpha = 0.10f)
     ),
+    outerShadowAlpha = 0f,
     borderTop = 0.52f, borderMid = 0.10f, borderBottom = 0.24f,
     innerHighlight = 0.24f,
     innerTopShadow = 0.16f, innerBottomShadow = 0.22f, innerTopSheen = 0.14f,
@@ -324,8 +334,10 @@ private val LightGlass = GlassBase(
         0.7f to Color.Transparent,
         1f to Color.Black.copy(alpha = 0.02f)
     ),
-    // 白底上白描边不可见，改用深灰蓝提供轮廓
-    borderTop = 0.28f, borderMid = 0.08f, borderBottom = 0.16f,
+    outerShadowAlpha = 0.09f,
+    // 浅色用亮白高光描边，浅底上的边界交给外投影勾出，不再用灰蓝暗线充当高光
+    borderTint = Color.White,
+    borderTop = 0.90f, borderMid = 0.42f, borderBottom = 0.60f,
     // 内侧白高光压到最低，避免叠出奶白边
     innerHighlight = 0.10f,
     innerTopShadow = 0.04f, innerBottomShadow = 0.05f, innerTopSheen = 0.06f,
@@ -390,6 +402,36 @@ private fun DrawScope.drawGlassDepth(
             cornerRadius = CornerRadius((radiusPx - inset).coerceAtLeast(0f)),
             style = Stroke(width = 1.dp.toPx())
         )
+    }
+}
+
+/**
+ * 亮色玻璃的外投影：只在圆角形状之外落色。
+ *
+ * 之前用 Modifier.shadow 时，投影叠在半透玻璃下方并透上来，把四边压暗，
+ * 中间就显得像一块内缩的亮板。这里先把形状本身裁掉，再向外叠几圈低透明度描边，
+ * 既能勾出浅底上的边界，又不会污染玻璃内部。
+ */
+private fun DrawScope.drawGlassOuterShadow(size: Size, radiusPx: Float, alpha: Float) {
+    if (alpha <= 0f || size.width <= 2f || size.height <= 2f) return
+    val shape = Path().apply {
+        addRoundRect(
+            RoundRect(0f, 0f, size.width, size.height, CornerRadius(radiusPx, radiusPx))
+        )
+    }
+    clipPath(shape, ClipOp.Difference) {
+        val step = 2.dp.toPx()
+        val dy = 1.dp.toPx()
+        repeat(5) { i ->
+            val out = step * (i + 1)
+            drawRoundRect(
+                color = Color.Black.copy(alpha = alpha * (1f - i * 0.18f)),
+                topLeft = Offset(-out, -out + dy),
+                size = Size(size.width + out * 2f, size.height + out * 2f),
+                cornerRadius = CornerRadius(radiusPx + out),
+                style = Stroke(width = step * 2f)
+            )
+        }
     }
 }
 

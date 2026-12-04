@@ -221,7 +221,6 @@ internal fun PortraitBottomTabBar(
     // 选中 Tab 的文字与图标共用：用 accentText（浅色 #A81C34 / 深色 #FF8A9B），
     // 直接拿 #E8455F 在深色选中胶囊 #404040 上只有 2.69:1
     val accentColor = tvPalette.accentText
-    val tabShape = RoundedCornerShape(20.dp)
     val isAndroid12Plus = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
 
     val tabItems = listOf(
@@ -312,7 +311,6 @@ internal fun PortraitBottomTabBar(
             .widthIn(max = 520.dp)
             .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
             .height(62.dp)
-            .clip(tabShape)
     } else {
         modifier
             .fillMaxWidth()
@@ -320,7 +318,6 @@ internal fun PortraitBottomTabBar(
             .navigationBarsPadding()
             .padding(bottom = 8.dp)
             .height(62.dp)
-            .clip(tabShape)
     }
     val barContent: @Composable () -> Unit = {
         LiquidGlassSurface(
