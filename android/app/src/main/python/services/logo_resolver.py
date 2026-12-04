@@ -272,11 +272,17 @@ class LogoResolver:
 
     def _compute_signature(self) -> str:
         local_sig = self._local_dirs_signature() if SOURCE_LOCAL in self._settings['order'] else ()
+        try:
+            from services.logo_index import signature as logo_index_signature
+            index_sig = logo_index_signature()
+        except Exception:
+            index_sig = ''
         return '|'.join((
             ','.join(self._settings['order']),
             self._settings['rule_template'],
             repr(local_sig),
             self._epg_signature(),
+            index_sig,
         ))
 
     def _refresh_signature(self, force_clear: bool = False):
