@@ -144,6 +144,8 @@ HIDDEN_IMPORTS = [
     "services",
     "services.channel_classifier",
     "services.channel_cleaner",
+    "services.channel_rules",
+    "services.channel_rules_snapshot",
     "services.channel_rating_service",
     "services.channel_quick_jump_service",
     "services.channel_dedup_service",

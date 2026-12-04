@@ -1,0 +1,47 @@
+name: Update Channel Rules
+
+# 频道分类/清洗规则只维护 rules/channel_rules.json，
+# 这里自动重新生成 services/channel_rules.json 与内置快照并提交，无需发版。
+# 触发路径不含生成产物，自动提交不会反过来再次触发本工作流。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'rules/channel_rules.json'
+      - 'scripts/generate_channel_rules.py'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: channel-rules
+  cancel-in-progress: true
+
+jobs:
+  update-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Regenerate channel rules
+        run: python scripts/generate_channel_rules.py
+
+      - name: Commit rules if changed
+        run: |
+          if [ -z "$(git status --porcelain services/channel_rules.json services/channel_rules_snapshot.py)" ]; then
+            echo "频道规则包无变化"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add services/channel_rules.json services/channel_rules_snapshot.py
+          git commit -m "chore(channel-rules): 规则源变更后自动重生成频道规则包"
+          git push
