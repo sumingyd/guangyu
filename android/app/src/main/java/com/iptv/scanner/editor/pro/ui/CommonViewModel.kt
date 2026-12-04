@@ -39,6 +39,7 @@ import com.iptv.scanner.editor.pro.data.store.DvProfileRegistry
 import com.iptv.scanner.editor.pro.data.ScanResult
 import com.iptv.scanner.editor.pro.data.ScanStatus
 import com.iptv.scanner.editor.pro.data.SubtitleItem
+import com.iptv.scanner.editor.pro.player.detectColorVerdict
 import com.iptv.scanner.editor.pro.data.UserPrefs
 import com.iptv.scanner.editor.pro.mpv.MpvController
 import com.iptv.scanner.editor.pro.mpv.controller.FilterApplyCheck
@@ -506,22 +507,27 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
         if (gamma.isEmpty() && scheduleHdrRecheck()) return
         hdrRecheckAttempts = HDR_RECHECK_DELAYS_MS.size
 
-        val isPq = gamma.contains("pq") || gamma.contains("smpte2084")
-        val isHlg = gamma.contains("hlg") || gamma.contains("arib-std-b67")
-        val isBt2020 = cm.contains("bt.2020") || cm.contains("bt2020") ||
-            cm.contains("bt.2100") || prim.contains("bt.2020") ||
-            prim.contains("bt2020") || prim.contains("bt.2100")
-        val isHdr = isPq || isHlg
-        val isWcg = !isHdr && isBt2020
+        // 与 PC 端 utils/color_tags.py 同一套规则：峰值 0 的 BT.2020+SDR 视为可疑
+        // 标签，不再判 WCG；峰值 >1 的 BT.2020 按 HLG 兜底且渲染也走 HLG。
+        val verdict = detectColorVerdict(cm, gamma, peak, prim)
+        val isPq = verdict.baseTransfer == "pq"
+        val isHlg = verdict.baseTransfer == "hlg"
+        val isHdr = verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" ||
+            verdict.hdrType == "HLG" || verdict.hdrType == "DV"
+        val isWcg = verdict.hdrType == "WCG"
         // 杜比视界：mpv 把 DV 片源的 colormatrix 报成 dolbyvision；有些通路读不到这个
         // 标记，此时以扫描阶段登记的 profile 为准（仅在确认是 HDR 基础层时采信，
         // 避免同一地址内容变化后旧 profile 把 SDR 误判成杜比）
         val profile = resolveDvProfile(dvUrl)
-        val isDv = cm.contains("dolbyvision") || cm.contains("dovi") ||
-            (profile != null && isHdr)
+        val isDv = verdict.hdrType == "DV" || (profile != null && isHdr)
 
         Log.i(AppViewModel.TAG, "HDR 检测：gamma=$gamma, primaries=$prim, sig_peak=$peak, " +
-            "isHdr=$isHdr, isWcg=$isWcg, isPq=$isPq, isHlg=$isHlg, isDv=$isDv")
+            "type=${verdict.hdrType}, isHdr=$isHdr, isWcg=$isWcg, isPq=$isPq, " +
+            "isHlg=$isHlg, isDv=$isDv, suspicious=${verdict.suspicious}")
+        if (verdict.suspicious) {
+            Log.w(AppViewModel.TAG, "色彩标签可疑：${verdict.reason}")
+            showOsd("色彩标签可疑，已按保守方式处理")
+        }
 
         if (isDv) {
             // 双维度判定：面板能否原样送屏、渲染器能否正确转换；unknown 与 unsupported

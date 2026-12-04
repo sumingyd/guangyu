@@ -8,6 +8,7 @@ import time
 from PySide6.QtCore import QTimer
 from core.log_manager import global_logger as logger
 from services.fcc_service import is_fcc_url
+from utils.color_tags import analyze_color_tags
 from utils.general_utils import build_mpv_http_header_fields
 from utils.platform_utils import (
     is_windows, is_macos, is_linux, is_android,
@@ -1681,6 +1682,11 @@ class MpvPlayback:
             sig_peak = get_double('video-params/sig-peak')
             sig_avg = get_double('video-params/sig-avg')
 
+            color_verdict = getattr(self._facade, '_last_color_verdict', None)
+            if color_verdict is None:
+                color_verdict = analyze_color_tags(
+                    colormatrix, gamma, sig_peak, color_primaries)
+
             if (getattr(self._facade, '_last_info_debug', None)
                     != (w, h, vcodec, acodec)):
                 self._facade._last_info_debug = (w, h, vcodec, acodec)
@@ -1728,6 +1734,11 @@ class MpvPlayback:
                 'colorlevels': colorlevels,
                 'sig_peak': sig_peak,
                 'sig_avg': sig_avg,
+                'hdr_type': color_verdict.hdr_type,
+                'color_suspicious': color_verdict.suspicious,
+                'color_note': color_verdict.reason_text,
+                'color_note_key': color_verdict.reason_key,
+                'color_source': color_verdict.source,
                 'demuxer': get_str('demuxer') or '',
                 'protocol': get_str('protocol') or '',
                 'video_format': get_str('video-format') or '',

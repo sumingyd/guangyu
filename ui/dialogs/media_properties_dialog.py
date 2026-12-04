@@ -535,13 +535,21 @@ class MediaPropertiesDialog(FloatingDialog):
 
         gamma = (info.get('gamma', '') or '').lower()
         if not gamma:
-            self._set('gamma', na)
+            gamma_text = na
         elif gamma == 'pq':
-            self._set('gamma', 'PQ(HDR10)')
+            gamma_text = 'PQ(HDR10)'
         elif gamma == 'hlg':
-            self._set('gamma', 'HLG')
+            gamma_text = 'HLG'
         else:
-            self._set('gamma', gamma.upper())
+            gamma_text = gamma.upper()
+        if info.get('color_suspicious'):
+            note = info.get('color_note', '') or ''
+            note_key = info.get('color_note_key', '') or ''
+            if note_key:
+                note = tr(note_key, note)
+            note = note or tr('properties_color_suspect', '标签可疑')
+            gamma_text = f"{gamma_text}（{note}）"
+        self._set('gamma', gamma_text)
 
         color_range = (info.get('colorlevels', '') or '').lower()
         if color_range == 'limited':

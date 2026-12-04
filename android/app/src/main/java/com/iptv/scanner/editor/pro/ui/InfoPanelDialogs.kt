@@ -109,6 +109,7 @@ import com.iptv.scanner.editor.pro.data.IptvChannel
 import com.iptv.scanner.editor.pro.mpv.MPVView
 import com.iptv.scanner.editor.pro.mpv.MPVViewLike
 import com.iptv.scanner.editor.pro.player.PlayerType
+import com.iptv.scanner.editor.pro.player.detectColorVerdict
 import com.iptv.scanner.editor.pro.player.ProgressHelper
 import com.iptv.scanner.editor.pro.ui.ChannelTab
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
@@ -781,15 +782,20 @@ internal fun PortraitMediaInfoBar(viewModel: AppViewModel) {
                     val cleanCodec = codec.removePrefix("audio/").removePrefix("video/").uppercase()
                     MediaBadge(label = cleanCodec, oc = oc, isAccent = false)
                 }
-                // HDR / HLG / WCG 检测
-                val primaries = mediaInfo["videoPrimaries"]
-                val gamma = mediaInfo["videoGamma"]
-                if (primaries == "bt.2020" || primaries == "bt.2100") {
-                    when (gamma) {
-                        "pq" -> MediaBadge(label = "HDR10", oc = oc, isHighlight = true)
-                        "hlg" -> MediaBadge(label = "HLG", oc = oc, isHighlight = true)
-                        else -> MediaBadge(label = "WCG", oc = oc)
-                    }
+                // HDR / HLG / WCG 检测（与 PC 端 detect_hdr_info 同一套规则）
+                val primaries = mediaInfo["videoPrimaries"] ?: ""
+                val gamma = mediaInfo["videoGamma"] ?: ""
+                val colormatrix = mediaInfo["videoColormatrix"] ?: ""
+                val sigPeak = mediaInfo["videoSigPeak"]?.toDoubleOrNull() ?: 0.0
+                val verdict = detectColorVerdict(colormatrix, gamma, sigPeak, primaries)
+                when (verdict.hdrType) {
+                    "DV" -> MediaBadge(label = "DV", oc = oc, isHighlight = true)
+                    "HDR10", "HDR10+" -> MediaBadge(label = "HDR10", oc = oc, isHighlight = true)
+                    "HLG" -> MediaBadge(label = "HLG", oc = oc, isHighlight = true)
+                    "WCG" -> MediaBadge(label = "WCG", oc = oc)
+                }
+                if (verdict.suspicious) {
+                    MediaBadge(label = "色彩标签可疑", oc = oc, isAccent = false)
                 }
                 // 硬件解码
                 mediaInfo["hwdec"]?.takeIf { it.isNotEmpty() && it != "null" && it != "no" }?.let { hwdec ->

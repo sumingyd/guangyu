@@ -138,6 +138,7 @@ class StreamQualityDialog(FloatingDialog):
             ('color_primaries',     tr('stream_quality_primaries',          '色彩原色')),
             ('gamma',               tr('stream_quality_gamma',              '传输特性')),
             ('hdr_type',            tr('stream_quality_hdr_type',           'HDR 类型')),
+            ('color_note',          tr('stream_quality_color_note',         '色彩标签')),
             ('video_depth',         tr('stream_quality_video_depth',        '视频位深')),
             ('aspect_ratio',        tr('stream_quality_aspect_ratio',       '宽高比')),
         ])
@@ -278,7 +279,7 @@ class StreamQualityDialog(FloatingDialog):
             self._set('color_primaries', info.get('color_primaries', '') or 'N/A')
             gamma = info.get('gamma', '') or ''
             self._set('gamma', gamma or 'N/A')
-            hdr_type = MpvPlayerController.detect_hdr_type(
+            hdr_type = info.get('hdr_type', '') or MpvPlayerController.detect_hdr_type(
                 info.get('colormatrix', ''),
                 gamma,
                 info.get('sig_peak', 0) or 0,
@@ -286,6 +287,15 @@ class StreamQualityDialog(FloatingDialog):
                 info.get('color_primaries', '') or ''
             )
             self._set('hdr_type', hdr_type or 'SDR')
+            if info.get('color_suspicious'):
+                note = info.get('color_note', '') or ''
+                note_key = info.get('color_note_key', '') or ''
+                if note_key:
+                    note = tr(note_key, note)
+                self._set('color_note',
+                          tr('stream_quality_color_suspect', '可疑') + (f': {note}' if note else ''))
+            else:
+                self._set('color_note', tr('stream_quality_color_ok', '正常'))
             v_depth = info.get('video_depth', 0) or 0
             self._set('video_depth', f"{v_depth} bit" if v_depth > 0 else 'N/A')
             self._set('aspect_ratio', info.get('aspect_ratio', '') or 'N/A')

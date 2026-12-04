@@ -1451,6 +1451,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 "vo" to timedGet("vo", "vo"),
                 "videoPrimaries" to timedGet("videoPrimaries", "video-params/primaries"),
                 "videoGamma" to timedGet("videoGamma", "video-params/gamma"),
+                "videoColormatrix" to timedGet("videoColormatrix", "video-params/colormatrix"),
+                "videoSigPeak" to timedGetDouble("videoSigPeak", "video-params/sig-peak"),
                 "videoColorRange" to timedGet("videoColorRange", "video-params/color-range"),
                 // 颜色管线诊断：当前色调映射算法 / 输出范围 / 是否发生色调映射，
                 // 用户反馈「过曝/发灰」时对号用（信息面板可只读该字段，无需改播放侧）

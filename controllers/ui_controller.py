@@ -181,16 +181,25 @@ class UIController:
         colormatrix = info.get('colormatrix', '') or ''
         gamma = info.get('gamma', '') or ''
         sig_peak = info.get('sig_peak', 0) or 0
-        try:
-            from services.mpv_player_service import MpvPlayerController
-            hdr_type = MpvPlayerController.detect_hdr_type(
-                colormatrix, gamma, sig_peak,
-                info.get('video_format', ''), info.get('color_primaries', '')
-            )
-        except Exception:
-            hdr_type = ''
+        hdr_type = info.get('hdr_type', '') or ''
+        if not hdr_type:
+            try:
+                from services.mpv_player_service import MpvPlayerController
+                hdr_type = MpvPlayerController.detect_hdr_type(
+                    colormatrix, gamma, sig_peak,
+                    info.get('video_format', ''), info.get('color_primaries', '')
+                )
+            except Exception:
+                hdr_type = ''
         if hdr_type:
             vline.append(f'{tr("osd_dynamic", "Dynamic")}: {hdr_type}')
+        if info.get('color_suspicious'):
+            note = info.get('color_note', '') or ''
+            note_key = info.get('color_note_key', '') or ''
+            if note_key:
+                note = tr(note_key, note)
+            suspect = tr("osd_color_suspicious", "色彩标签可疑")
+            vline.append(f'{suspect}: {note}' if note else suspect)
 
         if vline:
             lines.append(sep.join(vline))

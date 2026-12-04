@@ -20,6 +20,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.iptv.scanner.editor.pro.data.IptvChannel
+import com.iptv.scanner.editor.pro.player.detectColorVerdict
 import com.iptv.scanner.editor.pro.data.GithubProxyRuntime
 import com.iptv.scanner.editor.pro.data.GithubProxySettings
 import com.iptv.scanner.editor.pro.data.IptvEpgList
@@ -563,16 +564,12 @@ internal suspend fun AppViewModel.reportPlayerStatus() {
         hdrVf.contains("dvhe") || hdrVf.contains("dvh1") || hdrVf.contains("dav1") ||
         // mpv 实际把 DV 片源的 colormatrix 报成 dolbyvision，video-format 仍是解码器名（hevc）
         hdrCm.contains("dolbyvision") || hdrCm.contains("dovi")
-    val isPq = hdrGamma.contains("pq") || hdrGamma.contains("smpte2084")
-    val isHlg = hdrGamma.contains("hlg") || hdrGamma.contains("arib-std-b67")
-    val isBt2020 = hdrCm.contains("bt.2020") || hdrCm.contains("bt2020") || hdrCm.contains("bt.2100") ||
-        hdrPrim.contains("bt.2020") || hdrPrim.contains("bt2020") || hdrPrim.contains("bt.2100")
+    val verdict = detectColorVerdict(hdrCm, hdrGamma, hdrPeak, hdrPrim)
     val hdrInfo = when {
-        hasDovi -> "DV (基础层)"
-        isPq -> "HDR10"
-        isHlg -> "HLG"
-        isBt2020 && hdrPeak <= 1.0 -> "WCG"
-        isBt2020 && hdrPeak > 1.0 -> "HLG"
+        hasDovi || verdict.hdrType == "DV" -> "DV (基础层)"
+        verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" -> "HDR10"
+        verdict.hdrType == "HLG" -> "HLG"
+        verdict.hdrType == "WCG" -> "WCG"
         else -> ""
     }
     // 帧率：使用 container-fps（mpv-android 不支持 estimated-vfps）

@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.iptv.scanner.editor.pro.player.detectColorVerdict
 import com.iptv.scanner.editor.pro.ui.UiMode
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
@@ -155,6 +156,7 @@ fontSize = 13.sp
                         InfoRow("色彩原色", info.primaries, isTv = isTv)
                         InfoRow("传输特性", info.gamma, isTv = isTv)
                         InfoRow("HDR 类型", info.hdrType, isTv = isTv)
+                        InfoRow("色彩标签", info.colorNote, isTv = isTv)
                         InfoRow("视频位深", info.videoDepth, isTv = isTv)
                         InfoRow("宽高比", info.aspectRatio, isTv = isTv)
                     }
@@ -232,6 +234,7 @@ private data class StreamInfo(
     val primaries: String = "",
     val gamma: String = "",
     val hdrType: String = "",
+    val colorNote: String = "",
     val videoDepth: String = "",
     val aspectRatio: String = "",
     // 音频
@@ -286,10 +289,12 @@ private fun readStreamInfo(mpv: com.iptv.scanner.editor.pro.player.Player): Stre
     // HDR 类型检测（与 PC 端 detect_hdr_type 逻辑统一对齐）
     val gamma = gs("video-params/gamma")
     val sigPeak = mpv.getPropertyDouble("video-params/sig-peak") ?: 0.0
-    val hdrType = detectHdrType(
-        gamma, sigPeak,
-        gs("video-params/colormatrix"), gs("video-params/primaries")
+    val verdict = detectColorVerdict(
+        gs("video-params/colormatrix"), gamma, sigPeak,
+        gs("video-params/primaries")
     )
+    val hdrType = verdict.hdrType
+    val colorNote = if (verdict.suspicious) "可疑：${verdict.reason}" else "正常"
 
     // 缓存速度
     val cacheSpeed = mpv.getPropertyDouble("cache-speed")?.let { formatBytesPerSecond(it.toLong()) } ?: "N/A"
@@ -308,6 +313,7 @@ private fun readStreamInfo(mpv: com.iptv.scanner.editor.pro.player.Player): Stre
         primaries = gs("video-params/primaries").ifEmpty { "N/A" },
         gamma = gamma.ifEmpty { "N/A" },
         hdrType = hdrType,
+        colorNote = colorNote,
         videoDepth = gs("video-params/bits-per-component").let { if (it.isEmpty()) "N/A" else "$it bit" },
         aspectRatio = gs("video-params/aspect").ifEmpty { "N/A" },
         // 音频
@@ -336,36 +342,6 @@ private fun readStreamInfo(mpv: com.iptv.scanner.editor.pro.player.Player): Stre
         hwdec = gs("hwdec-current").ifEmpty { "off" },
         vo = gs("vo").ifEmpty { "N/A" }
     )
-}
-
-/**
- * HDR 类型检测（与 PC 端 detect_hdr_type 逻辑统一对齐）
- *
- * 检测优先级：PQ(HDR10) → HLG → WCG → SDR
- * 注意：mpv 运行时无法区分 HDR10 与 HDR10+（ST.2094-40 动态元数据不暴露为属性），
- * 统一返回 HDR10。HDR10+ 仅在 ffprobe 扫描阶段通过 side_data 检测。
- * 播放期无法拿到可靠 DV 标记，不再返回 DV；DV 片源按 HDR10 基础层显示。
- */
-private fun detectHdrType(
-    gamma: String, sigPeak: Double,
-    colormatrix: String = "", primaries: String = ""
-): String {
-    val g = gamma.lowercase()
-    val cm = colormatrix.lowercase()
-    val prim = primaries.lowercase()
-
-    val isPq = g.contains("pq") || g.contains("smpte2084")
-    val isHlg = g.contains("hlg") || g.contains("arib-std-b67")
-    val isBt2020 = cm.contains("bt.2020") || cm.contains("bt2020") || cm.contains("bt.2100") ||
-        prim.contains("bt.2020") || prim.contains("bt2020") || prim.contains("bt.2100")
-
-    return when {
-        isPq -> "HDR10"
-        isHlg -> "HLG"
-        isBt2020 && sigPeak <= 1.0 -> "WCG"
-        isBt2020 && sigPeak > 1.0 -> "HLG"
-        else -> "SDR"
-    }
 }
 
 /** 码率格式化（bps → Kbps/Mbps，与 PC 端 format_bitrate 对齐） */
