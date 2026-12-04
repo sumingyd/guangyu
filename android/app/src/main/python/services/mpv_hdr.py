@@ -8,6 +8,8 @@ HDR 输出模式（与界面、右键菜单保持一致，只有三个）：
   真正决定输出（bt.709 + 系统对应的 SDR gamma + 100nit），高光做压缩。
 - disable: 强制 SDR。同样关闭 colorspace hint，但用 clip 曲线不压缩高光，
   画面更亮、超过 SDR 的高光会被硬切。
+- WCG（宽色域 SDR）：显式 target-prim=bt.2020 + SDR gamma + relative 色域映射，
+  保留 BT.2020 广色域；不再恢复 mpv 默认，避免 SDR 桌面把 BT.2020 压回 bt.709。
 
 旧配置里的 auto / scrgb 会在读取时归一到 passthrough（历史上三者实现相同）。
 """
@@ -17,6 +19,13 @@ from PySide6.QtCore import QTimer
 import os
 
 from core.log_manager import global_logger as logger
+from utils.color_tags import (
+    TRANSFER_SDR,
+    TRANSFER_UNKNOWN,
+    analyze_color_tags,
+    normalize_primaries,
+    normalize_transfer,
+)
 from utils.platform_utils import is_windows, is_macos, is_android, is_linux
 
 HDR_MODE_PASSTHROUGH = 'passthrough'
@@ -60,6 +69,7 @@ class MpvHdr:
         try:
             if not self._facade.mpv_handle or self._facade._terminated:
                 return
+            self._facade._last_color_verdict = None
             mode = self._current_mode()
 
             vp_prim = (self._facade._get_mpv_property_string('video-params/primaries') or '').lower()
@@ -67,29 +77,47 @@ class MpvHdr:
             vp_peak = self._facade._get_mpv_property_double('video-params/sig-peak') or 0
             vp_format = (self._facade._get_mpv_property_string('video-format') or '').lower()
             vp_cm = (self._facade._get_mpv_property_string('video-params/colormatrix') or '').lower()
+            path = self._facade._get_mpv_property_string('path') or ''
+
+            recovered = self._resolve_recovered_color_tags(
+                path, vp_cm, vp_gamma, vp_peak, vp_prim)
 
             self._facade.logger.info(
                 f"视频HDR参数: primaries={vp_prim}, gamma={vp_gamma}, "
-                f"sig_peak={vp_peak}, format={vp_format}, colormatrix={vp_cm}"
+                f"sig_peak={vp_peak}, format={vp_format}, colormatrix={vp_cm}, "
+                f"sps={recovered or '无'}"
             )
 
             # gamma 是 HDR 判定的主依据。网络/直播流在 FILE_LOADED 时常常还没探测完，
             # 直接按 SDR 重置会让 HDR 片源整段显示错误，这里延时复查而不是立刻下结论。
-            if not vp_gamma:
+            # 已经拿到扫描阶段 SPS 色彩描述时不等待，直接按 SPS 纠偏。
+            if not vp_gamma and not recovered:
                 if self._schedule_hdr_recheck():
                     self._facade.logger.info("视频色彩参数尚未就绪，延时复查HDR")
                     return
                 self._facade.logger.warning("多次复查后仍无色彩参数，按SDR处理")
 
-            hdr_type = self.detect_hdr_type(vp_cm, vp_gamma, vp_peak, vp_format, vp_prim)
-            self._facade.logger.info(f"HDR类型判定: {hdr_type}")
-            # 基础层传输特性单独判断：杜比视界片源也要按基础层（PQ / HLG）输出
-            is_pq = 'pq' in vp_gamma or 'smpte2084' in vp_gamma
-            is_hlg = 'hlg' in vp_gamma or 'arib-std-b67' in vp_gamma
+            verdict = analyze_color_tags(
+                vp_cm, vp_gamma, vp_peak, vp_prim, recovered=recovered)
+            self._facade._last_color_verdict = verdict
+            self._facade.logger.info(
+                f"HDR类型判定: {verdict.hdr_type} "
+                f"(transfer={verdict.transfer}, source={verdict.source}, "
+                f"suspicious={verdict.suspicious}"
+                + (f", 原因={verdict.reason_text}" if verdict.reason_text else "")
+                + ")"
+            )
+            hdr_type = verdict.hdr_type
+            # 渲染分支直接使用判定结果的基础层传输特性，避免出现
+            # “显示 HLG、却按 SDR 渲染”这种判定与渲染不一致。
+            is_pq = verdict.base_transfer == 'pq'
+            is_hlg = verdict.base_transfer == 'hlg'
+
+            system_hdr = self._check_system_hdr()
 
             if hdr_type == 'WCG':
-                self._facade.logger.info("WCG视频（宽色域SDR），保持bt.2020色域")
-                self._facade._apply_wcg_config()
+                self._facade.logger.info("WCG视频（宽色域SDR），显式保留bt.2020色域")
+                self._facade._apply_wcg_config(system_hdr)
                 return
 
             if not (is_pq or is_hlg):
@@ -112,8 +140,6 @@ class MpvHdr:
                     self._show_osd("杜比视界 profile 5：当前设备无法正确转换，颜色可能异常")
                     self._facade.logger.warning(
                         "杜比视界 profile 5 且渲染器无转换能力，按基础层输出，颜色可能异常")
-
-            system_hdr = self._check_system_hdr()
 
             if mode == HDR_MODE_PASSTHROUGH:
                 if not system_hdr:
@@ -140,6 +166,33 @@ class MpvHdr:
     def _current_mode(self) -> str:
         return normalize_hdr_mode(
             self._facade._playback_settings.get('hdr_output_mode', HDR_MODE_DISABLE))
+
+    def _resolve_recovered_color_tags(self, path, colormatrix, gamma,
+                                      sig_peak, primaries):
+        """扫描阶段登记的 SPS 原始色彩描述；本地文件可疑时补一次探测。"""
+        try:
+            from utils.hdr_detect import get_color_tags, probe_color_tags
+            for key in (path, self._facade.current_url):
+                tags = get_color_tags(key)
+                if tags:
+                    return tags
+            # 只有 BT.2020 + SDR/未知传递函数 + 峰值 0 这组可疑标签才值得
+            # 为本地文件额外跑一次 ffprobe，避免每次打开文件都增加起播延迟。
+            cm = (colormatrix or '').lower()
+            prim = normalize_primaries(primaries)
+            transfer = normalize_transfer(gamma)
+            is_bt2020 = ('bt.2020' in cm or 'bt2020' in cm or
+                         'bt.2100' in cm or prim == 'bt2020')
+            try:
+                peak = float(sig_peak or 0)
+            except (TypeError, ValueError):
+                peak = 0.0
+            if path and is_bt2020 and peak <= 0 and transfer in (
+                    TRANSFER_SDR, TRANSFER_UNKNOWN):
+                return probe_color_tags(path)
+        except Exception as _e:
+            logger.debug(f"读取 SPS 色彩描述失败: {_e}")
+        return None
 
     def _hdr_screen_name(self):
         """播放窗口所在显示器名；Qt 在 Windows 上返回显示器友好名。"""
@@ -391,15 +444,26 @@ class MpvHdr:
         self._facade.logger.info(
             f"HDR配置: 强制SDR (bt.709/{sdr_trc}, target-peak=100, clip, hint=no)")
 
-    def _apply_wcg_config(self):
-        """WCG 视频：不干预，恢复 mpv 默认输出。
+    def _apply_wcg_config(self, system_hdr=None):
+        """WCG 视频：显式保留 BT.2020 广色域，SDR 亮度。
 
-        默认行为在 HDR 桌面上走 PQ 容器并保留 bt.2020，实测比强制 SDR
-        容器亮（238 vs 181）；从 HDR 片源切回时必须显式恢复默认值。
+        不再恢复 mpv 默认（默认在 SDR 桌面上会把 BT.2020 压到 bt.709，
+        表现为发灰）。这里固定 target-prim=bt.2020、SDR 传递函数、
+        relative 色域映射，并关闭 colorspace hint，让输出行为可预期。
         """
-        self._restore_mpv_defaults()
+        sdr_trc = self._sdr_target_trc(system_hdr)
+        self._facade._set_mpv_string('d3d11-output-csp', 'srgb')
+        self._facade._set_mpv_string('target-colorspace-hint', 'no')
+        self._facade._set_mpv_string('target-colorspace-hint-mode', 'target')
+        self._facade._set_mpv_string('tone-mapping', 'auto')
+        self._facade._set_mpv_string('hdr-compute-peak', 'no')
+        self._facade._set_mpv_string('target-prim', 'bt.2020')
+        self._facade._set_mpv_string('target-trc', sdr_trc)
+        self._facade._set_mpv_string('target-peak', '100')
+        self._facade._set_mpv_string('gamut-mapping-mode', 'relative')
         self._facade.logger.info(
-            "HDR配置: WCG → 恢复 mpv 默认输出（保留 bt.2020）")
+            f"HDR配置: WCG → 保留bt.2020广色域 (bt.2020/{sdr_trc}, "
+            f"target-peak=100, gamut=relative, hint=no)")
 
     def _restore_mpv_defaults(self):
         """把之前改过的 HDR 相关属性恢复到 mpv 默认值。"""
@@ -431,39 +495,23 @@ class MpvHdr:
         self._facade.logger.info("HDR配置: 已恢复 mpv 默认输出")
 
     @staticmethod
+    def detect_hdr_info(colormatrix: str, gamma: str, sig_peak: float,
+                        video_format: str = '', primaries: str = '',
+                        recovered: dict | None = None):
+        """统一色彩判定（PC/Android 同一套规则）。
+
+        检测优先级：杜比视界 → PQ(HDR10) → HLG → WCG → SDR。
+        - BT.2020 原色 + SDR/未知传递函数 + 峰值为 0：视为可疑标签，不判 WCG。
+        - BT.2020 原色 + 峰值 > 1 且传递函数缺失：按 HLG 兜底，渲染也走 HLG。
+        - recovered 为扫描阶段解析的 HEVC SPS 原始 VUI，用于纠正被无效 SEI
+          覆盖成 reserved / SDR 的传递函数。
+        """
+        return analyze_color_tags(
+            colormatrix, gamma, sig_peak, primaries, recovered=recovered)
+
+    @staticmethod
     def detect_hdr_type(colormatrix: str, gamma: str, sig_peak: float,
                         video_format: str = '', primaries: str = '') -> str:
-        """统一 HDR 类型检测逻辑（PC/Android/Web 三端共用此算法）。
-
-        检测优先级：杜比视界 → PQ(HDR10) → HLG → WCG → SDR
-
-        注意：
-        - 杜比视界：mpv 会把 DV 片源的 colormatrix 报成 dolbyvision（p5 与 p8 都是），
-          这里据此返回 'DV'；但 mpv 不暴露 DV profile，profile 需要扫描阶段提供。
-        - mpv 运行时无法区分 HDR10 与 HDR10+（ST.2094-40 动态元数据不暴露为属性），
-          统一返回 'HDR10'。HDR10+ 的检测仅在 ffprobe 扫描阶段通过 side_data 完成。
-        - WCG（宽色域 SDR）：BT.2020 色域 + SDR 亮度，需要保持广色域避免压缩偏色。
-        - sig_peak 用于辅助判断（mpv 中 1.0≈SDR 白电平，HDR 内容通常 >1.0），
-          但不作为 HDR10/HDR10+ 的区分依据。
-        """
-        g = (gamma or '').lower()
-        cm = (colormatrix or '').lower()
-        prim = (primaries or '').lower()
-
-        is_dv = 'dolbyvision' in cm or 'dovi' in cm
-        is_pq = 'pq' in g or 'smpte2084' in g
-        is_hlg = 'hlg' in g or 'arib-std-b67' in g
-        is_bt2020 = ('bt.2020' in cm or 'bt2020' in cm or 'bt.2100' in cm or
-                     'bt.2020' in prim or 'bt2020' in prim or 'bt.2100' in prim)
-
-        if is_dv:
-            return 'DV'
-        if is_pq:
-            return 'HDR10'
-        if is_hlg:
-            return 'HLG'
-        if is_bt2020 and sig_peak <= 1.0:
-            return 'WCG'
-        if is_bt2020 and sig_peak > 1.0:
-            return 'HLG'
-        return 'SDR'
+        """兼容入口：只返回 HDR 类型字符串。"""
+        return MpvHdr.detect_hdr_info(
+            colormatrix, gamma, sig_peak, video_format, primaries).hdr_type

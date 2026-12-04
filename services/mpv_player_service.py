@@ -246,8 +246,8 @@ class MpvPlayerController(QObject):
     def _apply_disable_config(self, system_hdr=None):
         return self._hdr._apply_disable_config(system_hdr)
 
-    def _apply_wcg_config(self):
-        return self._hdr._apply_wcg_config()
+    def _apply_wcg_config(self, system_hdr=None):
+        return self._hdr._apply_wcg_config(system_hdr)
 
     def _reset_hdr_params(self):
         return self._hdr._reset_hdr_params()
@@ -803,6 +803,13 @@ class MpvPlayerController(QObject):
     def detect_hdr_type(colormatrix: str, gamma: str, sig_peak: float,
                         video_format: str = '', primaries: str = '') -> str:
         return MpvHdr.detect_hdr_type(colormatrix, gamma, sig_peak, video_format, primaries)
+
+    @staticmethod
+    def detect_hdr_info(colormatrix: str, gamma: str, sig_peak: float,
+                        video_format: str = '', primaries: str = '',
+                        recovered: dict | None = None):
+        return MpvHdr.detect_hdr_info(
+            colormatrix, gamma, sig_peak, video_format, primaries, recovered)
 
     def get_available_seek_range(self) -> dict:
         return self._playback.get_available_seek_range()
