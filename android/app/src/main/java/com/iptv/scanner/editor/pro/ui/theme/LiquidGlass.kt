@@ -420,12 +420,13 @@ private fun DrawScope.drawGlassOuterShadow(size: Size, radiusPx: Float, alpha: F
         )
     }
     clipPath(shape, ClipOp.Difference) {
-        val step = 2.dp.toPx()
-        val dy = 1.dp.toPx()
-        repeat(5) { i ->
+        // 只留贴边 1~2dp 的薄过渡：太宽会显成一圈灰
+        val step = 0.5.dp.toPx()
+        val dy = 0.5.dp.toPx()
+        repeat(3) { i ->
             val out = step * (i + 1)
             drawRoundRect(
-                color = Color.Black.copy(alpha = alpha * (1f - i * 0.18f)),
+                color = Color.Black.copy(alpha = alpha * (0.8f - i * 0.26f)),
                 topLeft = Offset(-out, -out + dy),
                 size = Size(size.width + out * 2f, size.height + out * 2f),
                 cornerRadius = CornerRadius(radiusPx + out),
