@@ -1284,10 +1284,10 @@ class UIController:
 
     def _set_log_level(self, level_name, level_value):
         from core.config_manager import ConfigManager
-        global_logger.set_level(level_value)
+        logger.set_level(level_value)
         ConfigManager().set_value('UI', 'log_level', level_name)
         ConfigManager().save_config()
-        global_logger.info(f"日志等级切换为: {level_name}")
+        logger.info(f"日志等级切换为: {level_name}")
 
     def setup_menu_bar(self, skip_recent_files=False):
         """设置菜单栏"""
@@ -1754,7 +1754,7 @@ class UIController:
                     log_menu.addAction(action)
                     log_group.addAction(action)
                 current_level: int = getattr(logging, current_level_name, logging.INFO)
-                global_logger.set_level(current_level)
+                logger.set_level(current_level)
             except Exception as e:
                 logger.debug(f"创建日志菜单失败: {e}")
 
