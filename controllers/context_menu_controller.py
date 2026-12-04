@@ -1121,7 +1121,13 @@ class ContextMenuController:
                 value=int(round(panel_peak)))
         else:
             auto_label = tr("ctx_hlg_peak_auto", "Auto (panel peak)")
-        options = [(0, auto_label)] + [(v, f'{v} nit') for v in (500, 700, 1000)]
+        # 手选峰值超过面板时，实际下发会按面板上限截断，标签要如实说明
+        def _peak_label(value):
+            if panel_peak and panel_peak > 0 and value > panel_peak:
+                return f'{value} nit (≤{int(round(panel_peak))})'
+            return f'{value} nit'
+
+        options = [(0, auto_label)] + [(v, _peak_label(v)) for v in (500, 700, 1000)]
         known = {v for v, _ in options}
         peak_group = QActionGroup(hlg_menu)
         peak_group.setExclusive(True)

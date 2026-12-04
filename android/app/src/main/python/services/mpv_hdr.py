@@ -452,6 +452,10 @@ class MpvHdr:
         except (TypeError, ValueError):
             manual = 0
         if manual > 0:
+            # 手选峰值高于面板时仍按面板上限下发：超出面板的部分只能由显示器
+            # 再压一次，等于多压一遍，高饱和区域会显得发闷发重。
+            if panel and panel > 0 and manual > panel:
+                return int(round(panel)), '手动(限面板)', panel
             return manual, '手动', panel
         if panel and panel > 0:
             return int(round(panel)), '自动(面板)', panel
