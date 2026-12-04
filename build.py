@@ -166,6 +166,8 @@ HIDDEN_IMPORTS = [
     "services.sync_service",
     "services.fcc_service",
     "services.logo_cache_service",
+    "services.logo_index",
+    "services.logo_index_snapshot",
     "services.logo_matcher",
     "services.logo_resolver",
     "services.loopback_spectrum_service",

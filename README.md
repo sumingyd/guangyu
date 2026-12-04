@@ -29,7 +29,7 @@
 | 播放增强      | 断点续播、每文件播放设置持久化、跳过片头/片尾、播放队列（循环/AB循环/逐帧）、书签管理、切片导出/GIF制作、网络流增强（Referer/代理/Headers）、同名备用线路自动切换、持续缓冲自动降级                                                                                                                                                                                                                                                                                                                                         |
 | 时移/回看     | 8种回看类型(default/append/shift/flussonic/xtream/pltv/vod/timemachine)、时间变量替换、时区偏移、catchup-correction、全局回看参数继承                                                                                                                                                                                                                                                                                                                                      |
 | EPG       | XMLTV/JSON 解析、智能匹配(tvg-id→tvg-name→频道名)、日期导航、实时进度条、Gzip 兼容、M3U 内嵌 EPG、EPG 时间轴、EPG 搜索、全局搜索、统一搜索、节目提醒                                                                                                                                                                                                                                                                                                                        |
-| 台标系统      | 400+ 内置规则、在线加载、异步下载、本地缓存、智能预加载、High-DPI 支持                                                                                                                                                                                                                                                                                                                                                                                 |
+| 台标系统      | 自动索引 + 分级匹配、在线加载、异步下载、本地缓存、智能预加载、High-DPI 支持                                                                                                                                                                                                                                                                                                                                                                                 |
 | 频道扫描      | IP 范围扫描、多协议(单播/组播/HTTP)、FFprobe 探测、自定义参数、追加扫描、智能重试                                                                                                                                                                                                                                                                                                                                                                         |
 | 批量操作      | 自动分类、清理名称、匹配台标、分配字段、按组排序、批量验证                                                                                                                                                                                                                                                                                                                                                                                              |
 | 频道管理      | M3U 导入导出、拖拽排序、分组筛选、右键操作、智能映射、频道分类、名称清理、拼音排序、多格式导出(M3U/TXT/Excel)、收藏、历史、去重、评分、批量编辑、快速跳转、撤销/重做                                                                                                                                                                                                                                                                                                                               |
@@ -198,11 +198,13 @@
 
 ### 🖼️ 频道台标系统
 
-- **智能台标匹配**：内置 400+ 频道台标规则，根据频道名称自动匹配对应台标图片
+- **智能台标匹配**：台标名清单由 `img/` 自动生成并可远程更新，按名称规整、精确、紧凑、前缀、包含、相似度分级匹配
 
   - 覆盖央视全系列、卫视全系列、CGTN、CETV、CHC、咪咕、求索等主流频道
 
-  - 支持动态规则：CCTV 数字频道、卫视 4K 版本、山东地方频道等自动生成
+  - 新增台标只需把图片放进 `img/`，无需手改映射、无需发版；只保留少量歧义/别名例外
+
+  - 无网络时使用内置快照，索引缺失或损坏自动回退
 
 - **在线加载**：自动从播放列表 tvg-logo URL 下载台标图片
 
@@ -931,7 +933,7 @@ guangyu/
 │   ├── fcc_service.py         # FCC 快速换台服务（组播代理通知）
 │   ├── ffprobe_validator_service.py # FFprobe 频道验证服务（当前使用）
 │   ├── logo_cache_service.py   # 台标缓存服务（异步+DPI）
-│   ├── logo_matcher.py        # 台标智能匹配服务（400+ 规则）
+│   ├── logo_matcher.py        # 台标自动索引与分级匹配
 │   ├── loopback_spectrum_service.py # 回环音频频谱采集
 │   ├── m3u_parser.py          # M3U 播放列表解析器
 │   ├── mpv_audio_eq.py        # MPV 音频 EQ 滤镜
@@ -1031,7 +1033,7 @@ guangyu/
 ├── themes/                     # 配色单一真源（palette.json，PC 与 Android 共用）
 ├── shaders/                    # 内置 GLSL 着色器预设（RAVU / FSRCNNX / Anime4K 等）
 ├── icons/                      # README 截图与赞赏码
-├── img/                        # 台标图片库（400+ 频道 Logo）
+├── img/                        # 台标图片库（运行时自动索引）
 ├── resources/logo.ico          # 程序图标
 ├── cache/                      # 运行时缓存（实际位于用户缓存目录，如 %LOCALAPPDATA%\GuangYu，不在仓库内）
 │   ├── logo_cache/            # 台标图片缓存（从 tvg-logo URL 下载）

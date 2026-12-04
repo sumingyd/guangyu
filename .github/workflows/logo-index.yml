@@ -1,0 +1,46 @@
+name: Update Logo Index
+
+# 新增/更新台标只需把图片放进 img/ 推送到 main，
+# 这里自动重新生成 services/logo_index.json 与内置快照并提交，无需发版。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'img/**'
+      - 'scripts/generate_logo_index.py'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: logo-index
+  cancel-in-progress: true
+
+jobs:
+  update-index:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Regenerate logo index
+        run: python scripts/generate_logo_index.py
+
+      - name: Commit index if changed
+        run: |
+          if [ -z "$(git status --porcelain services/logo_index.json services/logo_index_snapshot.py)" ]; then
+            echo "台标索引无变化"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add services/logo_index.json services/logo_index_snapshot.py
+          git commit -m "chore(logo): 图片变更后自动更新台标索引"
+          git push
