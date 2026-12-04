@@ -825,6 +825,72 @@ def get_dv_profile(url: str):
     return _dv_profile_cache.get(str(url))
 
 
+# ==================== 片源色彩标签传递 ====================
+#
+# 扫描阶段解析 HEVC SPS 得到原始色彩描述后按 URL 登记；播放阶段优先使用它，
+# 避免容器/SEI 把 transfer 覆盖成 reserved 后误判成 WCG。本地文件没有扫描
+# 结果时，播放前补一次带缓存的探测。
+
+_color_tag_cache = {}
+_color_tag_probe_cache = {}
+_COLOR_TAG_PROBE_TIMEOUT = 4
+
+
+def register_color_tags(url: str, tags: dict) -> None:
+    """登记扫描阶段解析出的 SPS 色彩描述（None / 空值忽略）。"""
+    if not url or not tags:
+        return
+    try:
+        _color_tag_cache[str(url)] = dict(tags)
+    except (TypeError, ValueError):
+        pass
+
+
+def get_color_tags(url: str):
+    """取扫描阶段登记的色彩描述；未登记返回 None。"""
+    if not url:
+        return None
+    return _color_tag_cache.get(str(url))
+
+
+def probe_color_tags(path: str):
+    """本地文件兜底探测 HEVC SPS 色彩描述（结果按路径缓存）。
+
+    只对真实存在的本地路径执行，网络地址直接返回 None，避免播放时卡顿。
+    """
+    if not path:
+        return None
+    key = str(path)
+    if key in _color_tag_probe_cache:
+        return _color_tag_probe_cache[key]
+    tags = None
+    try:
+        if os.path.exists(key):
+            from utils.platform_utils import get_ffprobe_path
+            from utils.color_tags import parse_hevc_sps_color
+            exe = get_ffprobe_path()
+            if exe:
+                import json
+                kwargs = {}
+                try:
+                    from utils.platform_utils import get_subprocess_creation_flags
+                    kwargs['creationflags'] = get_subprocess_creation_flags()
+                except Exception:
+                    pass
+                proc = subprocess.run(
+                    [exe, '-v', 'error', '-select_streams', 'v:0',
+                     '-show_streams', '-show_data', '-of', 'json', key],
+                    capture_output=True, timeout=_COLOR_TAG_PROBE_TIMEOUT, **kwargs)
+                data = json.loads((proc.stdout or b'').decode('utf-8', 'replace') or '{}')
+                streams = data.get('streams') or []
+                if streams:
+                    tags = parse_hevc_sps_color(streams[0].get('extradata'))
+    except Exception as _e:
+        logger.debug(f"色彩标签探测失败: {_e}")
+    _color_tag_probe_cache[key] = tags
+    return tags
+
+
 def extract_dv_info_from_stream(video_stream: dict):
     """从 ffprobe 视频流信息里解析 (dv_profile, bl_signal_compatibility_id)。"""
     try:

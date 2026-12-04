@@ -3,8 +3,13 @@ import os
 import subprocess
 import threading
 import time
+from dataclasses import replace
 from typing import Dict
 from core.log_manager import global_logger
+from utils.color_tags import (
+    analyze_color_tags,
+    parse_hevc_sps_color,
+)
 from utils.platform_utils import get_ffprobe_path as _find_ffprobe_path, get_subprocess_creation_flags
 from services.network_context import (
     PROBESIZE_BYTES,
@@ -76,6 +81,10 @@ class FfprobeStreamValidator:
             'codec': None,
             'bitrate': None,
             'hdr_type': None,
+            'color_suspicious': False,
+            'color_note': '',
+            'color_note_key': '',
+            'color_source': '',
             'dv_profile': None,
             'dv_bl_compat': None,
             'skipped': False,
@@ -211,10 +220,22 @@ class FfprobeStreamValidator:
                         codec_name = video_stream.get('codec_name')
                         if codec_name:
                             result['codec'] = codec_name
-                        # HDR 元数据提取（与 detect_hdr_type 统一逻辑）
-                        result['hdr_type'] = self._extract_hdr_type(
+                        # HDR 元数据提取（与 detect_hdr_type 统一逻辑）。
+                        # 同时用 SPS 原始色彩描述纠正被无效 SEI 覆盖的标签。
+                        verdict, recovered = self._extract_color_verdict(
                             video_stream, probe_data.get('frames', [])
                         )
+                        result['hdr_type'] = verdict.hdr_type
+                        result['color_suspicious'] = verdict.suspicious
+                        result['color_note'] = verdict.reason_text
+                        result['color_note_key'] = verdict.reason_key
+                        result['color_source'] = verdict.source
+                        if recovered:
+                            try:
+                                from utils.hdr_detect import register_color_tags
+                                register_color_tags(url, recovered)
+                            except Exception as _color_e:
+                                self.logger.debug(f"色彩标签登记失败: {_color_e}")
                         # 杜比视界 profile：mpv 不暴露，只能在扫描阶段读出来并按 URL 登记，
                         # 播放时据此判断 p5（必须转换）还是 p8/p7（基础层即正确）
                         try:
@@ -298,6 +319,10 @@ class FfprobeStreamValidator:
             '-print_format', 'json',
             '-show_format',
             '-show_streams',
+            # -show_data 让 extradata 进入 JSON；只有它才能拿到 HEVC SPS 的原始
+            # 色彩描述，用于纠正被 alternative transfer characteristics SEI
+            # 覆盖成 reserved 的传输特性。
+            '-show_data',
             '-analyzeduration', str(analyze_secs * 1_000_000),
             '-probesize', str(PROBESIZE_BYTES),
             '-rw_timeout', str(connect_us),
@@ -373,21 +398,38 @@ class FfprobeStreamValidator:
         return 'probe_failed', f'探测失败(返回码:{returncode})', SUSPECTED
 
     @staticmethod
-    def _extract_hdr_type(video_stream: dict, frames: list) -> str:
-        """从 ffprobe 输出提取 HDR 类型（与 detect_hdr_type 逻辑统一）。
+    def _extract_color_verdict(video_stream: dict, frames: list):
+        """从 ffprobe 输出提取色彩判定，返回 (ColorVerdict, SPS 解析结果)。
+
+        优先信任 HEVC SPS 的原始 VUI：真实片源里 SPS 通常仍写着 18(HLG) /
+        16(PQ)，但可能被一条 preferred_transfer_characteristics=0 的
+        alternative transfer characteristics SEI 覆盖成 reserved。ffprobe
+        的 color_transfer 反映的是覆盖后的值，所以这里同时解析 extradata。
 
         ffprobe 提供更丰富的元数据，可以准确检测 HDR10+（ST.2094-40 side_data）。
         检测优先级：DV → HDR10+ → HDR10 → HLG → WCG → SDR
-
-        Args:
-            video_stream: ffprobe 视频流字典
-            frames: ffprobe -show_frames 输出的帧列表
         """
         codec_name = (video_stream.get('codec_name') or '').lower()
         codec_tag = (video_stream.get('codec_tag_string') or '').lower()
         color_transfer = (video_stream.get('color_transfer') or '').lower()
         color_space = (video_stream.get('color_space') or '').lower()
         color_primaries = (video_stream.get('color_primaries') or '').lower()
+
+        recovered = None
+        extradata = video_stream.get('extradata')
+        if extradata:
+            try:
+                recovered = parse_hevc_sps_color(extradata)
+            except Exception as _e:
+                global_logger.debug(f"HEVC SPS 色彩解析失败: {_e}")
+
+        verdict = analyze_color_tags(
+            colormatrix=color_space,
+            gamma=color_transfer,
+            sig_peak=0.0,
+            primaries=color_primaries,
+            recovered=recovered,
+        )
 
         # 杜比视界检测：优先用可靠信号
         # 1) stream 级 side_data 里的 DOVI configuration record
@@ -406,16 +448,6 @@ class FfprobeStreamValidator:
                         'dvhe' in codec_name or 'dvh1' in codec_name or
                         'dav1' in codec_name or 'dvc' in codec_name)
 
-        # PQ 传输特性 (SMPTE ST 2084)
-        is_pq = 'smpte2084' in color_transfer or 'pq' in color_transfer
-        # HLG 传输特性 (ARIB STD-B67)
-        is_hlg = 'arib-std-b67' in color_transfer or 'hlg' in color_transfer
-        # BT.2020 色域
-        is_bt2020 = ('bt2020' in color_space or 'bt.2020' in color_space or
-                     'bt2100' in color_space or 'bt.2100' in color_space or
-                     'bt2020' in color_primaries or 'bt.2020' in color_primaries or
-                     'bt2100' in color_primaries or 'bt.2100' in color_primaries)
-
         # HDR10+ 检测：检查 side_data 中是否有 ST.2094-40 动态元数据
         has_hdr10plus = False
         for frame in frames:
@@ -428,16 +460,20 @@ class FfprobeStreamValidator:
             if has_hdr10plus:
                 break
 
-        # 检测优先级：DV → HDR10+ → HDR10 → HLG → WCG → SDR
         if has_dovi:
-            return 'DV'
-        if is_pq:
-            return 'HDR10+' if has_hdr10plus else 'HDR10'
-        if is_hlg:
-            return 'HLG'
-        if is_bt2020:
-            return 'WCG'
-        return 'SDR'
+            base = 'hlg' if verdict.transfer == 'hlg' else 'pq'
+            verdict = replace(verdict, hdr_type='DV', base_transfer=base)
+        elif has_hdr10plus and verdict.hdr_type == 'HDR10':
+            verdict = replace(verdict, hdr_type='HDR10+')
+        return verdict, recovered
+
+    @staticmethod
+    def _extract_hdr_type(video_stream: dict, frames: list) -> str:
+        """兼容入口：只返回 HDR 类型字符串。"""
+        verdict, _recovered = FfprobeStreamValidator._extract_color_verdict(
+            video_stream, frames
+        )
+        return verdict.hdr_type
 
     @staticmethod
     def _parse_probe_output(stdout_bytes: bytes) -> dict | None:
