@@ -908,6 +908,12 @@ async def handle_m3u(request):
     valid_only = request.rel_url.query.get('valid', '0') == '1'
     search = request.rel_url.query.get('search', '').strip().lower()
     from services.validity_tiers import VALID, channel_tier
+    try:
+        from utils.github_proxy import load_settings, rewrite_url as _rewrite_github
+        proxy_settings = load_settings()
+    except Exception:
+        proxy_settings = None
+        _rewrite_github = None
     lines = ['#EXTM3U']
     for ch in channels:
         if valid_only and channel_tier(ch) != VALID:
@@ -924,6 +930,9 @@ async def handle_m3u(request):
         tvg_id = ch.get('tvg_id', '')
         tvg_chno = ch.get('tvg_chno', '')
         logo = ch.get('logo', '')
+        if logo and proxy_settings and _rewrite_github:
+            logo = _rewrite_github(logo, proxy_settings.get('enabled'),
+                                   proxy_settings.get('proxy'))
         attrs = []
         if tvg_id:
             attrs.append(f'tvg-id="{tvg_id}"')

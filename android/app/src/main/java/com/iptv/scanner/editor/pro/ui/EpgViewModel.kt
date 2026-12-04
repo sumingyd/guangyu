@@ -18,6 +18,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.iptv.scanner.editor.pro.data.IptvChannel
+import com.iptv.scanner.editor.pro.data.GithubProxy
+import com.iptv.scanner.editor.pro.data.GithubProxyRuntime
 import com.iptv.scanner.editor.pro.data.IptvEpgList
 import com.iptv.scanner.editor.pro.data.IptvEpgProgram
 import com.iptv.scanner.editor.pro.data.IptvEpgSource
@@ -850,7 +852,10 @@ internal fun AppViewModel.buildM3uContent(channels: List<IptvChannel>): String {
         val attrs = StringBuilder()
         if (ch.tvgId.isNotEmpty()) attrs.append(" tvg-id=\"${ch.tvgId}\"")
         if (ch.tvgName.isNotEmpty()) attrs.append(" tvg-name=\"${ch.tvgName}\"")
-        if (ch.logo.isNotEmpty()) attrs.append(" tvg-logo=\"${ch.logo}\"")
+        val logo = if (ch.logo.isNotEmpty()) {
+            GithubProxy.rewrite(ch.logo, GithubProxyRuntime.enabled, GithubProxyRuntime.proxy)
+        } else ""
+        if (logo.isNotEmpty()) attrs.append(" tvg-logo=\"$logo\"")
         if (ch.group.isNotEmpty()) attrs.append(" group-title=\"${ch.group}\"")
         sb.append("#EXTINF:-1$attrs,${ch.name}\n")
         sb.append("${ch.url}\n")

@@ -3874,6 +3874,12 @@ class SettingsFileOperations:
 
     @staticmethod
     def _save_as_m3u(channels: list, file_path: str):
+        try:
+            from utils.github_proxy import load_settings, rewrite_url
+            proxy_settings = load_settings()
+        except Exception:
+            proxy_settings = None
+            rewrite_url = None
         with open(file_path, 'w', encoding='utf-8') as f:
             f.write('#EXTM3U\n')
             for ch in channels:
@@ -3881,6 +3887,9 @@ class SettingsFileOperations:
                 url = ch.get('url', '')
                 group = ch.get('group', '')
                 logo = ch.get('logo', ch.get('logo_url', ''))
+                if logo and proxy_settings and rewrite_url:
+                    logo = rewrite_url(logo, proxy_settings.get('enabled'),
+                                       proxy_settings.get('proxy'))
                 tags = ch.get('_all_tags', {}) or {}
                 tvg_id = ch.get('tvg_id', '')
                 tvg_name = tags.get('tvg-name', '')

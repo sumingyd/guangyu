@@ -11,6 +11,28 @@ QUALITY_GRADE_ROLE = 0x0100 + 101  # Qt.ItemDataRole.UserRole + 101
 _NATURAL_SORT_RE = re.compile(r'(\d+)')
 
 
+def _github_proxy_settings():
+    """导出时读取一次 GitHub 加速代理配置（失败返回 None，按直连处理）。"""
+    try:
+        from utils.github_proxy import load_settings
+        return load_settings()
+    except Exception:
+        return None
+
+
+def _apply_github_proxy(url: str, settings=None) -> str:
+    """台标等 GitHub 地址按当前代理配置改写；非 GitHub 地址原样返回。"""
+    if not url:
+        return url
+    try:
+        from utils.github_proxy import rewrite_url
+        if settings:
+            return rewrite_url(url, settings.get('enabled'), settings.get('proxy'))
+        return rewrite_url(url)
+    except Exception:
+        return url
+
+
 class ChannelListModel(QtCore.QAbstractTableModel):
     """频道列表数据模型"""
 
@@ -687,6 +709,7 @@ class ChannelListModel(QtCore.QAbstractTableModel):
     def to_m3u(self) -> str:
         """将频道列表转换为M3U格式字符串"""
         from models.channel_mappings import get_channel_info
+        proxy_settings = _github_proxy_settings()
         lines = ["#EXTM3U"]
         for channel in self.channels:
             url = channel.get('url', '')
@@ -737,6 +760,8 @@ class ChannelListModel(QtCore.QAbstractTableModel):
                 channel_info = get_channel_info(channel_name)
                 logo_url = channel_info.get('logo_url')
                 logger.debug(f"处理频道: {channel_name}, 获取到的信息: {channel_info}")
+
+            logo_url = _apply_github_proxy(logo_url, proxy_settings)
 
             # EXTINF行 - 完整格式，包含所有字段
             extinf_parts = ["#EXTINF:-1"]
@@ -811,6 +836,7 @@ class ChannelListModel(QtCore.QAbstractTableModel):
     def _channels_to_m3u(self, channels: List[Dict[str, Any]]) -> str:
         """将指定频道列表转换为M3U格式字符串"""
         from models.channel_mappings import get_channel_info
+        proxy_settings = _github_proxy_settings()
         lines = ["#EXTM3U"]
         for channel in channels:
             url = channel.get('url', '')
@@ -830,6 +856,8 @@ class ChannelListModel(QtCore.QAbstractTableModel):
             if not logo_url:
                 channel_info = get_channel_info(channel_name)
                 logo_url = channel_info.get('logo_url', '')
+
+            logo_url = _apply_github_proxy(logo_url, proxy_settings)
 
             extinf_parts = ["#EXTINF:-1"]
             if tvg_id:
