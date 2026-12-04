@@ -948,6 +948,7 @@
   "stream_quality_color_suspect": "Suspect",
   "stream_quality_color_ok": "OK",
   "properties_color_suspect": "Suspect tag",
+  "properties_hdr_verdict": "Detected {type}",
   "color_tag_bt2020_sdr_peak0": "BT.2020 primaries with SDR transfer and zero peak; kept as WCG with BT.2020",
   "color_tag_bt2020_unknown_peak": "BT.2020 primaries with missing transfer but peak above 1; treated as HLG",
   "color_tag_bt2020_matrix_mismatch": "BT.2020 matrix with mismatched primaries",

@@ -108,6 +108,9 @@ class MpvHdr:
                 + (f", 原因={verdict.reason_text}" if verdict.reason_text else "")
                 + ")"
             )
+            # SPS 补探把 WCG 升级成 HLG 后，界面要立刻换掉旧判定，
+            # 否则底栏/属性面板会一直停在升级前的类型。
+            self._emit_media_info()
             hdr_type = verdict.hdr_type
             # 渲染分支直接使用判定结果的基础层传输特性，避免出现
             # “显示 HLG、却按 SDR 渲染”这种判定与渲染不一致。
@@ -167,6 +170,19 @@ class MpvHdr:
     def _current_mode(self) -> str:
         return normalize_hdr_mode(
             self._facade._playback_settings.get('hdr_output_mode', HDR_MODE_DISABLE))
+
+    def _emit_media_info(self):
+        """判定变化后立即通知界面刷新，不等下一次静态信息轮询。"""
+        try:
+            facade = self._facade
+            getter = getattr(facade, 'get_live_media_info', None)
+            if not callable(getter):
+                return
+            info = getter()
+            if info:
+                facade._safe_emit(facade.live_media_info_updated, info)
+        except Exception as _e:
+            logger.debug(f"刷新媒体信息失败: {_e}")
 
     def _resolve_recovered_color_tags(self, path, colormatrix, gamma,
                                       sig_peak, primaries):

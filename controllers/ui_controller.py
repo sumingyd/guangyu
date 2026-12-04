@@ -181,7 +181,7 @@ class UIController:
         colormatrix = info.get('colormatrix', '') or ''
         gamma = info.get('gamma', '') or ''
         sig_peak = info.get('sig_peak', 0) or 0
-        hdr_type = info.get('hdr_type', '') or ''
+        hdr_type = (info.get('hdr_type', '') or '').strip()
         if not hdr_type:
             try:
                 from services.mpv_player_service import MpvPlayerController
@@ -473,13 +473,15 @@ class UIController:
         if video_width > 0 and video_height > 0:
             video_parts.append("{}: {}x{}".format(tr('resolution_label', 'Resolution') or 'Resolution', video_width, video_height))
 
-        hdr_type = self.window.player_controller.detect_hdr_type(
-            info.get('colormatrix', ''),
-            info.get('gamma', ''),
-            info.get('sig_peak', 0),
-            info.get('video_format', ''),
-            info.get('color_primaries', '')
-        )
+        hdr_type = (info.get('hdr_type', '') or '').strip()
+        if not hdr_type:
+            hdr_type = self.window.player_controller.detect_hdr_type(
+                info.get('colormatrix', ''),
+                info.get('gamma', ''),
+                info.get('sig_peak', 0),
+                info.get('video_format', ''),
+                info.get('color_primaries', '')
+            )
 
 
         fps = info.get('fps', 0)
@@ -655,6 +657,11 @@ class UIController:
                 info.get('sig_peak', 0),
                 info.get('container', ''),
                 info.get('protocol', ''),
+                # 判定会在 SPS 补探后从 WCG 升级为 HLG，必须参与去重，
+                # 否则底栏徽章会一直停在升级前的类型。
+                info.get('hdr_type', ''),
+                info.get('color_suspicious', False),
+                info.get('color_source', ''),
             )
 
             if self.window._last_info_key == static_key:

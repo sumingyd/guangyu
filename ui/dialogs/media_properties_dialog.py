@@ -542,13 +542,21 @@ class MediaPropertiesDialog(FloatingDialog):
             gamma_text = 'HLG'
         else:
             gamma_text = gamma.upper()
+        # 判定以 get_live_media_info 的统一结论为准，不再只看传递函数：
+        # SPS 补探后 bt.1886 的流会被判成 HLG，这里要跟着更新。
+        hdr_type = (info.get('hdr_type', '') or '').strip().upper()
+        notes = []
+        if hdr_type in ('HLG', 'HDR10', 'HDR10+', 'DV') and hdr_type.lower() != gamma:
+            notes.append(tr('properties_hdr_verdict', '判定 {type}').format(type=hdr_type))
         if info.get('color_suspicious'):
             note = info.get('color_note', '') or ''
             note_key = info.get('color_note_key', '') or ''
             if note_key:
                 note = tr(note_key, note)
             note = note or tr('properties_color_suspect', '标签可疑')
-            gamma_text = f"{gamma_text}（{note}）"
+            notes.append(note)
+        if notes:
+            gamma_text = f"{gamma_text}（{'；'.join(notes)}）"
         self._set('gamma', gamma_text)
 
         color_range = (info.get('colorlevels', '') or '').lower()
@@ -636,10 +644,10 @@ class MediaPropertiesDialog(FloatingDialog):
         media_title = self._clean_title(self._read_string(pc, 'media-title'))
         self._set('media_title', media_title or na)
 
-        self._update_chips(tr, mode, resolution, fps, hwdec, gamma)
+        self._update_chips(tr, mode, resolution, fps, hwdec, gamma, hdr_type)
 
     # ---------- 顶部状态徽章 ----------
-    def _update_chips(self, tr, mode, resolution, fps, hwdec, gamma):
+    def _update_chips(self, tr, mode, resolution, fps, hwdec, gamma, hdr_type=''):
         mode_labels = {
             'live': tr('properties_live', '直播'),
             'catchup': tr('properties_catchup', '回看'),
@@ -656,7 +664,11 @@ class MediaPropertiesDialog(FloatingDialog):
         else:
             # 胶囊只放短标签，具体解码器名放在下方「解码方式」行，两处同源（hwdec-current）
             self._set_chip('hwdec', tr('properties_hwdec_hw_short', '硬解'))
-        if gamma == 'pq':
+        # HDR 徽章用统一判定结果；没有判定时才按传递函数兜底
+        verdict = (hdr_type or '').strip().upper()
+        if verdict in ('HLG', 'HDR10', 'HDR10+', 'DV', 'WCG'):
+            self._set_chip('hdr', verdict)
+        elif gamma == 'pq':
             self._set_chip('hdr', 'HDR10')
         elif gamma == 'hlg':
             self._set_chip('hdr', 'HLG')

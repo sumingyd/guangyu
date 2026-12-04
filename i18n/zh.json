@@ -948,6 +948,7 @@
   "stream_quality_color_suspect": "可疑",
   "stream_quality_color_ok": "正常",
   "properties_color_suspect": "标签可疑",
+  "properties_hdr_verdict": "判定 {type}",
   "color_tag_bt2020_sdr_peak0": "BT.2020 原色配 SDR 传递函数且峰值为 0，标签可疑，按 WCG 保留 BT.2020",
   "color_tag_bt2020_unknown_peak": "BT.2020 原色缺少有效传递函数但峰值大于 1，按 HLG 兜底",
   "color_tag_bt2020_matrix_mismatch": "BT.2020 矩阵与原色不一致，标签可疑",
