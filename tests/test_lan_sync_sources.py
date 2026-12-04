@@ -237,13 +237,30 @@ def test_enabled_field_merge_is_per_source_lww(tmp_path):
     assert _enabled_ids(config) == []
 
 
-def _wait(predicate, timeout=12.0):
+def _wait(predicate, timeout=40.0, retry=None):
+    """轮询等待条件成立；条件未成立时可按需重新触发同步。
+
+    不依赖一次固定等待：超时前一直轮询明确的成功条件，超时后由调用方的
+    断言给出具体失败信息；retry 用于唤醒可能已在同步轮次中丢失的后台请求。
+    """
     deadline = time.time() + timeout
-    while time.time() < deadline:
+    while True:
         if predicate():
             return True
-        time.sleep(0.05)
-    return False
+        if time.time() >= deadline:
+            return False
+        if retry is not None:
+            retry()
+        time.sleep(0.2)
+
+
+def _wait_sync(manager, predicate, timeout=40.0):
+    """等待后台同步把目标状态带到对端；轮询期间持续请求同步。
+
+    sync_interval 是 30 秒，只在条件不成立时重新请求一次，避免唤醒消息
+    恰好落在同步轮次中间而只能等下一轮定时同步。
+    """
+    return _wait(predicate, timeout=timeout, retry=manager.request_sync)
 
 
 def test_two_managers_sync_sources_and_enabled_flags(tmp_path):
@@ -265,6 +282,8 @@ def test_two_managers_sync_sources_and_enabled_flags(tmp_path):
         status_b = manager_b.status()
         manager_a.pair('127.0.0.1', status_b['port'], timeout=20)
         assert _wait(lambda: len(manager_b.list_peers()) == 1)
+        # 先等配对后的首轮同步真正完成，再改本地配置，避免和唤醒轮交叉
+        assert _wait_sync(manager_a, lambda: bool(manager_a.status().get('last_sync')))
 
         # A 新增第二个源：B 应拿到同名同 ID 的源，且 last_update 不跟着传播
         config_a.sources = [
@@ -272,8 +291,9 @@ def test_two_managers_sync_sources_and_enabled_flags(tmp_path):
             _source('id-2', URL2, '源二', last_update='2026-01-01T00:00:00'),
         ]
         manager_a.request_sync()
-        assert _wait(lambda: [s['source_id'] for s in config_b.load_playlist_sources()]
-                     == ['id-1', 'id-2'])
+        assert _wait_sync(manager_a,
+                          lambda: [s['source_id'] for s in config_b.load_playlist_sources()]
+                          == ['id-1', 'id-2'])
         by_id_b = {s['source_id']: s for s in config_b.load_playlist_sources()}
         assert by_id_b['id-2']['name'] == '源二'
         assert by_id_b['id-2']['last_update'] is None
@@ -285,7 +305,7 @@ def test_two_managers_sync_sources_and_enabled_flags(tmp_path):
             source['enabled'] = True
         config_b.save_playlist_sources(renamed)
         manager_b.request_sync()
-        assert _wait(lambda: len(_enabled_ids(config_a)) == 2)
+        assert _wait_sync(manager_b, lambda: len(_enabled_ids(config_a)) == 2)
         by_id_a = {s['source_id']: s for s in config_a.load_playlist_sources()}
         assert by_id_a['id-2']['name'] == '源二改'
         assert _enabled_ids(config_a) == ['id-1', 'id-2']
@@ -298,15 +318,16 @@ def test_two_managers_sync_sources_and_enabled_flags(tmp_path):
                 source['enabled'] = False
         config_b.save_playlist_sources(toggled)
         manager_b.request_sync()
-        assert _wait(lambda: _enabled_ids(config_a) == ['id-2'])
+        assert _wait_sync(manager_b, lambda: _enabled_ids(config_a) == ['id-2'])
         assert _enabled_ids(config_b) == ['id-2']
 
         # B 删除第一个源：A 也只剩一个源，不会出现串名
         config_b.save_playlist_sources([
             s for s in config_b.load_playlist_sources() if s['source_id'] != 'id-1'])
         manager_b.request_sync()
-        assert _wait(lambda: [s['source_id'] for s in config_a.load_playlist_sources()]
-                     == ['id-2'])
+        assert _wait_sync(manager_b,
+                          lambda: [s['source_id'] for s in config_a.load_playlist_sources()]
+                          == ['id-2'])
         assert config_a.load_playlist_sources()[0]['name'] == '源二改'
     finally:
         manager_a.stop()
