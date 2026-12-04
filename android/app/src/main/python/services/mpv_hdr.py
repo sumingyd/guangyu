@@ -17,6 +17,7 @@ HDR 输出模式（与界面、右键菜单保持一致，只有三个）：
 from PySide6.QtCore import QTimer
 
 import os
+import threading
 
 from core.log_manager import global_logger as logger
 from utils.color_tags import (
@@ -169,7 +170,7 @@ class MpvHdr:
 
     def _resolve_recovered_color_tags(self, path, colormatrix, gamma,
                                       sig_peak, primaries):
-        """扫描阶段登记的 SPS 原始色彩描述；本地文件可疑时补一次探测。"""
+        """扫描阶段登记的 SPS 原始色彩描述；拿不到时后台补探一次。"""
         try:
             from utils.hdr_detect import get_color_tags, probe_color_tags
             for key in (path, self._facade.current_url):
@@ -177,7 +178,8 @@ class MpvHdr:
                 if tags:
                     return tags
             # 只有 BT.2020 + SDR/未知传递函数 + 峰值 0 这组可疑标签才值得
-            # 为本地文件额外跑一次 ffprobe，避免每次打开文件都增加起播延迟。
+            # 额外跑一次 ffprobe。mpv 对正常 SDR 也报 sig_peak=0，所以这组
+            # 标签本身不能区分 WCG 与“被 SEI 覆盖的 HLG”，必须看 SPS。
             cm = (colormatrix or '').lower()
             prim = normalize_primaries(primaries)
             transfer = normalize_transfer(gamma)
@@ -187,12 +189,73 @@ class MpvHdr:
                 peak = float(sig_peak or 0)
             except (TypeError, ValueError):
                 peak = 0.0
-            if path and is_bt2020 and peak <= 0 and transfer in (
-                    TRANSFER_SDR, TRANSFER_UNKNOWN):
+            if not (is_bt2020 and peak <= 0 and transfer in (
+                    TRANSFER_SDR, TRANSFER_UNKNOWN)):
+                return None
+            if path and os.path.exists(path):
                 return probe_color_tags(path)
+            # 网络流：后台探测，避免阻塞起播；结果登记后由定时器重新应用。
+            url = path or self._facade.current_url
+            self._start_network_color_probe(url)
+            self._schedule_color_probe_recheck()
         except Exception as _e:
             logger.debug(f"读取 SPS 色彩描述失败: {_e}")
         return None
+
+    def _start_network_color_probe(self, url):
+        """后台对网络流做一次 SPS 探测（同一路流只起一个线程）。"""
+        if not url:
+            return
+        facade = self._facade
+        pending = getattr(facade, '_color_probe_pending', None)
+        if pending is None:
+            pending = set()
+            facade._color_probe_pending = pending
+        key = str(url)
+        if key in pending:
+            return
+        pending.add(key)
+
+        def _worker():
+            try:
+                from utils.hdr_detect import probe_color_tags
+                for candidate in (url, getattr(facade, 'current_url', '')):
+                    if candidate and probe_color_tags(candidate, allow_network=True):
+                        break
+            except Exception as _e:
+                logger.debug(f"网络色彩标签探测失败: {_e}")
+            finally:
+                pending.discard(key)
+
+        threading.Thread(target=_worker, daemon=True, name='color-tag-probe').start()
+
+    def _schedule_color_probe_recheck(self):
+        """后台探测完成前，用定时器在主线程重试判定。"""
+        facade = self._facade
+        url = facade.current_url
+        if getattr(facade, '_color_probe_url', None) != url:
+            facade._color_probe_url = url
+            facade._color_probe_attempts = 0
+        attempts = int(getattr(facade, '_color_probe_attempts', 0))
+        if attempts >= 8:
+            return
+        if getattr(facade, '_color_probe_recheck_pending', False):
+            return
+        facade._color_probe_attempts = attempts + 1
+        facade._color_probe_recheck_pending = True
+
+        def _retry():
+            facade._color_probe_recheck_pending = False
+            try:
+                if getattr(facade, '_terminated', False) or not facade.mpv_handle:
+                    return
+                if facade.current_url != url:
+                    return
+                self._apply_hdr_on_file_loaded()
+            except Exception as _e:
+                facade.logger.debug(f"色彩标签复查失败: {_e}")
+
+        QTimer.singleShot(1200, _retry)
 
     def _hdr_screen_name(self):
         """播放窗口所在显示器名；Qt 在 Windows 上返回显示器友好名。"""
@@ -451,19 +514,26 @@ class MpvHdr:
         表现为发灰）。这里固定 target-prim=bt.2020、SDR 传递函数、
         relative 色域映射，并关闭 colorspace hint，让输出行为可预期。
         """
-        sdr_trc = self._sdr_target_trc(system_hdr)
-        self._facade._set_mpv_string('d3d11-output-csp', 'srgb')
+        # Windows 开 HDR 时只有 PQ 容器能承载 BT.2020；关 HDR 时走 sRGB
+        # 容器 + bt.1886。两种情况下都显式保留 BT.2020，而不是交给 mpv 默认
+        # （默认在 SDR 桌面会把 BT.2020 压回 bt.709）。
+        if system_hdr:
+            output_csp, target_trc = 'pq', 'pq'
+        else:
+            output_csp, target_trc = 'srgb', 'bt.1886'
+        if is_windows():
+            self._facade._set_mpv_string('d3d11-output-csp', output_csp)
         self._facade._set_mpv_string('target-colorspace-hint', 'no')
         self._facade._set_mpv_string('target-colorspace-hint-mode', 'target')
         self._facade._set_mpv_string('tone-mapping', 'auto')
         self._facade._set_mpv_string('hdr-compute-peak', 'no')
         self._facade._set_mpv_string('target-prim', 'bt.2020')
-        self._facade._set_mpv_string('target-trc', sdr_trc)
+        self._facade._set_mpv_string('target-trc', target_trc)
         self._facade._set_mpv_string('target-peak', '100')
         self._facade._set_mpv_string('gamut-mapping-mode', 'relative')
         self._facade.logger.info(
-            f"HDR配置: WCG → 保留bt.2020广色域 (bt.2020/{sdr_trc}, "
-            f"target-peak=100, gamut=relative, hint=no)")
+            f"HDR配置: WCG → 保留bt.2020广色域 (bt.2020/{target_trc}, "
+            f"target-peak=100, gamut=relative, hint=no, csp={output_csp})")
 
     def _restore_mpv_defaults(self):
         """把之前改过的 HDR 相关属性恢复到 mpv 默认值。"""

@@ -94,7 +94,7 @@
 
     - HLG 视频：自动 `target-peak`（不固定 10000）+ `hdr-compute-peak=yes` 自动计算峰值 + `tone-mapping=spline`（gpu-next），避免"阴阳脸"
 
-  - **WCG 广色域处理**：检测到 BT.2020 原色 + SDR 亮度的视频时，显式设置 `target-prim=bt.2020`、SDR 目标 gamma、`target-peak=100`、`gamut-mapping-mode=relative` 并关闭 `target-colorspace-hint`，保留广色域且不误判为 HDR；BT.2020 原色配 SDR 传递函数且峰值为 0 的组合会标记为可疑标签，不再直接判成 WCG
+  - **WCG 广色域处理**：检测到 BT.2020 原色 + SDR 亮度的视频时，显式设置 `target-prim=bt.2020`、`target-peak=100`、`gamut-mapping-mode=relative` 并关闭 `target-colorspace-hint`（Windows 开 HDR 时用 PQ 容器，关 HDR 时用 sRGB + bt.1886），保留广色域且不误判为 HDR；BT.2020 原色配 SDR 传递函数且峰值为 0 的组合会标记为可疑标签，但仍按 WCG 保留 BT.2020；拿到 SPS 原始描述后再升级为 HLG/PQ
 
 - **视频图像调整**：亮度、对比度、饱和度、色调、Gamma、锐度滑块实时调整，支持切换文件时自动重置
 

@@ -3,6 +3,7 @@ try:
 except Exception:  # 安卓（Chaquopy）没有 PySide6，HDR 探测走 pyjnius 分支
     QGuiApplication = None
     QWindow = None
+import re
 import subprocess
 import sys
 import logging
@@ -834,6 +835,33 @@ def get_dv_profile(url: str):
 _color_tag_cache = {}
 _color_tag_probe_cache = {}
 _COLOR_TAG_PROBE_TIMEOUT = 4
+_COLOR_TAG_NETWORK_PROBE_TIMEOUT = 8
+
+
+def _color_tag_key(url: str) -> str:
+    """把不同播放地址归一成同一路流的 key。
+
+    扫描可能用 rtp://239.21.2.172:5002，播放走
+    http://192.168.50.18:20231/rtp/239.21.2.172:5002?fcc=...，
+    两者必须命中同一条 SPS 登记。
+    """
+    text = (url or '').strip()
+    if not text:
+        return ''
+    base = text.split('?', 1)[0].split('#', 1)[0]
+    # 优先取 /rtp/<ip:port> 或 rtp://<ip:port>，避免把代理地址
+    # 192.168.50.18:20231 当成流标识。
+    match = re.search(r'/(?:rtp|udp)/(\d{1,3}(?:\.\d{1,3}){3}:\d+)',
+                      base, re.IGNORECASE)
+    if match:
+        return match.group(1)
+    match = re.search(r'^(?:rtp|udp)://([^/]+)', base, re.IGNORECASE)
+    if match:
+        return match.group(1)
+    match = re.search(r'(\d{1,3}(?:\.\d{1,3}){3}:\d+)', base)
+    if match:
+        return match.group(1)
+    return base.lower()
 
 
 def register_color_tags(url: str, tags: dict) -> None:
@@ -841,7 +869,11 @@ def register_color_tags(url: str, tags: dict) -> None:
     if not url or not tags:
         return
     try:
-        _color_tag_cache[str(url)] = dict(tags)
+        payload = dict(tags)
+        _color_tag_cache[str(url)] = payload
+        key = _color_tag_key(url)
+        if key:
+            _color_tag_cache[key] = payload
     except (TypeError, ValueError):
         pass
 
@@ -850,44 +882,62 @@ def get_color_tags(url: str):
     """取扫描阶段登记的色彩描述；未登记返回 None。"""
     if not url:
         return None
-    return _color_tag_cache.get(str(url))
+    text = str(url)
+    if text in _color_tag_cache:
+        return _color_tag_cache[text]
+    key = _color_tag_key(text)
+    if key:
+        return _color_tag_cache.get(key)
+    return None
 
 
-def probe_color_tags(path: str):
-    """本地文件兜底探测 HEVC SPS 色彩描述（结果按路径缓存）。
+def probe_color_tags(path: str, allow_network: bool = False):
+    """兜底探测 HEVC SPS 色彩描述（结果按流 key 缓存）。
 
-    只对真实存在的本地路径执行，网络地址直接返回 None，避免播放时卡顿。
+    本地文件要求路径真实存在；网络地址仅在 allow_network=True 时探测，
+    由调用方放到后台线程，避免阻塞起播。
     """
     if not path:
         return None
-    key = str(path)
+    key = _color_tag_key(path)
     if key in _color_tag_probe_cache:
         return _color_tag_probe_cache[key]
     tags = None
     try:
-        if os.path.exists(key):
+        if allow_network or os.path.exists(path):
             from utils.platform_utils import get_ffprobe_path
             from utils.color_tags import parse_hevc_sps_color
             exe = get_ffprobe_path()
             if exe:
                 import json
                 kwargs = {}
+                timeout = (_COLOR_TAG_PROBE_TIMEOUT if not allow_network
+                           else _COLOR_TAG_NETWORK_PROBE_TIMEOUT)
+                cmd = [exe, '-v', 'error', '-select_streams', 'v:0',
+                       '-show_streams', '-show_data', '-of', 'json']
+                if allow_network:
+                    cmd += ['-rw_timeout', str(timeout * 1_000_000),
+                            '-analyzeduration', '5000000', '-probesize', '5000000']
+                cmd.append(path)
                 try:
                     from utils.platform_utils import get_subprocess_creation_flags
                     kwargs['creationflags'] = get_subprocess_creation_flags()
                 except Exception:
                     pass
-                proc = subprocess.run(
-                    [exe, '-v', 'error', '-select_streams', 'v:0',
-                     '-show_streams', '-show_data', '-of', 'json', key],
-                    capture_output=True, timeout=_COLOR_TAG_PROBE_TIMEOUT, **kwargs)
+                proc = subprocess.run(cmd, capture_output=True,
+                                      timeout=timeout, **kwargs)
                 data = json.loads((proc.stdout or b'').decode('utf-8', 'replace') or '{}')
                 streams = data.get('streams') or []
                 if streams:
                     tags = parse_hevc_sps_color(streams[0].get('extradata'))
     except Exception as _e:
-        logger.debug(f"色彩标签探测失败: {_e}")
+        logger.debug(f"色彩标签探测失败: {path} -> {_e}")
     _color_tag_probe_cache[key] = tags
+    if tags:
+        register_color_tags(path, tags)
+        logger.info(f"色彩标签探测: {path} -> {tags.get('transfer')}")
+    else:
+        logger.debug(f"色彩标签探测无结果: {path}")
     return tags
 
 
