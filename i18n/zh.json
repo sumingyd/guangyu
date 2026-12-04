@@ -346,6 +346,7 @@
   "ctx_hlg_peak_custom": "自定义…",
   "ctx_hlg_peak_custom_current": "自定义…（当前 {value} nit）",
   "ctx_hlg_peak_hlg_only": "仅 HLG 片源可调",
+  "ctx_hlg_peak_need_hdr": "需系统 HDR 开启且为直通模式",
   "ctx_hide_lyrics": "隐藏歌词",
   "ctx_hide_panels": "隐藏悬浮窗\tY",
   "ctx_load_lyrics": "加载外部歌词...",

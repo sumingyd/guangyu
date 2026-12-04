@@ -463,12 +463,23 @@ class MpvHdr:
         return 1000, '回退', panel
 
     def refresh_hlg_target_peak(self) -> bool:
-        """当前正在播放 HLG 时，按最新设置即时下发 target-peak。"""
+        """当前正在按 HLG 直通输出时，按最新设置即时下发 target-peak。
+
+        只有“系统 HDR 开启 + 直通模式”才存在 HLG→PQ 通路；系统 HDR 关闭时会
+        回退到 SDR 色调映射（target-peak=100），此时不能再把峰值改成 1000，
+        否则 SDR 亮度会被一起改掉。判定来源优先用统一结论，兼容 SPS 已纠正
+        但 mpv 仍报 bt.1886 的流。
+        """
         try:
+            verdict = getattr(self._facade, '_last_color_verdict', None)
+            hdr_type = (getattr(verdict, 'hdr_type', '') or '').upper() if verdict else ''
             gamma = (self._facade._get_mpv_property_string('video-params/gamma') or '').lower()
         except Exception:
             return False
-        if 'hlg' not in gamma and 'arib-std-b67' not in gamma:
+        is_hlg = (hdr_type == 'HLG' or 'hlg' in gamma or 'arib-std-b67' in gamma)
+        if not is_hlg:
+            return False
+        if self._current_mode() != HDR_MODE_PASSTHROUGH or not self._check_system_hdr():
             return False
         target, source, panel = self._resolve_hlg_peak()
         try:

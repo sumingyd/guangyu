@@ -84,3 +84,56 @@ def test_hlg_manual_peak_is_clamped_to_panel():
     assert target == 300
     assert source == '手动'
 
+
+def test_hlg_peak_refresh_requires_hdr_and_passthrough():
+    """系统 HDR 关闭或非直通时，HLG 峰值不能改动 SDR 色调映射的 target-peak。"""
+    import types
+
+    from services.mpv_hdr import MpvHdr
+
+    class _Logger:
+        def info(self, *_args, **_kwargs):
+            pass
+
+        def debug(self, *_args, **_kwargs):
+            pass
+
+    class _Facade:
+        def __init__(self):
+            self.logger = _Logger()
+            self.props = {}
+            self._playback_settings = {'hlg_target_peak': 1000}
+            self._last_color_verdict = None
+
+        def _get_mpv_property_string(self, name):
+            return 'hlg' if name == 'video-params/gamma' else ''
+
+        def _set_mpv_string(self, name, value):
+            self.props[name] = value
+
+    facade = _Facade()
+    hdr = MpvHdr(facade)
+    hdr._panel_peak = lambda: 358.0
+
+    hdr._current_mode = lambda: 'passthrough'
+    hdr._check_system_hdr = lambda: False
+    assert hdr.refresh_hlg_target_peak() is False
+    assert 'target-peak' not in facade.props
+
+    hdr._check_system_hdr = lambda: True
+    hdr._current_mode = lambda: 'tonemap'
+    assert hdr.refresh_hlg_target_peak() is False
+    assert 'target-peak' not in facade.props
+
+    hdr._current_mode = lambda: 'passthrough'
+    assert hdr.refresh_hlg_target_peak() is True
+    assert facade.props['target-peak'] == '358'
+
+    # SPS 已纠偏但 mpv 仍报 bt.1886 的流，也应能按统一判定识别为 HLG
+    facade.props.clear()
+    facade._get_mpv_property_string = lambda name: (
+        'bt.1886' if name == 'video-params/gamma' else '')
+    facade._last_color_verdict = types.SimpleNamespace(hdr_type='HLG')
+    assert hdr.refresh_hlg_target_peak() is True
+    assert facade.props['target-peak'] == '358'
+

@@ -346,6 +346,7 @@
   "ctx_hlg_peak_custom": "Custom...",
   "ctx_hlg_peak_custom_current": "Custom... (current {value} nit)",
   "ctx_hlg_peak_hlg_only": "Only available for HLG sources",
+  "ctx_hlg_peak_need_hdr": "Requires system HDR and passthrough mode",
   "ctx_hide_lyrics": "Hide Lyrics",
   "ctx_hide_panels": "Hide Floating Panels\tY",
   "ctx_load_lyrics": "Load External Lyrics...",

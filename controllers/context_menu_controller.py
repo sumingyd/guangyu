@@ -1104,16 +1104,32 @@ class ContextMenuController:
         panel_peak = None
         try:
             from utils.hdr_detect import get_windows_display_peak_luminance
-            panel_peak = get_windows_display_peak_luminance()
+            # 按播放窗口所在显示器取峰值，多屏不同型号时标注不会串
+            screen_name = None
+            if pc and hasattr(pc, '_hdr'):
+                screen_name = pc._hdr._hdr_screen_name()
+            panel_peak = get_windows_display_peak_luminance(screen_name)
         except Exception:
             panel_peak = None
 
         hlg_menu = hdr_menu.addMenu(tr("ctx_hlg_peak", "HLG Peak"))
         is_hlg = 'HLG' in (current_hdr_type or '').upper()
-        hlg_menu.setEnabled(is_hlg)
-        if not is_hlg:
-            only = hlg_menu.addAction(
-                tr("ctx_hlg_peak_hlg_only", "Only available for HLG sources"))
+        # 只有系统 HDR 开启且当前是直通模式时才存在 HLG→PQ 通路；
+        # 关闭 HDR 会走 SDR 色调映射，峰值不能再改。
+        hlg_ready = is_hlg
+        if is_hlg:
+            try:
+                hlg_ready = (current_mode == 'passthrough'
+                             and pc._hdr._check_system_hdr())
+            except Exception:
+                hlg_ready = False
+        hlg_menu.setEnabled(hlg_ready)
+        if not hlg_ready:
+            reason_key = ("ctx_hlg_peak_need_hdr" if is_hlg
+                          else "ctx_hlg_peak_hlg_only")
+            reason_default = ("Requires system HDR and passthrough mode" if is_hlg
+                              else "Only available for HLG sources")
+            only = hlg_menu.addAction(tr(reason_key, reason_default))
             only.setEnabled(False)
 
         if panel_peak and panel_peak > 0:
@@ -1193,9 +1209,21 @@ class ContextMenuController:
                 applied = pc._hdr.refresh_hlg_target_peak()
             tr = self._facade.window.language_manager.tr
             if not applied:
+                # 区分“不是 HLG 片源”和“系统 HDR 未开/非直通模式”，
+                # 避免用户看到 HLG 却被告知只支持 HLG。
+                reason_key = "ctx_hlg_peak_hlg_only"
+                reason_default = "Only available for HLG sources"
+                try:
+                    verdict = getattr(pc, '_last_color_verdict', None)
+                    is_hlg = (getattr(verdict, 'hdr_type', '') or '').upper() == 'HLG'
+                    if is_hlg:
+                        reason_key = "ctx_hlg_peak_need_hdr"
+                        reason_default = "Requires system HDR and passthrough mode"
+                except Exception:
+                    pass
                 if hasattr(self._facade.window, '_show_osd_feedback'):
                     self._facade.window._show_osd_feedback(
-                        tr("ctx_hlg_peak_hlg_only", "Only available for HLG sources"))
+                        tr(reason_key, reason_default))
                 return
 
             if peak > 0:
