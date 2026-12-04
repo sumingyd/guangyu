@@ -95,6 +95,11 @@ def test_idle_stops_and_slows_timers_then_input_restores(app):
         assert ctrl.exit_count == 1
     finally:
         ctrl.shutdown()
+        # 测试自己创建的定时器要显式停掉：窗口对象随后会被回收，
+        # 若定时器仍处于激活状态，Windows 上排队中的 WM_TIMER 会在
+        # 后续用例 processEvents 时投递给已销毁的接收者（access violation）。
+        stop_timer.stop()
+        slow_timer.stop()
 
 
 def test_playing_window_stays_active(app):
@@ -115,6 +120,7 @@ def test_playing_window_stays_active(app):
         assert timer.isActive()
     finally:
         ctrl.shutdown()
+        timer.stop()
         window.hide()
 
 
