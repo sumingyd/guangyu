@@ -77,8 +77,10 @@ fun detectColorVerdict(
         return ColorVerdict("HLG", TRANSFER_HLG, false, "")
     }
     if (isBt2020) {
+        // mpv 对正常 SDR 也报 sig_peak=0；这组标签既可能是 WCG，也可能是被
+        // SEI 覆盖的 HLG。先按可疑 WCG 保留 BT.2020，不能降成 SDR 压到 bt.709。
         if ((transfer == TRANSFER_SDR || transfer == TRANSFER_UNKNOWN) && sigPeak <= 0.0) {
-            return ColorVerdict("SDR", TRANSFER_SDR, true, "color_tag_bt2020_sdr_peak0")
+            return ColorVerdict("WCG", TRANSFER_SDR, true, "color_tag_bt2020_sdr_peak0")
         }
         if (sigPeak <= 1.0) {
             return ColorVerdict("WCG", TRANSFER_SDR, false, "")

@@ -526,7 +526,7 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
             "isHlg=$isHlg, isDv=$isDv, suspicious=${verdict.suspicious}")
         if (verdict.suspicious) {
             Log.w(AppViewModel.TAG, "色彩标签可疑：${verdict.reason}")
-            showOsd("色彩标签可疑，已按保守方式处理")
+            showOsd("色彩标签可疑，已保留 BT.2020")
         }
 
         if (isDv) {

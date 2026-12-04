@@ -26,7 +26,7 @@ REASON_BT2020_UNKNOWN_PEAK = 'color_tag_bt2020_unknown_peak'
 REASON_BT2020_MATRIX_MISMATCH = 'color_tag_bt2020_matrix_mismatch'
 
 _REASON_TEXT = {
-    REASON_BT2020_SDR_PEAK0: 'BT.2020 原色配 SDR 传递函数且峰值为 0，标签可疑',
+    REASON_BT2020_SDR_PEAK0: 'BT.2020 原色配 SDR 传递函数且峰值为 0，标签可疑，按 WCG 保留 BT.2020',
     REASON_BT2020_UNKNOWN_PEAK: 'BT.2020 原色缺少有效传递函数但峰值大于 1，按 HLG 兜底',
     REASON_BT2020_MATRIX_MISMATCH: 'BT.2020 矩阵与原色不一致，标签可疑',
 }
@@ -75,8 +75,11 @@ def normalize_transfer(value) -> str:
                 'bt2100-10', 'bt2100-12'):
         return TRANSFER_BT2020_SDR
     if text in ('1', '4', '5', '6', '7', '8', '13', 'bt709', 'bt.709',
-                'bt1886', 'bt.1886', 'srgb', 'gamma22', 'gamma28', 'iec61966-2-1'):
+                'bt1886', 'bt.1886', 'srgb', 'gamma22', 'gamma28',
+                'iec61966-2-1', 'sdr'):
         return TRANSFER_SDR
+    if text == 'bt2020-sdr':
+        return TRANSFER_BT2020_SDR
     if text in ('0', '2', '3', 'reserved', 'unknown', 'unspecified', 'auto'):
         return TRANSFER_UNKNOWN
     if 'pq' in text or 'smpte2084' in text:
@@ -113,14 +116,20 @@ def analyze_color_tags(
                  'bt2100' in cm)
     is_bt2020 = cm_bt2020 or prim == 'bt2020'
 
+    confirmed_sdr = False
     if recovered:
         recovered_transfer = normalize_transfer(recovered.get('transfer'))
         recovered_prim = normalize_primaries(recovered.get('primaries'))
-        if (recovered_transfer in (TRANSFER_PQ, TRANSFER_HLG)
+        if (recovered_transfer in (TRANSFER_PQ, TRANSFER_HLG,
+                                   TRANSFER_BT2020_SDR, TRANSFER_SDR)
                 and transfer in (TRANSFER_SDR, TRANSFER_UNKNOWN)
                 and (is_bt2020 or recovered_prim == 'bt2020')):
             transfer = recovered_transfer
             source = 'sps'
+            # SPS 明确写了 SDR / BT.2020-SDR，说明不是被 SEI 覆盖坏的 HDR，
+            # 不再标记为可疑。
+            confirmed_sdr = recovered_transfer in (TRANSFER_SDR,
+                                                   TRANSFER_BT2020_SDR)
 
     try:
         peak = float(sig_peak or 0)
@@ -140,12 +149,14 @@ def analyze_color_tags(
                             raw_transfer)
 
     if is_bt2020:
-        # BT.2020 原色 + 显式 SDR/未知传递函数 + 峰值 0：真实片源里几乎不成立，
-        # 多半是 SEI 把 SPS 的 HLG/PQ 覆盖坏了。按可疑 SDR 处理，不再判 WCG。
+        # BT.2020 原色 + 显式 SDR/未知传递函数 + 峰值 0：mpv 对 SDR 片源
+        # 本来就会报 sig_peak=0，所以这组标签既可能是正常 WCG SDR，也可能是
+        # 被 SEI 覆盖坏的 HLG。不能直接降成 SDR（会把 BT.2020 压到 bt.709），
+        # 先按可疑 WCG 保留广色域；拿到 SPS 原始描述后再升级为 HLG/PQ。
         if transfer in (TRANSFER_SDR, TRANSFER_UNKNOWN) and peak <= 0:
             reason = REASON_BT2020_SDR_PEAK0
-            return ColorVerdict('SDR', TRANSFER_SDR, True, reason, transfer, prim,
-                                source, raw_transfer)
+            return ColorVerdict('WCG', TRANSFER_SDR, not confirmed_sdr, reason,
+                                transfer, prim, source, raw_transfer)
         if peak <= 1.0:
             return ColorVerdict('WCG', TRANSFER_SDR, False, '', transfer, prim,
                                 source, raw_transfer)

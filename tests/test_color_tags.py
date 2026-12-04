@@ -37,10 +37,12 @@ def test_hexdump_bytes_roundtrip():
     assert parse_extradata_bytes(data)['transfer'] == 'hlg'
 
 
-def test_172_without_sps_is_suspicious_sdr_not_wcg():
+def test_172_without_sps_is_suspicious_wcg_not_sdr():
+    # mpv 对正常 SDR 也报 sig_peak=0，不能据此降成 SDR（会把 BT.2020 压到 bt.709）
     verdict = analyze_color_tags(
         'bt.2020nc', 'bt.1886', 0.0, 'bt.2020')
-    assert verdict.hdr_type == 'SDR'
+    assert verdict.hdr_type == 'WCG'
+    assert verdict.base_transfer == 'sdr'
     assert verdict.suspicious is True
     assert verdict.reason_key == 'color_tag_bt2020_sdr_peak0'
 
@@ -68,6 +70,15 @@ def test_genuine_wcg():
         'bt.2020nc', 'bt.1886', 1.0, 'bt.2020')
     assert verdict.hdr_type == 'WCG'
     assert verdict.base_transfer == 'sdr'
+    assert verdict.suspicious is False
+
+
+def test_sps_confirmed_sdr_is_not_suspicious():
+    verdict = analyze_color_tags(
+        'bt.2020nc', 'bt.1886', 0.0, 'bt.2020',
+        recovered={'transfer': 'sdr', 'primaries': 'bt2020'})
+    assert verdict.hdr_type == 'WCG'
+    assert verdict.source == 'sps'
     assert verdict.suspicious is False
 
 
