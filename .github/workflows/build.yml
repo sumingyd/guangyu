@@ -195,18 +195,6 @@ jobs:
           $hash = (Get-FileHash "dist/GuangYu-Windows-x86_64.exe" -Algorithm SHA256).Hash.ToLower()
           "$hash  GuangYu-Windows-x86_64.exe" | Out-File -Encoding ascii "dist/GuangYu-Windows-x86_64.exe.sha256"
 
-      - name: Package libmpv fallback
-        shell: pwsh
-        run: |
-          # 将 mpv/ 目录打包为 zip，作为 fallback 供用户手动下载
-          # 当 onefile 模式解压 libmpv-2.dll 失败时，用户可从此 zip 提取 dll 放到 exe 同级目录
-          if (Test-Path "mpv/libmpv-2.dll") {
-            Compress-Archive -Path "mpv/libmpv-2.dll" -DestinationPath "dist/libmpv-fallback-windows.zip" -Force
-            Write-Host "Created libmpv-fallback-windows.zip"
-          } else {
-            Write-Host "WARNING: mpv/libmpv-2.dll not found, skipping fallback package"
-          }
-
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
@@ -217,7 +205,6 @@ jobs:
           files: |
             dist/GuangYu-Windows-x86_64.exe
             dist/GuangYu-Windows-x86_64.exe.sha256
-            dist/libmpv-fallback-windows.zip
             dist/LICENSE
             dist/THIRD-PARTY-NOTICES
           fail_on_unmatched_files: true
