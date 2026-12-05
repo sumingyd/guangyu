@@ -71,6 +71,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -845,39 +846,55 @@ internal fun PortraitListScreen(
         }
 
         if (showClearLocalConfirm) {
+            val localCount = channels.count { it.source.isEmpty() }
+            val fileCount = countLocalFiles(channels)
             DestructiveConfirmDialog(
                 title = "清空本地频道",
-                text = "确定清空所有本地频道？此操作不可恢复。",
+                text = "将清空 $localCount 个列表条目并从本地列表移除，此操作不可恢复。" +
+                    "勾选「同时删除本地文件」会一并删除最多 $fileCount 个属于应用管理目录的文件。",
                 confirmText = "清空",
                 onDismiss = { showClearLocalConfirm = false },
-                onConfirm = {
+                onConfirm = {},
+                checkboxLabel = "同时删除本地文件",
+                checkedHint = "仅删除应用管理目录内的文件；超出范围的文件会跳过。",
+                onConfirmChecked = { checked ->
                     showClearLocalConfirm = false
-                    viewModel.clearLocalChannels()
+                    viewModel.clearLocalChannels(checked)
                 }
             )
         }
         if (showBatchDeleteConfirm) {
+            val fileCount = countLocalFiles(channels, selectedLocalIndices)
             DestructiveConfirmDialog(
                 title = "删除选中频道",
-                text = "确定删除选中的 ${selectedLocalIndices.size} 个频道？此操作不可恢复。",
+                text = "将删除 ${selectedLocalIndices.size} 个列表条目，此操作不可恢复。" +
+                    "勾选「同时删除本地文件」会一并删除最多 $fileCount 个属于应用管理目录的文件。",
                 confirmText = "删除",
                 onDismiss = { showBatchDeleteConfirm = false },
-                onConfirm = {
+                onConfirm = {},
+                checkboxLabel = "同时删除本地文件",
+                checkedHint = "仅删除应用管理目录内的文件；超出范围的文件会跳过。",
+                onConfirmChecked = { checked ->
                     showBatchDeleteConfirm = false
-                    viewModel.deleteSelectedLocalChannels()
+                    viewModel.deleteSelectedLocalChannels(checked)
                 }
             )
         }
         pendingDeleteIdx?.let { idx ->
             val name = channels.getOrNull(idx)?.name.orEmpty()
+            val fileCount = countLocalFiles(channels, listOf(idx))
             DestructiveConfirmDialog(
                 title = "删除频道",
-                text = "确定删除「$name」？此操作不可恢复。",
+                text = "将删除「$name」这个列表条目，此操作不可恢复。" +
+                    "勾选「同时删除本地文件」会一并删除该条目对应的 $fileCount 个本地文件。",
                 confirmText = "删除",
                 onDismiss = { pendingDeleteIdx = null },
-                onConfirm = {
+                onConfirm = {},
+                checkboxLabel = "同时删除本地文件",
+                checkedHint = "仅删除应用管理目录内的文件；超出范围的文件会跳过。",
+                onConfirmChecked = { checked ->
                     pendingDeleteIdx = null
-                    viewModel.deleteChannel(idx)
+                    viewModel.deleteChannel(idx, checked)
                 }
             )
         }
@@ -950,14 +967,50 @@ internal fun DestructiveConfirmDialog(
     text: String,
     confirmText: String,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit
+    onConfirm: () -> Unit,
+    checkboxLabel: String? = null,
+    checkedHint: String? = null,
+    onConfirmChecked: ((Boolean) -> Unit)? = null
 ) {
+    var checked by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { Text(text) },
+        text = {
+            Column {
+                Text(text)
+                if (checkboxLabel != null) {
+                    Spacer(Modifier.height(12.dp))
+                    // 整行可点击并带 TV 焦点环：遥控器上下键可以聚焦、确认键切换，
+                    // 避免勾选框本身不可聚焦导致 TV 端无法选择。
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { checked = !checked }
+                            .tvFocusBorder()
+                            .padding(vertical = 6.dp)
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(checkboxLabel, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (checked && checkedHint != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            checkedHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            TextButton(onClick = {
+                if (onConfirmChecked != null) onConfirmChecked(checked) else onConfirm()
+            }) {
                 Text(confirmText, color = MaterialTheme.colorScheme.error)
             }
         },
@@ -965,6 +1018,14 @@ internal fun DestructiveConfirmDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
+}
+/** 统计待删除条目里可连带删除的本地文件数，用于确认弹窗展示。 */
+internal fun countLocalFiles(
+    channels: List<IptvChannel>,
+    indices: Collection<Int>? = null
+): Int {
+    val entries = if (indices == null) channels else indices.mapNotNull { channels.getOrNull(it) }
+    return entries.count { it.source.isEmpty() && ProgressHelper.isLocalFile(it.url) }
 }
 /** 右侧频道列表（列表模式） */
 @OptIn(ExperimentalFoundationApi::class)

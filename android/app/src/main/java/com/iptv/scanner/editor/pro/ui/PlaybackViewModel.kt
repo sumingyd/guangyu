@@ -437,13 +437,13 @@ internal fun AppViewModel.convergeFavoritesWithPython() {
     }
 }
 
-internal fun AppViewModel.deleteChannel(idx: Int) {
+internal fun AppViewModel.deleteChannel(idx: Int, deleteFiles: Boolean = false) {
     viewModelScope.launch {
-        val result = repository.deleteChannel(idx)
+        val result = repository.deleteChannel(idx, deleteFiles)
         result.fold(
-            onSuccess = {
+            onSuccess = { r ->
                 exitLocalSelection()
-                showOsd("已删除频道")
+                showOsd("已删除频道", localDeleteFileHint(r.filesDeleted, r.filesSkipped, deleteFiles))
                 loadChannels()
             },
             onFailure = { e ->
@@ -453,19 +453,34 @@ internal fun AppViewModel.deleteChannel(idx: Int) {
     }
 }
 
-internal fun AppViewModel.clearLocalChannels() {
+internal fun AppViewModel.clearLocalChannels(deleteFiles: Boolean = false) {
     viewModelScope.launch {
-        val result = repository.clearLocalChannels()
+        val result = repository.clearLocalChannels(deleteFiles)
         result.fold(
-            onSuccess = { count ->
+            onSuccess = { r ->
                 exitLocalSelection()
-                showOsd("已清空", "删除 $count 个本地频道")
+                val hint = localDeleteFileHint(r.filesDeleted, r.filesSkipped, deleteFiles)
+                showOsd("已清空", listOf("删除 ${r.cleared} 个本地频道", hint).filter { it.isNotBlank() }
+                    .joinToString("，"))
                 loadChannels()
             },
             onFailure = { e ->
                 showOsd("清空失败", e.message ?: "")
             }
         )
+    }
+}
+
+/** 删除结果里的本地文件提示：未勾选时为空，勾选后说明删除/跳过数量。 */
+private fun localDeleteFileHint(deleted: Int, skipped: Int, requested: Boolean): String {
+    if (!requested) return ""
+    return buildString {
+        if (deleted > 0) append("同时删除 $deleted 个本地文件")
+        if (skipped > 0) {
+            if (isNotEmpty()) append("；")
+            append("$skipped 个文件不在应用管理目录，已跳过")
+        }
+        if (isEmpty()) append("没有可删除的本地文件")
     }
 }
 
@@ -490,15 +505,17 @@ internal fun AppViewModel.exitLocalSelection() {
     _selectedLocalIndices.value = emptySet()
 }
 
-internal fun AppViewModel.deleteSelectedLocalChannels() {
+internal fun AppViewModel.deleteSelectedLocalChannels(deleteFiles: Boolean = false) {
     val indices = _selectedLocalIndices.value.sorted()
     if (indices.isEmpty()) return
     viewModelScope.launch {
-        val result = repository.deleteChannels(indices)
+        val result = repository.deleteChannels(indices, deleteFiles)
         result.fold(
-            onSuccess = { count ->
+            onSuccess = { r ->
                 exitLocalSelection()
-                showOsd("已删除", "删除 $count 个本地频道")
+                val hint = localDeleteFileHint(r.filesDeleted, r.filesSkipped, deleteFiles)
+                showOsd("已删除", listOf("删除 ${r.deleted} 个本地频道", hint).filter { it.isNotBlank() }
+                    .joinToString("，"))
                 loadChannels()
             },
             onFailure = { e ->

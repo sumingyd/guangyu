@@ -558,39 +558,55 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
 
     // 本地频道删除/清空确认：复用竖屏与平板的同一套弹窗
     if (showClearLocalConfirm) {
+        val localCount = channels.count { it.source.isEmpty() }
+        val fileCount = countLocalFiles(channels)
         DestructiveConfirmDialog(
             title = "清空本地频道",
-            text = "确定清空所有本地频道？此操作不可恢复。",
+            text = "将清空 $localCount 个列表条目并从本地列表移除，此操作不可恢复。" +
+                "勾选「同时删除本地文件」会一并删除最多 $fileCount 个属于应用管理目录的文件。",
             confirmText = "清空",
             onDismiss = { showClearLocalConfirm = false },
-            onConfirm = {
+            onConfirm = {},
+            checkboxLabel = "同时删除本地文件",
+            checkedHint = "仅删除应用管理目录内的文件；超出范围的文件会跳过。",
+            onConfirmChecked = { checked ->
                 showClearLocalConfirm = false
-                viewModel.clearLocalChannels()
+                viewModel.clearLocalChannels(checked)
             }
         )
     }
     if (showBatchDeleteConfirm) {
+        val fileCount = countLocalFiles(channels, selectedLocalIndices)
         DestructiveConfirmDialog(
             title = "删除选中频道",
-            text = "确定删除选中的 ${selectedLocalIndices.size} 个频道？此操作不可恢复。",
+            text = "将删除 ${selectedLocalIndices.size} 个列表条目，此操作不可恢复。" +
+                "勾选「同时删除本地文件」会一并删除最多 $fileCount 个属于应用管理目录的文件。",
             confirmText = "删除",
             onDismiss = { showBatchDeleteConfirm = false },
-            onConfirm = {
+            onConfirm = {},
+            checkboxLabel = "同时删除本地文件",
+            checkedHint = "仅删除应用管理目录内的文件；超出范围的文件会跳过。",
+            onConfirmChecked = { checked ->
                 showBatchDeleteConfirm = false
-                viewModel.deleteSelectedLocalChannels()
+                viewModel.deleteSelectedLocalChannels(checked)
             }
         )
     }
     pendingDeleteIdx?.let { idx ->
         val name = channels.getOrNull(idx)?.name.orEmpty()
+        val fileCount = countLocalFiles(channels, listOf(idx))
         DestructiveConfirmDialog(
             title = "删除频道",
-            text = "确定删除「$name」？此操作不可恢复。",
+            text = "将删除「$name」这个列表条目，此操作不可恢复。" +
+                "勾选「同时删除本地文件」会一并删除该条目对应的 $fileCount 个本地文件。",
             confirmText = "删除",
             onDismiss = { pendingDeleteIdx = null },
-            onConfirm = {
+            onConfirm = {},
+            checkboxLabel = "同时删除本地文件",
+            checkedHint = "仅删除应用管理目录内的文件；超出范围的文件会跳过。",
+            onConfirmChecked = { checked ->
                 pendingDeleteIdx = null
-                viewModel.deleteChannel(idx)
+                viewModel.deleteChannel(idx, checked)
             }
         )
     }

@@ -217,19 +217,22 @@ class IptvRepository private constructor() {
         return callPyTyped<OkResponse>("update_channel", idx, jsonStr).map { Unit }
     }
 
-    suspend fun deleteChannel(idx: Int): Result<Unit> =
-        callPyTyped<OkResponse>("delete_channel", idx).map { Unit }
+    suspend fun deleteChannel(idx: Int, deleteFiles: Boolean = false): Result<DeletedResponse> =
+        callPyTyped<DeletedResponse>("delete_channel", idx, deleteFiles)
 
-    /** 批量删除本地频道，返回实际删除数量 */
-    suspend fun deleteChannels(indices: List<Int>): Result<Int> {
-        if (indices.isEmpty()) return Result.success(0)
+    /** 批量删除本地频道，返回实际删除数量与连带删除的文件统计 */
+    suspend fun deleteChannels(
+        indices: List<Int>,
+        deleteFiles: Boolean = false,
+    ): Result<DeletedResponse> {
+        if (indices.isEmpty()) return Result.success(DeletedResponse())
         val csv = indices.joinToString(",")
-        return callPyTyped<DeletedResponse>("delete_channels", csv).map { it.deleted }
+        return callPyTyped<DeletedResponse>("delete_channels", csv, deleteFiles)
     }
 
-    /** 清空所有本地频道（source 为空的频道），返回清除数量 */
-    suspend fun clearLocalChannels(): Result<Int> =
-        callPyTyped<ClearedResponse>("clear_local_channels").map { it.cleared }
+    /** 清空所有本地频道（source 为空的频道），返回清除数量与文件统计 */
+    suspend fun clearLocalChannels(deleteFiles: Boolean = false): Result<ClearedResponse> =
+        callPyTyped<ClearedResponse>("clear_local_channels", deleteFiles)
 
     /** 从 M3U 内容导入频道，返回导入数量和可选的 EPG URL（从 M3U 头部 x-tvg-url 提取） */
     suspend fun importChannels(content: String, name: String = ""): Result<Pair<Int, String>> {

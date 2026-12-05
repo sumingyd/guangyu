@@ -4,10 +4,79 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMenu
 from PySide6 import QtWidgets
 from PySide6.QtCore import QSize
-from PySide6.QtWidgets import QApplication, QInputDialog, QListWidget, QListWidgetItem, QMessageBox
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QInputDialog, QListWidget, QListWidgetItem, QMessageBox,
+)
 from core.log_manager import global_logger as logger
 from controllers.main_window_protocol import ChannelProtocol
 from services.logo_resolver import resolve_channel_logo
+
+
+def _managed_file_roots():
+    """允许删除文件的根目录（realpath），只包含应用自己管理的缓存/导出目录。"""
+    roots = []
+    try:
+        from utils.app_paths import get_cache_dir, get_export_dir
+        roots.extend([get_cache_dir(), get_export_dir()])
+    except Exception:
+        pass
+    resolved = []
+    for root in roots:
+        if not root:
+            continue
+        try:
+            real = os.path.realpath(root)
+        except OSError:
+            continue
+        if real not in resolved:
+            resolved.append(real)
+    return resolved
+
+
+def _is_under_root(path, root):
+    try:
+        return os.path.commonpath([os.path.realpath(path), root]) == root
+    except (ValueError, OSError):
+        return False
+
+
+def _is_local_media_entry(channel) -> bool:
+    """本地频道且 URL 指向本地文件（非网络协议）。"""
+    if not isinstance(channel, dict) or channel.get('source'):
+        return False
+    url = (channel.get('url') or '').strip()
+    if not url:
+        return False
+    lower = url.lower()
+    return not lower.startswith(('http://', 'https://', 'rtp://', 'udp://', 'rtsp://'))
+
+
+def _delete_local_media_file(url: str) -> bool:
+    """删除单个本地媒体文件，严格限定在应用管理目录内。
+
+    只删除文件本身，不删除目录或同目录其它文件；越界/非普通文件/符号链接直接跳过。
+    """
+    try:
+        raw = (url or '').strip()
+        if raw.lower().startswith('file://'):
+            raw = raw[7:]
+            # Windows: file:///C:/path -> C:/path
+            if os.name == 'nt' and len(raw) >= 3 and raw[0] == '/' and raw[2] == ':':
+                raw = raw[1:]
+        if not raw or not os.path.isabs(raw):
+            return False
+        if os.path.islink(raw):
+            return False
+        real = os.path.realpath(raw)
+        if not os.path.isfile(real):
+            return False
+        if not any(_is_under_root(real, root) for root in _managed_file_roots()):
+            return False
+        os.remove(real)
+        return True
+    except Exception as e:
+        logger.warning(f"删除本地媒体文件失败: {url}: {e}")
+        return False
 
 
 class FavoritesController:
@@ -567,7 +636,11 @@ class FavoritesController:
         self._do_delete_local_channels([idx])
 
     def _do_delete_local_channels(self, indices):
-        """从本地列表删除一条或多条频道，并写回聚合数据与本地 m3u。"""
+        """从本地列表删除一条或多条频道，并写回聚合数据与本地 m3u。
+
+        默认只移除列表条目；确认框勾选「同时删除本地文件」时，
+        连带删除白名单目录内的对应媒体文件，越界文件跳过。
+        """
         w = self.window
         channels = getattr(w, '_local_channels', None) or []
         valid = sorted(
@@ -577,18 +650,39 @@ class FavoritesController:
         if not valid:
             return
         tr = w.language_manager.tr
+        removed = [channels[i] for i in valid]
+        file_candidates = [ch for ch in removed if _is_local_media_entry(ch)]
         if len(valid) > 1:
             question = tr('confirm_delete_channels', '确定删除选中的 {n} 个频道？此操作不可恢复。').replace(
                 '{n}', str(len(valid)))
         else:
             name = channels[valid[0]].get('name', '')
             question = tr('confirm_delete_channel', '确定删除频道') + f' "{name}"?'
-        if QMessageBox.question(w, tr('confirm_delete', '确认删除'), question,
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
-            return
+        question += (
+            f"\n\n将删除 {len(valid)} 个列表条目；"
+            f"勾选「同时删除本地文件」后最多删除 {len(file_candidates)} 个位于应用管理目录的文件。"
+        )
 
-        removed = [channels[i] for i in valid]
+        box = QMessageBox(w)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(tr('confirm_delete', '确认删除'))
+        box.setText(question)
+        checkbox = QCheckBox(tr('delete_local_files', '同时删除本地文件'))
+        checkbox.setChecked(False)
+        box.setCheckBox(checkbox)
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+        delete_files = checkbox.isChecked()
+
+        files_deleted = 0
+        if delete_files:
+            for ch in file_candidates:
+                if _delete_local_media_file(ch.get('url', '')):
+                    files_deleted += 1
+
         for i in valid:
             channels.pop(i)
         # 删除频道时清掉该 URL 的按频道播放设置，避免以后重新添加同地址频道时继承旧偏好
@@ -597,12 +691,19 @@ class FavoritesController:
             for ch in removed:
                 ctrl.clear_settings_for_url(ch.get('url', ''))
         self._after_local_channels_changed()
+
+        file_hint = ''
+        if delete_files:
+            skipped = len(file_candidates) - files_deleted
+            file_hint = f"，同时删除 {files_deleted} 个本地文件"
+            if skipped > 0:
+                file_hint += f"，跳过 {skipped} 个（不在应用管理目录）"
         if len(removed) > 1:
             w.status_bar_show_message(
-                tr('channels_deleted', '频道已删除') + f': {len(removed)}')
+                tr('channels_deleted', '频道已删除') + f': {len(removed)}{file_hint}')
         else:
             w.status_bar_show_message(
-                tr('channel_deleted', '频道已删除') + f": {removed[0].get('name', '')}")
+                tr('channel_deleted', '频道已删除') + f": {removed[0].get('name', '')}{file_hint}")
 
     def _do_clear_local_channels(self):
         """清空本地列表全部条目（不可恢复，需确认）。"""
@@ -611,11 +712,33 @@ class FavoritesController:
         if not channels:
             return
         tr = w.language_manager.tr
-        if QMessageBox.question(w, tr('confirm_clear', '确认清空'),
-                tr('confirm_clear_local_list', '确定清空本地列表中的所有频道？此操作不可恢复。'),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+        file_candidates = [ch for ch in channels if _is_local_media_entry(ch)]
+        question = (
+            tr('confirm_clear_local_list', '确定清空本地列表中的所有频道？此操作不可恢复。')
+            + f"\n\n将清空 {len(channels)} 个列表条目；"
+            + f"勾选「同时删除本地文件」后最多删除 {len(file_candidates)} 个位于应用管理目录的文件。"
+        )
+
+        box = QMessageBox(w)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(tr('confirm_clear', '确认清空'))
+        box.setText(question)
+        checkbox = QCheckBox(tr('delete_local_files', '同时删除本地文件'))
+        checkbox.setChecked(False)
+        box.setCheckBox(checkbox)
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        if box.exec() != QMessageBox.StandardButton.Yes:
             return
+
+        delete_files = checkbox.isChecked()
+        files_deleted = 0
+        if delete_files:
+            for ch in file_candidates:
+                if _delete_local_media_file(ch.get('url', '')):
+                    files_deleted += 1
+
         removed = list(channels)
         channels.clear()
         ctrl = getattr(w, 'playback_settings_ctrl', None)
@@ -623,8 +746,15 @@ class FavoritesController:
             for ch in removed:
                 ctrl.clear_settings_for_url(ch.get('url', ''))
         self._after_local_channels_changed()
+
+        file_hint = ''
+        if delete_files:
+            skipped = len(file_candidates) - files_deleted
+            file_hint = f"，同时删除 {files_deleted} 个本地文件"
+            if skipped > 0:
+                file_hint += f"，跳过 {skipped} 个（不在应用管理目录）"
         w.status_bar_show_message(
-            tr('local_list_cleared', '本地列表已清空') + f': {len(removed)}')
+            tr('local_list_cleared', '本地列表已清空') + f': {len(removed)}{file_hint}')
 
     def _after_local_channels_changed(self):
         """本地列表变更后统一刷新聚合表、分组、列表与本地 m3u。"""

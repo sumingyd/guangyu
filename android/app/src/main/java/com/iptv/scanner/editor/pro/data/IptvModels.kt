@@ -490,11 +490,15 @@ data class ImportedResponse(
 @Serializable
 data class ClearedResponse(
     @SerialName("cleared") val cleared: Int = 0,
+    @SerialName("files_deleted") val filesDeleted: Int = 0,
+    @SerialName("files_skipped") val filesSkipped: Int = 0,
 )
 
 @Serializable
 data class DeletedResponse(
     @SerialName("deleted") val deleted: Int = 0,
+    @SerialName("files_deleted") val filesDeleted: Int = 0,
+    @SerialName("files_skipped") val filesSkipped: Int = 0,
 )
 
 @Serializable

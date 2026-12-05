@@ -715,30 +715,143 @@ def update_channel(idx, json_data):
         return _err(str(e))
 
 
-def delete_channel(idx):
-    """删除指定索引的频道。返回 {ok} 或 {error}"""
+def _truthy(value):
+    """把 Kotlin/JSON 传入的开关值统一转成 bool。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in ('1', 'true', 'yes', 'on')
+    return False
+
+
+def _managed_file_roots():
+    """允许删除文件的根目录（realpath），只包含应用自己管理的缓存/导入目录。
+
+    本地媒体由应用复制到私有缓存或导入目录，用户自己的其它目录不在白名单内，
+    即使频道记录指向外部路径也不会被删除。
+    """
+    roots = []
     try:
-        _log(f'delete_channel: idx={idx}')
+        from utils.app_paths import get_cache_dir, get_export_dir
+        roots.append(get_cache_dir())
+        roots.append(get_export_dir())
+    except Exception:
+        pass
+    # Android 应用私有缓存/文件目录（导入的本地媒体默认落在这里）
+    try:
+        from jnius import autoclass
+        Python = autoclass('com.chaquo.python.Python')
+        app = Python.getPlatform().getApplication()
+        roots.append(app.getCacheDir().getAbsolutePath())
+        roots.append(app.getFilesDir().getAbsolutePath())
+    except Exception:
+        files_dir = os.environ.get('IPTV_INTERNAL_DIR', '')
+        if files_dir:
+            roots.append(os.path.join(os.path.dirname(files_dir), 'cache'))
+            roots.append(files_dir)
+    ext_files_dir = os.environ.get('IPTV_EXTERNAL_FILES_DIR', '')
+    if ext_files_dir:
+        roots.append(ext_files_dir)
+
+    resolved = []
+    for root in roots:
+        if not root:
+            continue
+        try:
+            real = os.path.realpath(root)
+        except OSError:
+            continue
+        if real and real not in resolved:
+            resolved.append(real)
+    return resolved
+
+
+def _is_under_root(path, root):
+    try:
+        return os.path.commonpath([os.path.realpath(path), root]) == root
+    except (ValueError, OSError):
+        return False
+
+
+def _delete_local_file(url):
+    """删除本地频道对应的文件，严格限定在应用管理目录内。
+
+    返回 'deleted' / 'skipped'：
+    - 非本地绝对路径、非普通文件、符号链接、超出白名单根目录 -> skipped；
+    - 只删除文件本身，不删除目录或同目录其它文件。
+    """
+    try:
+        raw = (url or '').strip()
+        if not raw:
+            return 'skipped'
+        if raw.startswith('file://'):
+            raw = raw[7:]
+        if not os.path.isabs(raw):
+            return 'skipped'
+        if os.path.islink(raw):
+            return 'skipped'
+        real = os.path.realpath(raw)
+        if not os.path.isfile(real):
+            return 'skipped'
+        roots = _managed_file_roots()
+        if not any(_is_under_root(real, root) for root in roots):
+            return 'skipped'
+        os.remove(real)
+        return 'deleted'
+    except Exception as e:
+        _log(f'delete local file failed: {url}: {e}', 'W')
+        return 'skipped'
+
+
+def _remove_channel_files(removed, delete_files):
+    """按需删除被移除本地频道对应的文件，返回 (deleted, skipped)。"""
+    deleted = 0
+    skipped = 0
+    if not _truthy(delete_files):
+        return deleted, skipped
+    for ch in removed:
+        if ch.get('source', ''):
+            continue
+        result = _delete_local_file(ch.get('url', ''))
+        if result == 'deleted':
+            deleted += 1
+        else:
+            skipped += 1
+    return deleted, skipped
+
+
+def delete_channel(idx, delete_files=False):
+    """删除指定索引的频道。返回 {deleted, files_deleted, files_skipped} 或 {error}"""
+    try:
+        _log(f'delete_channel: idx={idx} delete_files={delete_files}')
         ctx = _get_ctx()
         if ctx is None:
             return _err('not inited')
         idx = int(idx)
         if idx < 0 or idx >= len(ctx._channels):
             return _err('idx out of range')
-        ctx._channels.pop(idx)
+        entry = ctx._channels.pop(idx)
+        files_deleted, files_skipped = _remove_channel_files([entry], delete_files)
         # 持久化：删除后立即保存，防止已删除频道在重启后复活
         ctx._save_channels_to_cache()
-        return _ok({'ok': True})
+        return _ok({
+            'deleted': 1,
+            'files_deleted': files_deleted,
+            'files_skipped': files_skipped,
+        })
     except Exception as e:
         _ab_logger.exception('delete_channel failed')
         return _err(str(e))
 
 
-def delete_channels(indices):
+def delete_channels(indices, delete_files=False):
     """批量删除本地频道，indices 为逗号分隔索引或 JSON 数组。
 
     只允许删除 source 为空的本地频道，订阅频道即使索引传错也不会被删。
-    返回 {deleted} 或 {error}
+    delete_files 为真时连带删除白名单目录内的文件，越界文件跳过。
+    返回 {deleted, files_deleted, files_skipped} 或 {error}
     """
     try:
         ctx = _get_ctx()
@@ -763,27 +876,37 @@ def delete_channels(indices):
         valid = sorted(set(valid), reverse=True)
         if not valid:
             return _err('no local channel to delete')
+        removed = [ctx._channels[i] for i in valid]
+        files_deleted, files_skipped = _remove_channel_files(removed, delete_files)
         for i in valid:
             ctx._channels.pop(i)
         # 持久化：删除后立即保存，防止已删除频道在重启后复活
         ctx._save_channels_to_cache()
-        return _ok({'deleted': len(valid)})
+        return _ok({
+            'deleted': len(valid),
+            'files_deleted': files_deleted,
+            'files_skipped': files_skipped,
+        })
     except Exception as e:
         _ab_logger.exception('delete_channels failed')
         return _err(str(e))
 
 
-def clear_local_channels():
-    """清空所有本地频道（source 为空的频道）。返回 {cleared} 或 {error}"""
+def clear_local_channels(delete_files=False):
+    """清空所有本地频道（source 为空的频道）。返回 {cleared, files_deleted, files_skipped}"""
     try:
         ctx = _get_ctx()
         if ctx is None:
             return _err('not inited')
-        before = len(ctx._channels)
+        local_channels = [c for c in ctx._channels if not c.get('source', '')]
+        files_deleted, files_skipped = _remove_channel_files(local_channels, delete_files)
         ctx._channels = [c for c in ctx._channels if c.get('source', '')]
-        cleared = before - len(ctx._channels)
         ctx._save_channels_to_cache()
-        return _ok({'cleared': cleared})
+        return _ok({
+            'cleared': len(local_channels),
+            'files_deleted': files_deleted,
+            'files_skipped': files_skipped,
+        })
     except Exception as e:
         _ab_logger.exception('clear_local_channels failed')
         return _err(str(e))
