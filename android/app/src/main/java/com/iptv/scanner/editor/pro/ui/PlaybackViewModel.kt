@@ -699,7 +699,7 @@ internal fun AppViewModel.playChannel(
         // 新一次换台重新获得一次完整探测预算：4K↔1080 反复切回同一个 URL 时，
         // 不能因为第一轮已经重探过就永久失去“探测失败自动重探”的机会
         (_player.value as? MpvController)?.resetProbeBudgetForSwitch()
-        mpv.playFile(channel.url)
+        mpv.playFile(resolveLocalPlayablePath(channel.url))
         (_player.value as? MpvController)?.releaseVoReloadSuppression()
         // 超时换源必须在等待加载前启动：加载成功后定时器到点检查
         // fileLoaded 为 true 自动空转；卡死时才能触发换源

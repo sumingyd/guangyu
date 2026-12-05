@@ -248,6 +248,10 @@ fun MainMenuPanel(viewModel: AppViewModel) {
                 videoLauncher.launch(arrayOf("video/*", "audio/*", "application/x-matroska", "application/octet-stream"))
             }
         },
+        launchFolder = {
+            viewModel.toggleMenuPanel()
+            viewModel.requestLocalFolderPicker()
+        },
         // 主题三态合并为一行：点击弹单选，写值与原来三个独立入口一致
         openThemePicker = { showThemePicker = true },
         openUiModePicker = { showUiModePicker = true },

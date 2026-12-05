@@ -493,7 +493,7 @@ class IPTVPlayer(
     scan_window = None
 
     PLAYLIST_EXTENSIONS = ('.m3u', '.m3u8', '.txt')
-    VIDEO_EXTENSIONS = ('.mp4', '.mkv', '.avi', '.mov', '.flv', '.wmv', '.ts', '.webm')
+    VIDEO_EXTENSIONS = ('.mp4', '.mkv', '.avi', '.mov', '.flv', '.wmv', '.ts', '.m2ts', '.webm')
     AUDIO_EXTENSIONS = (
         '.mp3', '.flac', '.wav', '.aac', '.ogg', '.opus',
         '.wma', '.m4a', '.ape', '.alac', '.wv', '.tta',

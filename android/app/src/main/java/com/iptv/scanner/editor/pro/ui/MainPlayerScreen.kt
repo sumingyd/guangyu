@@ -366,6 +366,20 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
         if (uri != null) viewModel.playLocalVideo(uri.toString())
     }
 
+    // SAF 目录选择器 —— 打开本地文件夹（统一由根界面持有，其他面板通过 ViewModel 请求）
+    val folderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) viewModel.onLocalFolderPicked(uri)
+    }
+    val folderPickerRequested by viewModel.localFolderPickerRequest.collectAsState()
+    LaunchedEffect(folderPickerRequested) {
+        if (folderPickerRequested) {
+            viewModel.consumeLocalFolderPickerRequest()
+            folderLauncher.launch(null)
+        }
+    }
+
     // 主题自适应覆盖颜色
     val oc = rememberPlayerOverlayColors()
 
@@ -1217,6 +1231,9 @@ viewModel.mpv.setMute(savedMute)
         if (fileBrowserOpen) {
             FileBrowserPanel(viewModel = viewModel)
         }
+
+        // 文件夹扫描完成后的「播放全部 / 添加到列表」确认弹窗
+        LocalFolderActionDialog(viewModel = viewModel)
 
         // 横屏（真实横屏）首页：设置/工具子面板渲染到右侧详情区（LandscapeSplitDetail），
         // 不再弹中央 Dialog；竖屏/伪横屏/播放页保持弹窗行为

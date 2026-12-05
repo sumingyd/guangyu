@@ -365,6 +365,44 @@ class TestFileOpsMixin:
         assert len(self.host._local_channels) == 1
         assert self.host._local_channels_dirty is True
 
+    def test_scan_media_folder_filters_and_is_non_recursive(self, tmp_path):
+        (tmp_path / 'b.mp3').write_bytes(b'')
+        (tmp_path / 'a.mp4').write_bytes(b'')
+        (tmp_path / 'c.txt').write_text('')
+        sub = tmp_path / 'sub'
+        sub.mkdir()
+        (sub / 'd.flac').write_bytes(b'')
+        self.host.VIDEO_EXTENSIONS = ('.mp4',)
+        self.host.AUDIO_EXTENSIONS = ('.mp3', '.flac')
+
+        files = self.host._scan_media_folder(str(tmp_path))
+
+        assert [os.path.basename(f) for f in files] == ['a.mp4', 'b.mp3']
+
+    def test_add_local_channels_batch_append_dedup(self):
+        self.host._update_groups_for = MagicMock()
+        self.host._populate_channel_list_for = MagicMock()
+        self.host._scroll_local_index = MagicMock()
+        self.host.play_channel = MagicMock()
+        channels = [{'name': 'a', 'url': '/a.mp3'}, {'name': 'b', 'url': '/b.mp3'}]
+
+        assert self.host._add_local_channels_batch(channels, play_first=False) == 2
+        assert self.host._add_local_channels_batch(channels, play_first=False) == 0
+        assert len(self.host._local_channels) == 2
+        self.host.play_channel.assert_not_called()
+
+    def test_add_local_channels_batch_plays_first(self):
+        self.host._update_groups_for = MagicMock()
+        self.host._populate_channel_list_for = MagicMock()
+        self.host._select_local_index = MagicMock()
+        self.host.update_channel_info_on_selection = MagicMock()
+        self.host.play_channel = MagicMock()
+        channels = [{'name': 'a', 'url': '/a.mp3'}, {'name': 'b', 'url': '/b.mp3'}]
+
+        assert self.host._add_local_channels_batch(channels, play_first=True) == 2
+        played = self.host.play_channel.call_args.args[0]
+        assert played['url'] == '/a.mp3'
+
 
 class TestPanelMixin:
     def setup_method(self):

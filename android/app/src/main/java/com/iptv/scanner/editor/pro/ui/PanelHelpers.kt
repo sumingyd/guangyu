@@ -414,6 +414,27 @@ internal val AUDIO_FILE_EXTS = setOf(
     "ape", "alac", "wv", "tta", "dts", "ac3", "mid", "midi"
 )
 
+/** 视频文件扩展名（与 PC 端 VIDEO_EXTENSIONS 保持一致） */
+internal val VIDEO_FILE_EXTS = setOf(
+    "mp4", "mkv", "avi", "mov", "flv", "wmv", "ts", "m2ts", "webm"
+)
+
+/** 可播放媒体扩展名：文件夹扫描与文件浏览器共用同一套判定 */
+internal val MEDIA_FILE_EXTS = VIDEO_FILE_EXTS + AUDIO_FILE_EXTS
+
+/** 文件夹扫描得到的一个可播放条目（url 可能是绝对路径或 content:// URI） */
+internal data class LocalFolderEntry(
+    val url: String,
+    val name: String,
+    val group: String,
+)
+
+/** 待用户选择「播放全部 / 添加到列表」的文件夹扫描结果 */
+internal data class LocalFolderPending(
+    val folderName: String,
+    val entries: List<LocalFolderEntry>,
+)
+
 /** 按 URL / 文件名扩展名判断是否为音频（分类层统一入口） */
 internal fun isAudioUrl(url: String): Boolean {
     val path = url.substringBefore('?').substringBefore('#')

@@ -1,3 +1,4 @@
+import os
 import sys
 
 from core.log_manager import global_logger as logger
@@ -22,7 +23,7 @@ class EventMixin:
         if event.mimeData().hasUrls():
             for url in event.mimeData().urls():
                 path = url.toLocalFile()
-                if path.lower().endswith(self.ALL_DROP_EXTENSIONS):
+                if path and (os.path.isdir(path) or path.lower().endswith(self.ALL_DROP_EXTENSIONS)):
                     event.acceptProposedAction()
                     return
         event.ignore()
@@ -39,6 +40,10 @@ class EventMixin:
             path = url.toLocalFile()
             if not path:
                 continue
+            if os.path.isdir(path):
+                self._open_video_path(path)
+                event.acceptProposedAction()
+                return
             if path.lower().endswith(self.PLAYLIST_EXTENSIONS):
                 if hasattr(self, 'settings_ops'):
                     self.settings_ops.open_specific_file(path)

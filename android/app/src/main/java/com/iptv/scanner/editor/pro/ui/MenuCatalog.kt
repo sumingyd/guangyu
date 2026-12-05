@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
@@ -86,6 +87,8 @@ class MenuHost(
     val launchPlaylist: () -> Unit = {},
     /** 打开本地音视频文件 */
     val launchVideo: () -> Unit = {},
+    /** 打开本地文件夹（播放全部或添加到播放列表） */
+    val launchFolder: () -> Unit = {},
     /** 主题单选弹窗（纯 UI 状态，只能由宿主弹） */
     val openThemePicker: () -> Unit = {},
     /** 界面模式单选弹窗 */
@@ -107,6 +110,7 @@ enum class MenuActionId {
     OPEN_URL,
     OPEN_PLAYLIST,
     OPEN_LOCAL_VIDEO,
+    OPEN_LOCAL_FOLDER,
     CHANNELS,
     EPG,
     CHANNEL_MAPPING,
@@ -702,6 +706,13 @@ object MenuCatalog {
                 action = MenuAction(MenuActionId.OPEN_LOCAL_VIDEO)
             ),
             MenuEntryModel(
+                id = "files:open-folder",
+                title = "打开本地文件夹",
+                subtitle = "播放全部或添加到播放列表",
+                icon = Icons.Default.Folder,
+                action = MenuAction(MenuActionId.OPEN_LOCAL_FOLDER)
+            ),
+            MenuEntryModel(
                 id = "files:recent",
                 title = "最近打开",
                 subtitle = "最近打开的列表/视频",
@@ -821,6 +832,7 @@ fun AppViewModel.dispatchMenuAction(action: MenuAction, host: MenuHost) {
         }
         MenuActionId.OPEN_PLAYLIST -> host.launchPlaylist()
         MenuActionId.OPEN_LOCAL_VIDEO -> host.launchVideo()
+        MenuActionId.OPEN_LOCAL_FOLDER -> host.launchFolder()
         MenuActionId.CHANNELS -> {
             host.closeHost()
             showChannelsPanel()

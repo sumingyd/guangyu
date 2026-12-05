@@ -734,6 +734,8 @@ internal fun PortraitListScreen(
                     else videoLauncher.launch(arrayOf("video/*", "audio/*", "application/x-matroska", "application/octet-stream"))
                 }) { Text("打开本地文件") }
                 Spacer(modifier = Modifier.height(4.dp))
+                TextButton(onClick = { viewModel.requestLocalFolderPicker() }) { Text("打开本地文件夹") }
+                Spacer(modifier = Modifier.height(4.dp))
                 TextButton(onClick = {
                     if (!viewModel.isSafAvailable()) viewModel.showFileBrowser()
                     else playlistLauncher.launch(arrayOf(

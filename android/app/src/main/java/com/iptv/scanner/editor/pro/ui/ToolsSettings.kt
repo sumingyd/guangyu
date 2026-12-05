@@ -667,6 +667,9 @@ internal fun PortraitToolsScreen(
                 if (!viewModel.isSafAvailable()) viewModel.showMediaFileBrowser()
                 else videoLauncher.launch(arrayOf("video/*", "audio/*", "application/x-matroska", "application/octet-stream"))
             }
+            AptvRow(Icons.Default.Folder, stringResource(R.string.tools_open_local_folder), stringResource(R.string.tools_open_local_folder_desc)) {
+                viewModel.requestLocalFolderPicker()
+            }
             AptvRow(Icons.Default.PlaylistAdd, stringResource(R.string.tools_open_playlist), stringResource(R.string.tools_open_playlist_desc)) {
                 if (!viewModel.isSafAvailable()) viewModel.showFileBrowser()
                 else playlistLauncher.launch(arrayOf(

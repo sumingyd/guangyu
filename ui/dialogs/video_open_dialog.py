@@ -104,6 +104,13 @@ class VideoOpenDialog(FloatingDialog):
         self._select_btn.setToolTip(self._tr("select_tooltip", "选定当前文件"))
         btn_row.addWidget(self._select_btn)
 
+        self._select_folder_btn = QPushButton(self._tr("select_this_folder", "选择此文件夹"))
+        self._select_folder_btn.setFixedWidth(120)
+        self._select_folder_btn.clicked.connect(self._on_select_folder)
+        self._select_folder_btn.setToolTip(
+            self._tr("select_this_folder_tooltip", "打开当前文件夹（选中目录项时打开该项）"))
+        btn_row.addWidget(self._select_folder_btn)
+
         cancel_btn = QPushButton(self._tr("cancel", "取消"))
         cancel_btn.setFixedWidth(80)
         cancel_btn.clicked.connect(self.reject)
@@ -415,6 +422,18 @@ class VideoOpenDialog(FloatingDialog):
             return
         self._selected_path = path
         self.accept()
+
+    def _on_select_folder(self):
+        """选定文件夹：优先取当前选中的目录项，否则取当前所在目录。"""
+        chosen = self._current_dir
+        item = self._list.currentItem()
+        if item:
+            data = item.data(Qt.ItemDataRole.UserRole)
+            if data and data[0] == 'dir':
+                chosen = data[1]
+        if chosen and os.path.isdir(chosen):
+            self._selected_path = chosen
+            self.accept()
 
     def get_selected_path(self):
         return self._selected_path

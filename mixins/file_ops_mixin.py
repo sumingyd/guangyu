@@ -125,47 +125,135 @@ class FileOpsMixin:
                 self.update_recent_files_menu()
                 return
 
-            video_exts = ('.mp4', '.mkv', '.avi', '.mov', '.flv', '.wmv', '.ts', '.m2ts', '.webm')
-            audio_exts = ('.mp3', '.flac', '.wav', '.aac', '.ogg', '.opus', '.wma', '.m4a', '.ape', '.alac', '.wv', '.tta', '.dts', '.ac3', '.mid', '.midi')
-            media_exts = video_exts + audio_exts
-            video_files = []
-            list_error = None
             try:
-                for f in os.listdir(path):
-                    if f.lower().endswith(media_exts):
-                        video_files.append(os.path.join(path, f))
-                video_files.sort(key=lambda x: x.lower())
-            except PermissionError:
-                list_error = 'permission'
-            except Exception:
-                pass
-
-            if list_error == 'permission':
+                media_files = self._scan_media_folder(path)
+            except OSError:
                 QMessageBox.warning(
                     self, tr("open_video", "打开视频"),
                     tr("no_permission_folder", "无权限访问该文件夹"),
                 )
                 return
 
-            if not video_files:
+            if not media_files:
                 QMessageBox.information(
                     self, tr("open_video", "打开视频"),
                     tr("no_media_in_folder", "所选文件夹中未找到支持的音视频文件"),
                 )
                 return
 
-            folder_name = os.path.basename(path) or os.path.split(path)[-1] or tr('video', '视频')
-            for vf in video_files:
+            folder_name = os.path.basename(path.rstrip(os.sep)) or tr('video', '视频')
+            mode = self._ask_folder_open_mode(folder_name, len(media_files))
+            if mode is None:
+                return
+
+            channels = []
+            for vf in media_files:
                 name = os.path.splitext(os.path.basename(vf))[0]
-                channel = {
+                channels.append({
                     'name': name,
                     'url': vf,
                     'group': folder_name,
                     '_groups': [folder_name],
-                }
-                self._add_to_local_list(channel)
+                })
+            added = self._add_local_channels_batch(channels, play_first=(mode == 'play'))
+            if mode == 'append':
+                self.status_bar.showMessage(
+                    f"{tr('folder_added_to_playlist', '已添加到播放列表')}: {added}")
             self.config.add_recent_file(path)
             self.update_recent_files_menu()
+
+    def _scan_media_folder(self, path):
+        """扫描文件夹当前层的可播放媒体文件（与拖放/打开文件使用同一套扩展名）。"""
+        exts = tuple(self.VIDEO_EXTENSIONS) + tuple(self.AUDIO_EXTENSIONS)
+        files = []
+        for name in os.listdir(path):
+            full = os.path.join(path, name)
+            if os.path.isfile(full) and name.lower().endswith(exts):
+                files.append(full)
+        files.sort(key=lambda p: os.path.basename(p).lower())
+        return files
+
+    def _ask_folder_open_mode(self, folder_name, count):
+        """文件夹打开方式：播放全部 / 追加到播放列表 / 取消。"""
+        tr = self.language_manager.tr
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(tr("open_folder_title", "打开文件夹"))
+        box.setText(
+            f"{folder_name}\n"
+            + tr("folder_media_found", "找到 {count} 个可播放文件").replace('{count}', str(count))
+        )
+        play_btn = box.addButton(tr("play_all", "播放全部"), QMessageBox.ButtonRole.AcceptRole)
+        add_btn = box.addButton(tr("add_folder_to_playlist", "添加到播放列表"),
+                                QMessageBox.ButtonRole.ActionRole)
+        box.addButton(tr("cancel", "取消"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(play_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is play_btn:
+            return 'play'
+        if clicked is add_btn:
+            return 'append'
+        return None
+
+    def _add_local_channels_batch(self, channels, play_first=True):
+        """批量加入本地列表，只重建一次界面；可选立即播放第一个文件。"""
+        existing = {
+            ch.get('url') for ch in self._local_channels
+            if isinstance(ch, dict) and ch.get('url')
+        }
+        appended = []
+        for ch in channels:
+            url = ch.get('url')
+            if not url or url in existing:
+                continue
+            item = copy.deepcopy(ch)
+            item.setdefault('source', '')
+            self._local_channels.append(item)
+            existing.add(url)
+            appended.append(item)
+
+        self._local_channels_dirty = True
+        rebuild = getattr(self, '_rebuild_channel_aggregation', None)
+        if callable(rebuild):
+            rebuild()
+        self.playlist_tab.setCurrentIndex(1)
+        self._update_groups_for('local')
+        self._populate_channel_list_for(
+            self.local_channel_list, self._local_channels,
+            self.local_group_combo.currentText()
+        )
+
+        if play_first and channels:
+            idx = next(
+                (i for i, ch in enumerate(self._local_channels)
+                 if isinstance(ch, dict) and ch.get('url') == channels[0].get('url')),
+                -1,
+            )
+            if idx >= 0:
+                self._select_local_index(idx)
+                self.current_channel = self._local_channels[idx]
+                self.update_channel_info_on_selection()
+                self.play_channel(self.current_channel)
+        elif appended:
+            idx = self._local_channels.index(appended[0])
+            self._scroll_local_index(idx)
+        return len(appended)
+
+    def _select_local_index(self, idx):
+        self.local_channel_list.setCurrentItem(self._local_index_item(idx))
+
+    def _scroll_local_index(self, idx):
+        item = self._local_index_item(idx)
+        if item:
+            self.local_channel_list.scrollToItem(item)
+
+    def _local_index_item(self, idx):
+        for i in range(self.local_channel_list.count()):
+            item = self.local_channel_list.item(i)
+            if item and item.data(Qt.ItemDataRole.UserRole) == idx:
+                return item
+        return None
 
     def _create_local_video_channel(self, path: str, group_key: str = "local_video", group_default: str = "本地视频") -> dict:
         name = os.path.splitext(os.path.basename(path))[0]

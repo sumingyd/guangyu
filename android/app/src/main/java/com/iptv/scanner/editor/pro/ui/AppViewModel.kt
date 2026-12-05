@@ -589,6 +589,14 @@ internal var switchPlayJob: Job? = null
     internal val _fileBrowserMode = MutableStateFlow(FileBrowserMode.PLAYLIST)
     val fileBrowserMode: StateFlow<FileBrowserMode> = _fileBrowserMode.asStateFlow()
 
+    /** 请求宿主 Activity 拉起系统文件夹选择器（由 MainPlayerScreen 统一持有 launcher） */
+    internal val _localFolderPickerRequest = MutableStateFlow(false)
+    val localFolderPickerRequest: StateFlow<Boolean> = _localFolderPickerRequest.asStateFlow()
+
+    /** 文件夹扫描完成、等待用户选择播放全部或添加到列表 */
+    internal val _pendingLocalFolder = MutableStateFlow<LocalFolderPending?>(null)
+    internal val pendingLocalFolder: StateFlow<LocalFolderPending?> = _pendingLocalFolder.asStateFlow()
+
     /** TV 端统一面板（三列：模式切换 + 频道列表/主菜单 + EPG 节目单） */
     internal val _tvUnifiedPanelOpen = MutableStateFlow(false)
     val tvUnifiedPanelOpen: StateFlow<Boolean> = _tvUnifiedPanelOpen.asStateFlow()

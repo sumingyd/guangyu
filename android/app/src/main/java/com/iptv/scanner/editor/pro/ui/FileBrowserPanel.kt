@@ -30,10 +30,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -63,9 +65,9 @@ import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import kotlinx.coroutines.delay
 import java.io.File
 
-// 与 PC 端 file_ops_mixin.py 对齐的扩展名；音频扩展名统一走 PanelHelpers.AUDIO_FILE_EXTS
-private val VIDEO_EXTS = setOf("mp4", "mkv", "avi", "mov", "flv", "wmv", "ts", "m2ts", "webm")
-private val MEDIA_EXTS = VIDEO_EXTS + AUDIO_FILE_EXTS
+// 扩展名统一走 PanelHelpers：VIDEO_FILE_EXTS / AUDIO_FILE_EXTS / MEDIA_FILE_EXTS
+private val VIDEO_EXTS = VIDEO_FILE_EXTS
+private val MEDIA_EXTS = MEDIA_FILE_EXTS
 
 /**
  * 文件浏览器面板：当系统 SAF 不可用时（Android TV 无文件选择器），
@@ -206,6 +208,35 @@ Surface(
                             .focusRequester(closeFocusRequester)
                     ) {
                         Icon(Icons.Default.Close, contentDescription = "关闭", tint = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+
+            // 媒体模式下提供“整个文件夹”操作：目录内文件一次加入，无需逐个点选
+            if (mode == FileBrowserMode.MEDIA) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            viewModel.toggleFileBrowser()
+                            viewModel.openLocalFolderFromPath(currentPath, appendOnly = false)
+                        },
+                        modifier = Modifier.tvFocusBorder()
+                    ) {
+                        Text("播放此文件夹", fontSize = 13.sp)
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.toggleFileBrowser()
+                            viewModel.openLocalFolderFromPath(currentPath, appendOnly = true)
+                        },
+                        modifier = Modifier.tvFocusBorder()
+                    ) {
+                        Text("添加此文件夹", fontSize = 13.sp)
                     }
                 }
             }
@@ -428,4 +459,36 @@ Surface(
             }
         }
     }
+}
+
+/** 文件夹扫描完成后的确认弹窗：播放全部 / 添加到当前播放列表。 */
+@Composable
+fun LocalFolderActionDialog(viewModel: AppViewModel) {
+    val pending by viewModel.pendingLocalFolder.collectAsState()
+    val folder = pending ?: return
+    AlertDialog(
+        onDismissRequest = { viewModel.dismissPendingLocalFolder() },
+        title = { Text("打开文件夹") },
+        text = {
+            Text(
+                "“${folder.folderName}” 中有 ${folder.entries.size} 个可播放文件。\n" +
+                    "可以立即播放全部，或添加到当前播放列表。"
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { viewModel.confirmPendingLocalFolder(appendOnly = false) }) {
+                Text("播放全部")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { viewModel.confirmPendingLocalFolder(appendOnly = true) }) {
+                    Text("添加到播放列表")
+                }
+                TextButton(onClick = { viewModel.dismissPendingLocalFolder() }) {
+                    Text("取消")
+                }
+            }
+        }
+    )
 }

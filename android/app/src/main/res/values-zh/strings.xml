@@ -53,6 +53,8 @@
     <string name="tools_file">文件</string>
     <string name="tools_open_local_file">打开本地文件</string>
     <string name="tools_open_local_file_desc">播放设备上的视频/音频文件</string>
+    <string name="tools_open_local_folder">打开本地文件夹</string>
+    <string name="tools_open_local_folder_desc">播放全部或添加到播放列表</string>
     <string name="tools_open_playlist">打开播放列表</string>
     <string name="tools_open_playlist_desc">导入 M3U/M3U8 文件</string>
     <string name="tools_open_network_stream">打开网络流</string>

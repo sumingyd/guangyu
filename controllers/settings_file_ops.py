@@ -3983,6 +3983,12 @@ class SettingsFileOperations:
 
         if file_path.startswith('http'):
             _handle_url()
+        elif os.path.isdir(file_path):
+            # 最近打开记录里的文件夹仍按「打开本地文件夹」流程处理
+            if hasattr(w, '_open_video_path'):
+                w._open_video_path(file_path)
+            else:
+                _handle_not_found()
         elif os.path.splitext(file_path)[1].lower() in VIDEO_EXTS:
             _handle_local_video()
         else:

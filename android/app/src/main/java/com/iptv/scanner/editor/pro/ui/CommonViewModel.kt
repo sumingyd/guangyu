@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
@@ -1329,6 +1330,200 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
         } catch (e: Throwable) {
             Log.e(AppViewModel.TAG, "playLocalVideo mpv.playFile failed", e)
             showOsd("播放失败", com.iptv.scanner.editor.pro.player.playbackErrorHint(e.message))
+        }
+    }
+}
+
+/**
+ * 打开本地文件夹：
+ * - SAF 可用时请求宿主拉起系统目录选择器（OpenDocumentTree）；
+ * - SAF 不可用时退回文件浏览器，由“播放此文件夹 / 添加此文件夹”按钮触发。
+ */
+internal fun AppViewModel.requestLocalFolderPicker() {
+    if (!isSafAvailable()) {
+        closeAllPanels()
+        _fileBrowserMode.value = FileBrowserMode.MEDIA
+        _fileBrowserOpen.value = true
+        return
+    }
+    _localFolderPickerRequest.value = true
+}
+
+internal fun AppViewModel.consumeLocalFolderPickerRequest() {
+    _localFolderPickerRequest.value = false
+}
+
+internal fun AppViewModel.dismissPendingLocalFolder() {
+    _pendingLocalFolder.value = null
+}
+
+/** 系统目录选择器返回后：授予持久权限并扫描当前层媒体文件。 */
+internal fun AppViewModel.onLocalFolderPicked(treeUri: Uri) {
+    val app = getApplication<Application>()
+    try {
+        app.contentResolver.takePersistableUriPermission(
+            treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+        )
+    } catch (e: Exception) {
+        Log.w(AppViewModel.TAG, "takePersistableUriPermission failed: ${e.message}")
+    }
+    viewModelScope.launch {
+        val entries = withContext(Dispatchers.IO) { scanLocalFolderTree(app, treeUri) }
+        if (entries.isEmpty()) {
+            showOsd("打开文件夹", "文件夹中没有可播放的音视频文件")
+            return@launch
+        }
+        _pendingLocalFolder.value = LocalFolderPending(
+            folderName = (treeUri.lastPathSegment ?: "文件夹")
+                .substringAfterLast(':')
+                .substringAfterLast('/')
+                .ifBlank { "文件夹" },
+            entries = entries
+        )
+    }
+}
+
+/** 文件浏览器（无 SAF 设备）里直接对当前目录执行播放或追加。 */
+internal fun AppViewModel.openLocalFolderFromPath(path: String, appendOnly: Boolean) {
+    viewModelScope.launch {
+        val dir = File(path)
+        val entries = withContext(Dispatchers.IO) {
+            dir.listFiles()
+                ?.filter { it.isFile && it.extension.lowercase() in MEDIA_FILE_EXTS }
+                ?.sortedBy { it.name.lowercase() }
+                ?.mapNotNull { buildFolderEntry(it.absolutePath, it.name, null) }
+                ?: emptyList()
+        }
+        if (entries.isEmpty()) {
+            showOsd("打开文件夹", "文件夹中没有可播放的音视频文件")
+            return@launch
+        }
+        if (appendOnly) {
+            addLocalFolderEntries(entries, playFirst = false)
+        } else {
+            _pendingLocalFolder.value = LocalFolderPending(dir.name, entries)
+        }
+    }
+}
+
+/** 用户确认文件夹打开方式：播放全部 / 添加到当前播放列表。 */
+internal fun AppViewModel.confirmPendingLocalFolder(appendOnly: Boolean) {
+    val pending = _pendingLocalFolder.value ?: return
+    _pendingLocalFolder.value = null
+    addLocalFolderEntries(pending.entries, playFirst = !appendOnly)
+}
+
+private fun AppViewModel.addLocalFolderEntries(entries: List<LocalFolderEntry>, playFirst: Boolean) {
+    viewModelScope.launch {
+        val firstUrl = entries.first().url
+        var added = 0
+        val newChannels = mutableListOf<IptvChannel>()
+        withContext(Dispatchers.IO) {
+            val existingUrls = _channels.value.mapTo(mutableSetOf()) { it.url }
+            for (entry in entries) {
+                if (entry.url in existingUrls) continue
+                repository.addChannel(entry.url, entry.name, entry.group).onSuccess {
+                    added++
+                    existingUrls.add(entry.url)
+                    newChannels += IptvChannel(
+                        name = entry.name, url = entry.url, group = entry.group, source = ""
+                    )
+                }.onFailure { e ->
+                    Log.w(AppViewModel.TAG, "addLocalFolderEntries failed: ${entry.url} ${e.message}")
+                }
+            }
+        }
+        if (newChannels.isNotEmpty()) {
+            _channels.value = _channels.value + newChannels
+            _groups.value = (_groups.value + newChannels.map { it.group })
+                .filter { it.isNotEmpty() }
+                .distinct()
+            refreshLocalAudioNames()
+        }
+        if (!playFirst) {
+            showOsd("添加到播放列表", "新增 $added 个，共 ${entries.size} 个文件")
+            return@launch
+        }
+        val firstIdx = _channels.value.indexOfFirst { it.url == firstUrl }
+        if (firstIdx >= 0) {
+            playChannel(firstIdx)
+        } else {
+            showOsd("打开文件夹", "没有可播放的文件")
+        }
+    }
+}
+
+private fun scanLocalFolderTree(app: Application, treeUri: Uri): List<LocalFolderEntry> {
+    val resolver = app.contentResolver
+    val treeDocId = try {
+        DocumentsContract.getTreeDocumentId(treeUri)
+    } catch (e: Exception) {
+        Log.w(AppViewModel.TAG, "getTreeDocumentId failed: ${e.message}")
+        return emptyList()
+    }
+    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+    val projection = arrayOf(
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE,
+    )
+    val result = mutableListOf<LocalFolderEntry>()
+    try {
+        resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val docId = cursor.getString(0) ?: continue
+                val name = cursor.getString(1) ?: continue
+                val mime = cursor.getString(2)
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                buildFolderEntry(childUri.toString(), name, mime)?.let { result.add(it) }
+            }
+        }
+    } catch (e: Exception) {
+        Log.w(AppViewModel.TAG, "scanLocalFolderTree query failed: ${e.message}")
+    }
+    return result.sortedBy { it.name.lowercase() }
+}
+
+private fun buildFolderEntry(url: String, displayName: String, mime: String?): LocalFolderEntry? {
+    val ext = displayName.substringAfterLast('.', "").lowercase()
+    val isAudio = mime?.startsWith("audio/", ignoreCase = true) == true ||
+        mime == "application/ogg" || ext in AUDIO_FILE_EXTS
+    val isVideo = mime?.startsWith("video/", ignoreCase = true) == true || ext in VIDEO_FILE_EXTS
+    if (!isAudio && !isVideo) return null
+    val baseName = displayName.substringBeforeLast('.').ifBlank { displayName }
+    return LocalFolderEntry(
+        url = url,
+        name = baseName,
+        group = if (isAudio) "本地音乐" else "本地视频",
+    )
+}
+
+/**
+ * 播放本地 content:// URI 前先落到缓存文件：mpv 只能读文件路径。
+ * 同一 URL 复用缓存，避免每次切歌重复拷贝。
+ */
+internal suspend fun AppViewModel.resolveLocalPlayablePath(url: String): String {
+    if (!url.startsWith("content://")) return url
+    val app = getApplication<Application>()
+    val uri = Uri.parse(url)
+    val displayName = querySubtitleDisplayName(app.contentResolver, uri)
+        ?: uri.lastPathSegment ?: "media"
+    val ext = displayName.substringAfterLast('.', "").lowercase()
+    return withContext(Dispatchers.IO) {
+        try {
+            val dir = File(app.cacheDir, "local_folder_media")
+            if (!dir.exists() && !dir.mkdirs()) return@withContext url
+            val key = Integer.toHexString(url.hashCode())
+            val target = File(dir, if (ext.isNotEmpty()) "$key.$ext" else key)
+            if (target.exists() && target.length() > 0) return@withContext target.absolutePath
+            app.contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { input.copyTo(it) }
+            } ?: return@withContext url
+            target.absolutePath
+        } catch (e: Exception) {
+            Log.w(AppViewModel.TAG, "resolveLocalPlayablePath failed: ${e.message}")
+            url
         }
     }
 }

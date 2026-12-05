@@ -475,6 +475,12 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                                     videoLauncher.launch(arrayOf("video/*", "audio/*", "application/x-matroska", "application/octet-stream"))
                                 }
                             },
+                            launchFolder = {
+                                // 目录选择器由根界面统一持有，可安全关闭当前面板后再拉起
+                                viewModel.setLandscapeSidebarVisible(false)
+                                viewModel.closeTvUnifiedPanel()
+                                viewModel.requestLocalFolderPicker()
+                            },
                             openThemePicker = { showThemePicker = true },
                             openUiModePicker = { showUiModePicker = true }
                         ),

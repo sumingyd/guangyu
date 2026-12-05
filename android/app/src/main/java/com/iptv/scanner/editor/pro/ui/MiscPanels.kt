@@ -75,6 +75,7 @@ import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
@@ -663,6 +664,10 @@ fun ToolsPanel(viewModel: AppViewModel) {
                 } else {
                     videoLauncher.launch(arrayOf("video/*", "audio/*", "application/x-matroska", "application/octet-stream"))
                 }
+            },
+            ToolEntry("打开本地文件夹", "播放全部或添加到播放列表", Icons.Default.Folder) {
+                viewModel.toggleToolsPanel()
+                viewModel.requestLocalFolderPicker()
             },
             // —— 原有工具 ——
             ToolEntry("搜索", "全局搜索频道和节目", Icons.Default.Search) {

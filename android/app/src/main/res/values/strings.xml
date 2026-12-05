@@ -53,6 +53,8 @@
     <string name="tools_file">File</string>
     <string name="tools_open_local_file">Open Local File</string>
     <string name="tools_open_local_file_desc">Play video/audio on device</string>
+    <string name="tools_open_local_folder">Open Local Folder</string>
+    <string name="tools_open_local_folder_desc">Play all or add to playlist</string>
     <string name="tools_open_playlist">Open Playlist</string>
     <string name="tools_open_playlist_desc">Import M3U/M3U8 file</string>
     <string name="tools_open_network_stream">Open Network Stream</string>
