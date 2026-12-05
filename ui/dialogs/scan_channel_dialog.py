@@ -911,6 +911,12 @@ class ScanChannelDialog(FloatingDialog):
         # 地址输入框固定3行高度，内容多时内部滚动
         self.ip_range_input.setFixedHeight(72)
         self.ip_range_input.text_edit.setStyleSheet(AppStyles.url_range_input_style())
+        _scope_hint = tr(
+            "scan_address_scope_hint",
+            "此处只填单条流地址或范围；M3U 列表请用「打开串流」导入。"
+        )
+        self.ip_range_input.setToolTip(_scope_hint)
+        self.ip_range_input.text_edit.setToolTip(_scope_hint)
         address_section.addWidget(self.ip_range_input)
 
         scan_layout.addLayout(address_section)
@@ -3658,6 +3664,13 @@ class ScanChannelDialog(FloatingDialog):
                 self.btn_save_channel.setText(tr("save_changes", "Save Changes"))
             if hasattr(self, 'address_example_label'):
                 self.address_example_label.setText(tr("address_format_hint", "Format: http://ip:port/rtp/..."))
+            if hasattr(self, 'ip_range_input'):
+                _scope_hint = tr(
+                    "scan_address_scope_hint",
+                    "此处只填单条流地址或范围；M3U 列表请用「打开串流」导入。"
+                )
+                self.ip_range_input.setToolTip(_scope_hint)
+                self.ip_range_input.text_edit.setToolTip(_scope_hint)
             if hasattr(self, 'user_agent_label'):
                 self.user_agent_label.setText("User-Agent:")
             if hasattr(self, 'referer_label'):
