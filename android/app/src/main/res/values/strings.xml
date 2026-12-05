@@ -85,6 +85,8 @@
     <string name="tools_stream_quality_desc">Detect stream quality</string>
     <string name="tools_url_scan">URL Range Scan</string>
     <string name="tools_url_scan_desc">Scan and organize URLs</string>
+    <string name="scan_address_format_hint">Both unicast and multicast stream addresses are supported (http/rtsp/rtp, etc.); ranges use [1-20], leading zeros use [01-20]; multi-place sync uses [1-100:n]/{n}.</string>
+    <string name="scan_address_scope_hint">Enter only a single stream address or range here; add M3U lists in Source Manager.</string>
     <string name="tools_reminder">Reminders</string>
     <string name="tools_reminder_desc">Manage reminders</string>
     <string name="tools_resume">Resume Position</string>

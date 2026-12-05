@@ -85,6 +85,8 @@
     <string name="tools_stream_quality_desc">检测流质量</string>
     <string name="tools_url_scan">URL 范围扫描</string>
     <string name="tools_url_scan_desc">扫描整理 URL</string>
+    <string name="scan_address_format_hint">单播、组播流地址均可（http/rtsp/rtp 等）；范围写 [1-20]，补零写 [01-20]；多处同步写 [1-100:n]/{n}。</string>
+    <string name="scan_address_scope_hint">此处只填单条流地址或范围；M3U 列表请到「订阅源管理」添加。</string>
     <string name="tools_reminder">节目提醒</string>
     <string name="tools_reminder_desc">管理提醒</string>
     <string name="tools_resume">续播位置</string>

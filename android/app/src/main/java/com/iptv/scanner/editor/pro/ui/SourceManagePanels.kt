@@ -102,10 +102,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.iptv.scanner.editor.pro.R
 import com.iptv.scanner.editor.pro.data.MappingEntry
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
@@ -384,7 +386,7 @@ fun ScanPanel(viewModel: AppViewModel) {
 
     PanelScaffold(
         title = "URL 范围扫描",
-        subtitle = "扫描 IP 范围内的 IPTV 服务（支持方括号范围表达式）",
+        subtitle = stringResource(R.string.scan_address_format_hint),
         onClose = { viewModel.toggleScanPanel() }
     ) {
         // 参数表单
@@ -404,6 +406,9 @@ fun ScanPanel(viewModel: AppViewModel) {
             DescText("· [1-10,20-30] 范围与列表混合")
             DescText("· [1-255:n] 命名变量，可用 {n} 在 URL 其他位置引用并同步变化")
             DescText("· 多个独立表达式按笛卡尔积展开")
+
+            Spacer(modifier = Modifier.height(4.dp))
+            DescText(stringResource(R.string.scan_address_scope_hint))
 
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
