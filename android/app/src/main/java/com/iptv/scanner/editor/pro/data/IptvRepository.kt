@@ -220,6 +220,13 @@ class IptvRepository private constructor() {
     suspend fun deleteChannel(idx: Int): Result<Unit> =
         callPyTyped<OkResponse>("delete_channel", idx).map { Unit }
 
+    /** 批量删除本地频道，返回实际删除数量 */
+    suspend fun deleteChannels(indices: List<Int>): Result<Int> {
+        if (indices.isEmpty()) return Result.success(0)
+        val csv = indices.joinToString(",")
+        return callPyTyped<DeletedResponse>("delete_channels", csv).map { it.deleted }
+    }
+
     /** 清空所有本地频道（source 为空的频道），返回清除数量 */
     suspend fun clearLocalChannels(): Result<Int> =
         callPyTyped<ClearedResponse>("clear_local_channels").map { it.cleared }

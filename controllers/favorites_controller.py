@@ -1,3 +1,4 @@
+import os
 from typing import Dict, Any, List, Optional
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMenu
@@ -255,6 +256,10 @@ class FavoritesController:
             menu.setStyleSheet(self._get_menu_style())
             menu.addAction(tr('ctx_add_channel', '添加频道'), lambda: self._add_channel_from_url(source))
             menu.addAction(tr('ctx_refresh_list', '刷新列表'), lambda: self._refresh_channel_list(source))
+            if source == 'local':
+                menu.addSeparator()
+                clear_action = menu.addAction(tr('clear_local_list', '清空本地列表'))
+                clear_action.triggered.connect(self._do_clear_local_channels)
             menu.exec(list_widget.mapToGlobal(pos))
             return
 
@@ -267,9 +272,31 @@ class FavoritesController:
         if not isinstance(idx, int) or idx < 0 or idx >= len(channels):
             return
 
+        # 本地列表支持多选：右键点在已选中的项上时，对整组选中项批量操作；
+        # 点在未选中的项上时按常规只操作该项，避免选择状态与菜单动作不一致。
+        selected_indices = []
+        if source == 'local':
+            selected_indices = self._selected_indices(list_widget)
+            if idx not in selected_indices:
+                list_widget.clearSelection()
+                item.setSelected(True)
+                selected_indices = [idx]
+
         channel = channels[idx]
         menu = QMenu(list_widget)
         menu.setStyleSheet(self._get_menu_style())
+
+        if source == 'local' and len(selected_indices) > 1:
+            batch_label = tr('delete_selected_channels', '删除选中的 {n} 个频道').replace(
+                '{n}', str(len(selected_indices)))
+            batch_action = menu.addAction(batch_label)
+            batch_action.triggered.connect(
+                lambda: self._do_delete_local_channels(selected_indices))
+            menu.addSeparator()
+            clear_action = menu.addAction(tr('clear_local_list', '清空本地列表'))
+            clear_action.triggered.connect(self._do_clear_local_channels)
+            menu.exec(list_widget.mapToGlobal(pos))
+            return
 
         # 播放
         play_action = menu.addAction(tr('ctx_play_now', '播放'))
@@ -314,6 +341,8 @@ class FavoritesController:
             menu.addSeparator()
             del_action = menu.addAction(tr('delete_channel', '删除频道'))
             del_action.triggered.connect(lambda: self._do_delete_local_channel(idx))
+            clear_action = menu.addAction(tr('clear_local_list', '清空本地列表'))
+            clear_action.triggered.connect(self._do_clear_local_channels)
 
         menu.exec(list_widget.mapToGlobal(pos))
 
@@ -520,30 +549,120 @@ class FavoritesController:
         tr = self.window.language_manager.tr
         self.window.status_bar_show_message(tr('copied_to_clipboard', '已复制到剪贴板'))
 
+    @staticmethod
+    def _selected_indices(list_widget) -> List[int]:
+        """读取列表控件当前选中的所有业务索引（UserRole）。"""
+        try:
+            items = list_widget.selectedItems()
+        except Exception:
+            return []
+        indices = []
+        for item in items or []:
+            value = item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(value, int) and value >= 0:
+                indices.append(value)
+        return sorted(set(indices))
+
     def _do_delete_local_channel(self, idx):
+        self._do_delete_local_channels([idx])
+
+    def _do_delete_local_channels(self, indices):
+        """从本地列表删除一条或多条频道，并写回聚合数据与本地 m3u。"""
         w = self.window
         channels = getattr(w, '_local_channels', None) or []
-        if not isinstance(idx, int) or idx < 0 or idx >= len(channels):
+        valid = sorted(
+            {i for i in indices if isinstance(i, int) and 0 <= i < len(channels)},
+            reverse=True,
+        )
+        if not valid:
             return
         tr = w.language_manager.tr
-        name = channels[idx].get('name', '')
-        if QMessageBox.question(w, tr('confirm_delete', '确认删除'),
-                tr('confirm_delete_channel', '确定删除频道') + f' "{name}"?',
+        if len(valid) > 1:
+            question = tr('confirm_delete_channels', '确定删除选中的 {n} 个频道？此操作不可恢复。').replace(
+                '{n}', str(len(valid)))
+        else:
+            name = channels[valid[0]].get('name', '')
+            question = tr('confirm_delete_channel', '确定删除频道') + f' "{name}"?'
+        if QMessageBox.question(w, tr('confirm_delete', '确认删除'), question,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
-        removed = channels.pop(idx)
+
+        removed = [channels[i] for i in valid]
+        for i in valid:
+            channels.pop(i)
         # 删除频道时清掉该 URL 的按频道播放设置，避免以后重新添加同地址频道时继承旧偏好
         ctrl = getattr(w, 'playback_settings_ctrl', None)
         if ctrl is not None:
-            ctrl.clear_settings_for_url(removed.get('url', ''))
+            for ch in removed:
+                ctrl.clear_settings_for_url(ch.get('url', ''))
+        self._after_local_channels_changed()
+        if len(removed) > 1:
+            w.status_bar_show_message(
+                tr('channels_deleted', '频道已删除') + f': {len(removed)}')
+        else:
+            w.status_bar_show_message(
+                tr('channel_deleted', '频道已删除') + f": {removed[0].get('name', '')}")
+
+    def _do_clear_local_channels(self):
+        """清空本地列表全部条目（不可恢复，需确认）。"""
+        w = self.window
+        channels = getattr(w, '_local_channels', None) or []
+        if not channels:
+            return
+        tr = w.language_manager.tr
+        if QMessageBox.question(w, tr('confirm_clear', '确认清空'),
+                tr('confirm_clear_local_list', '确定清空本地列表中的所有频道？此操作不可恢复。'),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        removed = list(channels)
+        channels.clear()
+        ctrl = getattr(w, 'playback_settings_ctrl', None)
+        if ctrl is not None:
+            for ch in removed:
+                ctrl.clear_settings_for_url(ch.get('url', ''))
+        self._after_local_channels_changed()
+        w.status_bar_show_message(
+            tr('local_list_cleared', '本地列表已清空') + f': {len(removed)}')
+
+    def _after_local_channels_changed(self):
+        """本地列表变更后统一刷新聚合表、分组、列表与本地 m3u。"""
+        w = self.window
         w._local_channels_dirty = True
-        w._update_groups_for('local')
-        w._populate_channel_list_for(
-            w.local_channel_list, w._local_channels,
-            w.local_group_combo.currentText()
-        )
-        w.status_bar_show_message(tr('channel_deleted', '频道已删除') + f': {name}')
+        rebuild = getattr(w, '_rebuild_channel_aggregation', None)
+        if callable(rebuild):
+            rebuild()
+        update_groups = getattr(w, '_update_groups_for', None)
+        if callable(update_groups):
+            update_groups('local')
+        populate = getattr(w, '_populate_channel_list_for', None)
+        local_list = getattr(w, 'local_channel_list', None)
+        combo = getattr(w, 'local_group_combo', None)
+        if callable(populate) and local_list is not None and combo is not None:
+            populate(local_list, getattr(w, '_local_channels', None) or [],
+                     combo.currentText())
+        self._persist_local_playlist()
+
+    def _persist_local_playlist(self):
+        """把本地列表写回当前打开的本地 m3u 文件，保证重启后不会复活已删条目。"""
+        w = self.window
+        path = getattr(w, '_local_playlist_path', '') or ''
+        if not isinstance(path, str) or not path.lower().endswith(('.m3u', '.m3u8')):
+            return
+        path = os.path.abspath(path)
+        settings_ops = getattr(w, 'settings_ops', None)
+        save_as_m3u = getattr(settings_ops, '_save_as_m3u', None)
+        if not callable(save_as_m3u):
+            return
+        model = getattr(w, 'channel_model', None)
+        header_attrs = getattr(model, '_last_header_attrs', None) or {}
+        try:
+            save_as_m3u(list(getattr(w, '_local_channels', None) or []), path,
+                        header_attrs=header_attrs)
+            logger.info(f"本地列表已写回: {path}")
+        except Exception as e:
+            logger.warning(f"写回本地列表失败: {e}")
 
     def _do_clear_history(self):
         if not self._service:

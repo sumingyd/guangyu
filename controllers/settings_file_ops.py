@@ -3873,7 +3873,7 @@ class SettingsFileOperations:
             )
 
     @staticmethod
-    def _save_as_m3u(channels: list, file_path: str):
+    def _save_as_m3u(channels: list, file_path: str, header_attrs: dict | None = None):
         try:
             from utils.github_proxy import load_settings, rewrite_url
             proxy_settings = load_settings()
@@ -3881,7 +3881,17 @@ class SettingsFileOperations:
             proxy_settings = None
             rewrite_url = None
         with open(file_path, 'w', encoding='utf-8') as f:
-            f.write('#EXTM3U\n')
+            header = '#EXTM3U'
+            attrs = header_attrs or {}
+            epg_url = attrs.get('epg_url', '')
+            if epg_url:
+                header += f' x-tvg-url="{epg_url}"'
+            for key in ('catchup', 'catchup-correction', 'catchup-source',
+                        'catchup-days', 'catchup-type'):
+                value = attrs.get(key, '')
+                if value:
+                    header += f' {key}="{value}"'
+            f.write(header + '\n')
             for ch in channels:
                 name = ch.get('name', '')
                 url = ch.get('url', '')

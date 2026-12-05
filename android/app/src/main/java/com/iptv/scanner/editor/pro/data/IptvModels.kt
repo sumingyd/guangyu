@@ -493,6 +493,11 @@ data class ClearedResponse(
 )
 
 @Serializable
+data class DeletedResponse(
+    @SerialName("deleted") val deleted: Int = 0,
+)
+
+@Serializable
 data class IdxResponse(
     @SerialName("idx") val idx: Int = 0,
 )

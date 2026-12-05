@@ -442,6 +442,7 @@ internal fun AppViewModel.deleteChannel(idx: Int) {
         val result = repository.deleteChannel(idx)
         result.fold(
             onSuccess = {
+                exitLocalSelection()
                 showOsd("已删除频道")
                 loadChannels()
             },
@@ -457,11 +458,51 @@ internal fun AppViewModel.clearLocalChannels() {
         val result = repository.clearLocalChannels()
         result.fold(
             onSuccess = { count ->
+                exitLocalSelection()
                 showOsd("已清空", "删除 $count 个本地频道")
                 loadChannels()
             },
             onFailure = { e ->
                 showOsd("清空失败", e.message ?: "")
+            }
+        )
+    }
+}
+
+internal fun AppViewModel.enterLocalSelection(idx: Int = -1) {
+    _localSelectionMode.value = true
+    if (idx >= 0) _selectedLocalIndices.value = setOf(idx)
+}
+
+internal fun AppViewModel.toggleLocalSelection(idx: Int) {
+    if (idx < 0) return
+    val current = _selectedLocalIndices.value
+    _selectedLocalIndices.value = if (idx in current) current - idx else current + idx
+}
+
+internal fun AppViewModel.selectAllLocal(indices: List<Int>) {
+    _localSelectionMode.value = true
+    _selectedLocalIndices.value = indices.toSet()
+}
+
+internal fun AppViewModel.exitLocalSelection() {
+    _localSelectionMode.value = false
+    _selectedLocalIndices.value = emptySet()
+}
+
+internal fun AppViewModel.deleteSelectedLocalChannels() {
+    val indices = _selectedLocalIndices.value.sorted()
+    if (indices.isEmpty()) return
+    viewModelScope.launch {
+        val result = repository.deleteChannels(indices)
+        result.fold(
+            onSuccess = { count ->
+                exitLocalSelection()
+                showOsd("已删除", "删除 $count 个本地频道")
+                loadChannels()
+            },
+            onFailure = { e ->
+                showOsd("删除失败", e.message ?: "")
             }
         )
     }

@@ -123,8 +123,10 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -232,6 +234,11 @@ internal fun PortraitListScreen(
     val thumbnailEnabled by viewModel.thumbnailEnabled.collectAsState()
     val thumbnailGenProgress by viewModel.thumbnailGenProgress.collectAsState()
     val mediaInfoMap by viewModel.mediaInfoMap.collectAsState()
+    val localSelectionMode by viewModel.localSelectionMode.collectAsState()
+    val selectedLocalIndices by viewModel.selectedLocalIndices.collectAsState()
+    var showClearLocalConfirm by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingDeleteIdx by remember { mutableStateOf<Int?>(null) }
 
     // 预加载 EPG 和缩略图
     LaunchedEffect(channels.size) {
@@ -275,6 +282,12 @@ internal fun PortraitListScreen(
     val searchedChannels = remember(displayChannels, searchQuery) {
         if (searchQuery.isBlank()) displayChannels
         else displayChannels.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+    }
+    // 频道→原始下标映射，供多选“全选”把当前可见项换算成删除接口需要的索引
+    val channelIndexMap = remember(channels) {
+        HashMap<IptvChannel, Int>(channels.size * 2).apply {
+            channels.forEachIndexed { index, ch -> if (!containsKey(ch)) put(ch, index) }
+        }
     }
 
 
@@ -620,7 +633,9 @@ internal fun PortraitListScreen(
                         .background(com.iptv.scanner.editor.pro.ui.theme.glassPanelScrim(0.78f))
                 ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
+                    // 底栏是悬浮在内容之上的，弹窗最后一项必须留出它的高度，
+                    // 否则“清空本地频道”会被“频道/收藏/工具/设置”挡住。
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 88.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
@@ -649,7 +664,10 @@ internal fun PortraitListScreen(
                     })
                     menuItems.add("清除预览图" to { viewModel.clearAllThumbnails() })
                     if (listSourceTab == ListSourceTab.LOCAL && filteredChannels.isNotEmpty()) {
-                        menuItems.add("清空本地频道" to { viewModel.clearLocalChannels() })
+                        if (!localSelectionMode) {
+                            menuItems.add("多选删除" to { viewModel.enterLocalSelection() })
+                        }
+                        menuItems.add("清空本地频道" to { showClearLocalConfirm = true })
                     }
                     menuItems.forEachIndexed { idx, (label, action) ->
                         val isLast = idx == menuItems.size - 1
@@ -763,6 +781,7 @@ internal fun PortraitListScreen(
 
         // ---- APTV风格全宽布局（无左右分栏） ----
         Box(modifier = Modifier.fillMaxSize()) {
+            val localSelection = listSourceTab == ListSourceTab.LOCAL && localSelectionMode
             if (viewMode == ListViewMode.LIST) {
                 ChannelListPanel(
                     displayChannels = searchedChannels,
@@ -770,35 +789,182 @@ internal fun PortraitListScreen(
                     currentIdx = currentIdx,
                     fileLoaded = fileLoaded,
                     favorites = favorites,
-                        epgCacheVersion = epgCacheVersion,
-                        thumbnailPaths = thumbnailPaths,
-                        thumbnailEnabled = thumbnailEnabled,
-                        viewModel = viewModel,
-                        showDelete = listSourceTab == ListSourceTab.LOCAL,
-                        onDelete = { idx -> viewModel.deleteChannel(idx) },
-                        latencyMap = latencyMap,
-                        mediaInfoMap = mediaInfoMap
-                    )
-                } else {
-                    ChannelThumbnailPanel(
-                        displayChannels = searchedChannels,
-                        channels = channels,
-                        currentIdx = currentIdx,
-                        fileLoaded = fileLoaded,
-                        favorites = favorites,
-                        thumbnailPaths = thumbnailPaths,
-                        thumbnailEnabled = thumbnailEnabled,
-                        viewModel = viewModel,
-                        showDelete = listSourceTab == ListSourceTab.LOCAL,
-                        onDelete = { idx -> viewModel.deleteChannel(idx) },
-                        latencyMap = latencyMap,
-                        groupList = groupList,
-                        mediaInfoMap = mediaInfoMap
-                    )
-                }
+                    epgCacheVersion = epgCacheVersion,
+                    thumbnailPaths = thumbnailPaths,
+                    thumbnailEnabled = thumbnailEnabled,
+                    viewModel = viewModel,
+                    showDelete = listSourceTab == ListSourceTab.LOCAL,
+                    onDelete = { idx -> pendingDeleteIdx = idx },
+                    selectionMode = localSelection,
+                    selectedIndices = selectedLocalIndices,
+                    onToggleSelect = { idx -> viewModel.toggleLocalSelection(idx) },
+                    onLongPressLocal = { idx -> viewModel.enterLocalSelection(idx) },
+                    latencyMap = latencyMap,
+                    mediaInfoMap = mediaInfoMap
+                )
+            } else {
+                ChannelThumbnailPanel(
+                    displayChannels = searchedChannels,
+                    channels = channels,
+                    currentIdx = currentIdx,
+                    fileLoaded = fileLoaded,
+                    favorites = favorites,
+                    thumbnailPaths = thumbnailPaths,
+                    thumbnailEnabled = thumbnailEnabled,
+                    viewModel = viewModel,
+                    showDelete = listSourceTab == ListSourceTab.LOCAL,
+                    onDelete = { idx -> pendingDeleteIdx = idx },
+                    selectionMode = localSelection,
+                    selectedIndices = selectedLocalIndices,
+                    onToggleSelect = { idx -> viewModel.toggleLocalSelection(idx) },
+                    onLongPressLocal = { idx -> viewModel.enterLocalSelection(idx) },
+                    latencyMap = latencyMap,
+                    groupList = groupList,
+                    mediaInfoMap = mediaInfoMap
+                )
             }
+            if (localSelection) {
+                LocalSelectionBar(
+                    selectedCount = selectedLocalIndices.size,
+                    totalCount = searchedChannels.size,
+                    onSelectAll = {
+                        viewModel.selectAllLocal(searchedChannels.mapNotNull { channelIndexMap[it] })
+                    },
+                    onCancel = { viewModel.exitLocalSelection() },
+                    onDelete = {
+                        if (selectedLocalIndices.isNotEmpty()) showBatchDeleteConfirm = true
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 12.dp)
+                        // 底栏是悬浮 62dp + 上下留白 + 系统导航栏，选择条必须抬到它上方，
+                        // 否则触摸会点到后面的“频道/收藏/工具/设置”Tab。
+                        .padding(top = 12.dp, bottom = 88.dp)
+                )
+            }
+        }
 
+        if (showClearLocalConfirm) {
+            DestructiveConfirmDialog(
+                title = "清空本地频道",
+                text = "确定清空所有本地频道？此操作不可恢复。",
+                confirmText = "清空",
+                onDismiss = { showClearLocalConfirm = false },
+                onConfirm = {
+                    showClearLocalConfirm = false
+                    viewModel.clearLocalChannels()
+                }
+            )
+        }
+        if (showBatchDeleteConfirm) {
+            DestructiveConfirmDialog(
+                title = "删除选中频道",
+                text = "确定删除选中的 ${selectedLocalIndices.size} 个频道？此操作不可恢复。",
+                confirmText = "删除",
+                onDismiss = { showBatchDeleteConfirm = false },
+                onConfirm = {
+                    showBatchDeleteConfirm = false
+                    viewModel.deleteSelectedLocalChannels()
+                }
+            )
+        }
+        pendingDeleteIdx?.let { idx ->
+            val name = channels.getOrNull(idx)?.name.orEmpty()
+            DestructiveConfirmDialog(
+                title = "删除频道",
+                text = "确定删除「$name」？此操作不可恢复。",
+                confirmText = "删除",
+                onDismiss = { pendingDeleteIdx = null },
+                onConfirm = {
+                    pendingDeleteIdx = null
+                    viewModel.deleteChannel(idx)
+                }
+            )
+        }
     }
+}
+
+@Composable
+internal fun LocalSelectionBar(
+    selectedCount: Int,
+    totalCount: Int,
+    onSelectAll: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    val fontSize = if (compact) 11.sp else 13.sp
+    val hPad = if (compact) 8.dp else 14.dp
+    val vPad = if (compact) 4.dp else 8.dp
+    val spacing = if (compact) 4.dp else 14.dp
+    val buttonPadding = PaddingValues(horizontal = if (compact) 4.dp else 8.dp)
+    AptvGlassChip(cornerRadius = 16.dp, modifier = modifier) {
+        Row(
+            modifier = Modifier
+                // 玻璃关闭时 AptvGlassChip 不画底，这里补一层实底保证工具栏可读
+                .background(
+                    if (LocalLiquidGlass.current) Color.Transparent
+                    else MaterialTheme.colorScheme.surfaceVariant,
+                    RoundedCornerShape(16.dp)
+                )
+                .padding(horizontal = hPad, vertical = vPad),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing)
+        ) {
+            Text(
+                text = if (compact) "已选 $selectedCount" else "已选 $selectedCount/$totalCount",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = fontSize,
+                fontWeight = FontWeight.Medium
+            )
+            TextButton(
+                onClick = onSelectAll,
+                enabled = selectedCount < totalCount,
+                contentPadding = buttonPadding
+            ) {
+                Text("全选", fontSize = fontSize)
+            }
+            TextButton(onClick = onCancel, contentPadding = buttonPadding) {
+                Text("取消", fontSize = fontSize)
+            }
+            TextButton(
+                onClick = onDelete,
+                enabled = selectedCount > 0,
+                contentPadding = buttonPadding
+            ) {
+                Text(
+                    "删除",
+                    fontSize = fontSize,
+                    color = if (selectedCount > 0) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DestructiveConfirmDialog(
+    title: String,
+    text: String,
+    confirmText: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(confirmText, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }
 /** 右侧频道列表（列表模式） */
 @OptIn(ExperimentalFoundationApi::class)
@@ -815,6 +981,10 @@ private fun ChannelListPanel(
     viewModel: AppViewModel,
     showDelete: Boolean = false,
     onDelete: (Int) -> Unit = {},
+    selectionMode: Boolean = false,
+    selectedIndices: Set<Int> = emptySet(),
+    onToggleSelect: (Int) -> Unit = {},
+    onLongPressLocal: (Int) -> Unit = {},
     latencyMap: Map<String, Int> = emptyMap(),
     mediaInfoMap: Map<String, String> = emptyMap()
 ) {
@@ -844,6 +1014,7 @@ private fun ChannelListPanel(
     ) {
         items(displayChannels) { channel ->
             val idx = channelIndexMap[channel] ?: -1
+            val selected = selectionMode && idx >= 0 && idx in selectedIndices
             val isCurrent = fileLoaded && idx == currentIdx
             val isFav = favorites.contains(idx)
             val canCatchup = CatchupHelper.isCatchupEnabled(channel)
@@ -859,22 +1030,35 @@ private fun ChannelListPanel(
                 enabled = LocalLiquidGlass.current && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                 cornerRadius = 12.dp,
                 staticGlass = true,
-                fallbackColor = if (isCurrent) AptvAccent.copy(alpha = 0.12f)
-                    else MaterialTheme.colorScheme.surfaceVariant,
+                fallbackColor = when {
+                    selected -> AptvAccent.copy(alpha = 0.18f)
+                    isCurrent -> AptvAccent.copy(alpha = 0.12f)
+                    else -> MaterialTheme.colorScheme.surfaceVariant
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 6.dp, vertical = 2.dp)
                     .background(
-                        if (isCurrent) AptvAccent.copy(alpha = 0.10f) else Color.Transparent,
+                        if (selected) AptvAccent.copy(alpha = 0.16f)
+                        else if (isCurrent) AptvAccent.copy(alpha = 0.10f) else Color.Transparent,
                         RoundedCornerShape(12.dp)
+                    )
+                    .then(
+                        if (selected) Modifier.border(2.dp, AptvAccent, RoundedCornerShape(12.dp))
+                        else Modifier
                     )
                     // TV 遥控器焦点高亮：必须放在 clickable 之前（外层），否则收不到焦点事件
                     .tvFocusBorder(cornerRadius = 12)
                     .combinedClickable(
-                        onClick = { if (idx >= 0) viewModel.playChannel(idx) },
+                        onClick = {
+                            if (idx >= 0) {
+                                if (selectionMode) onToggleSelect(idx) else viewModel.playChannel(idx)
+                            }
+                        },
                         onLongClick = {
                             if (idx >= 0) {
-                                viewModel.toggleFavoriteByIndex(idx)
+                                if (showDelete) onLongPressLocal(idx)
+                                else viewModel.toggleFavoriteByIndex(idx)
                             }
                         }
                     )
@@ -989,8 +1173,16 @@ private fun ChannelListPanel(
                             )
                         }
                     }
-                    // 删除按钮
-                    if (showDelete && idx >= 0) {
+                    // 多选模式下显示勾选状态；普通模式保留单条删除按钮
+                    if (selectionMode && idx >= 0) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = if (selected) "已选中" else "未选中",
+                            tint = if (selected) AptvAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp).clickable { onToggleSelect(idx) }
+                        )
+                    } else if (showDelete && idx >= 0) {
                         Spacer(modifier = Modifier.width(4.dp))
                         Icon(Icons.Default.Close, contentDescription = "删除", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp).clickable { onDelete(idx) })
                     }
@@ -1030,6 +1222,10 @@ internal fun ChannelThumbnailPanel(
     viewModel: AppViewModel,
     showDelete: Boolean = false,
     onDelete: (Int) -> Unit = {},
+    selectionMode: Boolean = false,
+    selectedIndices: Set<Int> = emptySet(),
+    onToggleSelect: (Int) -> Unit = {},
+    onLongPressLocal: (Int) -> Unit = {},
     latencyMap: Map<String, Int> = emptyMap(),
     groupList: List<Pair<String, Int>> = emptyList(),
     mediaInfoMap: Map<String, String> = emptyMap(),
@@ -1065,6 +1261,7 @@ internal fun ChannelThumbnailPanel(
     ) {
         gridItemsIndexed(displayChannels) { cardIndex, channel ->
             val idx = channelIndexMap[channel] ?: -1
+            val selected = selectionMode && idx >= 0 && idx in selectedIndices
             val isCurrent = fileLoaded && idx == currentIdx
             val isFav = favorites.contains(idx)
             val canCatchup = CatchupHelper.isCatchupEnabled(channel)
@@ -1082,26 +1279,39 @@ internal fun ChannelThumbnailPanel(
                 enabled = LocalLiquidGlass.current && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                 cornerRadius = 12.dp,
                 staticGlass = true,
-                fallbackColor = if (isCurrent) AptvAccent.copy(alpha = 0.12f)
-                    else MaterialTheme.colorScheme.surfaceVariant,
+                fallbackColor = when {
+                    selected -> AptvAccent.copy(alpha = 0.18f)
+                    isCurrent -> AptvAccent.copy(alpha = 0.12f)
+                    else -> MaterialTheme.colorScheme.surfaceVariant
+                },
                 modifier = Modifier
                     .then(
                         if (firstCardFocusRequester != null && cardIndex == 0)
                             Modifier.focusRequester(firstCardFocusRequester) else Modifier
                     )
                     .background(
-                        if (isCurrent) AptvAccent.copy(alpha = 0.10f) else Color.Transparent,
+                        if (selected) AptvAccent.copy(alpha = 0.16f)
+                        else if (isCurrent) AptvAccent.copy(alpha = 0.10f) else Color.Transparent,
                         RoundedCornerShape(12.dp)
+                    )
+                    .then(
+                        if (selected) Modifier.border(2.dp, AptvAccent, RoundedCornerShape(12.dp))
+                        else Modifier
                     )
                     // TV 遥控器焦点高亮：必须放在 clickable 之前（外层）——
                     // onFocusChanged 只能观察到链中内层方向的 focus target，
                     // 放在 clickable 之后会收不到焦点事件，高亮和放大动画都不会触发
                     .tvFocusBorder(cornerRadius = 12)
                     .combinedClickable(
-                        onClick = { if (idx >= 0) viewModel.playChannel(idx) },
+                        onClick = {
+                            if (idx >= 0) {
+                                if (selectionMode) onToggleSelect(idx) else viewModel.playChannel(idx)
+                            }
+                        },
                         onLongClick = {
                             if (idx >= 0) {
-                                viewModel.toggleFavoriteByIndex(idx)
+                                if (showDelete) onLongPressLocal(idx)
+                                else viewModel.toggleFavoriteByIndex(idx)
                             }
                         }
                     )
@@ -1175,8 +1385,19 @@ internal fun ChannelThumbnailPanel(
                                 Text("播放中", color = tvPalette.accentOn, fontSize = 8.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
                             }
                         }
-                        // 删除按钮
-                        if (showDelete && idx >= 0) {
+                        // 多选模式显示勾选；普通模式保留单条删除按钮
+                        if (selectionMode && idx >= 0) {
+                            Box(
+                                modifier = Modifier.align(Alignment.TopStart).padding(4.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)).clickable { onToggleSelect(idx) }.padding(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                    contentDescription = if (selected) "已选中" else "未选中",
+                                    tint = if (selected) AptvAccent else Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else if (showDelete && idx >= 0) {
                             Box(
                                 modifier = Modifier.align(Alignment.TopStart).padding(4.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)).clickable { onDelete(idx) }.padding(4.dp)
                             ) {
@@ -1271,6 +1492,11 @@ internal fun PortraitChannelListItem(
     viewModel: AppViewModel,
     epgCacheVersion: Int,
     focusRequester: FocusRequester? = null,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    canDelete: Boolean = false,
+    onDelete: () -> Unit = {},
     onPlay: () -> Unit,
     onEpg: () -> Unit
 ) {
@@ -1293,7 +1519,19 @@ internal fun PortraitChannelListItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (isPlaying) Modifier.background(AptvAccent.copy(alpha = 0.12f), RoundedCornerShape(8.dp)) else Modifier)
+            .then(
+                when {
+                    selected -> Modifier.background(
+                        AptvAccent.copy(alpha = 0.18f),
+                        RoundedCornerShape(8.dp)
+                    )
+                    isPlaying -> Modifier.background(
+                        AptvAccent.copy(alpha = 0.12f),
+                        RoundedCornerShape(8.dp)
+                    )
+                    else -> Modifier
+                }
+            )
             .tvFocusBorder(cornerRadius = 8)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .clickable(onClick = onPlay)
@@ -1394,6 +1632,27 @@ internal fun PortraitChannelListItem(
                     contentDescription = stringResource(R.string.cd_program_guide),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp)
+            )
+        }
+
+        if (selectionMode) {
+            Spacer(modifier = Modifier.width(2.dp))
+            Icon(
+                imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                contentDescription = if (selected) "已选中" else "未选中",
+                tint = if (selected) AptvAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp).clickable { onToggleSelect() }
+            )
+        } else if (canDelete) {
+            Spacer(modifier = Modifier.width(2.dp))
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "删除",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(16.dp)
+                    .tvFocusBorder(cornerRadius = 8)
+                    .clickable { onDelete() }
             )
         }
     }

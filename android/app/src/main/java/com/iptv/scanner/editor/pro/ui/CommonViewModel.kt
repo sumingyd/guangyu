@@ -2169,6 +2169,10 @@ internal fun AppViewModel.setPortraitTab(tab: PortraitTab) {
 
 internal fun AppViewModel.setListSourceTab(tab: ListSourceTab) {
     _listSourceTab.value = tab
+    if (tab != ListSourceTab.LOCAL) {
+        _localSelectionMode.value = false
+        _selectedLocalIndices.value = emptySet()
+    }
 }
 
 /** 订阅 / 本地两页签的真实频道数（以实际列表数据为准，不看加载状态与缓存计数） */

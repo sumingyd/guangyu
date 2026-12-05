@@ -2,6 +2,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QToolButton, QComboBox, QDockWidget, QButtonGroup,
     QListWidget, QPushButton, QTabWidget, QSizePolicy, QLineEdit,
+    QAbstractItemView,
 )
 from PySide6.QtCore import Qt, QSize, QTimer
 from PySide6.QtGui import QIcon
@@ -534,7 +535,10 @@ class PlaylistPanelMixin:
             on_double_click=self._on_channel_double_clicked,
             on_context_menu=self._on_local_channel_context_menu,
         )
-        self.local_channel_list.setToolTip(tr('local_channel_list_tooltip', '本地频道列表，双击播放，右键打开菜单'))
+        self.local_channel_list.setToolTip(tr('local_channel_list_tooltip', '本地频道列表，双击播放，Ctrl/Shift 多选，右键打开菜单'))
+        # 本地列表允许 Ctrl/Shift 多选，右键菜单可对选中项批量删除
+        self.local_channel_list.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection)
         local_layout.addWidget(self.local_channel_list, 1)
 
         self.local_empty_label = EmptyStateLabel(

@@ -29,8 +29,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FileOpen
@@ -60,6 +63,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -183,6 +187,19 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
     }
     val selectedGroup by viewModel.selectedGroup.collectAsState()
 
+    // 本地频道多选删除：TV 侧边栏复用竖屏/平板同一套选择状态与确认弹窗
+    val localSelectionMode by viewModel.localSelectionMode.collectAsState()
+    val selectedLocalIndices by viewModel.selectedLocalIndices.collectAsState()
+    var showClearLocalConfirm by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingDeleteIdx by remember { mutableStateOf<Int?>(null) }
+    val localAllIndices = remember(channels, selectedGroup) {
+        channels.mapIndexedNotNull { index, c ->
+            val isLocal = c.source.isEmpty() || ProgressHelper.isLocalFile(c.url)
+            if (isLocal && (selectedGroup.isEmpty() || c.group == selectedGroup)) index else null
+        }
+    }
+
     // 订阅源列表（多源时显示切换列）
     val sources by viewModel.sources.collectAsState()
     val selectedSource by viewModel.selectedSource.collectAsState()
@@ -204,6 +221,14 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
 
     // 焦点管理：初始焦点在第三列（频道列表）
     val sidebarVisible by viewModel.landscapeSidebarVisible.collectAsState()
+
+    // 面板关闭或切走 LOCAL 页签时退出多选，避免选择状态残留到下一次打开
+    LaunchedEffect(sidebarVisible) {
+        if (!sidebarVisible) viewModel.exitLocalSelection()
+    }
+    LaunchedEffect(channelsTab) {
+        if (channelsTab != ChannelTab.LOCAL) viewModel.exitLocalSelection()
+    }
 
     // EPG 列延迟加载：侧边栏打开 300ms 后才显示 EPG 列和描述列，减少首次渲染开销
     var epgColumnsReady by remember { mutableStateOf(false) }
@@ -386,6 +411,16 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                                 sourceWarning = iptvStatus?.sourceWarning.orEmpty(),
                                 onAddSource = { viewModel.toggleSourceManager() },
                                 onRefresh = { viewModel.reloadSources() },
+                                focusedChannelIdx = focusedChannelIdx,
+                                selectionMode = channelsTab == ChannelTab.LOCAL && localSelectionMode,
+                                selectedIndices = selectedLocalIndices,
+                                onToggleSelect = { viewModel.toggleLocalSelection(it) },
+                                onEnterSelection = { viewModel.enterLocalSelection() },
+                                onExitSelection = { viewModel.exitLocalSelection() },
+                                onSelectAll = { viewModel.selectAllLocal(localAllIndices) },
+                                onDeleteSelected = { showBatchDeleteConfirm = true },
+                                onClearAll = { showClearLocalConfirm = true },
+                                onDeleteChannel = { pendingDeleteIdx = it },
                                 modifier = Modifier.width(260.dp).focusRequester(channelListFocus)
                             )
 
@@ -518,6 +553,45 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                 }
             },
             onDismiss = { showUiModePicker = false }
+        )
+    }
+
+    // 本地频道删除/清空确认：复用竖屏与平板的同一套弹窗
+    if (showClearLocalConfirm) {
+        DestructiveConfirmDialog(
+            title = "清空本地频道",
+            text = "确定清空所有本地频道？此操作不可恢复。",
+            confirmText = "清空",
+            onDismiss = { showClearLocalConfirm = false },
+            onConfirm = {
+                showClearLocalConfirm = false
+                viewModel.clearLocalChannels()
+            }
+        )
+    }
+    if (showBatchDeleteConfirm) {
+        DestructiveConfirmDialog(
+            title = "删除选中频道",
+            text = "确定删除选中的 ${selectedLocalIndices.size} 个频道？此操作不可恢复。",
+            confirmText = "删除",
+            onDismiss = { showBatchDeleteConfirm = false },
+            onConfirm = {
+                showBatchDeleteConfirm = false
+                viewModel.deleteSelectedLocalChannels()
+            }
+        )
+    }
+    pendingDeleteIdx?.let { idx ->
+        val name = channels.getOrNull(idx)?.name.orEmpty()
+        DestructiveConfirmDialog(
+            title = "删除频道",
+            text = "确定删除「$name」？此操作不可恢复。",
+            confirmText = "删除",
+            onDismiss = { pendingDeleteIdx = null },
+            onConfirm = {
+                pendingDeleteIdx = null
+                viewModel.deleteChannel(idx)
+            }
         )
     }
 }
@@ -794,8 +868,19 @@ private fun ChannelsColumn(
     sourceWarning: String,
     onAddSource: () -> Unit,
     onRefresh: () -> Unit,
+    focusedChannelIdx: Int = -1,
+    selectionMode: Boolean = false,
+    selectedIndices: Set<Int> = emptySet(),
+    onToggleSelect: (Int) -> Unit = {},
+    onEnterSelection: () -> Unit = {},
+    onExitSelection: () -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    onDeleteSelected: () -> Unit = {},
+    onClearAll: () -> Unit = {},
+    onDeleteChannel: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val localTab = channelsTab == ChannelTab.LOCAL
     // 根据 tab 和分组过滤频道
     // - SUB：全部频道
     // - LOCAL：仅本地文件协议频道
@@ -850,6 +935,48 @@ private fun ChannelsColumn(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
 
+            // 本地频道操作条：多选/清空（与竖屏、平板保持同一套操作语义）
+            if (localTab && filteredChannels.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "本地频道",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (!selectionMode) {
+                        // 遥控器只能把焦点停在行节点上，行内 X 无法进入；
+                        // TV 端用“删除当前”按钮处理单条删除，按钮本身可聚焦。
+                        if (focusedChannelIdx >= 0) {
+                            TextButton(
+                                onClick = { onDeleteChannel(focusedChannelIdx) },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+                                modifier = Modifier.tvFocusBorder(cornerRadius = 8)
+                            ) {
+                                Text("删除", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        TextButton(
+                            onClick = onEnterSelection,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+                            modifier = Modifier.tvFocusBorder(cornerRadius = 8)
+                        ) {
+                            Text("多选", fontSize = 12.sp)
+                        }
+                        TextButton(
+                            onClick = onClearAll,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+                            modifier = Modifier.tvFocusBorder(cornerRadius = 8)
+                        ) {
+                            Text("清空", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+
             // 频道列表
             if (filteredChannels.isEmpty()) {
                 ChannelEmptyState(
@@ -863,7 +990,7 @@ private fun ChannelsColumn(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)
                 ) {
                     itemsIndexed(
@@ -883,6 +1010,12 @@ private fun ChannelsColumn(
                             currentEpgTitle = currentEpgTitle,
                             hideChannelNum = hideChannelNum,
                             focusRequester = if (idx == currentIdx) currentChannelFocus else null,
+                            selectionMode = selectionMode,
+                            selected = selectedIndices.contains(idx),
+                            onToggleSelect = { onToggleSelect(idx) },
+                            // TV 行内 X 无法被遥控器聚焦，单条删除统一走顶部“删除”按钮
+                            canDelete = false,
+                            onDelete = { onDeleteChannel(idx) },
                             onClick = { onChannelClick(idx) },
                             onFocusChange = { isFocused ->
                                 if (isFocused) onFocusedChannelChange(idx)
@@ -890,6 +1023,19 @@ private fun ChannelsColumn(
                         )
                     }
                 }
+            }
+
+            // 多选操作条：复用竖屏/平板的 LocalSelectionBar（紧凑排版适配 260dp 侧栏）
+            if (localTab && selectionMode) {
+                LocalSelectionBar(
+                    selectedCount = selectedIndices.size,
+                    totalCount = filteredChannels.size,
+                    onSelectAll = onSelectAll,
+                    onCancel = onExitSelection,
+                    onDelete = onDeleteSelected,
+                    compact = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)
+                )
             }
         }
     }
@@ -968,27 +1114,49 @@ private fun TvChannelItem(
     isFavorite: Boolean,
     currentEpgTitle: String = "",
     hideChannelNum: Boolean = false,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    canDelete: Boolean = false,
+    onDelete: () -> Unit = {},
     onClick: () -> Unit,
     onFocusChange: (Boolean) -> Unit = {},
     focusRequester: FocusRequester? = null
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .onFocusChanged { onFocusChange(it.isFocused) }
-            .tvFocusBorder()
-            // 当前播放频道：主色橙红高亮（竖屏同款 12~16% 底），不再使用绿色实底
-            .then(
-                if (isPlaying) Modifier.background(
-                    AptvAccent.copy(alpha = 0.16f),
-                    RoundedCornerShape(10.dp)
-                ) else Modifier
-            )
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    // 删除按钮必须是行节点的“兄弟”而不是子节点：父 Row 的 clickable 会合并语义，
+    // 放在行内部时遥控器 RIGHT 无法把焦点移进去。
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .onFocusChanged { onFocusChange(it.isFocused) }
+                .tvFocusBorder()
+                // 选中项优先高亮；当前播放频道仍用主色橙红（竖屏同款 12~16% 底）
+                .then(
+                    when {
+                        selected -> Modifier.background(
+                            AptvAccent.copy(alpha = 0.20f),
+                            RoundedCornerShape(10.dp)
+                        )
+                        isPlaying -> Modifier.background(
+                            AptvAccent.copy(alpha = 0.16f),
+                            RoundedCornerShape(10.dp)
+                        )
+                        else -> Modifier
+                    }
+                )
+                .clickable {
+                    if (selectionMode) onToggleSelect() else onClick()
+                }
+                .padding(
+                    start = 12.dp,
+                    top = 10.dp,
+                    bottom = 10.dp,
+                    end = if (selectionMode || canDelete) 40.dp else 12.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
         // 侧边栏风格：序号显示（圆角矩形背景）
         if (!hideChannelNum) {
             Surface(
@@ -1053,6 +1221,32 @@ private fun TvChannelItem(
                 contentDescription = "收藏",
                 tint = tvPalette.favorite,
                 modifier = Modifier.size(14.dp)
+            )
+        }
+        }
+
+        // 多选勾选态；普通本地列表提供单条删除按钮（作为行兄弟节点，遥控器 RIGHT 可达）
+        if (selectionMode) {
+            Icon(
+                imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                contentDescription = if (selected) "已选中" else "未选中",
+                tint = if (selected) AptvAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 14.dp)
+                    .size(18.dp)
+            )
+        } else if (canDelete) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "删除",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 8.dp)
+                    .size(20.dp)
+                    .tvFocusBorder(cornerRadius = 8)
+                    .clickable { onDelete() }
             )
         }
     }

@@ -293,6 +293,12 @@ it.onRequestTextureViewFallback = {
     internal val _channels = MutableStateFlow<List<IptvChannel>>(emptyList())
     val channels: StateFlow<List<IptvChannel>> = _channels.asStateFlow()
 
+    // 本地频道多选删除：只在 LOCAL 页签生效，进入/退出由列表长按或视图菜单控制
+    internal val _localSelectionMode = MutableStateFlow(false)
+    val localSelectionMode: StateFlow<Boolean> = _localSelectionMode.asStateFlow()
+    internal val _selectedLocalIndices = MutableStateFlow<Set<Int>>(emptySet())
+    val selectedLocalIndices: StateFlow<Set<Int>> = _selectedLocalIndices.asStateFlow()
+
     internal val _groups = MutableStateFlow<List<String>>(emptyList())
     val groups: StateFlow<List<String>> = _groups.asStateFlow()
 

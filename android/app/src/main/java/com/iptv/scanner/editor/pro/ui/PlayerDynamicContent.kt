@@ -674,6 +674,20 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
     val selectedGroup by viewModel.selectedGroup.collectAsState()
     val channelsTab by viewModel.channelsTab.collectAsState()
     val epgCacheVersion by viewModel.epgCacheVersion.collectAsState()
+    val localSelectionMode by viewModel.localSelectionMode.collectAsState()
+    val selectedLocalIndices by viewModel.selectedLocalIndices.collectAsState()
+    var showClearLocalConfirm by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingDeleteIdx by remember { mutableStateOf<Int?>(null) }
+    val localAllIndices = remember(channels, selectedGroup) {
+        channels.mapIndexedNotNull { index, c ->
+            val isLocal = c.source.isEmpty() || ProgressHelper.isLocalFile(c.url)
+            if (isLocal && (selectedGroup.isEmpty() || c.group == selectedGroup)) index else null
+        }
+    }
+    LaunchedEffect(channelsTab) {
+        if (channelsTab != ChannelTab.LOCAL) viewModel.exitLocalSelection()
+    }
 
     // 订阅源加载态：服务端状态 + 本地重载标志，任一为真即视为加载中
     val iptvStatus by viewModel.iptvStatus.collectAsState()
@@ -712,31 +726,120 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
                 }
             }
         }
-        AptvGroupCard(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 4.dp)
-            ) {
-                itemsIndexed(
-                    items = filteredChannels,
-                    key = { index, _ -> channelItemKeys[index] }
-                ) { index, (channel, idx) ->
-                    PortraitChannelListItem(
-                        channel = channel,
-                        channelIdx = idx,
-                        isPlaying = idx == currentIdx,
-
-                        viewModel = viewModel,
-                        epgCacheVersion = epgCacheVersion,
-                        // 平板遥控器：从页签 DOWN 进来时直接落在第一条频道
-                        focusRequester = if (index == 0) firstItemFocus else null,
-                        onPlay = { viewModel.playChannel(idx) },
-                        onEpg = { viewModel.playChannelAndShowEpg(idx) }
+        val localTab = channelsTab == ChannelTab.LOCAL
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (localTab && filteredChannels.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "本地频道",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp
                     )
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (!localSelectionMode) {
+                        TextButton(
+                            onClick = { viewModel.enterLocalSelection() },
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                            modifier = Modifier.tvFocusBorder(cornerRadius = 8)
+                        ) {
+                            Text("多选", fontSize = 11.sp)
+                        }
+                        TextButton(
+                            onClick = { showClearLocalConfirm = true },
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                            modifier = Modifier.tvFocusBorder(cornerRadius = 8)
+                        ) {
+                            Text("清空", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                 }
             }
+            AptvGroupCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = 4.dp)
+                ) {
+                    itemsIndexed(
+                        items = filteredChannels,
+                        key = { index, _ -> channelItemKeys[index] }
+                    ) { index, (channel, idx) ->
+                        PortraitChannelListItem(
+                            channel = channel,
+                            channelIdx = idx,
+                            isPlaying = idx == currentIdx,
+
+                            viewModel = viewModel,
+                            epgCacheVersion = epgCacheVersion,
+                            // 平板遥控器：从页签 DOWN 进来时直接落在第一条频道
+                            focusRequester = if (index == 0) firstItemFocus else null,
+                            selectionMode = localTab && localSelectionMode,
+                            selected = selectedLocalIndices.contains(idx),
+                            onToggleSelect = { viewModel.toggleLocalSelection(idx) },
+                            canDelete = localTab,
+                            onDelete = { pendingDeleteIdx = idx },
+                            onPlay = {
+                                if (localTab && localSelectionMode) viewModel.toggleLocalSelection(idx)
+                                else viewModel.playChannel(idx)
+                            },
+                            onEpg = { viewModel.playChannelAndShowEpg(idx) }
+                        )
+                    }
+                }
+            }
+            if (localTab && localSelectionMode) {
+                LocalSelectionBar(
+                    selectedCount = selectedLocalIndices.size,
+                    totalCount = filteredChannels.size,
+                    onSelectAll = { viewModel.selectAllLocal(localAllIndices) },
+                    onCancel = { viewModel.exitLocalSelection() },
+                    onDelete = { showBatchDeleteConfirm = true },
+                    compact = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+            }
         }
+    }
+
+    if (showClearLocalConfirm) {
+        DestructiveConfirmDialog(
+            title = "清空本地频道",
+            text = "确定清空所有本地频道？此操作不可恢复。",
+            confirmText = "清空",
+            onDismiss = { showClearLocalConfirm = false },
+            onConfirm = {
+                showClearLocalConfirm = false
+                viewModel.clearLocalChannels()
+            }
+        )
+    }
+    if (showBatchDeleteConfirm) {
+        DestructiveConfirmDialog(
+            title = "删除选中频道",
+            text = "确定删除选中的 ${selectedLocalIndices.size} 个频道？此操作不可恢复。",
+            confirmText = "删除",
+            onDismiss = { showBatchDeleteConfirm = false },
+            onConfirm = {
+                showBatchDeleteConfirm = false
+                viewModel.deleteSelectedLocalChannels()
+            }
+        )
+    }
+    pendingDeleteIdx?.let { idx ->
+        val name = channels.getOrNull(idx)?.name.orEmpty()
+        DestructiveConfirmDialog(
+            title = "删除频道",
+            text = "确定删除「$name」？此操作不可恢复。",
+            confirmText = "删除",
+            onDismiss = { pendingDeleteIdx = null },
+            onConfirm = {
+                pendingDeleteIdx = null
+                viewModel.deleteChannel(idx)
+            }
+        )
     }
 }
 

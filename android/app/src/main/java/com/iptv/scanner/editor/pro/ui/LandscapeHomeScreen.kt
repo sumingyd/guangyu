@@ -26,6 +26,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -308,6 +310,11 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
     val liveLatencyMap by viewModel.liveLatencyMap.collectAsState()
     val thumbnailEnabled by viewModel.thumbnailEnabled.collectAsState()
     val mediaInfoMap by viewModel.mediaInfoMap.collectAsState()
+    val localSelectionMode by viewModel.localSelectionMode.collectAsState()
+    val selectedLocalIndices by viewModel.selectedLocalIndices.collectAsState()
+    var showClearLocalConfirm by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingDeleteIdx by remember { mutableStateOf<Int?>(null) }
 
     // 预加载（缩略图/EPG/媒体信息，与竖屏列表页一致）
     LaunchedEffect(channels.size) {
@@ -376,6 +383,12 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
     val searchedChannels = remember(displayChannels, searchQuery) {
         if (searchQuery.isBlank()) displayChannels
         else displayChannels.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+    }
+    // 频道→原始下标映射，供多选“全选”换算删除索引
+    val channelIndexMap = remember(channels) {
+        HashMap<com.iptv.scanner.editor.pro.data.IptvChannel, Int>(channels.size * 2).apply {
+            channels.forEachIndexed { index, ch -> if (!containsKey(ch)) put(ch, index) }
+        }
     }
 
     // 底栏「频道」TAB 的 UP 落点：按当前渲染形态注册内容区焦点入口。
@@ -446,6 +459,31 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                 AptvGlassChip(cornerRadius = 20.dp, modifier = Modifier.size(36.dp).tvFocusBorder(cornerRadius = 20, focusedScale = 1.18f)) {
                     IconButton(onClick = { viewModel.loadChannels() }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.Refresh, "刷新频道", tint = tvPalette.accentGraphic, modifier = Modifier.size(18.dp))
+                    }
+                }
+                if (listSourceTab == ListSourceTab.LOCAL && filteredChannels.isNotEmpty()) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    AptvGlassChip(cornerRadius = 20.dp, modifier = Modifier.size(36.dp).tvFocusBorder(cornerRadius = 20, focusedScale = 1.18f)) {
+                        IconButton(
+                            onClick = {
+                                if (localSelectionMode) viewModel.exitLocalSelection()
+                                else viewModel.enterLocalSelection()
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.CheckCircle,
+                                if (localSelectionMode) "退出多选" else "多选删除",
+                                tint = tvPalette.accentGraphic,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    AptvGlassChip(cornerRadius = 20.dp, modifier = Modifier.size(36.dp).tvFocusBorder(cornerRadius = 20, focusedScale = 1.18f)) {
+                        IconButton(onClick = { showClearLocalConfirm = true }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.DeleteSweep, "清空本地频道", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -522,25 +560,86 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                     firstActionFocusRequester = if (emptyHasActions) emptyActionFocus else null
                 )
             } else {
-                ChannelThumbnailPanel(
-                    displayChannels = searchedChannels,
-                    channels = channels,
-                    currentIdx = currentIdx,
-                    fileLoaded = fileLoaded,
-                    favorites = favorites,
-                    thumbnailPaths = thumbnailPaths,
-                    thumbnailEnabled = thumbnailEnabled,
-                    viewModel = viewModel,
-                    showDelete = false,
-                    onDelete = {},
-                    latencyMap = latencyMap,
-                    groupList = groupList,
-                    mediaInfoMap = mediaInfoMap,
-                    // 横屏 TAB 悬浮于内容之上，底部预留让最后一张卡可滚出遮挡区
-                    bottomContentPadding = 64.dp,
-                    // TV 遥控器：首页组合后把初始焦点请求到宫格第一张卡，
-                    // 方向键即可直接在卡片间导航（否则首焦点会落到顶栏按钮上）
-                    firstCardFocusRequester = firstCardFocus
+                Box(modifier = Modifier.fillMaxSize()) {
+                    val localSelection = listSourceTab == ListSourceTab.LOCAL && localSelectionMode
+                    ChannelThumbnailPanel(
+                        displayChannels = searchedChannels,
+                        channels = channels,
+                        currentIdx = currentIdx,
+                        fileLoaded = fileLoaded,
+                        favorites = favorites,
+                        thumbnailPaths = thumbnailPaths,
+                        thumbnailEnabled = thumbnailEnabled,
+                        viewModel = viewModel,
+                        showDelete = listSourceTab == ListSourceTab.LOCAL,
+                        onDelete = { idx -> pendingDeleteIdx = idx },
+                        selectionMode = localSelection,
+                        selectedIndices = selectedLocalIndices,
+                        onToggleSelect = { idx -> viewModel.toggleLocalSelection(idx) },
+                        onLongPressLocal = { idx -> viewModel.enterLocalSelection(idx) },
+                        latencyMap = latencyMap,
+                        groupList = groupList,
+                        mediaInfoMap = mediaInfoMap,
+                        // 横屏 TAB 悬浮于内容之上，底部预留让最后一张卡可滚出遮挡区
+                        bottomContentPadding = if (localSelection) 120.dp else 64.dp,
+                        // TV 遥控器：首页组合后把初始焦点请求到宫格第一张卡，
+                        // 方向键即可直接在卡片间导航（否则首焦点会落到顶栏按钮上）
+                        firstCardFocusRequester = firstCardFocus
+                    )
+                    if (localSelection) {
+                        LocalSelectionBar(
+                            selectedCount = selectedLocalIndices.size,
+                            totalCount = searchedChannels.size,
+                            onSelectAll = {
+                                viewModel.selectAllLocal(searchedChannels.mapNotNull { channelIndexMap[it] })
+                            },
+                            onCancel = { viewModel.exitLocalSelection() },
+                            onDelete = {
+                                if (selectedLocalIndices.isNotEmpty()) showBatchDeleteConfirm = true
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
+            if (showClearLocalConfirm) {
+                DestructiveConfirmDialog(
+                    title = "清空本地频道",
+                    text = "确定清空所有本地频道？此操作不可恢复。",
+                    confirmText = "清空",
+                    onDismiss = { showClearLocalConfirm = false },
+                    onConfirm = {
+                        showClearLocalConfirm = false
+                        viewModel.clearLocalChannels()
+                    }
+                )
+            }
+            if (showBatchDeleteConfirm) {
+                DestructiveConfirmDialog(
+                    title = "删除选中频道",
+                    text = "确定删除选中的 ${selectedLocalIndices.size} 个频道？此操作不可恢复。",
+                    confirmText = "删除",
+                    onDismiss = { showBatchDeleteConfirm = false },
+                    onConfirm = {
+                        showBatchDeleteConfirm = false
+                        viewModel.deleteSelectedLocalChannels()
+                    }
+                )
+            }
+            pendingDeleteIdx?.let { idx ->
+                val name = channels.getOrNull(idx)?.name.orEmpty()
+                DestructiveConfirmDialog(
+                    title = "删除频道",
+                    text = "确定删除「$name」？此操作不可恢复。",
+                    confirmText = "删除",
+                    onDismiss = { pendingDeleteIdx = null },
+                    onConfirm = {
+                        pendingDeleteIdx = null
+                        viewModel.deleteChannel(idx)
+                    }
                 )
             }
 

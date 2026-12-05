@@ -734,6 +734,45 @@ def delete_channel(idx):
         return _err(str(e))
 
 
+def delete_channels(indices):
+    """批量删除本地频道，indices 为逗号分隔索引或 JSON 数组。
+
+    只允许删除 source 为空的本地频道，订阅频道即使索引传错也不会被删。
+    返回 {deleted} 或 {error}
+    """
+    try:
+        ctx = _get_ctx()
+        if ctx is None:
+            return _err('not inited')
+        if isinstance(indices, str):
+            raw = indices.strip()
+            if raw.startswith('['):
+                idxs = _json.loads(raw)
+            else:
+                idxs = [x for x in raw.split(',') if x.strip()]
+        else:
+            idxs = list(indices)
+        valid = []
+        for value in idxs:
+            try:
+                i = int(value)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= i < len(ctx._channels) and not ctx._channels[i].get('source', ''):
+                valid.append(i)
+        valid = sorted(set(valid), reverse=True)
+        if not valid:
+            return _err('no local channel to delete')
+        for i in valid:
+            ctx._channels.pop(i)
+        # 持久化：删除后立即保存，防止已删除频道在重启后复活
+        ctx._save_channels_to_cache()
+        return _ok({'deleted': len(valid)})
+    except Exception as e:
+        _ab_logger.exception('delete_channels failed')
+        return _err(str(e))
+
+
 def clear_local_channels():
     """清空所有本地频道（source 为空的频道）。返回 {cleared} 或 {error}"""
     try:
