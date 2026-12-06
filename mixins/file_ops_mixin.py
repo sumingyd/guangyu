@@ -3,7 +3,7 @@ import copy
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QCheckBox, QMessageBox
 from core.log_manager import global_logger as logger
 from core.application_state import app_state
 
@@ -125,26 +125,46 @@ class FileOpsMixin:
                 self.update_recent_files_menu()
                 return
 
-            try:
-                media_files = self._scan_media_folder(path)
-            except OSError:
-                QMessageBox.warning(
-                    self, tr("open_video", "打开视频"),
-                    tr("no_permission_folder", "无权限访问该文件夹"),
-                )
-                return
+            recursive = False
+            while True:
+                try:
+                    media_files = self._scan_media_folder(path, recursive=recursive)
+                except OSError:
+                    QMessageBox.warning(
+                        self, tr("open_video", "打开视频"),
+                        tr("no_permission_folder", "无权限访问该文件夹"),
+                    )
+                    return
 
-            if not media_files:
-                QMessageBox.information(
-                    self, tr("open_video", "打开视频"),
-                    tr("no_media_in_folder", "所选文件夹中未找到支持的音视频文件"),
-                )
-                return
+                if not media_files:
+                    if not recursive:
+                        answer = QMessageBox.question(
+                            self, tr("open_video", "打开视频"),
+                            tr("no_media_in_folder_ask_subfolders",
+                               "所选文件夹中未找到支持的音视频文件，是否包含子文件夹？"),
+                            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                            QMessageBox.StandardButton.No,
+                        )
+                        if answer == QMessageBox.StandardButton.Yes:
+                            recursive = True
+                            continue
+                    else:
+                        QMessageBox.information(
+                            self, tr("open_video", "打开视频"),
+                            tr("no_media_in_folder", "所选文件夹中未找到支持的音视频文件"),
+                        )
+                    return
 
-            folder_name = os.path.basename(path.rstrip(os.sep)) or tr('video', '视频')
-            mode = self._ask_folder_open_mode(folder_name, len(media_files))
-            if mode is None:
-                return
+                folder_name = os.path.basename(path.rstrip(os.sep)) or tr('video', '视频')
+                mode, next_recursive = self._ask_folder_open_mode(
+                    folder_name, len(media_files), recursive)
+                if mode is None:
+                    return
+                if next_recursive != recursive:
+                    # 用户在弹窗里切换了「包含子文件夹」，按新范围重新扫描并更新数量
+                    recursive = next_recursive
+                    continue
+                break
 
             channels = []
             for vf in media_files:
@@ -162,19 +182,56 @@ class FileOpsMixin:
             self.config.add_recent_file(path)
             self.update_recent_files_menu()
 
-    def _scan_media_folder(self, path):
-        """扫描文件夹当前层的可播放媒体文件（与拖放/打开文件使用同一套扩展名）。"""
+    def _scan_media_folder(self, path, recursive=False):
+        """扫描文件夹中的可播放媒体文件（与拖放/打开文件使用同一套扩展名）。
+
+        recursive=True 时包含子文件夹；对软链接与目录循环做防护，
+        同一物理文件只返回一次。
+        """
         exts = tuple(self.VIDEO_EXTENSIONS) + tuple(self.AUDIO_EXTENSIONS)
         files = []
-        for name in os.listdir(path):
-            full = os.path.join(path, name)
-            if os.path.isfile(full) and name.lower().endswith(exts):
-                files.append(full)
-        files.sort(key=lambda p: os.path.basename(p).lower())
+        seen_files = set()
+        visited_dirs = set()
+
+        def _walk(folder):
+            real_dir = os.path.normcase(os.path.realpath(folder))
+            if real_dir in visited_dirs:
+                return
+            visited_dirs.add(real_dir)
+            try:
+                entries = list(os.scandir(folder))
+            except OSError:
+                if folder == path:
+                    raise
+                return
+            for entry in entries:
+                try:
+                    is_dir = entry.is_dir()
+                except OSError:
+                    continue
+                if is_dir:
+                    if recursive:
+                        _walk(entry.path)
+                    continue
+                try:
+                    if not entry.is_file():
+                        continue
+                except OSError:
+                    continue
+                if not entry.name.lower().endswith(exts):
+                    continue
+                file_key = os.path.normcase(os.path.realpath(entry.path))
+                if file_key in seen_files:
+                    continue
+                seen_files.add(file_key)
+                files.append(entry.path)
+
+        _walk(path)
+        files.sort(key=lambda p: os.path.relpath(p, path).lower())
         return files
 
-    def _ask_folder_open_mode(self, folder_name, count):
-        """文件夹打开方式：播放全部 / 追加到播放列表 / 取消。"""
+    def _ask_folder_open_mode(self, folder_name, count, recursive=False):
+        """文件夹打开方式：播放全部 / 追加到播放列表 / 取消；可切换是否包含子文件夹。"""
         tr = self.language_manager.tr
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
@@ -183,6 +240,10 @@ class FileOpsMixin:
             f"{folder_name}\n"
             + tr("folder_media_found", "找到 {count} 个可播放文件").replace('{count}', str(count))
         )
+        sub_box = QCheckBox(tr("include_subfolders", "包含子文件夹"), box)
+        sub_box.setChecked(recursive)
+        sub_box.setToolTip(tr("include_subfolders_tooltip", "递归扫描子文件夹中的音视频文件"))
+        box.setCheckBox(sub_box)
         play_btn = box.addButton(tr("play_all", "播放全部"), QMessageBox.ButtonRole.AcceptRole)
         add_btn = box.addButton(tr("add_folder_to_playlist", "添加到播放列表"),
                                 QMessageBox.ButtonRole.ActionRole)
@@ -191,10 +252,10 @@ class FileOpsMixin:
         box.exec()
         clicked = box.clickedButton()
         if clicked is play_btn:
-            return 'play'
+            return 'play', sub_box.isChecked()
         if clicked is add_btn:
-            return 'append'
-        return None
+            return 'append', sub_box.isChecked()
+        return None, sub_box.isChecked()
 
     def _add_local_channels_batch(self, channels, play_first=True):
         """批量加入本地列表，只重建一次界面；可选立即播放第一个文件。"""

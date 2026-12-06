@@ -433,6 +433,14 @@ internal data class LocalFolderEntry(
 internal data class LocalFolderPending(
     val folderName: String,
     val entries: List<LocalFolderEntry>,
+    /** 是否包含子文件夹（默认不递归，保持原有行为） */
+    val recursive: Boolean = false,
+    /** 切换递归范围后重新扫描中 */
+    val loading: Boolean = false,
+    /** SAF 目录来源；与 sourcePath 二选一 */
+    val treeUri: String? = null,
+    /** 文件浏览器目录来源；与 treeUri 二选一 */
+    val sourcePath: String? = null,
 )
 
 /** 按 URL / 文件名扩展名判断是否为音频（分类层统一入口） */

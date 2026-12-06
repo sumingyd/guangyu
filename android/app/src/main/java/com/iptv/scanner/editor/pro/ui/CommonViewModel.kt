@@ -1357,6 +1357,31 @@ internal fun AppViewModel.dismissPendingLocalFolder() {
     _pendingLocalFolder.value = null
 }
 
+/** 在确认弹窗里切换「包含子文件夹」：重新扫描并更新文件数量。 */
+internal fun AppViewModel.setPendingLocalFolderRecursive(recursive: Boolean) {
+    val pending = _pendingLocalFolder.value ?: return
+    if (pending.recursive == recursive || pending.loading) return
+    _pendingLocalFolder.value = pending.copy(recursive = recursive, loading = true)
+    viewModelScope.launch {
+        val app = getApplication<Application>()
+        val treeUri = pending.treeUri?.let { Uri.parse(it) }
+        val sourcePath = pending.sourcePath
+        val entries = withContext(Dispatchers.IO) {
+            when {
+                treeUri != null -> scanLocalFolderTree(app, treeUri, recursive)
+                sourcePath != null -> scanLocalFolderPath(File(sourcePath), recursive)
+                else -> pending.entries
+            }
+        }
+        val current = _pendingLocalFolder.value ?: return@launch
+        // 用户可能已取消，或切换到了另一个文件夹结果
+        if (current.treeUri != pending.treeUri || current.sourcePath != pending.sourcePath) {
+            return@launch
+        }
+        _pendingLocalFolder.value = current.copy(entries = entries, loading = false)
+    }
+}
+
 /** 系统目录选择器返回后：授予持久权限并扫描当前层媒体文件。 */
 internal fun AppViewModel.onLocalFolderPicked(treeUri: Uri) {
     val app = getApplication<Application>()
@@ -1368,7 +1393,9 @@ internal fun AppViewModel.onLocalFolderPicked(treeUri: Uri) {
         Log.w(AppViewModel.TAG, "takePersistableUriPermission failed: ${e.message}")
     }
     viewModelScope.launch {
-        val entries = withContext(Dispatchers.IO) { scanLocalFolderTree(app, treeUri) }
+        val entries = withContext(Dispatchers.IO) {
+            scanLocalFolderTree(app, treeUri, recursive = false)
+        }
         if (entries.isEmpty()) {
             showOsd("打开文件夹", "文件夹中没有可播放的音视频文件")
             return@launch
@@ -1378,22 +1405,21 @@ internal fun AppViewModel.onLocalFolderPicked(treeUri: Uri) {
                 .substringAfterLast(':')
                 .substringAfterLast('/')
                 .ifBlank { "文件夹" },
-            entries = entries
+            entries = entries,
+            treeUri = treeUri.toString(),
         )
     }
 }
 
-/** 文件浏览器（无 SAF 设备）里直接对当前目录执行播放或追加。 */
-internal fun AppViewModel.openLocalFolderFromPath(path: String, appendOnly: Boolean) {
+/** 文件浏览器（无 SAF 设备）里直接对当前目录执行播放或追加；可包含子文件夹。 */
+internal fun AppViewModel.openLocalFolderFromPath(
+    path: String,
+    appendOnly: Boolean,
+    recursive: Boolean = false,
+) {
     viewModelScope.launch {
         val dir = File(path)
-        val entries = withContext(Dispatchers.IO) {
-            dir.listFiles()
-                ?.filter { it.isFile && it.extension.lowercase() in MEDIA_FILE_EXTS }
-                ?.sortedBy { it.name.lowercase() }
-                ?.mapNotNull { buildFolderEntry(it.absolutePath, it.name, null) }
-                ?: emptyList()
-        }
+        val entries = withContext(Dispatchers.IO) { scanLocalFolderPath(dir, recursive) }
         if (entries.isEmpty()) {
             showOsd("打开文件夹", "文件夹中没有可播放的音视频文件")
             return@launch
@@ -1401,7 +1427,12 @@ internal fun AppViewModel.openLocalFolderFromPath(path: String, appendOnly: Bool
         if (appendOnly) {
             addLocalFolderEntries(entries, playFirst = false)
         } else {
-            _pendingLocalFolder.value = LocalFolderPending(dir.name, entries)
+            _pendingLocalFolder.value = LocalFolderPending(
+                folderName = dir.name,
+                entries = entries,
+                recursive = recursive,
+                sourcePath = path,
+            )
         }
     }
 }
@@ -1409,6 +1440,7 @@ internal fun AppViewModel.openLocalFolderFromPath(path: String, appendOnly: Bool
 /** 用户确认文件夹打开方式：播放全部 / 添加到当前播放列表。 */
 internal fun AppViewModel.confirmPendingLocalFolder(appendOnly: Boolean) {
     val pending = _pendingLocalFolder.value ?: return
+    if (pending.loading || pending.entries.isEmpty()) return
     _pendingLocalFolder.value = null
     addLocalFolderEntries(pending.entries, playFirst = !appendOnly)
 }
@@ -1453,7 +1485,18 @@ private fun AppViewModel.addLocalFolderEntries(entries: List<LocalFolderEntry>, 
     }
 }
 
-private fun scanLocalFolderTree(app: Application, treeUri: Uri): List<LocalFolderEntry> {
+/** 递归扫描的最大目录深度，防止异常目录结构导致无限递归 */
+private const val MAX_FOLDER_DEPTH = 64
+
+/**
+ * 扫描 SAF 目录；recursive=true 时递归子目录。
+ * 用 documentId 去重并限制深度，防止目录循环。
+ */
+private fun scanLocalFolderTree(
+    app: Application,
+    treeUri: Uri,
+    recursive: Boolean = false,
+): List<LocalFolderEntry> {
     val resolver = app.contentResolver
     val treeDocId = try {
         DocumentsContract.getTreeDocumentId(treeUri)
@@ -1461,28 +1504,93 @@ private fun scanLocalFolderTree(app: Application, treeUri: Uri): List<LocalFolde
         Log.w(AppViewModel.TAG, "getTreeDocumentId failed: ${e.message}")
         return emptyList()
     }
-    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
     val projection = arrayOf(
         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
         DocumentsContract.Document.COLUMN_DISPLAY_NAME,
         DocumentsContract.Document.COLUMN_MIME_TYPE,
     )
     val result = mutableListOf<LocalFolderEntry>()
-    try {
-        resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-            while (cursor.moveToNext()) {
-                val docId = cursor.getString(0) ?: continue
-                val name = cursor.getString(1) ?: continue
-                val mime = cursor.getString(2)
-                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
-                val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                buildFolderEntry(childUri.toString(), name, mime)?.let { result.add(it) }
+    val visited = mutableSetOf<String>()
+
+    fun scanDir(dirDocId: String, depth: Int) {
+        if (depth > MAX_FOLDER_DEPTH || !visited.add(dirDocId)) return
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dirDocId)
+        try {
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val childId = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2)
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (recursive) scanDir(childId, depth + 1)
+                        continue
+                    }
+                    val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                    buildFolderEntry(childUri.toString(), name, mime)?.let { result.add(it) }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(AppViewModel.TAG, "scanLocalFolderTree query failed: ${e.message}")
+        }
+    }
+
+    scanDir(treeDocId, 0)
+    return result.distinctBy { it.url }.sortedBy { it.name.lowercase() }
+}
+
+/** 扫描文件系统目录；recursive=true 时递归子目录。 */
+private fun scanLocalFolderPath(dir: File, recursive: Boolean): List<LocalFolderEntry> {
+    val files = if (recursive) {
+        collectFolderFilesRecursive(dir)
+    } else {
+        dir.listFiles().orEmpty().filter { it.isFile }
+    }
+    val seen = mutableSetOf<String>()
+    return files
+        .filter { it.isFile && it.extension.lowercase() in MEDIA_FILE_EXTS }
+        .sortedBy { it.absolutePath.lowercase() }
+        .mapNotNull { file ->
+            val key = try {
+                file.canonicalPath.lowercase()
+            } catch (e: Exception) {
+                file.absolutePath.lowercase()
+            }
+            if (!seen.add(key)) {
+                null
+            } else {
+                buildFolderEntry(file.absolutePath, file.name, null)
             }
         }
-    } catch (e: Exception) {
-        Log.w(AppViewModel.TAG, "scanLocalFolderTree query failed: ${e.message}")
+}
+
+/**
+ * 递归收集文件；用 canonicalPath 记录已访问目录，
+ * 软链接/目录循环不会重复进入，同一物理文件也只保留一次。
+ */
+private fun collectFolderFilesRecursive(root: File): List<File> {
+    val result = mutableListOf<File>()
+    val visited = mutableSetOf<String>()
+
+    fun walk(dir: File, depth: Int) {
+        if (depth > MAX_FOLDER_DEPTH) return
+        val key = try {
+            dir.canonicalPath.lowercase()
+        } catch (e: Exception) {
+            dir.absolutePath.lowercase()
+        }
+        if (!visited.add(key)) return
+        val children = try {
+            dir.listFiles()
+        } catch (e: Exception) {
+            null
+        } ?: return
+        for (child in children) {
+            if (child.isDirectory) walk(child, depth + 1) else result.add(child)
+        }
     }
-    return result.sortedBy { it.name.lowercase() }
+
+    walk(root, 0)
+    return result
 }
 
 private fun buildFolderEntry(url: String, displayName: String, mime: String?): LocalFolderEntry? {

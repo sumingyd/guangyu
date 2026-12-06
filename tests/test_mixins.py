@@ -2,6 +2,8 @@ import os
 import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.qt_stub import ensure_qt_available
@@ -378,6 +380,55 @@ class TestFileOpsMixin:
         files = self.host._scan_media_folder(str(tmp_path))
 
         assert [os.path.basename(f) for f in files] == ['a.mp4', 'b.mp3']
+
+    def test_scan_media_folder_recursive_includes_subfolders(self, tmp_path):
+        (tmp_path / 'a.mp4').write_bytes(b'')
+        sub = tmp_path / 'sub'
+        sub.mkdir()
+        (sub / 'b.mp3').write_bytes(b'')
+        nested = sub / 'nested'
+        nested.mkdir()
+        (nested / 'c.flac').write_bytes(b'')
+        (sub / 'skip.txt').write_text('')
+        self.host.VIDEO_EXTENSIONS = ('.mp4',)
+        self.host.AUDIO_EXTENSIONS = ('.mp3', '.flac')
+
+        files = self.host._scan_media_folder(str(tmp_path), recursive=True)
+
+        assert [os.path.relpath(f, str(tmp_path)) for f in files] == [
+            'a.mp4',
+            os.path.join('sub', 'b.mp3'),
+            os.path.join('sub', 'nested', 'c.flac'),
+        ]
+
+    def test_scan_media_folder_recursive_dedupes_symlinked_file(self, tmp_path):
+        media = tmp_path / 'a.mp4'
+        media.write_bytes(b'')
+        try:
+            os.symlink(media, tmp_path / 'alias.mp4')
+        except (OSError, NotImplementedError):
+            pytest.skip('当前环境不支持创建符号链接')
+        self.host.VIDEO_EXTENSIONS = ('.mp4',)
+        self.host.AUDIO_EXTENSIONS = ()
+
+        files = self.host._scan_media_folder(str(tmp_path), recursive=True)
+
+        assert len(files) == 1
+
+    def test_scan_media_folder_recursive_survives_symlink_loop(self, tmp_path):
+        sub = tmp_path / 'sub'
+        sub.mkdir()
+        (sub / 'a.mp3').write_bytes(b'')
+        try:
+            os.symlink(tmp_path, sub / 'loop')
+        except (OSError, NotImplementedError):
+            pytest.skip('当前环境不支持创建符号链接')
+        self.host.VIDEO_EXTENSIONS = ()
+        self.host.AUDIO_EXTENSIONS = ('.mp3',)
+
+        files = self.host._scan_media_folder(str(tmp_path), recursive=True)
+
+        assert [os.path.basename(f) for f in files] == ['a.mp3']
 
     def test_add_local_channels_batch_append_dedup(self):
         self.host._update_groups_for = MagicMock()

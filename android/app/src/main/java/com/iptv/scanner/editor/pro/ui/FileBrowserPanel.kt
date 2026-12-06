@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -88,6 +89,8 @@ fun FileBrowserPanel(viewModel: AppViewModel) {
     val mode by viewModel.fileBrowserMode.collectAsState()
     val context = LocalContext.current
     var hasStoragePermission by remember { mutableStateOf(android.os.Environment.isExternalStorageManager()) }
+    // 整目录播放/添加时是否包含子文件夹（默认不递归）
+    var includeSubfolders by remember { mutableStateOf(false) }
     var currentPath by remember {
         val initDir = if (hasStoragePermission) {
             try {
@@ -218,12 +221,23 @@ Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Checkbox(
+                        checked = includeSubfolders,
+                        onCheckedChange = { includeSubfolders = it },
+                        modifier = Modifier.tvFocusBorder()
+                    )
+                    Text("包含子文件夹", fontSize = 13.sp)
                     Button(
                         onClick = {
                             viewModel.toggleFileBrowser()
-                            viewModel.openLocalFolderFromPath(currentPath, appendOnly = false)
+                            viewModel.openLocalFolderFromPath(
+                                currentPath,
+                                appendOnly = false,
+                                recursive = includeSubfolders
+                            )
                         },
                         modifier = Modifier.tvFocusBorder()
                     ) {
@@ -232,7 +246,11 @@ Surface(
                     Button(
                         onClick = {
                             viewModel.toggleFileBrowser()
-                            viewModel.openLocalFolderFromPath(currentPath, appendOnly = true)
+                            viewModel.openLocalFolderFromPath(
+                                currentPath,
+                                appendOnly = true,
+                                recursive = includeSubfolders
+                            )
                         },
                         modifier = Modifier.tvFocusBorder()
                     ) {
@@ -461,28 +479,53 @@ Surface(
     }
 }
 
-/** 文件夹扫描完成后的确认弹窗：播放全部 / 添加到当前播放列表。 */
+/** 文件夹扫描完成后的确认弹窗：播放全部 / 添加到当前播放列表，可切换包含子文件夹。 */
 @Composable
 fun LocalFolderActionDialog(viewModel: AppViewModel) {
     val pending by viewModel.pendingLocalFolder.collectAsState()
     val folder = pending ?: return
+    val canConfirm = !folder.loading && folder.entries.isNotEmpty()
     AlertDialog(
         onDismissRequest = { viewModel.dismissPendingLocalFolder() },
         title = { Text("打开文件夹") },
         text = {
-            Text(
-                "“${folder.folderName}” 中有 ${folder.entries.size} 个可播放文件。\n" +
-                    "可以立即播放全部，或添加到当前播放列表。"
-            )
+            Column {
+                Text(
+                    "“${folder.folderName}” 中有 ${folder.entries.size} 个可播放文件。\n" +
+                        "可以立即播放全部，或添加到当前播放列表。"
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 8.dp)
+                ) {
+                    Checkbox(
+                        checked = folder.recursive,
+                        onCheckedChange = { viewModel.setPendingLocalFolderRecursive(it) },
+                        enabled = !folder.loading
+                    )
+                    Text("包含子文件夹", fontSize = 13.sp)
+                }
+                if (folder.loading) {
+                    Text("正在扫描子文件夹…", fontSize = 12.sp)
+                } else if (folder.entries.isEmpty()) {
+                    Text("未找到可播放的音视频文件", fontSize = 12.sp)
+                }
+            }
         },
         confirmButton = {
-            TextButton(onClick = { viewModel.confirmPendingLocalFolder(appendOnly = false) }) {
+            TextButton(
+                onClick = { viewModel.confirmPendingLocalFolder(appendOnly = false) },
+                enabled = canConfirm
+            ) {
                 Text("播放全部")
             }
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { viewModel.confirmPendingLocalFolder(appendOnly = true) }) {
+                TextButton(
+                    onClick = { viewModel.confirmPendingLocalFolder(appendOnly = true) },
+                    enabled = canConfirm
+                ) {
                     Text("添加到播放列表")
                 }
                 TextButton(onClick = { viewModel.dismissPendingLocalFolder() }) {
