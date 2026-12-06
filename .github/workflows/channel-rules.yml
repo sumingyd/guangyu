@@ -34,14 +34,23 @@ jobs:
       - name: Regenerate channel rules
         run: python scripts/generate_channel_rules.py
 
+      - name: Sync Android mirror
+        run: |
+          # CI 干净检出中 android/app/src/main/python/services 是独立目录（本地可能是 Junction），
+          # 显式复制一份，确保 Android 侧规则包与 services/ 字节一致，不依赖 Junction 生效。
+          mkdir -p android/app/src/main/python/services
+          cp services/channel_rules.json android/app/src/main/python/services/channel_rules.json
+          cp services/channel_rules_snapshot.py android/app/src/main/python/services/channel_rules_snapshot.py
+
       - name: Commit rules if changed
         run: |
-          if [ -z "$(git status --porcelain services/channel_rules.json services/channel_rules_snapshot.py)" ]; then
+          paths="services/channel_rules.json services/channel_rules_snapshot.py android/app/src/main/python/services/channel_rules.json android/app/src/main/python/services/channel_rules_snapshot.py"
+          if [ -z "$(git status --porcelain $paths)" ]; then
             echo "频道规则包无变化"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add services/channel_rules.json services/channel_rules_snapshot.py
+          git add $paths
           git commit -m "chore(channel-rules): 规则源变更后自动重生成频道规则包"
           git push
