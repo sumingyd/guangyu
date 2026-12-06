@@ -124,7 +124,14 @@ def is_github_url(url: str) -> bool:
 
 def rewrite_url(url: str, enabled: bool | None = None,
                 proxy: str | None = None) -> str:
-    """按配置改写 GitHub URL，其余地址原样返回。"""
+    """按配置改写 GitHub URL，其余地址原样返回。
+
+    导出 M3U 时只应把该函数用于 tvg-logo，播放地址、EPG 等字段不要调用。
+    规则：
+    - 未开启或代理前缀为空时不改写；
+    - 非 GitHub 域名（自有图床、频道自带 logo、EPG 等）不改写；
+    - 已经带代理前缀的地址不重复叠加。
+    """
     original = str(url or '').strip()
     if not original:
         return url
@@ -136,12 +143,21 @@ def rewrite_url(url: str, enabled: bool | None = None,
             proxy = settings['proxy']
     if not enabled:
         return original
-    proxy = _normalize_proxy(proxy)
+    # 空前缀是合法状态：用户没配置加速地址时保持原样，不回退成默认代理
+    raw_proxy = str(proxy or '').strip().lower()
+    for prefix in ('https://', 'http://'):
+        if raw_proxy.startswith(prefix):
+            raw_proxy = raw_proxy[len(prefix):]
+    raw_proxy = raw_proxy.rstrip('/')
+    if not raw_proxy:
+        return original
+    proxy = _normalize_proxy(raw_proxy)
     if not is_github_url(original):
         return original
-    # 已经是代理地址时不重复拼接
+    # 已经是代理地址时不重复拼接（含内置清单里的其它代理前缀）
     try:
-        if (urlsplit(original).hostname or '').lower() == proxy:
+        host = (urlsplit(original).hostname or '').lower()
+        if host == proxy or host in PROXY_LIST:
             return original
     except Exception:
         pass

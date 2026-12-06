@@ -56,21 +56,24 @@ object GithubProxy {
         return host.endsWith(".github.com") || host.endsWith(".githubusercontent.com")
     }
 
-    /** 按开关与代理域名改写 URL；非 GitHub 地址或未启用时原样返回 */
+    /** 按开关与代理域名改写 URL；非 GitHub 地址、未启用或前缀为空时原样返回 */
     fun rewrite(url: String, enabled: Boolean, proxy: String): String {
         if (!enabled || url.isBlank()) return url
-        if (!isGithubUrl(url)) return url
         val host = normalizeProxy(proxy)
-        if (hostOf(url) == host) return url
+        // 空前缀是合法状态：用户没配置加速地址时保持原样
+        if (host.isBlank()) return url
+        if (!isGithubUrl(url)) return url
+        val sourceHost = hostOf(url)
+        // 已经是代理地址时不重复拼接（含内置清单里的其它代理前缀）
+        if (sourceHost == host || (sourceHost != null && sourceHost in PROXY_LIST)) return url
         return "https://$host/$url"
     }
 
     private fun normalizeProxy(proxy: String): String {
-        val trimmed = proxy.trim().lowercase()
+        return proxy.trim().lowercase()
             .removePrefix("https://")
             .removePrefix("http://")
             .trimEnd('/')
-        return trimmed.ifBlank { DEFAULT_PROXY }
     }
 
     private fun hostOf(url: String): String? {

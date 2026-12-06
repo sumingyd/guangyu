@@ -1,5 +1,7 @@
 """GitHub 加速代理配置与 URL 改写测试。"""
 
+import pytest
+
 import utils.github_proxy as gp
 
 
@@ -47,6 +49,44 @@ def test_rewrite_disabled_and_already_proxied():
     assert gp.rewrite_url(url, False, 'gh-proxy.com') == url
     proxied = 'https://gh-proxy.com/https://github.com/a/b'
     assert gp.rewrite_url(proxied, True, 'gh-proxy.com') == proxied
+
+
+def test_blank_proxy_does_not_prefix():
+    """加速前缀为空时不加，即使代理开关开启。"""
+    url = 'https://raw.githubusercontent.com/a/b/main/logo.png'
+    assert gp.rewrite_url(url, True, '') == url
+    assert gp.rewrite_url(url, True, '   ') == url
+
+
+def test_already_proxied_by_other_proxy_not_double():
+    """已带任一内置代理前缀的地址不再套一层。"""
+    proxied = 'https://ghfast.top/https://github.com/a/b'
+    assert gp.rewrite_url(proxied, True, 'gh-proxy.com') == proxied
+
+
+def test_export_m3u_only_prefixes_logo(monkeypatch, tmp_path):
+    """导出 M3U 时只改 tvg-logo，播放地址与其它字段保持原样。"""
+    pytest.importorskip('PySide6')
+    from controllers.settings_file_ops import SettingsFileOperations
+
+    monkeypatch.setattr(gp, 'load_settings', lambda: _settings(True, 'gh-proxy.com'))
+    channels = [{
+        'name': 'CCTV-1',
+        'url': 'https://raw.githubusercontent.com/a/pl/main.m3u8',
+        'group': '央视',
+        'tvg_id': 'CCTV1',
+        'logo': 'https://raw.githubusercontent.com/a/b/main/CCTV1.png',
+        'catchup_source': 'https://example.com/catchup',
+    }]
+    out = tmp_path / 'export.m3u'
+    SettingsFileOperations._save_as_m3u(channels, str(out))
+    text = out.read_text(encoding='utf-8')
+
+    assert 'tvg-logo="https://gh-proxy.com/https://raw.githubusercontent.com/a/b/main/CCTV1.png"' in text
+    # 播放地址与回看源不加前缀
+    assert 'https://gh-proxy.com/https://raw.githubusercontent.com/a/pl/main.m3u8' not in text
+    assert text.rstrip().endswith('https://raw.githubusercontent.com/a/pl/main.m3u8')
+    assert 'catchup-source="https://example.com/catchup"' in text
 
 
 def test_normalize_proxy_fallback():
