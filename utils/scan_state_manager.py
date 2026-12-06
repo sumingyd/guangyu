@@ -99,8 +99,15 @@ class ScanStateManager(Singleton):
                 return self._scan_states[scan_id].get('stats')
             return None
 
-    def add_invalid_url(self, scan_id: str, url: str, error_type: str | None = None):
-        """添加无效URL - 始终使用集合去重，O(1)查找"""
+    def add_invalid_url(
+        self, scan_id: str, url: str, error_type: str | None = None,
+        reason: str | None = None
+    ):
+        """添加无效URL - 始终使用集合去重，O(1)查找
+
+        ``reason`` 保存探测层返回的可读原因。旧条目可能没有该字段，
+        读取方需用 ``entry.get('reason')`` 兼容处理。
+        """
         with self._lock:
             if scan_id in self._scan_states:
                 state = self._scan_states[scan_id]
@@ -112,7 +119,8 @@ class ScanStateManager(Singleton):
                     state['_url_set'] = url_set
                     invalid_urls.append({
                         'url': url,
-                        'error_type': error_type
+                        'error_type': error_type,
+                        'reason': reason or ''
                     })
 
     def get_invalid_urls(self, scan_id: str) -> List[dict]:

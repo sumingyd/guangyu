@@ -234,7 +234,9 @@ class ScannerController(QObject):
                                 f"无效={self.stats['invalid']}, "
                                 f"最新错误类型={error_type}"
                             )
-                        self.scan_state_manager.add_invalid_url(self.scan_id, url, error_type)
+                        self.scan_state_manager.add_invalid_url(
+                            self.scan_id, url, error_type, error_msg
+                        )
 
                     current = self.stats['valid'] + self.stats['suspected'] + self.stats['invalid']
                     total = self.stats['total']
@@ -247,7 +249,9 @@ class ScannerController(QObject):
                 self.logger.warning(f"扫描URL异常: {url} - {e}")
                 with self.stats_lock:
                     self.stats['invalid'] += 1
-                    self.scan_state_manager.add_invalid_url(self.scan_id, url, f'exception: {e}')
+                    self.scan_state_manager.add_invalid_url(
+                        self.scan_id, url, f'exception: {e}', str(e)
+                    )
                     current = self.stats['valid'] + self.stats['invalid']
                     total = self.stats['total']
                     if total <= 0:
@@ -945,6 +949,10 @@ class ScannerController(QObject):
         ValidatorClass.reset_terminating()
         self._validator = None
 
+        # 每轮开始清空上一轮账本；验证可能未经过扫描，需先注册状态
+        self.scan_state_manager.register_scan(self.scan_id, self)
+        self.scan_state_manager.clear_invalid_urls(self.scan_id)
+
         # 更新扫描状态管理器
         self.scan_state_manager.update_scan_state(self.scan_id, {
             'is_validating': True
@@ -1061,6 +1069,9 @@ class ScannerController(QObject):
                         error_type = result.get('error_type', 'unknown')
                         error_msg = result.get('error', '')
                         self.logger.debug(f"验证无效: {url} | error_type={error_type} | error={error_msg}")
+                        self.scan_state_manager.add_invalid_url(
+                            self.scan_id, url, error_type, error_msg
+                        )
 
                     current = self.stats['valid'] + self.stats['suspected'] + self.stats['invalid']
                     total = self.stats['total']

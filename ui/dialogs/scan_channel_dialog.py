@@ -159,6 +159,107 @@ class UrlRangeInputWidget(QtWidgets.QWidget):
         self.editingFinished.emit()
 
 
+class _FailureReasonDialog(QtWidgets.QDialog):
+    """失败原因明细：按原因分组，URL 列表按需分页加载。
+
+    无效账本可能有上万条记录，全部塞进控件会卡死界面；这里默认每组只
+    渲染第一页，用户点击「加载更多」再追加下一页。
+    """
+
+    PAGE_SIZE = 200
+
+    def __init__(self, groups, total, *, title, note, tr, parent=None):
+        super().__init__(parent)
+        self._tr = tr
+        self._state = {}
+        self.setWindowTitle(f"{title} ({total})")
+        self.resize(760, 520)
+
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+
+        note_label = QtWidgets.QLabel(note)
+        note_label.setWordWrap(True)
+        layout.addWidget(note_label)
+
+        self.tree = QtWidgets.QTreeWidget()
+        self.tree.setColumnCount(2)
+        self.tree.setHeaderLabels([
+            tr('failure_reason_reason_col', '原因'),
+            tr('failure_reason_count_col', '数量'),
+        ])
+        self.tree.setUniformRowHeights(True)
+        self.tree.setAlternatingRowColors(True)
+        header = self.tree.header()
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        header.setStretchLastSection(False)
+
+        for group in groups:
+            item = QtWidgets.QTreeWidgetItem([group['label'], str(group['count'])])
+            item.setChildIndicatorPolicy(
+                QtWidgets.QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator
+            )
+            self.tree.addTopLevelItem(item)
+            self._state[id(item)] = {
+                'item': item,
+                'group': group,
+                'offset': 0,
+                'more_item': None,
+            }
+
+        self.tree.itemExpanded.connect(self._on_item_expanded)
+        self.tree.itemClicked.connect(self._on_item_clicked)
+        layout.addWidget(self.tree, 1)
+
+        btn_row = QtWidgets.QHBoxLayout()
+        btn_row.addStretch()
+        close_btn = QtWidgets.QPushButton(tr('close_button', 'Close'))
+        close_btn.clicked.connect(self.accept)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
+
+    def _on_item_expanded(self, item):
+        info = self._state.get(id(item))
+        if info and item.childCount() == 0:
+            self._load_page(info)
+
+    def _on_item_clicked(self, item, column):
+        if item.data(0, QtCore.Qt.ItemDataRole.UserRole) != 'more':
+            return
+        parent = item.parent()
+        info = self._state.get(id(parent)) if parent is not None else None
+        if info:
+            self._load_page(info)
+
+    def _load_page(self, info):
+        if info['more_item'] is not None:
+            index = info['item'].indexOfChild(info['more_item'])
+            if index >= 0:
+                info['item'].removeChild(info['more_item'])
+            info['more_item'] = None
+
+        urls = info['group']['urls']
+        start = info['offset']
+        end = min(start + self.PAGE_SIZE, len(urls))
+        for url in urls[start:end]:
+            child = QtWidgets.QTreeWidgetItem([url, ''])
+            child.setToolTip(0, url)
+            info['item'].addChild(child)
+        info['offset'] = end
+
+        remaining = len(urls) - end
+        if remaining > 0:
+            more = QtWidgets.QTreeWidgetItem([
+                self._tr('failure_reason_more', '加载更多（还有 {count} 条）').format(count=remaining),
+                '',
+            ])
+            more.setData(0, QtCore.Qt.ItemDataRole.UserRole, 'more')
+            info['item'].addChild(more)
+            info['more_item'] = more
+
+
 class ScanChannelDialog(FloatingDialog):
     """扫描频道窗口类"""
     _bg_color_key = 'window'
@@ -380,6 +481,21 @@ class ScanChannelDialog(FloatingDialog):
         self.stats_label = QtWidgets.QLabel(tr("ready", "Ready"))
         self.stats_label.setStyleSheet(AppStyles.common_label_style())
 
+        # 独立的失败原因入口：stats_label 会被扫描结束的最终统计覆盖，
+        # 聚合明细放在这个按钮里，不影响原有统计文案
+        self.failure_reason_btn = QtWidgets.QPushButton(
+            tr('failure_reason_button', '失败原因({count})').format(count=0)
+        )
+        self.failure_reason_btn.setStyleSheet(AppStyles.common_button_style())
+        self.failure_reason_btn.setFixedHeight(24)
+        self.failure_reason_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.failure_reason_btn.setToolTip(tr(
+            'failure_reason_button_tooltip',
+            '按 URL 去重统计；点击查看本轮失败原因明细'
+        ))
+        self.failure_reason_btn.clicked.connect(self._show_failure_reasons_dialog)
+        self.failure_reason_btn.hide()
+
         # 主布局
         main_widget = QtWidgets.QWidget()
         # 主布局 - 使用水平布局替代分割器
@@ -461,6 +577,8 @@ class ScanChannelDialog(FloatingDialog):
         self.progress_indicator.setFixedHeight(24)
         status_layout.addWidget(self.progress_indicator)
         status_layout.addWidget(self.stats_label)
+        status_layout.addSpacing(8)
+        status_layout.addWidget(self.failure_reason_btn)
         status_layout.addStretch()
         center_layout.addLayout(status_layout)
 
@@ -2625,6 +2743,7 @@ class ScanChannelDialog(FloatingDialog):
                 self.language_manager.tr('scan_stopped', '扫描已停止')
             )
             self.stats_label.setText(self.language_manager.tr('scan_stopped', '扫描已停止'))
+            self._refresh_failure_reason_entry()
             self._set_browse_model()
         except Exception as e:
             log_ui_error(f"停止扫描清理失败: {e}")
@@ -2703,6 +2822,7 @@ class ScanChannelDialog(FloatingDialog):
             url, scan_threads, scan_timeout,
             user_agent=user_agent, referer=referer, skip_urls=skip_urls
         )
+        self._refresh_failure_reason_entry()
 
         self._set_scan_model()
 
@@ -2836,6 +2956,7 @@ class ScanChannelDialog(FloatingDialog):
                 f"{self.language_manager.tr('validate_nth', '第{n}次检测').format(n=1)} | "
                 f"0/{self.model.rowCount()}"
             )
+            self._refresh_failure_reason_entry()
         else:
             self._is_stopping = True
             self._is_validation_retrying = False
@@ -2843,6 +2964,7 @@ class ScanChannelDialog(FloatingDialog):
             self.btn_validate.setText(self.language_manager.tr("validate_button", "Validate"))
             self.progress_manager.hide_progress()
             self.stats_label.setText(self.language_manager.tr('validate_stopped', '检测已停止'))
+            self._refresh_failure_reason_entry()
             self.scanner.stop_event.set()
             ValidatorClass = self._get_validator_class()
             ValidatorClass.set_terminating()
@@ -2925,6 +3047,7 @@ class ScanChannelDialog(FloatingDialog):
 
     def _on_validation_completed(self):
         """处理验证完成事件"""
+        self._refresh_failure_reason_entry()
         self._set_browse_model()
         try:
             self.progress_manager.complete_progress(self.language_manager.tr('validate_completed', '检测完成'))
@@ -3020,6 +3143,7 @@ class ScanChannelDialog(FloatingDialog):
             referer=self.referer_input.text() or None,
             is_validation_retry=True
         )
+        self._refresh_failure_reason_entry()
         self._set_scan_model()
 
     def _on_open_list_clicked(self):
@@ -3270,6 +3394,7 @@ class ScanChannelDialog(FloatingDialog):
         """处理扫描完成事件"""
         if not hasattr(self, 'scanner') or self.scanner is None:
             return
+        self._refresh_failure_reason_entry()
         was_stopping = getattr(self, '_is_stopping', False)
 
         self._set_browse_model()
@@ -3345,6 +3470,7 @@ class ScanChannelDialog(FloatingDialog):
             only_suspected=True,
             is_suspected_recheck=True,
         )
+        self._refresh_failure_reason_entry()
         self._set_scan_model()
         self.btn_validate.setText(self.language_manager.tr("stop_validate", "Stop Validate"))
         self.progress_manager.start_progress(
@@ -3355,6 +3481,7 @@ class ScanChannelDialog(FloatingDialog):
 
     def _on_suspected_recheck_completed(self):
         """疑似复核完成：刷新三档统计，再回到原有的智能重试流程。"""
+        self._refresh_failure_reason_entry()
         self._set_browse_model()
         try:
             self.progress_manager.complete_progress(
@@ -3387,6 +3514,7 @@ class ScanChannelDialog(FloatingDialog):
 
     def _on_validation_retry_completed(self):
         """处理验证重试扫描完成事件"""
+        self._refresh_failure_reason_entry()
         try:
             self.progress_manager.complete_progress(self.language_manager.tr('validate_completed', '检测完成'))
         except Exception as e:
@@ -3454,6 +3582,72 @@ class ScanChannelDialog(FloatingDialog):
                 self.language_manager.tr("retry_completed", "Smart retry completed")
             )
             self._validation_retry_urls = None
+
+    def _refresh_failure_reason_entry(self):
+        """按当前轮次账本刷新「失败原因(N)」入口。
+
+        账本按 URL 去重，按钮上的 N 是去重后的数量；统计栏的「无效」
+        仍是按次数累加，两者口径不同，弹窗里会写清楚。
+        """
+        btn = getattr(self, 'failure_reason_btn', None)
+        if btn is None:
+            return
+
+        entries = []
+        try:
+            if hasattr(self, 'scanner') and self.scanner is not None:
+                entries = self.scanner.scan_state_manager.get_invalid_urls(
+                    self.scanner.scan_id
+                ) or []
+        except Exception as e:
+            self.logger.debug(f"读取失败原因账本失败: {e}")
+
+        count = len(entries)
+        self._failure_reason_count = count
+        if count <= 0:
+            btn.hide()
+            return
+
+        tr = self.language_manager.tr
+        btn.setText(tr('failure_reason_button', '失败原因({count})').format(count=count))
+        btn.setToolTip(tr(
+            'failure_reason_button_tooltip',
+            '按 URL 去重统计；点击查看本轮失败原因明细'
+        ))
+        btn.show()
+
+    def _show_failure_reasons_dialog(self):
+        """打开失败原因明细弹窗（按原因分组、URL 分页加载）。"""
+        from utils.failure_reasons import group_invalid_entries
+
+        entries = []
+        try:
+            if hasattr(self, 'scanner') and self.scanner is not None:
+                entries = self.scanner.scan_state_manager.get_invalid_urls(
+                    self.scanner.scan_id
+                ) or []
+        except Exception as e:
+            self.logger.debug(f"读取失败原因账本失败: {e}")
+
+        if not entries:
+            self._refresh_failure_reason_entry()
+            return
+
+        tr = self.language_manager.tr
+        groups = group_invalid_entries(entries, tr)
+        dialog = _FailureReasonDialog(
+            groups,
+            len(entries),
+            title=tr('failure_reason_title', '失败原因明细'),
+            note=tr(
+                'failure_reason_note',
+                '仅统计本轮无效项，按 URL 去重；与统计栏「无效」按次数累加的口径可能不同。'
+                '疑似项（如「HTTP 200 无媒体特征」）不计入无效原因。'
+            ),
+            tr=tr,
+            parent=self,
+        )
+        self._exec_themed_dialog(dialog)
 
     @QtCore.Slot(dict)
     def _update_stats_display(self, stats_data):
@@ -3543,6 +3737,8 @@ class ScanChannelDialog(FloatingDialog):
 
             if hasattr(self, 'stats_label'):
                 self.stats_label.setStyleSheet(AppStyles.common_label_style())
+            if hasattr(self, 'failure_reason_btn'):
+                self.failure_reason_btn.setStyleSheet(AppStyles.common_button_style())
             if hasattr(self, 'left_panel'):
                 self.left_panel.setStyleSheet(AppStyles.side_panel_style())
             if hasattr(self, 'left_title'):
@@ -3652,6 +3848,16 @@ class ScanChannelDialog(FloatingDialog):
                 self.btn_generate.setText(tr("generate_list", "Generate List"))
             if hasattr(self, 'stats_label'):
                 self.stats_label.setText(tr("ready", "Ready"))
+            if hasattr(self, 'failure_reason_btn'):
+                self.failure_reason_btn.setToolTip(tr(
+                    'failure_reason_button_tooltip',
+                    '按 URL 去重统计；点击查看本轮失败原因明细'
+                ))
+                count = getattr(self, '_failure_reason_count', 0)
+                if count > 0:
+                    self.failure_reason_btn.setText(
+                        tr('failure_reason_button', '失败原因({count})').format(count=count)
+                    )
             if hasattr(self, 'edit_name_label'):
                 self.edit_name_label.setText(f"{tr('channel_name', 'Channel Name')}:")
             if hasattr(self, 'edit_group_label'):
