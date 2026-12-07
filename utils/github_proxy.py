@@ -13,7 +13,7 @@ DEFAULT_PROXY = 'gh-proxy.com'
 # 实测（2025-12，境外出口）排序依据：
 # - 前段：raw 与 api.github.com 都可用、raw 较快，检查更新不受影响；
 # - 中段：raw 与发布包可用，但 api.github.com 被代理拒绝或共享 IP 限流，检查更新可能失败；
-# - 后段：下载较慢、大文件易超时，以及待国内复测的条目。
+# - 后段：下载较慢或大文件易超时。
 PROXY_LIST = [
     'cdn.akaere.online',
     'cdn.gh-proxy.com',
@@ -35,11 +35,6 @@ PROXY_LIST = [
     'ghproxy.net',
     # 实测大文件下载易超时、首连偶发 10s 以上，降权放在候选末尾
     'proxy.yaoyaoling.net',
-    # 以下待国内复测：当前测试出口访问根域即返回 429 / Cloudflare error 1027，
-    # 疑似按地域或 IP 封禁；国内网络下可能可用，暂不删除，也不建议作为默认。
-    'gh.idayer.com',
-    'ghfile.geekertao.top',
-    'ghp.keleyaa.com',
 ]
 
 CONFIG_SECTION = 'Network'
