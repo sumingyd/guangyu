@@ -775,24 +775,53 @@ class FavoritesController:
         self._persist_local_playlist()
 
     def _persist_local_playlist(self):
-        """把本地列表写回当前打开的本地 m3u 文件，保证重启后不会复活已删条目。"""
+        """把本地列表写回当前打开的本地播放列表文件，保证重启后不会复活已删条目。
+
+        本地列表可能来自本地 m3u/m3u8、.txt 或远端 http(s) 列表：
+        - http(s) 来源是远端列表，写回会误落到本地路径，直接跳过；
+        - .txt 只有 name,url 两列，用 _save_as_txt 写回；
+        - .m3u/.m3u8 写回完整 EXTINF（含头部 EPG 等属性）。
+        """
         w = self.window
         path = getattr(w, '_local_playlist_path', '') or ''
-        if not isinstance(path, str) or not path.lower().endswith(('.m3u', '.m3u8')):
+        if not isinstance(path, str) or not path:
             return
-        path = os.path.abspath(path)
+        lower = path.lower()
+        if lower.startswith(('http://', 'https://')):
+            self._log_remote_playlist_skip(path)
+            return
+        if not lower.endswith(('.m3u', '.m3u8', '.txt')):
+            return
         settings_ops = getattr(w, 'settings_ops', None)
-        save_as_m3u = getattr(settings_ops, '_save_as_m3u', None)
-        if not callable(save_as_m3u):
-            return
-        model = getattr(w, 'channel_model', None)
-        header_attrs = getattr(model, '_last_header_attrs', None) or {}
+        channels = list(getattr(w, '_local_channels', None) or [])
+        absolute_path = os.path.abspath(path)
         try:
-            save_as_m3u(list(getattr(w, '_local_channels', None) or []), path,
-                        header_attrs=header_attrs)
-            logger.info(f"本地列表已写回: {path}")
+            if lower.endswith('.txt'):
+                save_as_txt = getattr(settings_ops, '_save_as_txt', None)
+                if not callable(save_as_txt):
+                    return
+                save_as_txt(channels, absolute_path)
+            else:
+                save_as_m3u = getattr(settings_ops, '_save_as_m3u', None)
+                if not callable(save_as_m3u):
+                    return
+                model = getattr(w, 'channel_model', None)
+                header_attrs = getattr(model, '_last_header_attrs', None) or {}
+                save_as_m3u(channels, absolute_path, header_attrs=header_attrs)
+            logger.info(f"本地列表已写回: {absolute_path}")
         except Exception as e:
             logger.warning(f"写回本地列表失败: {e}")
+
+    def _log_remote_playlist_skip(self, path: str):
+        """远端列表无法写回本地文件，同一地址只提示一次，避免重复刷日志。"""
+        logged = getattr(self, '_remote_playlist_skip_logged', None)
+        if logged is None:
+            logged = set()
+            self._remote_playlist_skip_logged = logged
+        if path in logged:
+            return
+        logged.add(path)
+        logger.info(f"本地列表来自远端地址，跳过文件写回（重启后重新拉取远端列表）: {path}")
 
     def _do_clear_history(self):
         if not self._service:
