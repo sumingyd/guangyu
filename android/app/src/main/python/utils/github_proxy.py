@@ -34,9 +34,6 @@ PROXY_LIST = [
     'github.xxlab.tech',
     # 首连偶发 5s 以上，大文件下载易超时，放在候选末尾
     'proxy.yaoyaoling.net',
-    # 2026-12 境内两轮复测：raw、JSON、发布包、API 全部返回 429 / Cloudflare 1027，
-    # 本次实测不可用；保留在末尾待确认是否删除
-    '777.z321.cc.cd',
 ]
 
 CONFIG_SECTION = 'Network'

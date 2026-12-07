@@ -37,8 +37,6 @@ object GithubProxy {
         "github.xxlab.tech",
         // 首连偶发 5s 以上，大文件下载易超时
         "proxy.yaoyaoling.net",
-        // 境内两轮复测 raw/JSON/发布包/API 全部 429 / 1027，本次不可用，待确认删除
-        "777.z321.cc.cd",
     )
 
     private val GITHUB_HOSTS = setOf(

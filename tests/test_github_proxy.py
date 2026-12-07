@@ -11,17 +11,18 @@ def _settings(enabled=True, proxy=gp.DEFAULT_PROXY):
 
 def test_proxy_list_order_and_default():
     assert gp.DEFAULT_PROXY == 'gh-proxy.com'
-    assert len(gp.PROXY_LIST) == 19
+    assert len(gp.PROXY_LIST) == 18
     assert gp.PROXY_LIST[0] == 'gh-proxy.com'
     assert gp.PROXY_LIST[0] == gp.DEFAULT_PROXY
     assert gp.PROXY_LIST[2] == 'cfgh.ikgy.top'
     assert gp.PROXY_LIST[10] == 'gh.noki.icu'
-    assert gp.PROXY_LIST[-1] == '777.z321.cc.cd'
+    assert gp.PROXY_LIST[-1] == 'proxy.yaoyaoling.net'
     assert 'gh.jïji.gv.uy' not in gp.PROXY_LIST
     # 已失效、确认不可用与同源重复项不再保留
     assert 'gh.jiji.gv.uy' not in gp.PROXY_LIST
     assert 'git.yylx.win' not in gp.PROXY_LIST
     assert 'gg.z321.cc.cd' not in gp.PROXY_LIST
+    assert '777.z321.cc.cd' not in gp.PROXY_LIST
     assert 'gh.idayer.com' not in gp.PROXY_LIST
     assert 'ghfile.geekertao.top' not in gp.PROXY_LIST
     assert 'ghp.keleyaa.com' not in gp.PROXY_LIST
