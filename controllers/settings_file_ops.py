@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QTabWidget,
     QScrollArea,
+    QAbstractScrollArea,
 )
 
 from core.log_manager import global_logger as logger
@@ -403,18 +404,18 @@ class SettingsFileOperations:
                 self._build_playback_extras_groups(tr, playback_settings))
             # 三列：协议 / 缓存+播放行为 / 图像+音频+字幕
             playback_col1 = QVBoxLayout()
-            playback_col1.setSpacing(6)
+            playback_col1.setSpacing(4)
             playback_col1.addWidget(protocol_basic)
             playback_col1.addWidget(protocol_advanced)
             playback_col1.addWidget(extras_hint)
             playback_col1.addStretch()
             playback_col2 = QVBoxLayout()
-            playback_col2.setSpacing(6)
+            playback_col2.setSpacing(4)
             playback_col2.addWidget(protocol_cache)
             playback_col2.addWidget(behavior_group)
             playback_col2.addStretch()
             playback_col3 = QVBoxLayout()
-            playback_col3.setSpacing(6)
+            playback_col3.setSpacing(4)
             playback_col3.addWidget(video_group)
             playback_col3.addWidget(audio_group)
             playback_col3.addWidget(subtitle_group)
@@ -715,7 +716,7 @@ class SettingsFileOperations:
         from ui import typography
 
         group = QGroupBox(tr("appearance_settings", "外观"))
-        layout = QFormLayout(group)
+        layout = self._settings_form(group)
 
         tier_combo = QComboBox()
         tier_combo.setObjectName("font_size_tier_combo")
@@ -793,7 +794,7 @@ class SettingsFileOperations:
     def _build_general_app_section(self, tr):
         """常规页的应用级设置：界面语言与日志等级。"""
         group = QGroupBox(tr("general_app_settings", "应用"))
-        layout = QFormLayout()
+        layout = self._settings_form(group)
 
         lang_combo = QComboBox()
         lang_combo.setObjectName("language_combo")
@@ -840,12 +841,11 @@ class SettingsFileOperations:
         hint.setStyleSheet(AppStyles.hint_label_style())
         layout.addRow(hint)
 
-        group.setLayout(layout)
         return group
 
     def _build_close_behavior_section(self, tr):
         group = QGroupBox(tr("close_behavior_settings", "关闭行为"))
-        layout = QFormLayout()
+        layout = self._settings_form(group)
 
         close_combo = QComboBox()
         close_combo.setObjectName("close_behavior_combo")
@@ -864,7 +864,6 @@ class SettingsFileOperations:
                 close_combo.setCurrentIndex(0)
 
         layout.addRow(tr("close_action_label", "关闭窗口时:"), close_combo)
-        group.setLayout(layout)
         return group
 
     def _build_screensaver_section(self, tr):
@@ -891,7 +890,7 @@ class SettingsFileOperations:
             return minutes if minutes in (1, 5, 10, 30, 60) else default
 
         group = QGroupBox(tr("screensaver_settings", "屏保"))
-        layout = QFormLayout()
+        layout = self._settings_form(group)
 
         enabled_check = QCheckBox(tr("screensaver_enabled", "启用屏保"))
         enabled_check.setObjectName("screensaver_enabled_check")
@@ -917,7 +916,6 @@ class SettingsFileOperations:
 
         layout.addRow(enabled_check)
         layout.addRow(tr("screensaver_wait_label", "等待时间:"), idle_combo)
-        group.setLayout(layout)
         return group
 
     def _build_github_proxy_section(self, tr):
@@ -928,7 +926,7 @@ class SettingsFileOperations:
         from utils import github_proxy
 
         group = QGroupBox(tr("github_proxy_settings", "GitHub 加速代理"))
-        layout = QFormLayout()
+        layout = self._settings_form(group)
 
         enabled_check = QCheckBox(tr("github_proxy_enabled", "启用 GitHub 加速代理"))
         enabled_check.setObjectName("github_proxy_enabled_check")
@@ -957,7 +955,6 @@ class SettingsFileOperations:
         hint.setStyleSheet(AppStyles.hint_label_style())
         layout.addRow(hint)
 
-        group.setLayout(layout)
         return group
 
     def _build_connection_section(self, tr, playback_settings):
@@ -967,7 +964,7 @@ class SettingsFileOperations:
         仅界面位置从「播放设置」迁到「网络」，老配置无需迁移。
         """
         group = QGroupBox(tr("connection_settings", "连接"))
-        layout = QFormLayout()
+        layout = self._settings_form(group)
 
         tls_check = QCheckBox(tr("tls_verify_label", "TLS Verify"))
         tls_check.setObjectName("tls_check")
@@ -998,7 +995,6 @@ class SettingsFileOperations:
         scope_hint.setStyleSheet(AppStyles.hint_label_style())
         layout.addRow(scope_hint)
 
-        group.setLayout(layout)
         return group
 
     def _build_network_stream_section(self, tr, playback_settings):
@@ -1008,7 +1004,7 @@ class SettingsFileOperations:
         Playback.http_proxy / http_referer / http_headers。
         """
         group = QGroupBox(tr("network_stream_settings", "流媒体请求"))
-        layout = QFormLayout()
+        layout = self._settings_form(group)
 
         proxy_edit = QLineEdit()
         proxy_edit.setObjectName("http_proxy_edit")
@@ -1031,29 +1027,20 @@ class SettingsFileOperations:
         headers_edit = QPlainTextEdit()
         headers_edit.setObjectName("http_headers_edit")
         headers_edit.setPlaceholderText("Key: Value\nKey2: Value2")
-        headers_edit.setFixedHeight(96)
+        headers_edit.setFixedHeight(self._sx(64))
         headers_edit.setPlainText(playback_settings.get('http_headers', '') or '')
         layout.addRow(tr("network_enhance_group_headers", "HTTP 请求头"), headers_edit)
 
         hint = QLabel(tr(
             "network_stream_hint",
-            "代理只支持 http:// 或 https://；socks5:// 会被 mpv 忽略，保存时也会被拦下。"
-            "Referer 与自定义请求头同时用于播放器和订阅源/EPG 下载；User-Agent 用于播放器，"
-            "下载 UA 请在「扫描整理 → 网络参数」中设置。"
+            "代理仅支持 http(s)。Referer 与自定义请求头用于播放器及订阅源/EPG 下载；"
+            "User-Agent 仅用于播放器，下载 UA 在「扫描整理 → 网络参数」设置。"
+            "修改在切换频道或重新打开后生效。"
         ))
         hint.setWordWrap(True)
         hint.setStyleSheet(AppStyles.hint_label_style())
         layout.addRow(hint)
 
-        timing_hint = QLabel(tr(
-            "network_stream_timing_hint",
-            "以上修改对当前正在播放的流不生效：切换到该频道或重新打开频道后才会用新的请求参数。"
-        ))
-        timing_hint.setWordWrap(True)
-        timing_hint.setStyleSheet(AppStyles.hint_label_style())
-        layout.addRow(timing_hint)
-
-        group.setLayout(layout)
         return group
 
     def _build_server_section(self, tr):
@@ -1067,7 +1054,7 @@ class SettingsFileOperations:
         settings = self.window.config.load_server_settings()
 
         group = QGroupBox(tr("server_settings", "服务设置"))
-        layout = QVBoxLayout(group)
+        layout = self._settings_box(group)
 
         status_label = QLabel(tr("server_status_loading", "正在读取服务状态…"))
         status_label.setObjectName("server_status_label")
@@ -1198,7 +1185,6 @@ class SettingsFileOperations:
         # 首屏绘制后再导入服务模块并读取状态，避免点击页签时同步等待 Flask 初始化
         QTimer.singleShot(0, _refresh_status)
 
-        group.setLayout(layout)
         return group
 
     def _build_sync_section(self, tr):
@@ -1214,19 +1200,24 @@ class SettingsFileOperations:
         manager = get_sync_service()
 
         container = QWidget()
-        outer = QVBoxLayout(container)
+        # 两列卡片：左「本机与状态」、右「设备与配对」，两列各自内部滚动，
+        # 不再把所有内容竖向堆成一长条。
+        outer = QHBoxLayout(container)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(8)
 
-        group = QGroupBox(tr("lan_sync_settings", "局域网同步（收藏与订阅源）"))
+        group = QGroupBox(tr("lan_sync_local_status", "本机与状态"))
         layout = QVBoxLayout(group)
+        layout.setContentsMargins(8, 4, 8, 6)
+        layout.setSpacing(4)
 
         enable_check = QCheckBox(tr("lan_sync_enable", "在本机开启局域网同步"))
         enable_check.setObjectName("sync_enable_check")
         enable_check.setChecked(bool(settings.get("enabled")))
         layout.addWidget(enable_check)
 
-        form = QFormLayout()
+        form = self._settings_form()
+        form.setContentsMargins(0, 0, 0, 0)
         name_edit = QLineEdit(settings.get("device_name") or "")
         name_edit.setObjectName("sync_device_name_edit")
         name_edit.setPlaceholderText(tr("lan_sync_name_hint", "留空使用计算机名"))
@@ -1236,6 +1227,7 @@ class SettingsFileOperations:
         port_spin.setObjectName("sync_port_spin")
         port_spin.setRange(1024, 65535)
         port_spin.setValue(int(settings.get("port") or 8787))
+        port_spin.setFixedWidth(self._sx(110))
         form.addRow(QLabel(tr("lan_sync_port", "本机端口")), port_spin)
         layout.addLayout(form)
 
@@ -1253,25 +1245,41 @@ class SettingsFileOperations:
         layout.addWidget(conflicts_label)
         conflict_list = QListWidget()
         conflict_list.setObjectName("sync_conflict_list")
-        conflict_list.setMinimumHeight(70)
+        conflict_list.setFixedHeight(self._sx(56))
+        conflict_list.setSizeAdjustPolicy(QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
+        conflict_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(conflict_list)
+
+        button_row = QHBoxLayout()
+        sync_button = QPushButton(tr("lan_sync_now", "立即同步"))
+        sync_button.setObjectName("sync_now_button")
+        sync_button.setStyleSheet(AppStyles.common_button_style())
+        unpair_button = QPushButton(tr("lan_sync_unpair", "取消配对"))
+        unpair_button.setObjectName("sync_unpair_button")
+        unpair_button.setStyleSheet(AppStyles.common_button_style())
+        button_row.addWidget(sync_button)
+        button_row.addWidget(unpair_button)
+        button_row.addStretch(1)
+        layout.addLayout(button_row)
 
         hint = QLabel(tr(
             "lan_sync_hint",
-            "只在本机局域网内生效，不经过互联网；同网段会自动发现已开启同步的设备，"
-            "也可手动输入 IP 配对。配对后收藏和订阅源会自动双向同步，"
-            "每条源的启用状态一起同步（可同时启用多个源聚合播放）；"
-            "取消收藏不会因为另一台设备仍保留而被合并回来。"))
+            "只在本机局域网生效，不经过互联网；同网段设备会自动发现，也可输入 IP 配对。"
+            "配对后收藏与订阅源双向同步，启用状态一起同步。"))
         hint.setWordWrap(True)
         hint.setStyleSheet(AppStyles.hint_label_style())
         layout.addWidget(hint)
-        outer.addWidget(group)
+        outer.addWidget(group, 1)
 
         peers_group = QGroupBox(tr("lan_sync_peers", "已配对设备"))
         peers_layout = QVBoxLayout(peers_group)
+        peers_layout.setContentsMargins(8, 4, 8, 6)
+        peers_layout.setSpacing(4)
         peer_list = QListWidget()
         peer_list.setObjectName("sync_peer_list")
-        peer_list.setMinimumHeight(110)
+        peer_list.setFixedHeight(self._sx(100))
+        peer_list.setSizeAdjustPolicy(QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
+        peer_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         peers_layout.addWidget(peer_list)
 
         discovered_label = QLabel(tr(
@@ -1280,7 +1288,9 @@ class SettingsFileOperations:
         peers_layout.addWidget(discovered_label)
         discovered_list = QListWidget()
         discovered_list.setObjectName("sync_discovered_list")
-        discovered_list.setMinimumHeight(90)
+        discovered_list.setFixedHeight(self._sx(78))
+        discovered_list.setSizeAdjustPolicy(QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
+        discovered_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         peers_layout.addWidget(discovered_list)
         discovered_row = QHBoxLayout()
         discovered_row.addStretch()
@@ -1302,19 +1312,7 @@ class SettingsFileOperations:
         pair_button.setStyleSheet(AppStyles.common_button_style())
         add_row.addWidget(pair_button)
         peers_layout.addLayout(add_row)
-
-        button_row = QHBoxLayout()
-        button_row.addStretch()
-        sync_button = QPushButton(tr("lan_sync_now", "立即同步"))
-        sync_button.setObjectName("sync_now_button")
-        sync_button.setStyleSheet(AppStyles.common_button_style())
-        unpair_button = QPushButton(tr("lan_sync_unpair", "取消配对"))
-        unpair_button.setObjectName("sync_unpair_button")
-        unpair_button.setStyleSheet(AppStyles.common_button_style())
-        button_row.addWidget(sync_button)
-        button_row.addWidget(unpair_button)
-        peers_layout.addLayout(button_row)
-        outer.addWidget(peers_group)
+        outer.addWidget(peers_group, 1)
 
         def refresh_peers():
             peer_list.clear()
@@ -1556,7 +1554,7 @@ class SettingsFileOperations:
         常用分辨率下一屏放下；返回三个 QGroupBox。
         """
         basic = QGroupBox(tr("protocol_settings", "Protocol Settings"))
-        layout = QFormLayout(basic)
+        layout = self._settings_form(basic)
 
         rtsp_transport_combo = QComboBox()
         rtsp_transport_combo.setObjectName("rtsp_transport_combo")
@@ -1654,12 +1652,12 @@ class SettingsFileOperations:
         def _hlg_effective_text():
             if hlg_peak_combo.currentData() == 'manual':
                 return tr("hlg_peak_effective_manual",
-                          "当前: 手动 {value} nit").format(value=hlg_peak_spin.value())
+                          "手动 {value} nit").format(value=hlg_peak_spin.value())
             if panel_peak and panel_peak > 0:
                 return tr("hlg_peak_effective_auto",
-                          "当前: 自动（面板 {value} nit）").format(
+                          "自动 {value} nit").format(
                               value=int(round(panel_peak)))
-            return tr("hlg_peak_effective_unknown", "当前: 自动（面板峰值未知）")
+            return tr("hlg_peak_effective_unknown", "自动")
 
         def _sync_hlg_peak():
             hlg_peak_spin.setEnabled(hlg_peak_combo.currentData() == 'manual')
@@ -1691,10 +1689,9 @@ class SettingsFileOperations:
         for combo in (rtsp_transport_combo, hwdec_combo, passthrough_combo, hdr_combo,
                       hlg_peak_combo):
             self._shrink_combo(combo)
-        basic.setLayout(layout)
 
         advanced = QGroupBox(tr("protocol_advanced_settings", "高级视频参数"))
-        layout = QFormLayout(advanced)
+        layout = self._settings_form(advanced)
 
         # ---- 高级参数：视频输出 / 视频同步 / 丢帧策略 / 缓存 override ----
         # 这些参数原仅由播放器内部按 HDR 模式和流类型自动推导；PC 端开放给用户
@@ -1811,10 +1808,8 @@ class SettingsFileOperations:
         # 缓存 override：留空或 0 表示保持播放器内部动态计算值（按流类型/HDR/分辨率自适应）
         for combo in (vo_combo, vsync_combo, framedrop_combo, deinterlace_combo):
             self._shrink_combo(combo)
-        advanced.setLayout(layout)
-
         cache = QGroupBox(tr("protocol_cache_settings", "缓存与探测覆盖"))
-        layout = QFormLayout(cache)
+        layout = self._settings_form(cache)
 
         cache_secs_edit = QLineEdit()
         cache_secs_edit.setObjectName("cache_secs_override_edit")
@@ -1924,7 +1919,6 @@ class SettingsFileOperations:
                "to load or fail with corrupt packet warnings.")
         )
 
-        cache.setLayout(layout)
         return basic, advanced, cache
 
     def _build_playback_extras_groups(self, tr, playback_settings):
@@ -1935,7 +1929,7 @@ class SettingsFileOperations:
         返回 (播放行为, 图像, 音频, 字幕, 底部说明)，设置页按列排布。
         """
         behavior = QGroupBox(tr("playback_extras_settings", "播放行为"))
-        layout = QFormLayout(behavior)
+        layout = self._settings_form(behavior)
 
         queue_combo = QComboBox()
         queue_combo.setObjectName("queue_mode_combo")
@@ -2064,18 +2058,26 @@ class SettingsFileOperations:
             flip_combo.addItem(label, value)
         flip_combo.setCurrentIndex(
             max(0, flip_combo.findData(eq_cfg.get('video_flip', '') or '')))
-        video_fields.append((tr("video_eq_flip", "镜像翻转"), flip_combo))
-
-        reset_check = QCheckBox(tr("video_eq_reset_on_new_file", "切换文件时自动重置"))
+        self._shrink_combo(flip_combo)
+        self._shrink_combo(rotate_combo)
+        reset_check = QCheckBox(tr("video_eq_reset_short", "自动重置"))
         reset_check.setObjectName("video_eq_reset_check")
         reset_check.setChecked(bool(eq_cfg.get('reset_on_new_file', False)))
+        reset_check.setToolTip(tr("video_eq_reset_on_new_file", "切换文件时自动重置"))
+        # 与镜像翻转同排，少占一行；完整说明放在 tooltip
+        flip_reset_row = QWidget()
+        flip_reset_layout = QHBoxLayout(flip_reset_row)
+        flip_reset_layout.setContentsMargins(0, 0, 0, 0)
+        flip_reset_layout.setSpacing(6)
+        flip_reset_layout.addWidget(flip_combo, 1)
+        flip_reset_layout.addWidget(reset_check)
+        video_fields.append((tr("video_eq_flip", "镜像翻转"), flip_reset_row))
 
         video_grid = self._compact_grid(video_box)
         for index, (label_text, field_widget) in enumerate(video_fields):
             grid_row, grid_col = divmod(index, 2)
             video_grid.addWidget(
                 self._compact_field(label_text, field_widget), grid_row, grid_col)
-        video_grid.addWidget(reset_check, (len(video_fields) + 1) // 2, 0, 1, 2)
 
         # ---- 音频调整（核心参数） ----
         audio_cfg = self.window.config.load_audio_eq() if self.window.config else {}
@@ -2146,7 +2148,7 @@ class SettingsFileOperations:
             slider = QSlider(Qt.Orientation.Vertical)
             slider.setObjectName(f"audio_eq_band_{i}_slider")
             slider.setRange(-12, 12)
-            slider.setFixedHeight(72)
+            slider.setFixedHeight(self._sx(52))
             try:
                 band_value = int(round(float(eq_bands[i])))
             except (TypeError, ValueError):
@@ -2244,6 +2246,8 @@ class SettingsFileOperations:
         sub_visibility = QCheckBox(tr("sub_visibility", "显示字幕"))
         sub_visibility.setObjectName("sub_visibility_check")
         sub_visibility.setChecked(bool(sub_cfg.get('sub_visibility', True)))
+        # 与字幕位置同排，少占一行，避免本列把整页顶出滚动条
+        sub_pos_layout.addWidget(sub_visibility)
 
         sub_grid = self._compact_grid(sub_box)
         for index, (label_text, field_widget) in enumerate(sub_fields):
@@ -2254,7 +2258,6 @@ class SettingsFileOperations:
         sub_grid.addWidget(
             self._compact_field(tr("sub_pos", "字幕位置"), sub_pos_row),
             sub_pos_row_index, 0, 1, 2)
-        sub_grid.addWidget(sub_visibility, sub_pos_row_index + 1, 0, 1, 2)
 
         hint = QLabel(tr(
             "playback_extras_hint",
@@ -2264,7 +2267,6 @@ class SettingsFileOperations:
         hint.setWordWrap(True)
         hint.setStyleSheet(AppStyles.hint_label_style())
 
-        behavior.setLayout(layout)
         return behavior, video_box, audio_box, sub_box, hint
 
     def _build_playback_extras_section(self, tr, playback_settings):
@@ -2292,11 +2294,40 @@ class SettingsFileOperations:
         combo.setMinimumContentsLength(0)
 
     @staticmethod
+    def _sx(px):
+        """设置页里的固定尺寸统一按界面缩放换算，125%/150% 下不挤字。"""
+        from ui import typography
+        return typography.scale_px(px)
+
+    @staticmethod
     def _form_label(text):
         """表单行标签：允许换行，窄列时最小宽度可压缩。"""
         label = QLabel(text)
         label.setWordWrap(True)
         return label
+
+    @staticmethod
+    def _settings_form(group=None):
+        """设置页统一的表单布局：行距、边距、标签对齐与控件基线一致。
+
+        传入 group 时直接作为该分组的布局；不传则返回可嵌套的子布局。
+        """
+        form = QFormLayout(group) if group is not None else QFormLayout()
+        form.setContentsMargins(8, 2, 8, 4)
+        form.setHorizontalSpacing(8)
+        form.setVerticalSpacing(3)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        return form
+
+    @staticmethod
+    def _settings_box(group):
+        """设置页统一的分组内容布局（纵向）：紧凑但不贴边。"""
+        box = QVBoxLayout(group)
+        box.setContentsMargins(8, 2, 8, 4)
+        box.setSpacing(4)
+        return box
 
     @staticmethod
     def _combo_row(combo, max_width=240):
@@ -2332,9 +2363,9 @@ class SettingsFileOperations:
     def _compact_grid(group):
         """两列紧凑网格：每行放两个「标签+控件」，行距压到最小。"""
         grid = QGridLayout(group)
-        grid.setContentsMargins(8, 6, 8, 6)
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(4)
+        grid.setContentsMargins(4, 2, 4, 4)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(2)
         return grid
 
     @staticmethod
@@ -2367,7 +2398,8 @@ class SettingsFileOperations:
         group = QGroupBox(tr("logo_source_settings", "台标来源"))
         layout = QVBoxLayout()
         layout.setContentsMargins(10, 4, 10, 6)
-        layout.setSpacing(6)
+        layout.setContentsMargins(8, 4, 8, 6)
+        layout.setSpacing(4)
 
         hint = QLabel(tr(
             "logo_source_hint",
@@ -2379,11 +2411,11 @@ class SettingsFileOperations:
         layout.addWidget(hint)
 
         body = QHBoxLayout()
-        body.setSpacing(16)
+        body.setSpacing(12)
 
         # 左：四行来源。上移/下移按钮放在各自行尾，和行是一体的
         left = QVBoxLayout()
-        left.setSpacing(4)
+        left.setSpacing(2)
         order_label = QLabel(tr("logo_source_order", "来源顺序（上移/下移调整兜底优先级）"))
         order_label.setStyleSheet("font-weight: 600;")
         left.addWidget(order_label)
@@ -2479,13 +2511,18 @@ class SettingsFileOperations:
 
         group = QGroupBox(tr(title_key, title_default))
         layout = QVBoxLayout()
+        layout.setContentsMargins(8, 4, 8, 6)
+        layout.setSpacing(4)
 
         sources_label = QLabel(tr(sources_label_key, sources_label_default))
         # 长标签允许换行，否则它的文本宽度会顶住整列，窄窗口下把整页撑出横向滚动条
         sources_label.setWordWrap(True)
         list_widget = QListWidget()
         list_widget.setObjectName(list_obj_name)
-        list_widget.setMaximumHeight(160)
+        # 列表固定高度，内部滚动；不再按内容把整页撑高
+        list_widget.setFixedHeight(self._sx(92))
+        list_widget.setSizeAdjustPolicy(QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
+        list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         add_btn = QPushButton(tr("add_source", "+ Add Source"))
         remove_btn = QPushButton(tr("remove_source", "- Remove Selected"))
@@ -2501,26 +2538,28 @@ class SettingsFileOperations:
         new_name_edit.setPlaceholderText(tr("enter_source_name", "Source name (optional)"))
 
         # URL 与名称各占一行：以前挤在同一行，两列并排时 URL 只剩几十像素，几乎没法输入
+        url_label = QLabel("URL:")
+        url_label.setFixedWidth(self._sx(38))
+        url_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         url_row = QHBoxLayout()
-        url_row.setSpacing(6)
-        url_row.addWidget(QLabel("URL:"))
+        url_row.setSpacing(4)
+        url_row.addWidget(url_label)
         url_row.addWidget(new_url_edit, 1)
+        name_label = QLabel(tr("source_name_short", "Name:"))
+        name_label.setFixedWidth(self._sx(38))
+        name_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         name_row = QHBoxLayout()
-        name_row.setSpacing(6)
-        name_row.addWidget(QLabel(tr("source_name_short", "Name:")))
+        name_row.setSpacing(4)
+        name_row.addWidget(name_label)
         name_row.addWidget(new_name_edit, 1)
         input_layout.addLayout(url_row)
         input_layout.addLayout(name_row)
-
-        btn_layout = QHBoxLayout()
-        btn_layout.addWidget(add_btn)
-        btn_layout.addWidget(remove_btn)
-        btn_layout.addStretch()
 
         interval_label = QLabel(tr("update_interval_colon", "Update interval (minutes):"))
         interval_combo = QComboBox()
         interval_combo.setObjectName(interval_obj_name)
         interval_combo.addItems(["15", "30", "60", "120", "240", "480", "720"])
+        interval_combo.setFixedWidth(self._sx(76))
 
         if self.window.config and not playback:
             interval_value = self.window.config.get_value(config_section, 'update_interval', '60')
@@ -2528,13 +2567,28 @@ class SettingsFileOperations:
             if idx >= 0:
                 interval_combo.setCurrentIndex(idx)
 
-        layout.addWidget(sources_label)
-        layout.addWidget(list_widget)
-        layout.addWidget(input_widget)
-        layout.addLayout(btn_layout)
+        # 增删按钮贴在列表右侧竖排，既固定了操作位置，也不再横向撑宽整张卡片
+        list_row = QHBoxLayout()
+        list_row.setSpacing(6)
+        list_row.addWidget(list_widget, 1)
+        btn_col = QVBoxLayout()
+        btn_col.setSpacing(4)
+        btn_col.addWidget(add_btn)
+        btn_col.addWidget(remove_btn)
+        btn_col.addStretch(1)
+        list_row.addLayout(btn_col)
+
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(6)
         if not playback:
-            layout.addWidget(interval_label)
-            layout.addWidget(interval_combo)
+            bottom_row.addWidget(interval_label)
+            bottom_row.addWidget(interval_combo)
+        bottom_row.addStretch(1)
+
+        layout.addWidget(sources_label)
+        layout.addLayout(list_row)
+        layout.addWidget(input_widget)
+        layout.addLayout(bottom_row)
 
         group.setLayout(layout)
 
