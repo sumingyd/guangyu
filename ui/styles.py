@@ -14,11 +14,12 @@ from ui.styles_player import StylesPlayer
 from ui.styles_window import StylesWindow
 from ui.styles_common import StylesCommon
 from ui.styles_dialog import StylesDialog
+from ui.styles_settings import StylesSettings
 
 
 class AppStyles(
     StylesIcons, StylesDecorations, StylesPlayer,
-    StylesWindow, StylesCommon, StylesDialog,
+    StylesWindow, StylesCommon, StylesDialog, StylesSettings,
 ):
     """应用样式管理类 - 支持颜色模式×视觉风格双维度主题。
 
@@ -33,7 +34,7 @@ import sys as _sys
 for _module_name in (
     'ui.styles_base', 'ui.styles_icons', 'ui.styles_decorations',
     'ui.styles_player', 'ui.styles_window', 'ui.styles_common',
-    'ui.styles_dialog',
+    'ui.styles_dialog', 'ui.styles_settings',
 ):
     _sys.modules[_module_name].AppStyles = AppStyles
 

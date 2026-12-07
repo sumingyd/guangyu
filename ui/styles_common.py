@@ -219,7 +219,7 @@ class StylesCommon(StylesBase):
         """
 
     @staticmethod
-    def common_combo_box_style() -> str:
+    def common_combo_box_style(min_width: int = 120) -> str:
         colors = AppStyles._get_colors()
         r = AppStyles._get_style_border_radius()
         ff = AppStyles._get_style_font_family()
@@ -235,7 +235,7 @@ class StylesCommon(StylesBase):
                 padding: {pad};
                 font-size: 12px;
                 font-family: {ff};
-                min-width: 120px;
+                min-width: {min_width}px;
             }}
             QComboBox:focus {{
                 {inp_focus}

@@ -420,12 +420,26 @@ class ThemeManager(Singleton, QtCore.QObject):
             return AppStyles.common_line_edit_style()
 
         def _combo_box_style(w):
+            if w.property('settingsControl'):
+                try:
+                    min_width = int(w.property('settingsMinWidth') or 0)
+                except (TypeError, ValueError):
+                    min_width = 0
+                return AppStyles.common_combo_box_style(min_width)
             if w.styleSheet() and not w.property('_themeManagedInput'):
                 return None
             w.setProperty('_themeManagedInput', True)
             return AppStyles.common_combo_box_style()
 
+        _SETTINGS_LABEL_ROLES = {
+            'settingsHint', 'settingsFieldLabel', 'settingsSectionLabel',
+        }
+
         def _label_style(w):
+            # 设置页的文字层级由 AppStyles.settings_label_style 统一管理，
+            # 主题切换时也要跟着重算，不能被“有 objectName 就跳过”漏掉。
+            if w.objectName() in _SETTINGS_LABEL_ROLES:
+                return AppStyles.settings_label_style(w.objectName())
             # 有 objectName / style_type / 应用自定义样式的标签由创建方自管
             if getattr(w, 'style_type', None) or w.objectName():
                 return None
@@ -435,10 +449,14 @@ class ThemeManager(Singleton, QtCore.QObject):
             return AppStyles.label_style() if hasattr(AppStyles, 'label_style') else None
 
         style_map = {
-            QtWidgets.QPushButton: lambda w: AppStyles.button_style() if not hasattr(w, 'style_type') else (
-                AppStyles.apply_button_style() if w.style_type == 'apply' else
-                AppStyles.cancel_button_style() if w.style_type == 'cancel' else
-                AppStyles.button_style()
+            QtWidgets.QPushButton: lambda w: (
+                AppStyles.settings_primary_button_style()
+                if w.property('settingsPrimary')
+                else AppStyles.button_style() if not hasattr(w, 'style_type') else (
+                    AppStyles.apply_button_style() if w.style_type == 'apply' else
+                    AppStyles.cancel_button_style() if w.style_type == 'cancel' else
+                    AppStyles.button_style()
+                )
             ),
             QtWidgets.QTableView: lambda w: AppStyles.list_style(),
             QtWidgets.QTableWidget: lambda w: AppStyles.list_style(),
@@ -458,7 +476,11 @@ class ThemeManager(Singleton, QtCore.QObject):
                 if hasattr(AppStyles, 'common_radio_button_style') else None
             ),
             QtWidgets.QProgressBar: lambda w: AppStyles.progress_style(),
-            QtWidgets.QGroupBox: lambda w: AppStyles.common_group_box_style(),
+            QtWidgets.QGroupBox: lambda w: (
+                AppStyles.settings_card_style()
+                if w.objectName() == 'settingsCard'
+                else AppStyles.common_group_box_style()
+            ),
             QtWidgets.QScrollArea: lambda w: (
                 AppStyles.scroll_area_style()
                 if hasattr(AppStyles, 'scroll_area_style') else None
@@ -471,7 +493,15 @@ class ThemeManager(Singleton, QtCore.QObject):
                 AppStyles.text_edit_style()
                 if hasattr(AppStyles, 'text_edit_style') else None
             ),
+            QtWidgets.QPlainTextEdit: lambda w: (
+                AppStyles.text_edit_style()
+                if hasattr(AppStyles, 'text_edit_style') else None
+            ),
             QtWidgets.QFrame: lambda w: None if hasattr(w, 'style_type') else None,
+            QtWidgets.QWidget: lambda w: (
+                AppStyles.settings_footer_style()
+                if w.objectName() == 'settingsFooter' else None
+            ),
         }
         spin_style = AppStyles.common_spin_box_style() if hasattr(AppStyles, 'common_spin_box_style') else None
         if spin_style:
@@ -484,6 +514,11 @@ class ThemeManager(Singleton, QtCore.QObject):
             if self._is_in_managed_widget(widget):
                 continue
             widget_type = type(widget)
+            # QSpinBox 内部的编辑框不要再当成普通输入框套一套完整边框/内边距，
+            # 否则会撑高于数字框，缩放后文字被裁。
+            if (widget_type is QtWidgets.QLineEdit
+                    and isinstance(widget.parent(), QtWidgets.QAbstractSpinBox)):
+                continue
             style_func = style_map.get(widget_type)
             if style_func:
                 try:
@@ -494,10 +529,13 @@ class ThemeManager(Singleton, QtCore.QObject):
                             widget.setStyleSheet(new_style)
                 except Exception as e:
                     logger.debug(f"_update_child_widgets: {e}")
-            elif widget_type is QtWidgets.QSpinBox and spin_style:
+            elif widget_type is QtWidgets.QSpinBox and (
+                    widget.property('settingsControl') or spin_style):
                 try:
-                    if widget.styleSheet() != spin_style:
-                        widget.setStyleSheet(spin_style)
+                    style = (AppStyles.settings_spin_box_style()
+                             if widget.property('settingsControl') else spin_style)
+                    if widget.styleSheet() != style:
+                        widget.setStyleSheet(style)
                 except Exception as e:
                     logger.debug(f"_update_child_widgets: {e}")
 
