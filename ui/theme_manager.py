@@ -400,6 +400,17 @@ class ThemeManager(Singleton, QtCore.QObject):
             w = w.parent()
         return False
 
+    def apply_theme_to_widgets(self, parent: QtWidgets.QWidget):
+        """对后创建的页面/控件补一次按当前主题的控件样式。
+
+        设置页改为按页签懒加载后，后建的页不在 ``register_window`` 的遍历范围里，
+        需要单独补一遍；窗口级 QSS 由父级级联，不用重复设置。
+        """
+        try:
+            self._update_child_widgets(parent)
+        except Exception as e:
+            logger.debug(f"apply_theme_to_widgets: {e}")
+
     def _update_child_widgets(self, parent: QtWidgets.QWidget):
         def _line_edit_style(w):
             # 只兜底没有自管样式的输入框；应用显式设置过的样式不能覆盖

@@ -336,181 +336,204 @@ class SettingsFileOperations:
         main_layout = QVBoxLayout(dialog)
         main_layout.setContentsMargins(8, 8, 8, 8)
 
-        # 使用 Tab 分页，避免单页内容过长
+        # 使用 Tab 分页，避免单页内容过长。
+        # 各页内容按需构建（懒加载）：打开设置时只构建首屏页，重模块导入、
+        # 设备探测和大量控件的主题计算都推迟到用户真正切到该页时。
         tab_widget = QTabWidget()
         tab_widget.setObjectName("settings_tab_widget")
-
-        # ===== Tab 1：常规（关闭行为 + 屏保，应用级设置）=====
-        general_tab = QWidget()
-        general_tab_layout = QVBoxLayout(general_tab)
-        general_tab_layout.setContentsMargins(0, 0, 0, 0)
-
-        general_content = QWidget()
-        general_content_layout = QHBoxLayout(general_content)
-        general_content_layout.setContentsMargins(0, 0, 0, 0)
-        general_content_layout.setSpacing(8)
-        screensaver_section = self._build_screensaver_section(tr)
-        general_left = QVBoxLayout()
-        general_left.setSpacing(6)
-        general_left.addWidget(self._build_general_app_section(tr))
-        general_left.addWidget(self._build_close_behavior_section(tr))
-        general_left.addStretch()
-        general_right = QVBoxLayout()
-        general_right.setSpacing(6)
-        general_right.addWidget(screensaver_section)
-        general_right.addStretch()
-        general_content_layout.addLayout(general_left, 1)
-        general_content_layout.addLayout(general_right, 1)
-
-        general_scroll = QScrollArea()
-        general_scroll.setWidgetResizable(True)
-        general_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        general_scroll.setWidget(general_content)
-        general_tab_layout.addWidget(general_scroll)
-
-        tab_widget.addTab(general_tab, tr("general_settings_tab", "常规"))
-
-        # ===== Tab 2：播放设置（只保留播放/解码相关项，可滚动）=====
-        playback_tab = QWidget()
-        playback_tab_layout = QVBoxLayout(playback_tab)
-        playback_tab_layout.setContentsMargins(0, 0, 0, 0)
-
-        playback_content = QWidget()
-        playback_content_layout = QHBoxLayout(playback_content)
-        playback_content_layout.setContentsMargins(0, 0, 0, 0)
-        playback_content_layout.setSpacing(8)
-        protocol_basic, protocol_advanced, protocol_cache = (
-            self._build_protocol_groups(tr, playback_settings))
-        behavior_group, video_group, audio_group, subtitle_group, extras_hint = (
-            self._build_playback_extras_groups(tr, playback_settings))
-        # 三列：协议 / 缓存+播放行为 / 图像+音频+字幕，常用分辨率下一屏放下
-        playback_col1 = QVBoxLayout()
-        playback_col1.setSpacing(6)
-        playback_col1.addWidget(protocol_basic)
-        playback_col1.addWidget(protocol_advanced)
-        playback_col1.addWidget(extras_hint)
-        playback_col1.addStretch()
-        playback_col2 = QVBoxLayout()
-        playback_col2.setSpacing(6)
-        playback_col2.addWidget(protocol_cache)
-        playback_col2.addWidget(behavior_group)
-        playback_col2.addStretch()
-        playback_col3 = QVBoxLayout()
-        playback_col3.setSpacing(6)
-        playback_col3.addWidget(video_group)
-        playback_col3.addWidget(audio_group)
-        playback_col3.addWidget(subtitle_group)
-        playback_col3.addStretch()
-        playback_content_layout.addLayout(playback_col1, 1)
-        playback_content_layout.addLayout(playback_col2, 1)
-        playback_content_layout.addLayout(playback_col3, 1)
-
-        playback_scroll = QScrollArea()
-        playback_scroll.setWidgetResizable(True)
-        playback_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        playback_scroll.setWidget(playback_content)
-        playback_tab_layout.addWidget(playback_scroll)
-
-        tab_widget.addTab(playback_tab, tr("playback_settings_tab", "播放设置"))
-
-        # ===== Tab 3：网络（连接相关 + GitHub 加速代理）=====
-        network_tab = QWidget()
-        network_tab_layout = QVBoxLayout(network_tab)
-        network_tab_layout.setContentsMargins(0, 0, 0, 0)
-
-        network_content = QWidget()
-        network_content_layout = QHBoxLayout(network_content)
-        network_content_layout.setContentsMargins(0, 0, 0, 0)
-        network_content_layout.setSpacing(8)
-        stream_section = self._build_network_stream_section(tr, playback_settings)
-        server_section = self._build_server_section(tr)
-        # 两列：连接+流媒体请求 / 加速代理+服务设置
-        network_left = QVBoxLayout()
-        network_left.setSpacing(6)
-        network_left.addWidget(self._build_connection_section(tr, playback_settings))
-        network_left.addWidget(stream_section)
-        network_left.addStretch()
-        network_right = QVBoxLayout()
-        network_right.setSpacing(6)
-        network_right.addWidget(self._build_github_proxy_section(tr))
-        network_right.addWidget(server_section)
-        network_right.addStretch()
-        network_content_layout.addLayout(network_left, 1)
-        network_content_layout.addLayout(network_right, 1)
-
-        network_scroll = QScrollArea()
-        network_scroll.setWidgetResizable(True)
-        network_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        network_scroll.setWidget(network_content)
-        network_tab_layout.addWidget(network_scroll)
-
-        tab_widget.addTab(network_tab, tr("network_settings_tab", "网络"))
-
-        # ===== Tab 4：订阅源管理（播放列表 + EPG + 台标来源）=====
-        subscription_tab = QWidget()
-        subscription_tab_layout = QVBoxLayout(subscription_tab)
-        subscription_tab_layout.setContentsMargins(0, 0, 0, 0)
-
-        playlist_section = self._build_subscription_section(tr, 'playlist', playback=False)
-        epg_section = self._build_subscription_section(tr, 'epg', playback=False)
-
-        subscription_content = QWidget()
-        subscription_content_layout = QVBoxLayout(subscription_content)
-        subscription_content_layout.setContentsMargins(0, 0, 0, 0)
-        subscription_content_layout.setSpacing(8)
-        # 分两层：上层两个订阅源列表并排（同类信息，等宽），
-        # 下层台标来源整行铺开，四行来源与规则模板各占一块，不再挤成第三列窄条。
-        sources_row = QHBoxLayout()
-        sources_row.setSpacing(8)
-        sources_row.addWidget(playlist_section['group'], 1)
-        sources_row.addWidget(epg_section['group'], 1)
-        subscription_content_layout.addLayout(sources_row)
-        subscription_content_layout.addWidget(self._build_logo_section(tr))
-        subscription_content_layout.addStretch()
-
-        subscription_scroll = QScrollArea()
-        subscription_scroll.setWidgetResizable(True)
-        subscription_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        subscription_scroll.setWidget(subscription_content)
-        subscription_tab_layout.addWidget(subscription_scroll)
-
-        tab_widget.addTab(subscription_tab, tr("subscription_sources_tab", "订阅源管理"))
-
-        # ===== Tab 5：外观（字号档位 + 界面缩放）=====
-        # 单独成页：常规页承载关闭行为/屏保，播放设置页承载解码参数，外观不属于两者，
-        # 且用户反馈「字小」时第一眼就能在 Tab 上看到「外观」。
-        appearance_tab = QWidget()
-        appearance_tab_layout = QVBoxLayout(appearance_tab)
-        appearance_tab_layout.setContentsMargins(0, 0, 0, 0)
-
-        appearance_content = QWidget()
-        appearance_content_layout = QVBoxLayout(appearance_content)
-        appearance_content_layout.setContentsMargins(0, 0, 0, 0)
-        self._build_appearance_section(tr, appearance_content_layout)
-
-        appearance_scroll = QScrollArea()
-        appearance_scroll.setWidgetResizable(True)
-        appearance_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        appearance_scroll.setWidget(appearance_content)
-        appearance_tab_layout.addWidget(appearance_scroll)
-
-        tab_widget.addTab(appearance_tab, tr("appearance_settings_tab", "外观"))
-
-        # ===== Tab 6：局域网同步（仅收藏）=====
-        sync_tab = QWidget()
-        sync_tab_layout = QVBoxLayout(sync_tab)
-        sync_tab_layout.setContentsMargins(0, 0, 0, 0)
-
-        sync_section = self._build_sync_section(tr)
-        sync_scroll = QScrollArea()
-        sync_scroll.setWidgetResizable(True)
-        sync_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        sync_scroll.setWidget(sync_section)
-        sync_tab_layout.addWidget(sync_scroll)
-
-        tab_widget.addTab(sync_tab, tr("lan_sync_tab", "同步"))
-
         main_layout.addWidget(tab_widget, 1)
+
+        tab_specs = [
+            ('general', 'general_settings_tab', '常规'),
+            ('playback', 'playback_settings_tab', '播放设置'),
+            ('network', 'network_settings_tab', '网络'),
+            ('subscription', 'subscription_sources_tab', '订阅源管理'),
+            ('appearance', 'appearance_settings_tab', '外观'),
+            ('sync', 'lan_sync_tab', '同步'),
+        ]
+        page_layouts = {}
+        page_widgets = {}
+        for key, title_key, title_default in tab_specs:
+            page = QWidget()
+            page_layout = QVBoxLayout(page)
+            page_layout.setContentsMargins(0, 0, 0, 0)
+            tab_widget.addTab(page, tr(title_key, title_default))
+            page_layouts[key] = page_layout
+            page_widgets[key] = page
+
+        built = set()
+        built_refs = {}
+
+        def _make_scroll(content):
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidget(content)
+            return scroll
+
+        def _build_general():
+            general_content = QWidget()
+            general_content_layout = QHBoxLayout(general_content)
+            general_content_layout.setContentsMargins(0, 0, 0, 0)
+            general_content_layout.setSpacing(8)
+            screensaver_section = self._build_screensaver_section(tr)
+            general_left = QVBoxLayout()
+            general_left.setSpacing(6)
+            general_left.addWidget(self._build_general_app_section(tr))
+            general_left.addWidget(self._build_close_behavior_section(tr))
+            general_left.addStretch()
+            general_right = QVBoxLayout()
+            general_right.setSpacing(6)
+            general_right.addWidget(screensaver_section)
+            general_right.addStretch()
+            general_content_layout.addLayout(general_left, 1)
+            general_content_layout.addLayout(general_right, 1)
+            scroll = _make_scroll(general_content)
+            page_layouts['general'].addWidget(scroll)
+            return {'scroll': scroll, 'screensaver': screensaver_section}
+
+        def _build_playback():
+            playback_content = QWidget()
+            playback_content_layout = QHBoxLayout(playback_content)
+            playback_content_layout.setContentsMargins(0, 0, 0, 0)
+            playback_content_layout.setSpacing(8)
+            protocol_basic, protocol_advanced, protocol_cache = (
+                self._build_protocol_groups(tr, playback_settings))
+            behavior_group, video_group, audio_group, subtitle_group, extras_hint = (
+                self._build_playback_extras_groups(tr, playback_settings))
+            # 三列：协议 / 缓存+播放行为 / 图像+音频+字幕
+            playback_col1 = QVBoxLayout()
+            playback_col1.setSpacing(6)
+            playback_col1.addWidget(protocol_basic)
+            playback_col1.addWidget(protocol_advanced)
+            playback_col1.addWidget(extras_hint)
+            playback_col1.addStretch()
+            playback_col2 = QVBoxLayout()
+            playback_col2.setSpacing(6)
+            playback_col2.addWidget(protocol_cache)
+            playback_col2.addWidget(behavior_group)
+            playback_col2.addStretch()
+            playback_col3 = QVBoxLayout()
+            playback_col3.setSpacing(6)
+            playback_col3.addWidget(video_group)
+            playback_col3.addWidget(audio_group)
+            playback_col3.addWidget(subtitle_group)
+            playback_col3.addStretch()
+            playback_content_layout.addLayout(playback_col1, 1)
+            playback_content_layout.addLayout(playback_col2, 1)
+            playback_content_layout.addLayout(playback_col3, 1)
+            scroll = _make_scroll(playback_content)
+            page_layouts['playback'].addWidget(scroll)
+            return {'scroll': scroll}
+
+        def _build_network():
+            network_content = QWidget()
+            network_content_layout = QHBoxLayout(network_content)
+            network_content_layout.setContentsMargins(0, 0, 0, 0)
+            network_content_layout.setSpacing(8)
+            stream_section = self._build_network_stream_section(tr, playback_settings)
+            server_section = self._build_server_section(tr)
+            # 两列：连接+流媒体请求 / 加速代理+服务设置
+            network_left = QVBoxLayout()
+            network_left.setSpacing(6)
+            network_left.addWidget(self._build_connection_section(tr, playback_settings))
+            network_left.addWidget(stream_section)
+            network_left.addStretch()
+            network_right = QVBoxLayout()
+            network_right.setSpacing(6)
+            network_right.addWidget(self._build_github_proxy_section(tr))
+            network_right.addWidget(server_section)
+            network_right.addStretch()
+            network_content_layout.addLayout(network_left, 1)
+            network_content_layout.addLayout(network_right, 1)
+            scroll = _make_scroll(network_content)
+            page_layouts['network'].addWidget(scroll)
+            return {'scroll': scroll,
+                    'stream_section': stream_section,
+                    'server_section': server_section}
+
+        def _build_subscription():
+            playlist_section = self._build_subscription_section(tr, 'playlist', playback=False)
+            epg_section = self._build_subscription_section(tr, 'epg', playback=False)
+            subscription_content = QWidget()
+            subscription_content_layout = QVBoxLayout(subscription_content)
+            subscription_content_layout.setContentsMargins(0, 0, 0, 0)
+            subscription_content_layout.setSpacing(8)
+            # 分两层：上层两个订阅源列表并排（同类信息，等宽），
+            # 下层台标来源整行铺开。
+            sources_row = QHBoxLayout()
+            sources_row.setSpacing(8)
+            sources_row.addWidget(playlist_section['group'], 1)
+            sources_row.addWidget(epg_section['group'], 1)
+            subscription_content_layout.addLayout(sources_row)
+            subscription_content_layout.addWidget(self._build_logo_section(tr))
+            subscription_content_layout.addStretch()
+            scroll = _make_scroll(subscription_content)
+            page_layouts['subscription'].addWidget(scroll)
+
+            self._connect_subscription_signals(playlist_section, epg_section)
+            if self.window.subscription_ui_ctrl:
+                self.window.subscription_ui_ctrl.load_subscription_sources_to_ui(
+                    pl_widget=playlist_section['list_widget'],
+                    epg_widget=epg_section['list_widget']
+                )
+            return {'scroll': scroll}
+
+        def _build_appearance():
+            # 外观页：单独成页，用户反馈「字小」时第一眼就能在 Tab 上看到。
+            appearance_content = QWidget()
+            appearance_content_layout = QVBoxLayout(appearance_content)
+            appearance_content_layout.setContentsMargins(0, 0, 0, 0)
+            self._build_appearance_section(tr, appearance_content_layout)
+            scroll = _make_scroll(appearance_content)
+            page_layouts['appearance'].addWidget(scroll)
+            return {'scroll': scroll}
+
+        def _build_sync():
+            sync_section = self._build_sync_section(tr)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidget(sync_section)
+            page_layouts['sync'].addWidget(scroll)
+            return {'scroll': scroll}
+
+        builders = {
+            'general': _build_general,
+            'playback': _build_playback,
+            'network': _build_network,
+            'subscription': _build_subscription,
+            'appearance': _build_appearance,
+            'sync': _build_sync,
+        }
+        key_by_index = {index: spec[0] for index, spec in enumerate(tab_specs)}
+
+        def ensure_tab(key):
+            if key in built:
+                return built_refs.get(key)
+            builder = builders.get(key)
+            if builder is None:
+                return None
+            refs = builder()
+            built.add(key)
+            built_refs[key] = refs
+            # 对话框已经显示后再构建的页不在 register_window 的遍历范围里，
+            # 这里只补本页的控件样式，窗口级 QSS 由父级级联。
+            if dialog.isVisible():
+                try:
+                    get_theme_manager().apply_theme_to_widgets(page_widgets[key])
+                except Exception as e:
+                    logger.debug(f"设置页应用主题失败: {e}")
+            return refs
+
+        def _on_tab_changed(index):
+            ensure_tab(key_by_index.get(index))
+
+        tab_widget.currentChanged.connect(_on_tab_changed)
+
+        def _ensure_all_tabs():
+            for key, _title_key, _title_default in tab_specs:
+                ensure_tab(key)
 
         # 记录打开对话框时的订阅配置，作为「保存」时判断是否需要重新下载的基线
         dialog._old_playlist_sources = [
@@ -519,8 +542,8 @@ class SettingsFileOperations:
             dict(s) for s in global_subscription_manager.get_epg_sources()]
         dialog._old_active_playlist_index = (
             global_subscription_manager.get_active_playlist_source_index())
-
-        self._connect_subscription_signals(playlist_section, epg_section)
+        # 「恢复默认」需要改到所有页的控件，先确保各页都已构建
+        dialog._ensure_all_tabs = _ensure_all_tabs
 
         button_layout = QHBoxLayout()
         reset_button = QPushButton(tr("reset_defaults", "恢复默认"))
@@ -539,35 +562,41 @@ class SettingsFileOperations:
         button_layout.addWidget(cancel_button)
         main_layout.addLayout(button_layout)
 
-        if self.window.subscription_ui_ctrl:
-            self.window.subscription_ui_ctrl.load_subscription_sources_to_ui(
-                pl_widget=playlist_section['list_widget'],
-                epg_widget=epg_section['list_widget']
-            )
-
-        self._apply_initial_dialog_size(dialog)
+        # 首屏只构建「常规」；指定入口时再构建目标页。
+        ensure_tab('general')
 
         if focus == 'screensaver':
-            # 屏保已迁到「常规」页签（索引 0），打开后滚动到屏保分组
+            # 屏保在「常规」页签（索引 0），打开后滚动到屏保分组
             tab_widget.setCurrentIndex(0)
+            general_refs = built_refs.get('general') or {}
+            general_scroll = general_refs.get('scroll')
+            screensaver_section = general_refs.get('screensaver')
 
             def _reveal_screensaver():
                 # 等对话框真正显示、滚动区几何确定后再定位，避免打开后停在顶部
-                if dialog.isVisible():
+                if (dialog.isVisible() and general_scroll is not None
+                        and screensaver_section is not None):
                     general_scroll.ensureWidgetVisible(screensaver_section, 0, 0)
 
             QTimer.singleShot(0, _reveal_screensaver)
 
         elif focus in ('network', 'network_stream'):
             # HTTP 服务 / 流媒体请求设置已并入「网络」页签（索引 2）
+            network_refs = ensure_tab('network') or {}
             tab_widget.setCurrentIndex(2)
-            target = stream_section if focus == 'network_stream' else server_section
+            network_scroll = network_refs.get('scroll')
+            target = (network_refs.get('stream_section')
+                      if focus == 'network_stream'
+                      else network_refs.get('server_section'))
 
             def _reveal_target():
-                if dialog.isVisible():
+                if (dialog.isVisible() and network_scroll is not None
+                        and target is not None):
                     network_scroll.ensureWidgetVisible(target, 0, 0)
 
             QTimer.singleShot(0, _reveal_target)
+
+        self._apply_initial_dialog_size(dialog)
 
         try:
             tm = get_theme_manager()
@@ -673,7 +702,6 @@ class SettingsFileOperations:
         min_w, min_h = typography.scale_size(680, 440)
         dialog.setMinimumSize(min_w, min_h)
         dialog.resize(min_w, min_h)
-        dialog.setStyleSheet(AppStyles.dialog_style())
         return dialog
 
     def _build_appearance_section(self, tr, parent_layout):
@@ -841,7 +869,26 @@ class SettingsFileOperations:
 
     def _build_screensaver_section(self, tr):
         """屏保分组：开关 + 等待时间（关闭开关时等待时间置灰）。"""
-        from controllers.screensaver_controller import parse_enabled, parse_minutes
+        # 这里只解析两个配置值。不再 import screensaver_controller，避免为了
+        # 一个开关把手势/音频回环频谱整套依赖拉进设置窗口的打开路径。
+        def _parse_enabled(value, default=True):
+            if isinstance(value, bool):
+                return value
+            if value is None:
+                return default
+            text = str(value).strip().lower()
+            if text in ('1', 'true', 'yes', 'on'):
+                return True
+            if text in ('0', 'false', 'no', 'off'):
+                return False
+            return default
+
+        def _parse_minutes(value, default=5):
+            try:
+                minutes = int(float(str(value).strip()))
+            except (TypeError, ValueError):
+                return default
+            return minutes if minutes in (1, 5, 10, 30, 60) else default
 
         group = QGroupBox(tr("screensaver_settings", "屏保"))
         layout = QFormLayout()
@@ -857,8 +904,8 @@ class SettingsFileOperations:
         enabled, minutes = True, 5
         config = self.window.config
         if config:
-            enabled = parse_enabled(config.get_value('ScreenSaver', 'enabled', 'true'), True)
-            minutes = parse_minutes(config.get_value('ScreenSaver', 'idle_minutes', '5'), 5)
+            enabled = _parse_enabled(config.get_value('ScreenSaver', 'enabled', 'true'), True)
+            minutes = _parse_minutes(config.get_value('ScreenSaver', 'idle_minutes', '5'), 5)
 
         enabled_check.setChecked(enabled)
         for i in range(idle_combo.count()):
@@ -1015,15 +1062,14 @@ class SettingsFileOperations:
         原先放在独立对话框里，现并入「网络」页签；配置键沿用
         Server.enabled/port/host/auto_start，老配置无需迁移。
         """
-        from server.app import get_server, start_server, stop_server, set_main_window
-        from server.routes import get_auth_token
-
+        # 服务模块（Flask 路由等）只在真正需要状态时才导入；设置窗口打开
+        # 和切到本页时先显示配置里的地址，状态稍后异步补齐。
         settings = self.window.config.load_server_settings()
 
         group = QGroupBox(tr("server_settings", "服务设置"))
         layout = QVBoxLayout(group)
 
-        status_label = QLabel()
+        status_label = QLabel(tr("server_status_loading", "正在读取服务状态…"))
         status_label.setObjectName("server_status_label")
         status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(status_label)
@@ -1082,6 +1128,8 @@ class SettingsFileOperations:
                                else tr("server_start", "启动服务"))
 
         def _refresh_status():
+            from server.app import get_server
+            from server.routes import get_auth_token
             server = get_server()
             is_running = server.is_running()
             configured_port = port_spin.value()
@@ -1114,6 +1162,8 @@ class SettingsFileOperations:
 
         def _on_toggle():
             try:
+                from server.app import get_server, start_server, stop_server, set_main_window
+                from server.routes import get_auth_token
                 set_main_window(self.window)
                 server = get_server()
                 if server.is_running():
@@ -1145,7 +1195,8 @@ class SettingsFileOperations:
                 _refresh_status()
 
         toggle_button.clicked.connect(_on_toggle)
-        _refresh_status()
+        # 首屏绘制后再导入服务模块并读取状态，避免点击页签时同步等待 Flask 初始化
+        QTimer.singleShot(0, _refresh_status)
 
         group.setLayout(layout)
         return group
@@ -1156,7 +1207,7 @@ class SettingsFileOperations:
         配对是「对方点一下允许」：本机输入对方 IP 发起请求，对方弹出的对话框
         里核对 6 位验证码后点允许即可；之后不再需要每次输入 PIN。
         """
-        from services.lan_sync.client import SyncError, parse_peer_address
+        # 同步客户端的导入较重（网络/加密依赖），只在真正点击配对时再加载。
         from services.sync_service import get_sync_service
 
         settings = self.window.config.load_sync_settings()
@@ -1454,6 +1505,7 @@ class SettingsFileOperations:
         def _on_pair():
             if manager is None:
                 return
+            from services.lan_sync.client import SyncError, parse_peer_address
             try:
                 host, port = parse_peer_address(ip_edit.text(), 8787)
             except SyncError as exc:
@@ -1576,12 +1628,9 @@ class SettingsFileOperations:
         layout.addRow(self._form_label(tr("hdr_output_mode_colon", "HDR Output:")), hdr_combo)
 
         # HLG 目标峰值：紧挨 HDR 输出，自动取面板峰值，也可手动指定
+        # 面板峰值探测会走 DXGI/注册表，延后到页签显示后再做，
+        # 避免构建播放设置页时卡住首屏。
         panel_peak = None
-        try:
-            from utils.hdr_detect import get_windows_display_peak_luminance
-            panel_peak = get_windows_display_peak_luminance()
-        except Exception:
-            panel_peak = None
 
         hlg_peak_combo = QComboBox()
         hlg_peak_combo.setObjectName("hlg_peak_mode_combo")
@@ -1619,6 +1668,17 @@ class SettingsFileOperations:
         hlg_peak_combo.currentIndexChanged.connect(lambda _=0: _sync_hlg_peak())
         hlg_peak_spin.valueChanged.connect(lambda _=0: _sync_hlg_peak())
         _sync_hlg_peak()
+
+        def _probe_panel_peak():
+            nonlocal panel_peak
+            try:
+                from utils.hdr_detect import get_windows_display_peak_luminance
+                panel_peak = get_windows_display_peak_luminance()
+            except Exception:
+                panel_peak = None
+            _sync_hlg_peak()
+
+        QTimer.singleShot(0, _probe_panel_peak)
 
         hlg_row = QHBoxLayout()
         hlg_row.setContentsMargins(0, 0, 0, 0)
@@ -2511,6 +2571,10 @@ class SettingsFileOperations:
 
     def _reset_settings_defaults(self, dialog):
         """把当前设置页的控件恢复为默认值（仍需要点「保存」才落盘）。"""
+        # 设置页按需构建；恢复默认要覆盖所有页，先把未构建的页补齐。
+        ensure_all = getattr(dialog, '_ensure_all_tabs', None)
+        if callable(ensure_all):
+            ensure_all()
         from services.mpv_common import DEFAULT_NETWORK_TIMEOUT_SEC
 
         def pick(name, value):
@@ -2672,8 +2736,10 @@ class SettingsFileOperations:
             if old_active_index is None:
                 old_active_index = global_subscription_manager.get_active_playlist_source_index()
 
-            new_playlist = self._extract_sources_from_ui('playlist')
-            new_epg = self._extract_sources_from_ui('epg')
+            # 订阅页未打开过时列表控件不存在，此时沿用打开对话框时的基线，
+            # 避免「只在别的页改了设置」把订阅源清空。
+            new_playlist = self._extract_sources_from_ui('playlist', fallback=old_playlist)
+            new_epg = self._extract_sources_from_ui('epg', fallback=old_epg)
             new_playback = self._extract_playback_settings(dialog)
 
             # 无条件写入：删光订阅源也要能保存为空
@@ -2718,12 +2784,11 @@ class SettingsFileOperations:
 
     def _save_logo_settings(self, dialog) -> bool:
         """保存台标来源顺序与规则模板；校验失败返回 False 并保持对话框。"""
-        from services.logo_resolver import get_logo_resolver
-
         rows_widget = dialog.findChild(_LogoSourcesWidget, "logo_source_rows")
         rule_edit = dialog.findChild(QLineEdit, "logo_rule_template_edit")
         if not isinstance(rows_widget, _LogoSourcesWidget):
             return True
+        from services.logo_resolver import get_logo_resolver
         if not isinstance(rule_edit, QLineEdit):
             rule_edit = None
 
@@ -2808,10 +2873,10 @@ class SettingsFileOperations:
             return text
         return ''
 
-    def _extract_sources_from_ui(self, source_type):
+    def _extract_sources_from_ui(self, source_type, fallback=None):
         widget = getattr(self.window, f'{source_type}_list_widget', None)
         if not widget:
-            return []
+            return list(fallback or [])
         sources = []
         for i in range(widget.count()):
             item = widget.item(i)
@@ -2913,19 +2978,21 @@ class SettingsFileOperations:
             except (TypeError, ValueError):
                 return 0
 
-        settings['cache_secs_override'] = _parse_positive_int("cache_secs_override_edit")
-        settings['demuxer_max_bytes_mib_override'] = _parse_positive_int("demuxer_max_bytes_override_edit")
-        settings['demuxer_readahead_secs_override'] = _parse_positive_int("demuxer_readahead_secs_override_edit")
-        settings['probesize_override'] = _parse_positive_int("probesize_override_edit")
-        analyzeduration_edit = dialog.findChild(QLineEdit, "analyzeduration_override_edit")
-        if analyzeduration_edit:
-            text = analyzeduration_edit.text().strip()
-            try:
-                settings['analyzeduration_override'] = float(text) if text else 0
-            except (TypeError, ValueError):
+        # 播放设置页可能尚未构建；未构建时不要把这些覆盖值清成 0。
+        if dialog.findChild(QLineEdit, "cache_secs_override_edit") is not None:
+            settings['cache_secs_override'] = _parse_positive_int("cache_secs_override_edit")
+            settings['demuxer_max_bytes_mib_override'] = _parse_positive_int("demuxer_max_bytes_override_edit")
+            settings['demuxer_readahead_secs_override'] = _parse_positive_int("demuxer_readahead_secs_override_edit")
+            settings['probesize_override'] = _parse_positive_int("probesize_override_edit")
+            analyzeduration_edit = dialog.findChild(QLineEdit, "analyzeduration_override_edit")
+            if analyzeduration_edit:
+                text = analyzeduration_edit.text().strip()
+                try:
+                    settings['analyzeduration_override'] = float(text) if text else 0
+                except (TypeError, ValueError):
+                    settings['analyzeduration_override'] = 0
+            else:
                 settings['analyzeduration_override'] = 0
-        else:
-            settings['analyzeduration_override'] = 0
         return settings
 
     def _save_intervals(self, dialog):
