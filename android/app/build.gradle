@@ -83,8 +83,9 @@ android {
         // 通过 -PtargetAbi=xxx 构建参数控制单 ABI 分包：
         //   gradlew assembleRelease -PtargetAbi=arm64-v8a   → 64 位 APK
         //   gradlew assembleRelease -PtargetAbi=armeabi-v7a → 32 位 APK
-        // 不传参数时默认包含两个 ABI（通用包）
-        // x86/x86_64 仅供模拟器，单独构建 debug 即可
+        //   gradlew assembleRelease -PtargetAbi=x86_64      → x86_64 APK（模拟器）
+        // 不传参数时默认包含两个 ARM ABI（通用包）
+        // x86/x86_64 仅供模拟器，单独构建即可
         def targetAbi = project.findProperty('targetAbi')
         ndk {
             if (targetAbi != null) {
@@ -161,14 +162,16 @@ android {
      * 通过 -PtargetAbi=xxx 控制单 ABI 构建：
      * - gradlew assembleRelease -PtargetAbi=arm64-v8a   → GuangYu-Android-<version>-arm64.apk
      * - gradlew assembleRelease -PtargetAbi=armeabi-v7a → GuangYu-Android-<version>-arm32.apk
-     * - 不传参数 → GuangYu-Android-<version>-universal.apk（含两个 ABI）
+     * - gradlew assembleRelease -PtargetAbi=x86_64      → GuangYu-Android-<version>-x86_64.apk
+     * - 不传参数 → GuangYu-Android-<version>-universal.apk（含两个 ARM ABI）
      *
      * versionCode 按 ABI 区分（确保各 ABI 的 versionCode 唯一）：
      * arm64-v8a: versionCode 不变（主版本）
      * armeabi-v7a: versionCode + 1（避免与 arm64 冲突）
+     * x86_64: versionCode + 2（避免与 arm64/arm32 冲突）
      *
      * 测试包需要覆盖同版本号的旧安装时可传 -PversionCodeOffset=1：
-     * 两个 ABI 的 versionCode 各自再加偏移（arm64 +1、arm32 +2），versionName 不变。 */
+     * 各 ABI 的 versionCode 各自再加偏移（arm64 +1、arm32 +2、x86_64 +3），versionName 不变。 */
     def versionCodeOffset = (project.findProperty('versionCodeOffset') ?: '0').toInteger()
     applicationVariants.all { variant ->
         variant.outputs.each { output ->
@@ -182,6 +185,10 @@ android {
                     abiSuffix = '-arm32'
                     // 32 位 versionCode 加 1 偏移，确保两个 APK 的 versionCode 不同
                     output.versionCodeOverride = variant.versionCode + versionCodeOffset + 1
+                } else if (targetAbi == 'x86_64') {
+                    abiSuffix = '-x86_64'
+                    // x86_64 再加 2 偏移，确保三个 APK 的 versionCode 两两不同
+                    output.versionCodeOverride = variant.versionCode + versionCodeOffset + 2
                 }
             } else {
                 abiSuffix = '-universal'
