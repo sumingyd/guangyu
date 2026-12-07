@@ -569,7 +569,8 @@ jobs:
         #    （davs2 为 C++ 编译，dlopen 时必需）
         # 2. sggc/mpv-android-avs（覆盖）：带 CAVS/AVS2/AVS3-P2/AV3A 解码支持的
         #    libmpv.so / libavcodec.so / libdavs2.so / libuavs3d.so /
-        #    libavs3a_decoder.so 等一套 .so，覆盖 arm64-v8a / armeabi-v7a
+        #    libavs3a_decoder.so 等一套 .so，只覆盖 arm64-v8a / armeabi-v7a；
+        #    x86_64 仅用官方基座库（无 CAVS/AVS 解码，供模拟器测试）
         # 3. assets/model.bin：AV3A(Audio Vivid) 解码器运行时模型，
         #    由 IptvApplication 启动时拷贝到 filesDir 供 libavs3a_decoder 读取
         working-directory: android
@@ -578,10 +579,10 @@ jobs:
           ASSETS_DIR="app/src/main/assets"
           mkdir -p "$JNILIBS_DIR" "$ASSETS_DIR"
 
-          # --- 1) 官方基座 ---
+          # --- 1) 官方基座（x86_64 只有这一层，供模拟器使用）---
           BASE_URL="https://github.com/mpv-android/mpv-android/releases/download/2026-04-25"
-          ARCHS=("arm64-v8a" "armeabi-v7a")
-          for arch in "${ARCHS[@]}"; do
+          BASE_ARCHS=("arm64-v8a" "armeabi-v7a" "x86_64")
+          for arch in "${BASE_ARCHS[@]}"; do
             APK="app-default-${arch}-release.apk"
             curl -fsSL -o "mpv-${arch}.apk" "${BASE_URL}/${APK}"
             echo "Downloaded mpv-${arch}.apk ($(ls -lh "mpv-${arch}.apk" | awk '{print $5}'))"
@@ -596,12 +597,13 @@ jobs:
             rm -rf /tmp/mpv-extract "mpv-${arch}.apk"
           done
 
-          # --- 2) AVS 支持版覆盖 ---
+          # --- 2) AVS 支持版覆盖（上游只发布 ARM 双架构）---
           AVS_URL="https://github.com/sggc/mpv-android-avs/releases/download/${MPV_AVS_RELEASE}/libmpv-cavs-android-dynamic.tar.gz"
           echo "Downloading AVS-enabled libmpv from: $AVS_URL"
           curl -fsSL -o /tmp/mpv-avs.tar.gz "$AVS_URL"
           mkdir -p /tmp/mpv-avs-extract
-          for arch in "${ARCHS[@]}"; do
+          AVS_ARCHS=("arm64-v8a" "armeabi-v7a")
+          for arch in "${AVS_ARCHS[@]}"; do
             tar xzf /tmp/mpv-avs.tar.gz -C /tmp/mpv-avs-extract "jniLibs/${arch}" 2>/dev/null || true
             if ls /tmp/mpv-avs-extract/jniLibs/${arch}/*.so >/dev/null 2>&1; then
               cp /tmp/mpv-avs-extract/jniLibs/${arch}/*.so "$JNILIBS_DIR/$arch/"
@@ -663,6 +665,22 @@ jobs:
         run: |
           cp app/build/outputs/apk/release/GuangYu-Android-*-arm32.apk apk-output/
 
+      - name: Clean before x86_64 build
+        working-directory: android
+        run: ./gradlew clean
+
+      - name: Build x86_64 release APK
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew assembleRelease -PtargetAbi=x86_64
+
+      - name: Stash x86_64 APK
+        working-directory: android
+        run: |
+          cp app/build/outputs/apk/release/GuangYu-Android-*-x86_64.apk apk-output/
+
       - name: Verify APKs
         id: apk
         working-directory: android
@@ -672,6 +690,7 @@ jobs:
 
           ARM64_APK=$(ls apk-output/GuangYu-Android-*-arm64.apk 2>/dev/null | head -1)
           ARM32_APK=$(ls apk-output/GuangYu-Android-*-arm32.apk 2>/dev/null | head -1)
+          X86_64_APK=$(ls apk-output/GuangYu-Android-*-x86_64.apk 2>/dev/null | head -1)
 
           if [ -z "$ARM64_APK" ]; then
             echo "ERROR: arm64 APK not found"
@@ -681,11 +700,16 @@ jobs:
             echo "ERROR: arm32 APK not found"
             exit 1
           fi
+          if [ -z "$X86_64_APK" ]; then
+            echo "ERROR: x86_64 APK not found"
+            exit 1
+          fi
 
           echo "arm64 APK: $ARM64_APK ($(ls -lh "$ARM64_APK" | awk '{print $5}'))"
           echo "arm32 APK: $ARM32_APK ($(ls -lh "$ARM32_APK" | awk '{print $5}'))"
+          echo "x86_64 APK: $X86_64_APK ($(ls -lh "$X86_64_APK" | awk '{print $5}'))"
 
-          # 输出 glob 模式（相对于仓库根目录），匹配两个带版本号的 APK
+          # 输出 glob 模式（相对于仓库根目录），匹配三个带版本号的 APK
           echo "apk_glob=android/apk-output/GuangYu-Android-*.apk" >> "$GITHUB_OUTPUT"
 
       - name: Upload APKs to release
