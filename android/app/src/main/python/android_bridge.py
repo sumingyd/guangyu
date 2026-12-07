@@ -832,6 +832,9 @@ def delete_channel(idx, delete_files=False):
         idx = int(idx)
         if idx < 0 or idx >= len(ctx._channels):
             return _err('idx out of range')
+        if ctx._channels[idx].get('source', ''):
+            # 与批量删除、清空保持一致：订阅频道不属于本地列表，不能从这里删除
+            return _err('只能删除本地频道，订阅频道请通过订阅源管理移除')
         entry = ctx._channels.pop(idx)
         files_deleted, files_skipped = _remove_channel_files([entry], delete_files)
         # 持久化：删除后立即保存，防止已删除频道在重启后复活
