@@ -545,40 +545,7 @@ class SettingsFileOperations:
                 epg_widget=epg_section['list_widget']
             )
 
-        # exec 前的布局准备：加载订阅源后 QListWidget 尺寸提示变化，
-        # 这里激活布局并按「所有页签里最大的内容」定尺寸，让常用分辨率一屏放下；
-        # 极端小屏/高缩放比下再被屏幕尺寸夹住，由 QScrollArea 兜底滚动。
-        dialog.layout().activate()
-        scroll_pages = [
-            general_scroll, playback_scroll, network_scroll,
-            subscription_scroll, appearance_scroll, sync_scroll,
-        ]
-        content_min_w = 0
-        content_hint_w = 0
-        content_h = 0
-        for scroll in scroll_pages:
-            page = scroll.widget()
-            if page is not None and page.layout() is not None:
-                page.layout().activate()
-            if page is None:
-                continue
-            content_min_w = max(content_min_w, page.minimumSizeHint().width())
-            content_hint_w = max(content_hint_w, page.sizeHint().width())
-            content_h = max(content_h, page.sizeHint().height())
-        # 宽度：多列内容在窄屏按比例收缩即可，不需要撑到 sizeHint 那么宽；
-        # 上限 1240 避免订阅源页里列表的 sizeHint 把窗口拉得过宽。
-        width = max(typography.scale_px(760),
-                    min(max(content_min_w, min(content_hint_w, 1240)), 1240) + 44)
-        # 高度：留出页签栏、底部按钮行与外边距；内容自然高度 + 160。
-        height = max(typography.scale_px(520), content_h + 160)
-        screen = dialog.screen()
-        if screen is not None:
-            available = screen.availableGeometry()
-            width = min(width, int(available.width() * 0.98))
-            height = min(height, int(available.height() * 0.96))
-        # 同步最小尺寸：FloatingDialog.showEvent 里的 adjustSize 不能把窗口缩回去
-        dialog.setMinimumSize(width, height)
-        dialog.resize(width, height)
+        self._apply_initial_dialog_size(dialog)
 
         if focus == 'screensaver':
             # 屏保已迁到「常规」页签（索引 0），打开后滚动到屏保分组
@@ -602,21 +569,97 @@ class SettingsFileOperations:
 
             QTimer.singleShot(0, _reveal_target)
 
-        if self.window._center_dialog_on_screen:
-            self.window._center_dialog_on_screen(dialog)
-
-
         try:
             tm = get_theme_manager()
             tm.register_window(dialog)
         except Exception:
             tm = None
         dialog.exec()
+        self._save_settings_dialog_size(dialog)
         if tm:
             try:
                 tm.unregister_window(dialog)
             except Exception as e:
                 logger.debug(f"注销窗口失败: {e}")
+
+    def _settings_screen(self, dialog):
+        """优先用主窗口所在屏幕，避免多显示器下按主屏尺寸计算。"""
+        try:
+            screen = self.window.screen() if hasattr(self.window, 'screen') else None
+        except Exception:
+            screen = None
+        return screen or dialog.screen()
+
+    def _load_saved_settings_size(self):
+        cfg = self.window.config
+        if not cfg:
+            return None
+        try:
+            width = int(cfg.get_value('UI', 'settings_dialog_width') or 0)
+            height = int(cfg.get_value('UI', 'settings_dialog_height') or 0)
+        except (TypeError, ValueError):
+            return None
+        if width <= 0 or height <= 0:
+            return None
+        return width, height
+
+    def _apply_initial_dialog_size(self, dialog):
+        """初始尺寸 = 上次关闭时的尺寸（首次打开用默认值），再按屏幕夹紧。
+
+        最小尺寸只保证基本可用，不再等于内容尺寸；内容超出由各页的
+        QScrollArea 承接，用户可以自由把窗口缩小或放大。
+        """
+        from ui import typography
+        from utils.platform_utils import wayland_move
+
+        min_w = max(320, dialog.minimumWidth())
+        min_h = max(240, dialog.minimumHeight())
+        saved = self._load_saved_settings_size()
+        if saved:
+            width, height = saved
+        else:
+            width, height = typography.scale_size(1120, 740)
+
+        screen = self._settings_screen(dialog)
+        available = screen.availableGeometry() if screen is not None else None
+        if available is not None:
+            # 小屏幕 + 高缩放时最小尺寸也不能超过可用区域
+            min_w = min(min_w, int(available.width() * 0.80))
+            min_h = min(min_h, int(available.height() * 0.60))
+            dialog.setMinimumSize(min_w, min_h)
+            max_w = max(min_w, int(available.width() * 0.90))
+            max_h = max(min_h, int(available.height() * 0.80))
+            width = min(max(width, min_w), max_w)
+            height = min(max(height, min_h), max_h)
+        else:
+            width = max(width, min_w)
+            height = max(height, min_h)
+
+        dialog.resize(width, height)
+        # 阻止 FloatingDialog.showEvent 里的 adjustSize 把窗口缩回 sizeHint
+        dialog._centered = True
+        if available is not None:
+            x = available.x() + (available.width() - width) // 2
+            y = available.y() + (available.height() - height) // 2
+            wayland_move(dialog, x, y)
+
+    def _save_settings_dialog_size(self, dialog):
+        """记住用户调整后的设置窗口尺寸，下次打开沿用。"""
+        cfg = self.window.config
+        if not cfg:
+            return
+        try:
+            width, height = dialog.width(), dialog.height()
+            if width <= 0 or height <= 0:
+                return
+            if (cfg.get_value('UI', 'settings_dialog_width') == str(width)
+                    and cfg.get_value('UI', 'settings_dialog_height') == str(height)):
+                return
+            cfg.set_value('UI', 'settings_dialog_width', str(width))
+            cfg.set_value('UI', 'settings_dialog_height', str(height))
+            cfg.save_config()
+        except Exception as e:
+            logger.debug(f"保存设置窗口尺寸失败: {e}")
 
     def _create_settings_dialog(self):
         try:
@@ -625,15 +668,11 @@ class SettingsFileOperations:
             dialog = FloatingDialog(self.window)
         dialog.setWindowTitle(self._tr("subscription_settings_title", "Subscription Settings"))
         from ui import typography
+        # 只设一个小的保底最小尺寸；最终最小/初始尺寸在 player_settings 里
+        # 按实际屏幕与上次关闭时的尺寸决定。
         min_w, min_h = typography.scale_size(680, 440)
-        screen = dialog.screen()
-        if screen is not None:
-            available = screen.availableGeometry()
-            # 小屏幕 + 150% 时不能把对话框撑出屏幕
-            min_w = min(min_w, int(available.width() * 0.9))
-            min_h = min(min_h, int(available.height() * 0.9))
         dialog.setMinimumSize(min_w, min_h)
-        dialog.resize(*typography.scale_size(720, 500))
+        dialog.resize(min_w, min_h)
         dialog.setStyleSheet(AppStyles.dialog_style())
         return dialog
 
