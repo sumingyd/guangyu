@@ -9,33 +9,37 @@ from urllib.parse import urlsplit
 
 DEFAULT_PROXY = 'gh-proxy.com'
 
-# 顺序即界面展示顺序，不要随意调整
+# 顺序即界面展示顺序，不要随意调整。
+# 实测（2025-12，境外出口）排序依据：
+# - 前段：raw 与 api.github.com 都可用、raw 较快，检查更新不受影响；
+# - 中段：raw 与发布包可用，但 api.github.com 被代理拒绝或共享 IP 限流，检查更新可能失败；
+# - 后段：下载较慢、大文件易超时，以及待国内复测的条目。
 PROXY_LIST = [
-    'github.chenc.dev',
-    'github.xxlab.tech',
-    'gh-proxy.com',
-    'ghfast.top',
-    'gh.sixyin.com',
-    'cdn.gh-proxy.com',
-    'gh.noki.icu',
-    'ghproxy.monkeyray.net',
     'cdn.akaere.online',
-    'ghfile.geekertao.top',
-    'gh.jiji.gv.uy',
-    'ghproxy.net',
+    'cdn.gh-proxy.com',
+    'gh-proxy.com',
+    'gh.noki.icu',
+    'gh.sixyin.com',
+    'ghproxy.monkeyray.net',
+    'cfgh.ikgy.top',
+    'gh.acmsz.top',
     'down.mxw.xx.kg',
-    'gh.beimengvv.xyz',
-    'ghp.keleyaa.com',
+    '777.z321.cc.cd',
+    'ghfast.top',
     'github.tbap.top',
+    'gh.beimengvv.xyz',
     'github.ednovas.xyz',
     'gh.dpik.top',
-    'gh.idayer.com',
-    'cfgh.ikgy.top',
+    'github.chenc.dev',
+    'github.xxlab.tech',
+    'ghproxy.net',
+    # 实测大文件下载易超时、首连偶发 10s 以上，降权放在候选末尾
     'proxy.yaoyaoling.net',
-    'git.yylx.win',
-    '777.z321.cc.cd',
-    'gh.acmsz.top',
-    'gg.z321.cc.cd',
+    # 以下待国内复测：当前测试出口访问根域即返回 429 / Cloudflare error 1027，
+    # 疑似按地域或 IP 封禁；国内网络下可能可用，暂不删除，也不建议作为默认。
+    'gh.idayer.com',
+    'ghfile.geekertao.top',
+    'ghp.keleyaa.com',
 ]
 
 CONFIG_SECTION = 'Network'
