@@ -15,7 +15,7 @@ object GithubProxy {
      * 与 Python 端 utils/github_proxy.PROXY_LIST 保持一致（顺序也一致）；
      * Python 不可用时作为兜底展示。
      * 2026-12 境内出口两轮实测：优先 raw 小文件速度与稳定性，
-     * 其次看 api.github.com 与大文件下载；仅 raw 可用、发布包长期 429 的条目沉底。
+     * 其次看 api.github.com 与大文件下载；实测全路径 429 的条目沉底并标注。
      */
     val PROXY_LIST = listOf(
         "gh-proxy.com",
@@ -37,7 +37,7 @@ object GithubProxy {
         "github.xxlab.tech",
         // 首连偶发 5s 以上，大文件下载易超时
         "proxy.yaoyaoling.net",
-        // 仅 raw 可用：发布包与 api.github.com 两轮均 429
+        // 境内两轮复测 raw/JSON/发布包/API 全部 429 / 1027，本次不可用，待确认删除
         "777.z321.cc.cd",
     )
 

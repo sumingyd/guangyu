@@ -13,7 +13,7 @@ DEFAULT_PROXY = 'gh-proxy.com'
 # 2026-12 境内出口两轮实测排序依据：
 # - 优先 raw 小文件速度与稳定性，其次看 api.github.com 与大文件下载；
 # - api.github.com 受代理共享出口 IP 限流影响会 200/403 波动，不作为硬门槛；
-# - 仅 raw 可用、发布包与 API 长期 429 的条目沉底。
+# - 实测全路径 429 的条目不参与排序依据，沉底并标注。
 PROXY_LIST = [
     'gh-proxy.com',
     'gh.acmsz.top',
@@ -34,7 +34,8 @@ PROXY_LIST = [
     'github.xxlab.tech',
     # 首连偶发 5s 以上，大文件下载易超时，放在候选末尾
     'proxy.yaoyaoling.net',
-    # 仅 raw 可用：发布包与 api.github.com 两轮均返回 429，更新下载不可用
+    # 2026-12 境内两轮复测：raw、JSON、发布包、API 全部返回 429 / Cloudflare 1027，
+    # 本次实测不可用；保留在末尾待确认是否删除
     '777.z321.cc.cd',
 ]
 
