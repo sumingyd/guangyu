@@ -107,6 +107,15 @@ class _AutoOpenPlaylistThread(QThread):
         self.done.emit(result)
 
 
+# 设置窗口自动高度：页签栏 + 页脚 + 内容边距在 100% 下的固定开销
+_SETTINGS_CHROME_HEIGHT = 92
+_SETTINGS_AUTO_PAD = 8
+_SETTINGS_AUTO_MIN_HEIGHT = 300
+_SETTINGS_AUTO_MAX_HEIGHT = 560
+_SETTINGS_AUTO_MAX_STEP = 260
+_SETTINGS_AUTO_ANIM_MS = 160
+
+
 def _fit_button_text_height(button: QPushButton) -> int:
     """按字体行高与按钮样式（QSS 上下内边距 + 边框）计算高度，避免写死数值裁掉文字。
 
@@ -531,7 +540,14 @@ class SettingsFileOperations:
             return refs
 
         def _on_tab_changed(index):
-            ensure_tab(key_by_index.get(index))
+            key = key_by_index.get(index)
+            ensure_tab(key)
+            if (getattr(dialog, '_settings_auto_height', False)
+                    and dialog.isVisible()):
+                # 等新页布局完成后再量内容高度，避免拿到旧页的几何
+                QTimer.singleShot(
+                    0, dialog,
+                    lambda p=page_widgets.get(key): self._adapt_settings_dialog_height(dialog, p))
 
         tab_widget.currentChanged.connect(_on_tab_changed)
 
@@ -612,13 +628,14 @@ class SettingsFileOperations:
 
             QTimer.singleShot(0, _reveal_target)
 
-        self._apply_initial_dialog_size(dialog)
-
+        # 先套主题再量内容高度：说明文字/控件的样式会改变 sizeHint，
+        # 量早了会把网络页算矮 70 多像素。
         try:
             tm = get_theme_manager()
             tm.register_window(dialog)
         except Exception:
             tm = None
+        self._apply_initial_dialog_size(dialog, tab_widget.currentWidget())
         dialog.exec()
         self._save_settings_dialog_size(dialog)
         if tm:
@@ -636,6 +653,11 @@ class SettingsFileOperations:
         return screen or dialog.screen()
 
     def _load_saved_settings_size(self):
+        """只在用户手动调整过尺寸时沿用旧值。
+
+        旧版本每次关闭都会保存 1120x740 默认值，不能把它当成用户选择；
+        没有手动标记、且正好等于旧默认值的记录直接忽略，交给自动高度。
+        """
         cfg = self.window.config
         if not cfg:
             return None
@@ -646,24 +668,55 @@ class SettingsFileOperations:
             return None
         if width <= 0 or height <= 0:
             return None
+        manual = str(cfg.get_value('UI', 'settings_dialog_manual_size') or '') == '1'
+        if manual:
+            return width, height
+        from ui import typography
+        # 旧版无手动标记的记录可能是自动保存的默认值。同时按当前缩放和
+        # 100% 基准值判断，避免换了缩放比例后把旧的 1120x740 误当成手动尺寸。
+        legacy_defaults = {(1120, 740), typography.scale_size(1120, 740)}
+        if (width, height) in legacy_defaults:
+            return None
+        # 旧版本保存过的手动尺寸（不是旧默认值）继续沿用
         return width, height
 
-    def _apply_initial_dialog_size(self, dialog):
-        """初始尺寸 = 上次关闭时的尺寸（首次打开用默认值），再按屏幕夹紧。
+    @staticmethod
+    def _settings_page_content_height(page):
+        """返回某设置页内容的布局高度；页未构建时返回 0。"""
+        if page is None:
+            return 0
+        scroll = page.findChild(QScrollArea)
+        if scroll is None:
+            return 0
+        content = scroll.widget()
+        if content is None:
+            return 0
+        layout = content.layout()
+        if layout is not None:
+            layout.activate()
+        return content.sizeHint().height()
 
-        最小尺寸只保证基本可用，不再等于内容尺寸；内容超出由各页的
-        QScrollArea 承接，用户可以自由把窗口缩小或放大。
+    def _apply_initial_dialog_size(self, dialog, page=None):
+        """初始尺寸：有手动尺寸就沿用，否则按当前页内容算一次合适高度。
+
+        自动高度只决定打开瞬间和切页后的高度；宽度保持 1120 逻辑像素，
+        避免窗口在页签之间横向跳动。
         """
         from ui import typography
         from utils.platform_utils import wayland_move
 
         min_w = max(320, dialog.minimumWidth())
-        min_h = max(240, dialog.minimumHeight())
+        min_h = max(typography.scale_px(_SETTINGS_AUTO_MIN_HEIGHT),
+                    dialog.minimumHeight())
         saved = self._load_saved_settings_size()
+        auto = saved is None
         if saved:
             width, height = saved
+            dialog._settings_auto_height = False
         else:
-            width, height = typography.scale_size(1120, 740)
+            width = typography.scale_px(1120)
+            dialog._settings_auto_height = True
+            height = 0
 
         screen = self._settings_screen(dialog)
         available = screen.availableGeometry() if screen is not None else None
@@ -673,14 +726,36 @@ class SettingsFileOperations:
             min_h = min(min_h, int(available.height() * 0.60))
             dialog.setMinimumSize(min_w, min_h)
             max_w = max(min_w, int(available.width() * 0.90))
-            max_h = max(min_h, int(available.height() * 0.80))
+            # 自动高度不按 80% 留白，按屏幕实际可用高度夹紧；
+            # 535 左右的最高页在 544 高的小屏上也能完整放下。
+            max_h = max(min_h, available.height() - typography.scale_px(4))
+            if auto:
+                max_h = min(max_h, max(min_h, typography.scale_px(
+                    _SETTINGS_AUTO_MAX_HEIGHT)))
             width = min(max(width, min_w), max_w)
-            height = min(max(height, min_h), max_h)
         else:
             width = max(width, min_w)
-            height = max(height, min_h)
+            max_h = max(min_h, typography.scale_px(_SETTINGS_AUTO_MAX_HEIGHT))
+
+        if auto:
+            # 先在目标宽度下摆一次再量内容：网络页的换行和列宽依赖真实宽度，
+            # 用 680 的最小宽度量会得到偏小的高度。
+            dialog.resize(width, max(min_h, typography.scale_px(740)))
+            layout = dialog.layout()
+            if layout is not None:
+                layout.activate()
+            content_h = self._settings_page_content_height(page)
+            if content_h <= 0:
+                content_h = typography.scale_px(440)
+            height = (content_h
+                      + typography.scale_px(_SETTINGS_CHROME_HEIGHT)
+                      + typography.scale_px(_SETTINGS_AUTO_PAD))
+            height = min(max(height, min_h), max_h)
+        else:
+            height = min(max(height, min_h), max_h)
 
         dialog.resize(width, height)
+        dialog._settings_auto_target = (width, height) if auto else None
         # 阻止 FloatingDialog.showEvent 里的 adjustSize 把窗口缩回 sizeHint
         dialog._centered = True
         if available is not None:
@@ -688,20 +763,108 @@ class SettingsFileOperations:
             y = available.y() + (available.height() - height) // 2
             wayland_move(dialog, x, y)
 
+    def _adapt_settings_dialog_height(self, dialog, page):
+        """切页后把窗口平滑调整到当前页内容高度（仅自动高度模式）。"""
+        if not getattr(dialog, '_settings_auto_height', False):
+            return
+        if not dialog.isVisible():
+            return
+        from ui import typography
+
+        scroll = page.findChild(QScrollArea) if page is not None else None
+        if scroll is None or scroll.widget() is None:
+            return
+        content_h = self._settings_page_content_height(page)
+        if content_h <= 0:
+            return
+
+        anim = getattr(dialog, '_settings_height_anim', None)
+        running = (anim is not None and
+                   anim.state() == QtCore.QAbstractAnimation.State.Running)
+        last_target = getattr(dialog, '_settings_auto_target', None)
+        if not running and last_target:
+            # 用户手动拖过边框后，不要再自动改他的尺寸
+            if (abs(dialog.width() - last_target[0]) > 2
+                    or abs(dialog.height() - last_target[1]) > 2):
+                dialog._settings_auto_height = False
+                return
+
+        # 页签栏/页脚/外边距的实际开销，用当前页滚动区反推
+        chrome = max(0, dialog.height() - scroll.viewport().height())
+        target_h = content_h + chrome + typography.scale_px(_SETTINGS_AUTO_PAD)
+
+        screen = self._settings_screen(dialog)
+        available = screen.availableGeometry() if screen is not None else None
+        max_h = typography.scale_px(_SETTINGS_AUTO_MAX_HEIGHT)
+        if available is not None:
+            max_h = min(max_h, max(dialog.minimumHeight(),
+                                   available.height() - typography.scale_px(4)))
+        target_h = min(max(target_h, dialog.minimumHeight()), max_h)
+        # 单次切页的高度变化设上限；确实更高时先长到上限，剩余交给页内滚动
+        if target_h > dialog.height():
+            target_h = min(target_h, dialog.height()
+                           + typography.scale_px(_SETTINGS_AUTO_MAX_STEP))
+
+        if abs(target_h - dialog.height()) <= 2:
+            dialog._settings_auto_target = (dialog.width(), dialog.height())
+            return
+
+        geo = dialog.geometry()
+        x, y = geo.x(), geo.y()
+        if available is not None:
+            if y + target_h > available.bottom() + 1:
+                y = available.bottom() + 1 - target_h
+            y = max(y, available.top())
+        end_geo = QtCore.QRect(x, y, dialog.width(), target_h)
+
+        if anim is not None:
+            anim.stop()
+        new_anim = QtCore.QPropertyAnimation(dialog, b"geometry", dialog)
+        new_anim.setDuration(_SETTINGS_AUTO_ANIM_MS)
+        new_anim.setStartValue(dialog.geometry())
+        new_anim.setEndValue(end_geo)
+        new_anim.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+
+        def _done(d=dialog, w=dialog.width(), h=target_h):
+            d._settings_auto_target = (w, h)
+
+        new_anim.finished.connect(_done)
+        dialog._settings_height_anim = new_anim
+        dialog._settings_auto_target = (dialog.width(), target_h)
+        new_anim.start()
+
     def _save_settings_dialog_size(self, dialog):
-        """记住用户调整后的设置窗口尺寸，下次打开沿用。"""
+        """只记住用户手动调整后的尺寸，自动高度不写入配置。"""
         cfg = self.window.config
         if not cfg:
             return
         try:
+            auto = getattr(dialog, '_settings_auto_height', False)
+            target = getattr(dialog, '_settings_auto_target', None)
+            if auto:
+                anim = getattr(dialog, '_settings_height_anim', None)
+                if anim is not None:
+                    was_running = (anim.state()
+                                   == QtCore.QAbstractAnimation.State.Running)
+                    anim.stop()
+                    # 关闭时正好在动画中途：先落到目标高度，避免把中间值当成手动尺寸
+                    if was_running and target:
+                        dialog.resize(target[0], target[1])
+                if target and (abs(dialog.width() - target[0]) <= 2
+                               and abs(dialog.height() - target[1]) <= 2):
+                    return
+                # 自动模式下尺寸和目标不一致，说明用户手动改过
             width, height = dialog.width(), dialog.height()
             if width <= 0 or height <= 0:
                 return
-            if (cfg.get_value('UI', 'settings_dialog_width') == str(width)
+            flag = str(cfg.get_value('UI', 'settings_dialog_manual_size') or '')
+            if (flag == '1'
+                    and cfg.get_value('UI', 'settings_dialog_width') == str(width)
                     and cfg.get_value('UI', 'settings_dialog_height') == str(height)):
                 return
             cfg.set_value('UI', 'settings_dialog_width', str(width))
             cfg.set_value('UI', 'settings_dialog_height', str(height))
+            cfg.set_value('UI', 'settings_dialog_manual_size', '1')
             cfg.save_config()
         except Exception as e:
             logger.debug(f"保存设置窗口尺寸失败: {e}")
@@ -715,7 +878,7 @@ class SettingsFileOperations:
         from ui import typography
         # 只设一个小的保底最小尺寸；最终最小/初始尺寸在 player_settings 里
         # 按实际屏幕与上次关闭时的尺寸决定。
-        min_w, min_h = typography.scale_size(680, 440)
+        min_w, min_h = typography.scale_size(680, 300)
         dialog.setMinimumSize(min_w, min_h)
         dialog.resize(min_w, min_h)
         return dialog
