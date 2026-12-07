@@ -272,7 +272,7 @@ internal fun GithubProxyPanel(viewModel: AppViewModel) {
         SettingsGroup("代理地址") {
             val scope = rememberCoroutineScope()
             options.forEach { proxy ->
-                // 遥控器上下移动时把当前项滚进可视区，避免 25 个代理里后段永远够不到
+                // 遥控器上下移动时把当前项滚进可视区，避免候选较多时后段永远够不到
                 val bring = remember(proxy) { BringIntoViewRequester() }
                 Row(
                     modifier = Modifier

@@ -11,12 +11,17 @@ def _settings(enabled=True, proxy=gp.DEFAULT_PROXY):
 
 def test_proxy_list_order_and_default():
     assert gp.DEFAULT_PROXY == 'gh-proxy.com'
-    assert len(gp.PROXY_LIST) == 25
-    assert gp.PROXY_LIST[0] == 'github.chenc.dev'
+    assert len(gp.PROXY_LIST) == 22
+    assert gp.PROXY_LIST[0] == 'cdn.akaere.online'
     assert gp.PROXY_LIST[2] == 'gh-proxy.com'
-    assert gp.PROXY_LIST[10] == 'gh.jiji.gv.uy'
-    assert gp.PROXY_LIST[-1] == 'gg.z321.cc.cd'
+    assert gp.PROXY_LIST[10] == 'ghfast.top'
+    assert gp.PROXY_LIST[-1] == 'ghp.keleyaa.com'
     assert 'gh.jïji.gv.uy' not in gp.PROXY_LIST
+    # 已失效域名与同源重复项不再保留
+    assert 'gh.jiji.gv.uy' not in gp.PROXY_LIST
+    assert 'git.yylx.win' not in gp.PROXY_LIST
+    assert 'gg.z321.cc.cd' not in gp.PROXY_LIST
+    assert len(set(gp.PROXY_LIST)) == len(gp.PROXY_LIST)
 
 
 def test_rewrite_only_github_hosts():

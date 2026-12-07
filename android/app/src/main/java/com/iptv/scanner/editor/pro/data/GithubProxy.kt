@@ -11,33 +11,37 @@ object GithubProxy {
 
     const val DEFAULT_PROXY = "gh-proxy.com"
 
-    /** 与 Python 端 utils/github_proxy.PROXY_LIST 保持一致；Python 不可用时作为兜底展示 */
+    /**
+     * 与 Python 端 utils/github_proxy.PROXY_LIST 保持一致（顺序也一致）；
+     * Python 不可用时作为兜底展示。
+     * 前段为 raw 与 api.github.com 均可用、raw 较快的条目；
+     * 末尾为下载较慢、易超时以及待国内复测（当前 429 / Cloudflare 1027）的条目。
+     */
     val PROXY_LIST = listOf(
-        "github.chenc.dev",
-        "github.xxlab.tech",
-        "gh-proxy.com",
-        "ghfast.top",
-        "gh.sixyin.com",
-        "cdn.gh-proxy.com",
-        "gh.noki.icu",
-        "ghproxy.monkeyray.net",
         "cdn.akaere.online",
-        "ghfile.geekertao.top",
-        "gh.jiji.gv.uy",
-        "ghproxy.net",
+        "cdn.gh-proxy.com",
+        "gh-proxy.com",
+        "gh.noki.icu",
+        "gh.sixyin.com",
+        "ghproxy.monkeyray.net",
+        "cfgh.ikgy.top",
+        "gh.acmsz.top",
         "down.mxw.xx.kg",
-        "gh.beimengvv.xyz",
-        "ghp.keleyaa.com",
+        "777.z321.cc.cd",
+        "ghfast.top",
         "github.tbap.top",
+        "gh.beimengvv.xyz",
         "github.ednovas.xyz",
         "gh.dpik.top",
-        "gh.idayer.com",
-        "cfgh.ikgy.top",
+        "github.chenc.dev",
+        "github.xxlab.tech",
+        "ghproxy.net",
+        // 大文件下载易超时，降权
         "proxy.yaoyaoling.net",
-        "git.yylx.win",
-        "777.z321.cc.cd",
-        "gh.acmsz.top",
-        "gg.z321.cc.cd",
+        // 待国内复测：当前出口 429 / Cloudflare error 1027，国内网络下可能可用
+        "gh.idayer.com",
+        "ghfile.geekertao.top",
+        "ghp.keleyaa.com",
     )
 
     private val GITHUB_HOSTS = setOf(
