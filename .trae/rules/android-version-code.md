@@ -16,7 +16,7 @@ versionCode = major * 10000000 + minor * 100000 + patch * 100 + build
 - 例：`50.0.7.9` → `500000709`。
 - 单调性：`build +1` 加 1，`patch +1` 加 100（大于 build 段最大增量 99），`minor +1` 加 100000，`major +1` 加 10000000，因此版本号按段递进时 versionCode 严格递增。
 - 上限：脚本限制 `major <= 209`，保证结果小于 Android 上限 2100000000。
-- ABI 区分：arm64 使用公式值，arm32 在公式值上加 1；`-PversionCodeOffset` 只用于本地测试包需要覆盖同版本旧安装的场景，正式发布不传。
+- ABI 一致：三个 ABI（arm64-v8a / armeabi-v7a / x86_64）使用完全相同的 versionCode 与 versionName，只有 ABI 与文件名不同，不按 ABI 加偏移；`-PversionCodeOffset` 只用于本地测试包需要覆盖同版本旧安装的场景，正式发布不传。
 
 ## 禁止做法
 

@@ -165,13 +165,11 @@ android {
      * - gradlew assembleRelease -PtargetAbi=x86_64      → GuangYu-Android-<version>-x86_64.apk
      * - 不传参数 → GuangYu-Android-<version>-universal.apk（含两个 ARM ABI）
      *
-     * versionCode 按 ABI 区分（确保各 ABI 的 versionCode 唯一）：
-     * arm64-v8a: versionCode 不变（主版本）
-     * armeabi-v7a: versionCode + 1（避免与 arm64 冲突）
-     * x86_64: versionCode + 2（避免与 arm64/arm32 冲突）
+     * 三个 ABI 的 versionCode 与 versionName 完全一致，只有 ABI 与文件名不同：
+     * 同名版本按 ABI 分发不会互相覆盖，设备只会装到匹配自身 ABI 的那一个。
      *
      * 测试包需要覆盖同版本号的旧安装时可传 -PversionCodeOffset=1：
-     * 各 ABI 的 versionCode 各自再加偏移（arm64 +1、arm32 +2、x86_64 +3），versionName 不变。 */
+     * 各 ABI 统一加同一偏移，versionCode 仍保持一致，versionName 不变。 */
     def versionCodeOffset = (project.findProperty('versionCodeOffset') ?: '0').toInteger()
     applicationVariants.all { variant ->
         variant.outputs.each { output ->
@@ -180,16 +178,12 @@ android {
             if (targetAbi != null) {
                 if (targetAbi == 'arm64-v8a') {
                     abiSuffix = '-arm64'
-                    output.versionCodeOverride = variant.versionCode + versionCodeOffset
                 } else if (targetAbi == 'armeabi-v7a') {
                     abiSuffix = '-arm32'
-                    // 32 位 versionCode 加 1 偏移，确保两个 APK 的 versionCode 不同
-                    output.versionCodeOverride = variant.versionCode + versionCodeOffset + 1
                 } else if (targetAbi == 'x86_64') {
                     abiSuffix = '-x86_64'
-                    // x86_64 再加 2 偏移，确保三个 APK 的 versionCode 两两不同
-                    output.versionCodeOverride = variant.versionCode + versionCodeOffset + 2
                 }
+                output.versionCodeOverride = variant.versionCode + versionCodeOffset
             } else {
                 abiSuffix = '-universal'
             }
