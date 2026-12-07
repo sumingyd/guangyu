@@ -10,31 +10,32 @@ from urllib.parse import urlsplit
 DEFAULT_PROXY = 'gh-proxy.com'
 
 # 顺序即界面展示顺序，不要随意调整。
-# 实测（2025-12，境外出口）排序依据：
-# - 前段：raw 与 api.github.com 都可用、raw 较快，检查更新不受影响；
-# - 中段：raw 与发布包可用，但 api.github.com 被代理拒绝或共享 IP 限流，检查更新可能失败；
-# - 后段：下载较慢或大文件易超时。
+# 2026-12 境内出口两轮实测排序依据：
+# - 优先 raw 小文件速度与稳定性，其次看 api.github.com 与大文件下载；
+# - api.github.com 受代理共享出口 IP 限流影响会 200/403 波动，不作为硬门槛；
+# - 仅 raw 可用、发布包与 API 长期 429 的条目沉底。
 PROXY_LIST = [
-    'cdn.akaere.online',
-    'cdn.gh-proxy.com',
     'gh-proxy.com',
-    'gh.noki.icu',
-    'gh.sixyin.com',
-    'ghproxy.monkeyray.net',
-    'cfgh.ikgy.top',
     'gh.acmsz.top',
-    'down.mxw.xx.kg',
-    '777.z321.cc.cd',
-    'ghfast.top',
+    'cfgh.ikgy.top',
+    'gh.sixyin.com',
     'github.tbap.top',
     'gh.beimengvv.xyz',
+    'ghfast.top',
+    'cdn.akaere.online',
+    'down.mxw.xx.kg',
     'github.ednovas.xyz',
-    'gh.dpik.top',
+    'gh.noki.icu',
+    'cdn.gh-proxy.com',
     'github.chenc.dev',
-    'github.xxlab.tech',
+    'gh.dpik.top',
     'ghproxy.net',
-    # 实测大文件下载易超时、首连偶发 10s 以上，降权放在候选末尾
+    'ghproxy.monkeyray.net',
+    'github.xxlab.tech',
+    # 首连偶发 5s 以上，大文件下载易超时，放在候选末尾
     'proxy.yaoyaoling.net',
+    # 仅 raw 可用：发布包与 api.github.com 两轮均返回 429，更新下载不可用
+    '777.z321.cc.cd',
 ]
 
 CONFIG_SECTION = 'Network'

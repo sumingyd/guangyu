@@ -14,30 +14,31 @@ object GithubProxy {
     /**
      * 与 Python 端 utils/github_proxy.PROXY_LIST 保持一致（顺序也一致）；
      * Python 不可用时作为兜底展示。
-     * 前段为 raw 与 api.github.com 均可用、raw 较快的条目；
-     * 末尾为下载较慢、易超时的条目。
+     * 2026-12 境内出口两轮实测：优先 raw 小文件速度与稳定性，
+     * 其次看 api.github.com 与大文件下载；仅 raw 可用、发布包长期 429 的条目沉底。
      */
     val PROXY_LIST = listOf(
-        "cdn.akaere.online",
-        "cdn.gh-proxy.com",
         "gh-proxy.com",
-        "gh.noki.icu",
-        "gh.sixyin.com",
-        "ghproxy.monkeyray.net",
-        "cfgh.ikgy.top",
         "gh.acmsz.top",
-        "down.mxw.xx.kg",
-        "777.z321.cc.cd",
-        "ghfast.top",
+        "cfgh.ikgy.top",
+        "gh.sixyin.com",
         "github.tbap.top",
         "gh.beimengvv.xyz",
+        "ghfast.top",
+        "cdn.akaere.online",
+        "down.mxw.xx.kg",
         "github.ednovas.xyz",
-        "gh.dpik.top",
+        "gh.noki.icu",
+        "cdn.gh-proxy.com",
         "github.chenc.dev",
-        "github.xxlab.tech",
+        "gh.dpik.top",
         "ghproxy.net",
-        // 大文件下载易超时，降权
+        "ghproxy.monkeyray.net",
+        "github.xxlab.tech",
+        // 首连偶发 5s 以上，大文件下载易超时
         "proxy.yaoyaoling.net",
+        // 仅 raw 可用：发布包与 api.github.com 两轮均 429
+        "777.z321.cc.cd",
     )
 
     private val GITHUB_HOSTS = setOf(
