@@ -49,6 +49,9 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
         /** Coil 磁盘缓存上限（bytes），约 100MB */
         private const val COIL_DISK_CACHE_BYTES = 100L * 1024 * 1024
 
+        /** Coil 请求参数键：记录被加速代理改写前的原始台标 URL */
+        private const val GITHUB_PROXY_ORIGINAL_URL_PARAM = "github_proxy_original_url"
+
         /** volatile 标记：上次崩溃报告路径，供 UI 检测并提示用户 */
         @Volatile
         var lastCrashReportPath: String? = null
@@ -166,8 +169,13 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
                                 GithubProxyRuntime.proxy
                             )
                             if (rewritten != data) {
+                                // 原始 URL 随请求带上：加载失败时按原始地址上报，
+                                // 才能命中 Python 端以原始台标地址为键的失败缓存
                                 return chain.proceed(
-                                    chain.request.newBuilder().data(rewritten).build()
+                                    chain.request.newBuilder()
+                                        .data(rewritten)
+                                        .setParameter(GITHUB_PROXY_ORIGINAL_URL_PARAM, data)
+                                        .build()
                                 )
                             }
                         }
@@ -178,7 +186,14 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
             // 台标图片加载失败（404/空/解码失败）回传 Python，按来源优先级切下一级
             .eventListener(object : EventListener {
                 override fun onError(request: ImageRequest, result: ErrorResult) {
-                    (request.data as? String)?.let { LogoFailureReporter.report(it) }
+                    // 优先上报改写前的原始 URL（代理开启时 request.data 已是加速地址），
+                    // 与 PC 端 logo_cache_service 的行为保持一致
+                    val original = request.parameters.value<String>(
+                        GITHUB_PROXY_ORIGINAL_URL_PARAM
+                    )
+                    (original ?: request.data as? String)?.let {
+                        LogoFailureReporter.report(it)
+                    }
                 }
             })
             // 内存缓存：50MB 上限
