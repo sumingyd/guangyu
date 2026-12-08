@@ -115,6 +115,38 @@ _SETTINGS_AUTO_MAX_HEIGHT = 560
 _SETTINGS_AUTO_MAX_STEP = 260
 _SETTINGS_AUTO_ANIM_MS = 160
 
+# 播放设置配置键 -> (控件类型, 控件名)。“恢复默认”按这张表统一遍历，
+# 避免手工白名单漏掉 UA、缓存/探测覆盖等键；默认值本身只从
+# core.config_manager.PLAYBACK_SETTINGS_DEFAULTS 读取。
+_PLAYBACK_DEFAULT_WIDGETS = {
+    'hwdec': ('combo', 'hwdec_combo'),
+    'user_agent': ('line', 'user_agent_edit'),
+    'tls_verify': ('check', 'tls_check'),
+    'http_headers': ('plain', 'http_headers_edit'),
+    'rtsp_transport': ('combo', 'rtsp_transport_combo'),
+    'network_timeout_sec': ('combo', 'network_timeout_combo'),
+    'audio_passthrough': ('combo', 'audio_passthrough_combo'),
+    'hdr_output_mode': ('combo', 'hdr_output_mode_combo'),
+    'queue_mode': ('combo', 'queue_mode_combo'),
+    'http_referer': ('line', 'http_referer_edit'),
+    'http_proxy': ('line', 'http_proxy_edit'),
+    'auto_skip_intro': ('check', 'auto_skip_intro_check'),
+    'skip_intro_seconds': ('spin', 'skip_intro_seconds_spin'),
+    'auto_skip_outro': ('check', 'auto_skip_outro_check'),
+    'skip_outro_seconds': ('spin', 'skip_outro_seconds_spin'),
+    'auto_resume_last_channel': ('check', 'auto_resume_on_start_check'),
+    'auto_open_last_playlist': ('check', 'auto_open_last_playlist_check'),
+    'vo': ('combo', 'vo_combo'),
+    'video_sync': ('combo', 'video_sync_combo'),
+    'framedrop': ('combo', 'framedrop_combo'),
+    'cache_secs_override': ('line', 'cache_secs_override_edit'),
+    'demuxer_readahead_secs_override': ('line', 'demuxer_readahead_secs_override_edit'),
+    'demuxer_max_bytes_mib_override': ('line', 'demuxer_max_bytes_override_edit'),
+    'probesize_override': ('line', 'probesize_override_edit'),
+    'analyzeduration_override': ('line', 'analyzeduration_override_edit'),
+    'deinterlace': ('combo', 'deinterlace_combo'),
+}
+
 
 def _fit_button_text_height(button: QPushButton) -> int:
     """按字体行高与按钮样式（QSS 上下内边距 + 边框）计算高度，避免写死数值裁掉文字。
@@ -586,7 +618,11 @@ class SettingsFileOperations:
         # 外观是即时预览：取消时回到打开对话框前的档位，避免"改完未保存却已生效"
         from ui import typography
         initial_display = typography.current_display()
+        dialog._settings_saved = False
+        dialog._display_preview_rolled_back = False
         cancel_button.clicked.connect(lambda: self._cancel_settings(dialog, initial_display))
+        # Esc / Alt+F4 / 标题栏关闭都会发出 rejected，与“取消”按钮共用同一套回滚
+        self._bind_display_rollback(dialog, initial_display)
 
         footer_layout.addWidget(reset_button)
         footer_layout.addStretch(1)
@@ -962,12 +998,33 @@ class SettingsFileOperations:
         except Exception as e:
             logger.error(f"应用字号/缩放设置失败: {e}")
 
-    def _cancel_settings(self, dialog, initial_display):
-        """取消外观预览：恢复到打开对话框前的档位并关闭。"""
+    def _bind_display_rollback(self, dialog, initial_display):
+        """把对话框的 rejected 信号接到字号/缩放回滚。
+
+        Esc、Alt+F4 和标题栏关闭都走 rejected；只连接取消按钮会漏掉这些路径。
+        """
+        dialog.rejected.connect(
+            lambda: self._rollback_display_preview(dialog, initial_display))
+
+    def _rollback_display_preview(self, dialog, initial_display):
+        """回滚打开设置页之前的字号/缩放预览。
+
+        只回滚即时预览的外观项；其余设置本来就只在“保存”时落盘。
+        保存成功后的关闭带 _settings_saved 标记，不能再回滚。
+        """
+        if getattr(dialog, '_settings_saved', False):
+            return
+        if getattr(dialog, '_display_preview_rolled_back', False):
+            return
+        dialog._display_preview_rolled_back = True
         try:
             get_theme_manager().set_display_settings(*initial_display)
         except Exception as e:
             logger.debug(f"回滚字号/缩放设置失败: {e}")
+
+    def _cancel_settings(self, dialog, initial_display):
+        """取消外观预览：恢复到打开对话框前的档位并关闭。"""
+        self._rollback_display_preview(dialog, initial_display)
         dialog.close()
 
     def _build_general_app_section(self, tr):
@@ -2883,19 +2940,16 @@ class SettingsFileOperations:
 
         pick('font_size_tier_combo', 'standard')
         pick('ui_scale_combo', 100)
-        pick('rtsp_transport_combo', PLAYBACK_SETTINGS_DEFAULTS['rtsp_transport'])
-        pick('hwdec_combo', PLAYBACK_SETTINGS_DEFAULTS['hwdec'])
-        pick('network_timeout_combo', PLAYBACK_SETTINGS_DEFAULTS['network_timeout_sec'])
-        pick('audio_passthrough_combo', PLAYBACK_SETTINGS_DEFAULTS['audio_passthrough'])
-        pick('hdr_output_mode_combo', PLAYBACK_SETTINGS_DEFAULTS['hdr_output_mode'])
-        pick('hlg_peak_mode_combo', 'auto')
+        # 播放相关项统一按配置键遍历默认值表；新增默认值时不需要再改这里
+        for key, (kind, widget_name) in _PLAYBACK_DEFAULT_WIDGETS.items():
+            SettingsFileOperations._reset_playback_widget(
+                dialog, kind, widget_name, PLAYBACK_SETTINGS_DEFAULTS.get(key))
+        # HLG 峰值 0 表示“自动”，不是固定档位
+        pick('hlg_peak_mode_combo',
+             'auto' if not PLAYBACK_SETTINGS_DEFAULTS.get('hlg_target_peak') else 'manual')
         hlg_spin = dialog.findChild(QSpinBox, "hlg_peak_spin")
         if hlg_spin is not None:
             hlg_spin.setValue(700)
-        pick('vo_combo', PLAYBACK_SETTINGS_DEFAULTS['vo'])
-        pick('video_sync_combo', PLAYBACK_SETTINGS_DEFAULTS['video_sync'])
-        pick('framedrop_combo', PLAYBACK_SETTINGS_DEFAULTS['framedrop'])
-        pick('deinterlace_combo', PLAYBACK_SETTINGS_DEFAULTS['deinterlace'])
         pick('close_behavior_combo', 'ask')
         pick('screensaver_idle_combo', 5)
         pick('github_proxy_combo', 'gh-proxy.com')
@@ -2905,9 +2959,6 @@ class SettingsFileOperations:
         if spin is not None:
             spin.setValue(8080)
 
-        check = dialog.findChild(QCheckBox, "tls_check")
-        if check is not None:
-            check.setChecked(PLAYBACK_SETTINGS_DEFAULTS['tls_verify'])
         check = dialog.findChild(QCheckBox, "server_auto_start_check")
         if check is not None:
             check.setChecked(False)
@@ -2931,26 +2982,11 @@ class SettingsFileOperations:
         logo_rule = dialog.findChild(QLineEdit, "logo_rule_template_edit")
         if logo_rule is not None:
             logo_rule.clear()
-        # 网络：流媒体请求
-        for edit_name in ('http_proxy_edit', 'http_referer_edit'):
-            edit = dialog.findChild(QLineEdit, edit_name)
-            if edit is not None:
-                edit.clear()
-        edit = dialog.findChild(QPlainTextEdit, "http_headers_edit")
-        if edit is not None:
-            edit.clear()
-        # 播放行为
-        pick('queue_mode_combo', PLAYBACK_SETTINGS_DEFAULTS['queue_mode'])
-        for check_name in ('auto_skip_intro_check', 'auto_skip_outro_check',
-                           'auto_resume_on_start_check', 'auto_open_last_playlist_check',
-                           'video_eq_reset_check', 'sub_bold_check', 'sub_italic_check'):
+        # 播放行为中不在默认值表里的视觉/字幕项
+        for check_name in ('video_eq_reset_check', 'sub_bold_check', 'sub_italic_check'):
             check = dialog.findChild(QCheckBox, check_name)
             if check is not None:
                 check.setChecked(False)
-        for spin_name in ('skip_intro_seconds_spin', 'skip_outro_seconds_spin'):
-            spin = dialog.findChild(QSpinBox, spin_name)
-            if spin is not None:
-                spin.setValue(0)
         check = dialog.findChild(QCheckBox, "sub_visibility_check")
         if check is not None:
             check.setChecked(True)
@@ -2998,6 +3034,40 @@ class SettingsFileOperations:
         slider = dialog.findChild(QSlider, "sub_pos_slider")
         if slider is not None:
             slider.setValue(int(sub_defaults.get('sub_pos', 100)))
+
+    @staticmethod
+    def _reset_playback_widget(dialog, kind, widget_name, value):
+        """按控件类型把单个播放设置控件恢复为默认值。"""
+        if kind == 'combo':
+            combo = dialog.findChild(QComboBox, widget_name)
+            if combo is not None:
+                idx = combo.findData(value)
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+            return
+        if kind == 'check':
+            check = dialog.findChild(QCheckBox, widget_name)
+            if check is not None:
+                check.setChecked(bool(value))
+            return
+        if kind == 'spin':
+            spin = dialog.findChild(QSpinBox, widget_name)
+            if spin is not None:
+                try:
+                    spin.setValue(int(round(float(value or 0))))
+                except (TypeError, ValueError):
+                    spin.setValue(0)
+            return
+        if kind == 'line':
+            edit = dialog.findChild(QLineEdit, widget_name)
+            if edit is not None:
+                text = '' if value in (None, '', 0, 0.0, False) else str(value)
+                edit.setText(text)
+            return
+        if kind == 'plain':
+            edit = dialog.findChild(QPlainTextEdit, widget_name)
+            if edit is not None:
+                edit.setPlainText('' if value in (None, '') else str(value))
 
     def _save_and_close_settings(self, dialog):
         try:
@@ -3072,6 +3142,8 @@ class SettingsFileOperations:
             self._save_general_app_settings(dialog)
 
             self._apply_logo_settings_change(dialog)
+            # 保存成功后 close() 也会发 rejected，标记后跳过外观回滚
+            dialog._settings_saved = True
             dialog.close()
             try:
                 self.window.status_bar_show_message(self._tr("settings_saved", "设置已保存"), 3000)
