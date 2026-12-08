@@ -606,11 +606,12 @@ class SubscriptionController:
             return
         if signature == self._last_epg_force_signature:
             return
-        # 指纹只在本次强制重载真正成功后提交；失败/被合并时保留，下次还能重试
+        # 指纹只在本次强制重载真正成功后提交；失败/被合并时保留原值，下次还能重试
+        previous_pending = getattr(self, '_pending_epg_force_signature', '')
         self._pending_epg_force_signature = signature
         logger.info("当前频道表与已加载的 EPG 不一致，后台按当前频道表重新加载 EPG")
         if not self._spawn_epg_refresh(force=True):
-            self._pending_epg_force_signature = ''
+            self._pending_epg_force_signature = previous_pending
 
     def _spawn_epg_refresh(self, force: bool = False) -> bool:
         if self._epg_busy:
