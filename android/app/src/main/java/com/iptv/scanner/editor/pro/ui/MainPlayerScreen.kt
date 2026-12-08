@@ -349,7 +349,12 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     // 兜底：横屏首页详情路由下，面板内 X（toggle）会把 open 状态残留为 true（弹窗已被
     // suppress 不显示）；离开首页进入播放页时统一清掉，避免残留弹窗在播放页突然出现
     LaunchedEffect(showHome) {
-        if (!showHome) viewModel.closeAllPanels()
+        if (!showHome) {
+            viewModel.closeAllPanels()
+            // 横屏首页的右侧详情栈是进程级状态：离开首页必须清空，
+            // 否则进播放页后 BACK 会先被不可见的栈消费，连按多次才有反应。
+            LandscapeSplitDetail.clear()
+        }
     }
 
     // SAF 文件选择器 —— 打开播放列表（M3U/M3U8）

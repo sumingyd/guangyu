@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.iptv.scanner.editor.pro.ui.InitState
@@ -249,12 +250,10 @@ class MainActivityCompose : ComponentActivity() {
                     Log.i(TAG, "Init Ready, channels=${state.status.channelsTotal}")
                     // 恢复上次播放的频道：等待 channels 加载完成（startInitialization 已触发 loadChannels）
                     if (state.status.channelsTotal > 0 && viewModel.currentIdx.value < 0) {
-                        val startTime = System.currentTimeMillis()
-                        // 最多等待 5 秒 channels 加载完成
-                        while (isActive && viewModel.channels.value.isEmpty() &&
-                            System.currentTimeMillis() - startTime < 5_000L
-                        ) {
-                            delay(200L)
+                        // 大 M3U 冷启动 5 秒内可能还没解析完：订阅 channels 首次非空，
+                        // 而不是固定轮询 5 秒后放弃（否则黑屏且不自动起播）。
+                        kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                            viewModel.channels.first { it.isNotEmpty() }
                         }
                         if (viewModel.channels.value.isNotEmpty() && viewModel.currentIdx.value < 0) {
                             // 优先按 URL 恢复上次播放的频道；未开启续播时仅横屏（TV 风格）

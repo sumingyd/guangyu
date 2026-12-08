@@ -105,8 +105,8 @@ class IptvRepository private constructor() {
                     Result.success(raw)
                 }
             } catch (e: Throwable) {
-                // 非 JSON 或解析失败
-                Log.e(TAG, "$funcName response parse failed: $raw", e)
+                // 非 JSON 或解析失败：只截取前 200 字符，避免频道页 MB 级原文刷屏/泄露订阅地址
+                Log.e(TAG, "$funcName response parse failed: ${raw.take(200)}", e)
                 Result.failure(IptvException("响应解析失败: ${e.message}"))
             }
         }

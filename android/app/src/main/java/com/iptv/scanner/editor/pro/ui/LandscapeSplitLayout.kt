@@ -135,14 +135,8 @@ internal fun TvSplitLayout(
     }
     val isFavorite = currentIdx >= 0 && favorites.contains(currentIdx)
 
-    // 进度数据（1秒刷新）
-    var tick by remember { mutableStateOf(0L) }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        while (true) {
-            tick = System.currentTimeMillis()
-            delay(1000L)
-        }
-    }
+    // 1 秒计时下沉到 SplitEpgBlock 内部：放在分屏根组合会让左侧视频、
+    // 右侧面板与底栏每秒一起重组。
 
     // TV 遥控器初焦：进入分屏播放页（或从全屏切回）时把焦点请求到视频区。
     // 没有初焦时 Compose 焦点系统无活跃焦点节点，方向键会落到 Activity 兜底
@@ -456,7 +450,7 @@ internal fun TvSplitLayout(
                     )
 
                     // 行2：最近节目单（当前节目 LIVE + 后续预告）
-                    SplitEpgBlock(viewModel = viewModel, currentProgram = currentProgram, tick = tick)
+                    SplitEpgBlock(viewModel = viewModel, currentProgram = currentProgram)
 
                     // 行间分隔条
                     Box(
@@ -869,8 +863,15 @@ private fun SplitBadge(text: String, accent: Boolean = false, tint: Color = Colo
 private fun SplitEpgBlock(
     viewModel: AppViewModel,
     currentProgram: IptvEpgProgram?,
-    tick: Long
 ) {
+    // 仅本块每秒刷新，避免带动分屏根组合
+    var tick by remember { mutableStateOf(0L) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            tick = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
     val oc = rememberPlayerOverlayColors()
     val currentIdx by viewModel.currentIdx.collectAsState()
     val epgCacheVersion by viewModel.epgCacheVersion.collectAsState()
@@ -884,7 +885,9 @@ private fun SplitEpgBlock(
     }
 
     val fullEpg = remember(currentIdx, epgCacheVersion) { viewModel.getFullEpgForCurrent() }
-    val effectiveProgram = currentProgram ?: ProgressHelper.findCurrentProgram(fullEpg, System.currentTimeMillis())
+    val effectiveProgram = remember(tick, currentProgram, fullEpg) {
+        currentProgram ?: ProgressHelper.findCurrentProgram(fullEpg, System.currentTimeMillis())
+    }
 
     val upcoming = remember(fullEpg, effectiveProgram) {
         if (effectiveProgram != null && effectiveProgram.stopTs > 0) {

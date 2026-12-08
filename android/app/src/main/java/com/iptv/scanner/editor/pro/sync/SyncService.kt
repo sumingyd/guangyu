@@ -57,7 +57,9 @@ class SyncService : Service() {
             try {
                 Python.getInstance().getModule("android_bridge").callAttr("start_lan_sync")
             } catch (e: Throwable) {
-                Log.e(TAG, "start_lan_sync failed", e)
+                // 启动失败不能继续挂着“正在同步”的前台通知：停服务并撤通知。
+                Log.e(TAG, "start_lan_sync failed, stopping service", e)
+                stopSelf()
             }
         }.start()
     }

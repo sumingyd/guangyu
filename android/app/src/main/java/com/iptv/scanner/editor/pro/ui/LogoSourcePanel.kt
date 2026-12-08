@@ -213,6 +213,9 @@ internal fun LogoSourcePanel(
                         repo.clearCache("logo").fold(
                             onSuccess = {
                                 context.imageLoader.memoryCache?.clear()
+                                // 台标请求关闭了 Cache-Control 遵循，Coil 磁盘缓存键就是 URL；
+                                // 只清内存缓存会让“清空缓存”后仍长期显示旧图。
+                                context.imageLoader.diskCache?.clear()
                                 viewModel.loadChannels()
                                 status = "台标缓存已清空"
                             },

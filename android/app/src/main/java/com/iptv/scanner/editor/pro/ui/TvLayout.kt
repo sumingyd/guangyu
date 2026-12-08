@@ -431,7 +431,8 @@ private fun TvTimeGroup(modifier: Modifier = Modifier, channelNumberInput: Strin
         fmt.format(java.util.Date(tick))
     }
     Column(
-        modifier = modifier.padding(top = 8.dp, end = 10.dp),
+        // 电视过扫描（约 5%）会吃掉贴边内容，时间组留足安全边距
+        modifier = modifier.padding(top = 24.dp, end = 28.dp),
         horizontalAlignment = Alignment.End
     ) {
         // 侧边栏风格：数字选台时显示大字号频道号
@@ -499,7 +500,8 @@ private fun TvNetSpeed(modifier: Modifier = Modifier, mpv: com.iptv.scanner.edit
         Surface(
             color = TIME_BG,
             shape = RoundedCornerShape(4.dp),
-            modifier = modifier.padding(bottom = 8.dp, end = 10.dp)
+            // 与时间组一致：避开电视过扫描
+            modifier = modifier.padding(bottom = 24.dp, end = 28.dp)
         ) {
             Text(
                 text = speedText,

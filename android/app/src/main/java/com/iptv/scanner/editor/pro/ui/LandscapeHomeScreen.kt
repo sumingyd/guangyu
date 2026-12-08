@@ -905,7 +905,10 @@ private fun LandscapeSystemOverviewPanel(viewModel: AppViewModel) {
     var logText by remember { mutableStateOf("正在加载日志...") }
     LaunchedEffect(logTick) {
         while (true) {
-            logText = readLogTail(appLogFile)
+            // readLogTail 最多读 32KB，必须离开主线程，避免日志页每 5 秒卡顿一次
+            logText = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                readLogTail(appLogFile)
+            }
             kotlinx.coroutines.delay(5000)
         }
     }

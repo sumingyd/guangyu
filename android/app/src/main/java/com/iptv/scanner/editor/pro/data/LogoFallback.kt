@@ -60,6 +60,11 @@ object LogoFailureReporter {
                     onSuccess = { LogoFallbackBus.publish(it) },
                     onFailure = { Log.d(TAG, "report logo failures failed: ${it.message}") },
                 )
+                // 批处理结束后若又有新 URL 进来，原实现会让它们永远留在 pending：
+                // 此时 job 仍 isActive，report() 直接 return。收尾后主动续跑一批。
+                val next = synchronized(pending) { pending.firstOrNull() }
+                synchronized(this@LogoFailureReporter) { job = null }
+                if (next != null) report(next)
             }
         }
     }

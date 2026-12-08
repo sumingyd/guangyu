@@ -88,7 +88,11 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
         // 直写 Surface 起播兜底：上次用 mediacodec_embed 起播没撑到首帧就没了，
         // 判定该组合在这台设备不可用，拉黑组合并回退 gpu+软解，避免崩溃循环。
         try {
+            // recoverPendingEmbedSession 依赖 lateinit 的 playerSettingsStore；
+            // AppViewModel 的 UserPrefs.init 晚于 Application.onCreate，这里必须先初始化，
+            // 否则异常被吞、直写 Surface 崩溃兜底永远不生效。
             val prefs = com.iptv.scanner.editor.pro.data.UserPrefs.getInstance()
+            prefs.init(this)
             prefs.recoverPendingEmbedSession()
         } catch (e: Exception) {
             Log.w(TAG, "recoverPendingEmbedSession failed: ${e.message}")
@@ -191,8 +195,13 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
                     val original = request.parameters.value<String>(
                         GITHUB_PROXY_ORIGINAL_URL_PARAM
                     )
-                    (original ?: request.data as? String)?.let {
-                        LogoFailureReporter.report(it)
+                    if (original != null) {
+                        // 走代理时失败无法区分“代理故障”和“台标本身失效”：
+                        // 若按原始 URL 记为失败，Python 侧会缓存 24 小时，代理恢复后
+                        // 台标仍长期空白。这里只记录日志，不写失败缓存。
+                        Log.d(TAG, "logo load failed via github proxy, skip failure cache: $original")
+                    } else {
+                        (request.data as? String)?.let { LogoFailureReporter.report(it) }
                     }
                 }
             })
@@ -252,11 +261,11 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
                 Log.w(TAG, "onTrimMemory: cleared Coil memory cache (RUNNING_CRITICAL)")
             }
             TRIM_MEMORY_MODERATE, TRIM_MEMORY_COMPLETE -> {
-                // 应用在后台且系统需要回收内存：清空所有缓存
+                // 应用在后台且系统需要回收内存：只清内存缓存。清磁盘缓存会导致
+                // 回到前台后首页台标全量重下，低内存设备反而更慢。
                 val loader = applicationContext.imageLoader
                 loader.memoryCache?.clear()
-                loader.diskCache?.clear()
-                Log.w(TAG, "onTrimMemory: cleared all caches (level=$level)")
+                Log.w(TAG, "onTrimMemory: cleared memory cache (level=$level)")
                 // 后台低内存回收不是硬解崩溃：先标记非播放中，
                 // 避免下次启动把系统回收误判成 MediaCodec 崩溃而拉黑硬解。
                 NativeCrashLogger.setPlaybackActive(this, false)

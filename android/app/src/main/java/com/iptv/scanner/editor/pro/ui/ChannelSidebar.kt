@@ -115,6 +115,7 @@ import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 import androidx.media3.ui.PlayerView
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Settings
@@ -1058,6 +1059,10 @@ private fun ChannelListPanel(
             channels.forEachIndexed { index, ch -> if (!containsKey(ch)) put(ch, index) }
         }
     }
+    // 稳定 key：分组/搜索/收藏变化后缩略图与焦点不会错位到别的频道
+    val itemKeys = remember(displayChannels, channelIndexMap) {
+        buildChannelItemKeys(displayChannels.map { it to (channelIndexMap[it] ?: -1) })
+    }
     val listState = rememberLazyListState()
     LaunchedEffect(displayChannels, currentIdx) {
         if (currentIdx >= 0) {
@@ -1073,7 +1078,7 @@ private fun ChannelListPanel(
         // 底部避让悬浮 tab 栏（62dp 栏体 + 导航栏），末项可滚动到 tab 栏上方
         contentPadding = PaddingValues(bottom = 130.dp, top = 4.dp)
     ) {
-        items(displayChannels) { channel ->
+        itemsIndexed(displayChannels, key = { index, _ -> itemKeys[index] }) { _, channel ->
             val idx = channelIndexMap[channel] ?: -1
             val selected = selectionMode && idx >= 0 && idx in selectedIndices
             val isCurrent = fileLoaded && idx == currentIdx
@@ -1312,6 +1317,9 @@ internal fun ChannelThumbnailPanel(
         onDispose { GridScrollActive.value = false }
     }
 
+    val itemKeys = remember(displayChannels, channelIndexMap) {
+        buildChannelItemKeys(displayChannels.map { it to (channelIndexMap[it] ?: -1) })
+    }
     LazyVerticalGrid(
         state = gridState,
         columns = GridCells.Fixed(2),
@@ -1320,7 +1328,7 @@ internal fun ChannelThumbnailPanel(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        gridItemsIndexed(displayChannels) { cardIndex, channel ->
+        gridItemsIndexed(displayChannels, key = { index, _ -> itemKeys[index] }) { cardIndex, channel ->
             val idx = channelIndexMap[channel] ?: -1
             val selected = selectionMode && idx >= 0 && idx in selectedIndices
             val isCurrent = fileLoaded && idx == currentIdx

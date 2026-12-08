@@ -488,7 +488,12 @@ internal fun PortraitControlsV2(viewModel: AppViewModel) {
             delay(1000L)
         }
     }
-    val progressInfo = remember(tick, viewModel.playbackState.value, viewModel.currentChannel.value, viewModel.currentEpg.value) {
+    // MutableStateFlow.value 不属于 Compose 快照状态：直接在 remember 里读不会触发
+    // 重组，原实现只能靠 tick 每秒间接刷新。先 collectAsState 再参与 key。
+    val playbackState by viewModel.playbackState.collectAsState()
+    val currentChannel by viewModel.currentChannel.collectAsState()
+    val currentEpg by viewModel.currentEpg.collectAsState()
+    val progressInfo = remember(tick, playbackState, currentChannel, currentEpg) {
         viewModel.computeProgress()
     }
     var dragging by remember { mutableStateOf(false) }
