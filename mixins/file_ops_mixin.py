@@ -3,26 +3,85 @@ import copy
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QCheckBox, QMessageBox
+from PySide6.QtWidgets import QCheckBox, QMenu, QMessageBox
 from core.log_manager import global_logger as logger
 from core.application_state import app_state
+from utils.general_utils import qt_object_alive
 
 
 class FileOpsMixin:
     """从 IPTVPlayer 提取的文件操作/本地视频职责"""
 
-    def update_recent_files_menu(self):
-        self.recent_menu.clear()
+    def _find_recent_files_menu(self):
+        """从当前菜单栏里解析「最近打开」子菜单，找不到返回 None。
+
+        切换语言会整块重建菜单，macOS 上菜单栏换父对象也可能让旧子菜单的
+        C++ 对象失效；这里不信任缓存引用，只认当前菜单栏里仍然有效的对象。
+        """
+        menu_bar = getattr(self, '_custom_menu_bar', None)
+        if not qt_object_alive(menu_bar):
+            return None
+        recent_title = self.language_manager.tr("menu_recent_open", "Recent")
+        for top_action in menu_bar.actions():
+            top_menu = top_action.menu()
+            if not qt_object_alive(top_menu):
+                continue
+            for sub_action in top_menu.actions():
+                submenu = sub_action.menu()
+                if qt_object_alive(submenu) and submenu.title() == recent_title:
+                    return submenu
+        return None
+
+    def _find_file_menu(self):
+        """找到当前的「文件」菜单，用于兜底补建「最近打开」子菜单。"""
+        menu_bar = getattr(self, '_custom_menu_bar', None)
+        if not qt_object_alive(menu_bar):
+            return None
+        file_title = self.language_manager.tr("menu_file", "File")
+        for action in menu_bar.actions():
+            menu = action.menu()
+            if qt_object_alive(menu) and menu.title() == file_title:
+                return menu
+        return None
+
+    def _locate_recent_files_menu(self):
+        """拿到当前有效的「最近打开」子菜单，必要时重建菜单栏或补建子菜单。
+
+        旧实现直接使用 self.recent_menu：菜单栏重建后该对象可能已被 Qt
+        销毁，clear() 会抛 RuntimeError。这里按"解析 → 重建 → 补建"逐级
+        恢复，保证菜单可用而不是吞掉异常。
+        """
+        menu = self._find_recent_files_menu()
+        if menu is None and hasattr(self, 'setup_menu_bar'):
+            # skip 更新，避免重建过程中再次回到这里形成递归
+            self.setup_menu_bar(skip_recent_files=True)
+            menu = self._find_recent_files_menu()
+        if menu is None:
+            file_menu = self._find_file_menu()
+            if file_menu is not None:
+                # 显式指定父菜单，避免只靠 Python 引用维持 C++ 对象
+                menu = QMenu(self.language_manager.tr("menu_recent_open", "Recent"), file_menu)
+                file_menu.addMenu(menu)
+        if menu is None:
+            raise RuntimeError("「最近打开」菜单不可用：菜单栏未创建")
+        self.recent_menu = menu
+        return menu
+
+    def update_recent_files_menu(self, menu=None):
+        menu = menu if qt_object_alive(menu) else getattr(self, 'recent_menu', None)
+        if not qt_object_alive(menu):
+            menu = self._locate_recent_files_menu()
+        menu.clear()
         recent_files = self.config.load_recent_files()
         if not recent_files:
             no_recent_action = QAction(self.language_manager.tr("no_recent_files", "No recent files"), self)
             no_recent_action.setEnabled(False)
-            self.recent_menu.addAction(no_recent_action)
+            menu.addAction(no_recent_action)
         else:
             for file_path in recent_files:
                 action = QAction(file_path, self)
                 action.triggered.connect(lambda checked, path=file_path: self.open_recent_file(path))
-                self.recent_menu.addAction(action)
+                menu.addAction(action)
 
     def open_recent_file(self, file_path):
         self.settings_ops.open_recent_file(file_path)

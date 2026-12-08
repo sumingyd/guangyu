@@ -11,8 +11,9 @@ from PySide6.QtCore import QTimer
 from PySide6 import QtWidgets
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QLabel, QListWidget, QMenuBar, QSlider, QToolButton
+from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QLabel, QListWidget, QMenu, QMenuBar, QSlider, QToolButton
 from controllers.main_window_protocol import MainWindowProtocol
+from utils.general_utils import qt_object_alive
 from utils.platform_utils import is_macos
 from services.logo_resolver import get_logo_resolver, resolve_channel_logo
 
@@ -1296,25 +1297,85 @@ class UIController:
         ConfigManager().save_config()
         logger.info(f"日志等级切换为: {level_name}")
 
+    def _add_submenu(self, parent_menu, title):
+        """创建生命周期由 Qt 父对象管理的子菜单。
+
+        PySide6 对 addMenu(str) 返回的 QMenu 按 Python 侧持有：函数返回后
+        局部引用消失，一旦发生垃圾回收，QMenu 的 C++ 对象就会被销毁，
+        缓存的引用随即变成悬空对象（macOS 启动期崩溃即由此触发）。
+        显式构造并挂到父菜单后，菜单由父对象持有，不再依赖 Python 引用。
+        """
+        menu = QMenu(title, parent_menu)
+        parent_menu.addMenu(menu)
+        return menu
+
+    def _attach_menu_bar(self, menu_bar):
+        """把菜单栏插入主容器布局；已经挂好时不重复插入。"""
+        container = getattr(self.window, '_main_container', None)
+        layout = getattr(self.window, 'main_layout', None)
+        if container is None or layout is None:
+            return
+        if menu_bar.parent() is container:
+            return
+        layout.insertWidget(1, menu_bar)
+
+    def _clear_menu_bar(self, menu_bar):
+        """清空菜单栏并销毁旧子菜单。
+
+        只 clear() 的话旧 QMenu 仍是菜单栏的子对象，任何缓存引用都还"有效"
+        但已脱离界面；这里显式 deleteLater，让旧对象尽快失效，避免后续误用。
+        """
+        menu_bar.clear()
+        for old_menu in menu_bar.findChildren(
+                QMenu, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            old_menu.deleteLater()
+
+    def _resolve_recent_menu(self, menu_bar):
+        """按标题从当前菜单栏里找回「最近打开」子菜单，找不到返回 None。
+
+        菜单重建或菜单栏换父对象后，重建前创建的 QMenu 可能已被销毁，
+        不能继续信任缓存引用，必须回到当前菜单栏重新解析。
+        """
+        if not qt_object_alive(menu_bar):
+            return None
+        recent_title = self.window.language_manager.tr("menu_recent_open", "Recent")
+        for top_action in menu_bar.actions():
+            top_menu = top_action.menu()
+            if not qt_object_alive(top_menu):
+                continue
+            for sub_action in top_menu.actions():
+                submenu = sub_action.menu()
+                if qt_object_alive(submenu) and submenu.title() == recent_title:
+                    return submenu
+        return None
+
     def setup_menu_bar(self, skip_recent_files=False):
-        """设置菜单栏"""
+        """设置菜单栏。
+
+        菜单栏会复用（切换语言时重建菜单项），在 macOS 上还会被重新挂到
+        主容器；这两种情况都可能让重建前创建的子菜单失去 C++ 对象。
+        因此顺序固定为：确定菜单栏 → 挂进布局 → 清掉旧菜单 → 重建菜单，
+        任何缓存的 QMenu 引用都必须从重建后的菜单栏重新解析。
+        """
         from ui.styles import AppStyles
 
-        if hasattr(self.window, '_custom_menu_bar') and self.window._custom_menu_bar:
-            menu_bar = self.window._custom_menu_bar
-            menu_bar.clear()
-        else:
+        menu_bar = getattr(self.window, '_custom_menu_bar', None)
+        if not qt_object_alive(menu_bar):
             menu_bar = QMenuBar()
             menu_bar.setObjectName("customMenuBar")
             menu_bar.setNativeMenuBar(False)
             self.window._custom_menu_bar = menu_bar
 
+        # 先挂进布局再建菜单：换父对象必须发生在菜单项创建之前
+        self._attach_menu_bar(menu_bar)
+        self._clear_menu_bar(menu_bar)
+        self.window.recent_menu = None
         menu_bar.setStyleSheet(AppStyles.player_menu_bar_style())
 
         try:
             tr = self.window.language_manager.tr
 
-            file_menu = menu_bar.addMenu(tr("menu_file", "File"))
+            file_menu = self._add_submenu(menu_bar, tr("menu_file", "File"))
             recent_menu = None
             if file_menu:
                 open_playlist = QAction(tr("menu_open_playlist", "Open Channel List\tCtrl+O"), self.window)
@@ -1329,8 +1390,7 @@ class UIController:
                 open_video.triggered.connect(self.window._open_video_file)
                 file_menu.addAction(open_video)
 
-                recent_menu = file_menu.addMenu(tr("menu_recent_open", "Recent"))
-
+                recent_menu = self._add_submenu(file_menu, tr("menu_recent_open", "Recent"))
                 save_as = QAction(tr("menu_save_as", "Save As...\tCtrl+S"), self.window)
                 save_as.triggered.connect(self.window.save_as)
                 file_menu.addAction(save_as)
@@ -1348,15 +1408,13 @@ class UIController:
 
             self.window.recent_menu = recent_menu
 
-            if not skip_recent_files:
-                self.window.update_recent_files_menu()
-
             # ===== Edit 菜单（撤销/重做） =====
-            edit_menu = menu_bar.addMenu(tr("menu_edit", "Edit"))
+            edit_menu = self._add_submenu(menu_bar, tr("menu_edit", "Edit"))
             if edit_menu:
                 undo_stack = getattr(self.window, 'undo_stack', None)
                 # 撤销动作
                 undo_action = QAction(tr("menu_undo", "Undo"), self.window)
+                undo_action.setShortcut(QKeySequence("Ctrl+Z"))
                 undo_action.setEnabled(False)
                 undo_action.triggered.connect(lambda: undo_stack.undo() if undo_stack else None)
                 edit_menu.addAction(undo_action)
@@ -1366,8 +1424,8 @@ class UIController:
                 redo_action.triggered.connect(lambda: undo_stack.redo() if undo_stack else None)
                 edit_menu.addAction(redo_action)
                 edit_menu.addSeparator()
-                # 清空历史
-                clear_history_action = QAction(tr("menu_clear_history", "Clear History"), self.window)
+                # 清空撤销记录（不是播放历史）
+                clear_history_action = QAction(tr("menu_clear_history", "Clear Undo History"), self.window)
                 clear_history_action.triggered.connect(lambda: undo_stack.clear() if undo_stack else None)
                 edit_menu.addAction(clear_history_action)
                 # 绑定信号
@@ -1381,8 +1439,7 @@ class UIController:
                         ctrl_y.activated.connect(self._redo_from_shortcut)
                         self.window._redo_shortcut = ctrl_y
 
-            playback_menu = menu_bar.addMenu(tr("menu_playback", "Playback"))
-
+            playback_menu = self._add_submenu(menu_bar, tr("menu_playback", "Playback"))
             # ---- 核心播放控制 ----
             play_pause = QAction(tr("menu_play_pause", "Play/Pause\tSpace"), self.window)
             play_pause.triggered.connect(lambda: self.window.playback_ctrl.toggle_play() if hasattr(self.window, 'playback_ctrl') else None)
@@ -1409,7 +1466,7 @@ class UIController:
             playback_menu.addSeparator()
 
             # ---- 进退/音量/倍速 子菜单 ----
-            seek_menu = playback_menu.addMenu(tr("menu_seek", "Seek"))
+            seek_menu = self._add_submenu(playback_menu, tr("menu_seek", "Seek"))
             seek_back = QAction(tr("menu_seek_back", "Seek Back\tLeft"), self.window)
             seek_back.triggered.connect(lambda: self.window.event_handler._seek_relative(-10) if hasattr(self.window, 'event_handler') else None)
             seek_menu.addAction(seek_back)
@@ -1417,7 +1474,7 @@ class UIController:
             seek_forward.triggered.connect(lambda: self.window.event_handler._seek_relative(10) if hasattr(self.window, 'event_handler') else None)
             seek_menu.addAction(seek_forward)
 
-            vol_menu = playback_menu.addMenu(tr("menu_volume", "Volume"))
+            vol_menu = self._add_submenu(playback_menu, tr("menu_volume", "Volume"))
             vol_up = QAction(tr("menu_vol_up", "Volume Up"), self.window)
             vol_up.triggered.connect(lambda: self.window.event_handler._adjust_volume(5) if hasattr(self.window, 'event_handler') else None)
             vol_menu.addAction(vol_up)
@@ -1428,7 +1485,7 @@ class UIController:
             mute_action.triggered.connect(lambda: self.window.toggle_mute() if hasattr(self.window, 'toggle_mute') else None)
             vol_menu.addAction(mute_action)
 
-            speed_menu = playback_menu.addMenu(tr("menu_speed", "Speed"))
+            speed_menu = self._add_submenu(playback_menu, tr("menu_speed", "Speed"))
             speed_up = QAction(tr("menu_speed_up", "Speed Up\t."), self.window)
             speed_up.triggered.connect(lambda: self.window.media_ctrl.adjust_speed(0.1))
             speed_menu.addAction(speed_up)
@@ -1439,10 +1496,10 @@ class UIController:
             playback_menu.addSeparator()
 
             # ---- 音频与字幕 子菜单 ----
-            audio_sub_menu = playback_menu.addMenu(tr("menu_audio_subtitle", "Audio & Subtitle"))
-            audio_track_menu = audio_sub_menu.addMenu(tr("ctx_audio_track", "Audio Track"))
+            audio_sub_menu = self._add_submenu(playback_menu, tr("menu_audio_subtitle", "Audio & Subtitle"))
+            audio_track_menu = self._add_submenu(audio_sub_menu, tr("ctx_audio_track", "Audio Track"))
             audio_track_menu.aboutToShow.connect(lambda: self.window.media_ctrl._populate_audio_menu(audio_track_menu))
-            subtitle_track_menu = audio_sub_menu.addMenu(tr("ctx_subtitle", "Subtitle"))
+            subtitle_track_menu = self._add_submenu(audio_sub_menu, tr("ctx_subtitle", "Subtitle"))
             subtitle_track_menu.aboutToShow.connect(lambda: self.window.media_ctrl._populate_subtitle_menu(subtitle_track_menu))
             audio_sub_menu.addSeparator()
             sub_style = QAction(tr("menu_subtitle_style", "Subtitle Style..."), self.window)
@@ -1457,7 +1514,7 @@ class UIController:
             audio_sub_menu.addAction(audio_eq)
 
             # ---- 视频与图像 子菜单 ----
-            video_img_menu = playback_menu.addMenu(tr("menu_video_image", "Video & Image"))
+            video_img_menu = self._add_submenu(playback_menu, tr("menu_video_image", "Video & Image"))
             video_eq = QAction(tr("menu_video_eq", "Video Equalizer..."), self.window)
             video_eq.triggered.connect(lambda: self.window.media_ctrl._show_video_eq_dialog() if hasattr(self.window, 'media_ctrl') else None)
             video_img_menu.addAction(video_eq)
@@ -1482,15 +1539,15 @@ class UIController:
                     hint = menu.addAction(tr("menu_audio_only_hint", "播放音频时可用"))
                     hint.setEnabled(False)
 
-            vis_menu = playback_menu.addMenu(tr("ctx_audio_visual", "音频可视化"))
+            vis_menu = self._add_submenu(playback_menu, tr("ctx_audio_visual", "音频可视化"))
             vis_menu.aboutToShow.connect(
                 lambda: _refresh_audio_menu(vis_menu, self.window.media_ctrl._populate_visual_menu))
-            lyrics_menu = playback_menu.addMenu(tr("ctx_lyrics", "歌词"))
+            lyrics_menu = self._add_submenu(playback_menu, tr("ctx_lyrics", "歌词"))
             lyrics_menu.aboutToShow.connect(
                 lambda: _refresh_audio_menu(lyrics_menu, self.window.media_ctrl._populate_lyrics_menu))
 
             # ---- 高级工具 子菜单 ----
-            adv_tools_menu = playback_menu.addMenu(tr("menu_advanced_tools", "Advanced Tools"))
+            adv_tools_menu = self._add_submenu(playback_menu, tr("menu_advanced_tools", "Advanced Tools"))
             bookmarks = QAction(tr("menu_bookmarks", "Bookmarks & Chapters..."), self.window)
             bookmarks.triggered.connect(lambda: self.window.media_ctrl._show_bookmark_dialog() if hasattr(self.window, 'media_ctrl') else None)
             adv_tools_menu.addAction(bookmarks)
@@ -1518,8 +1575,7 @@ class UIController:
             network_enhance.triggered.connect(lambda: self.window.media_ctrl._show_network_enhance_dialog() if hasattr(self.window, 'media_ctrl') else None)
             adv_tools_menu.addAction(network_enhance)
 
-            view_menu = menu_bar.addMenu(tr("menu_view", "View"))
-
+            view_menu = self._add_submenu(menu_bar, tr("menu_view", "View"))
             show_epg = QAction(tr("menu_epg_list", "EPG List\tE"), self.window)
             show_epg.setCheckable(True)
             show_epg.setChecked(self.window.epg_visible)
@@ -1571,8 +1627,7 @@ class UIController:
             view_menu.addSeparator()
 
 
-            multi_screen_menu = view_menu.addMenu(tr("menu_multi_screen", "Multi Screen"))
-
+            multi_screen_menu = self._add_submenu(view_menu, tr("menu_multi_screen", "Multi Screen"))
             ms_4 = QAction(tr("menu_multi_2x2", "2×2 (4 Screens)"), self.window)
             ms_4.triggered.connect(lambda: self.window.multi_screen_ctrl.toggle(4))
             multi_screen_menu.addAction(ms_4)
@@ -1601,8 +1656,7 @@ class UIController:
             reset_layout.triggered.connect(self.window.reset_layout)
             view_menu.addAction(reset_layout)
 
-            tools_menu = menu_bar.addMenu(tr("menu_tools", "Tools"))
-
+            tools_menu = self._add_submenu(menu_bar, tr("menu_tools", "Tools"))
             scan_channels = QAction(tr("menu_scan_channels", "Scan & Organize\tCtrl+Shift+S"), self.window)
             scan_channels.triggered.connect(self.window.open_scan_ui)
             tools_menu.addAction(scan_channels)
@@ -1654,8 +1708,7 @@ class UIController:
 
             tools_menu.addSeparator()
 
-            language_menu = tools_menu.addMenu(tr("language", "Language"))
-
+            language_menu = self._add_submenu(tools_menu, tr("language", "Language"))
             current_language = self.window.language_manager.current_language
 
             chinese = QAction(tr("chinese", "中文"), self.window)
@@ -1675,11 +1728,10 @@ class UIController:
             lang_group.addAction(chinese)
             lang_group.addAction(english)
 
-            theme_menu = tools_menu.addMenu(tr("menu_theme", "Theme"))
-
+            theme_menu = self._add_submenu(tools_menu, tr("menu_theme", "Theme"))
             theme_manager = self.window._theme_manager
 
-            color_mode_menu = theme_menu.addMenu(tr("menu_color_mode", "颜色模式"))
+            color_mode_menu = self._add_submenu(theme_menu, tr("menu_color_mode", "颜色模式"))
             color_modes = theme_manager.get_available_color_modes()
             color_mode_group = QActionGroup(self.window)
             color_mode_group.setExclusive(True)
@@ -1694,7 +1746,7 @@ class UIController:
 
             theme_menu.addSeparator()
 
-            visual_style_menu = theme_menu.addMenu(tr("menu_visual_style", "视觉风格"))
+            visual_style_menu = self._add_submenu(theme_menu, tr("menu_visual_style", "视觉风格"))
             styles = theme_manager.get_available_visual_styles()
             style_group = QActionGroup(self.window)
             style_group.setExclusive(True)
@@ -1707,8 +1759,7 @@ class UIController:
                 style_group.addAction(action)
                 visual_style_menu.addAction(action)
 
-            server_menu = tools_menu.addMenu(tr("menu_server", "Server"))
-
+            server_menu = self._add_submenu(tools_menu, tr("menu_server", "Server"))
             server_toggle = QAction(tr("server_start", "启动Server"), self.window)
             server_toggle.triggered.connect(self.window._toggle_server)
             server_menu.addAction(server_toggle)
@@ -1724,8 +1775,7 @@ class UIController:
             server_settings.triggered.connect(self.window._show_server_settings)
             server_menu.addAction(server_settings)
 
-            help_menu = menu_bar.addMenu(tr("menu_help", "Help"))
-
+            help_menu = self._add_submenu(menu_bar, tr("menu_help", "Help"))
             usage_instructions = QAction(tr("menu_instructions", "Instructions"), self.window)
             usage_instructions.triggered.connect(self.window.show_usage_instructions)
             help_menu.addAction(usage_instructions)
@@ -1740,8 +1790,7 @@ class UIController:
 
             help_menu.addSeparator()
             try:
-                log_menu = help_menu.addMenu(tr("menu_log_level", "日志等级"))
-
+                log_menu = self._add_submenu(help_menu, tr("menu_log_level", "日志等级"))
                 import logging
                 from core.config_manager import ConfigManager
                 log_levels = [
@@ -1772,15 +1821,21 @@ class UIController:
         except Exception as e:
             logger.error(f"创建菜单栏失败: {str(e)}")
 
-        if hasattr(self.window, '_custom_menu_bar') and self.window._custom_menu_bar and hasattr(self.window, 'main_layout'):
-            if self.window._custom_menu_bar.parent() != self.window._main_container:
-                self.window.main_layout.insertWidget(1, self.window._custom_menu_bar)
+        # 重建后旧 recent_menu 已随旧菜单销毁：重新解析并回写缓存引用，
+        # 确保后续 update_recent_files_menu() 操作的是当前挂着的那个菜单。
+        resolved = self._resolve_recent_menu(menu_bar)
+        if resolved is not None:
+            self.window.recent_menu = resolved
 
         self._register_global_shortcuts()
 
         # macOS 的快捷键修饰键是 Command，菜单里的 "Ctrl+O" 文案直接展示会误导用户。
         if is_macos():
             self._localize_menu_shortcut_text(menu_bar)
+
+        # 菜单全部重建并挂好后再填充最近打开，避免在重建过程中递归重建菜单栏
+        if not skip_recent_files:
+            self.window.update_recent_files_menu()
 
     def _quit_from_menu(self):
         """菜单"退出"：macOS 上强制退出（不进入托盘）。"""
