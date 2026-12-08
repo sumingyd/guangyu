@@ -82,30 +82,11 @@ AUDIO_CODEC_MAP = {
 }
 
 def _load_playback_settings():
-    settings = {
-        'hwdec': 'auto-copy',
-        'hls_readahead_secs': 0,
-        'user_agent': DEFAULT_USER_AGENT,
-        'tls_verify': False,
-        'http_headers': '',
-        'rtsp_transport': 'tcp',
-        'rtsp_user_agent': 'VLC/3.0.18Libmpv',
-        'network_timeout_sec': 30,
-        'audio_passthrough': 'never',
-        'http_referer': '',
-        'http_proxy': '',
-        # 高级播放器参数（与安卓端 PlayerSettingsPanel 对齐）
-        'vo': 'auto',
-        'gpu_api': 'auto',
-        'video_sync': 'audio',
-        'framedrop': 'vo',
-        'cache_secs_override': 0,
-        'demuxer_readahead_secs_override': 0,
-        'demuxer_max_bytes_mib_override': 0,
-        'deinterlace': 'no',
-        'probesize_override': 0,
-        'analyzeduration_override': 0,
-    }
+    # 默认值来自 core.config_manager.PLAYBACK_SETTINGS_DEFAULTS，避免服务层再维护一份。
+    from core.config_manager import PLAYBACK_SETTINGS_DEFAULTS
+
+    settings = dict(PLAYBACK_SETTINGS_DEFAULTS)
+    settings.setdefault('gpu_api', 'auto')
     try:
         from core.config_manager import ConfigManager
         config = ConfigManager()

@@ -2872,7 +2872,7 @@ class SettingsFileOperations:
         ensure_all = getattr(dialog, '_ensure_all_tabs', None)
         if callable(ensure_all):
             ensure_all()
-        from services.mpv_common import DEFAULT_NETWORK_TIMEOUT_SEC
+        from core.config_manager import PLAYBACK_SETTINGS_DEFAULTS
 
         def pick(name, value):
             combo = dialog.findChild(QComboBox, name)
@@ -2883,17 +2883,19 @@ class SettingsFileOperations:
 
         pick('font_size_tier_combo', 'standard')
         pick('ui_scale_combo', 100)
-        pick('rtsp_transport_combo', 'tcp')
-        pick('hwdec_combo', 'auto-copy')
-        pick('network_timeout_combo', DEFAULT_NETWORK_TIMEOUT_SEC)
-        pick('audio_passthrough_combo', 'never')
-        pick('hdr_output_mode_combo', 'disable')
+        pick('rtsp_transport_combo', PLAYBACK_SETTINGS_DEFAULTS['rtsp_transport'])
+        pick('hwdec_combo', PLAYBACK_SETTINGS_DEFAULTS['hwdec'])
+        pick('network_timeout_combo', PLAYBACK_SETTINGS_DEFAULTS['network_timeout_sec'])
+        pick('audio_passthrough_combo', PLAYBACK_SETTINGS_DEFAULTS['audio_passthrough'])
+        pick('hdr_output_mode_combo', PLAYBACK_SETTINGS_DEFAULTS['hdr_output_mode'])
         pick('hlg_peak_mode_combo', 'auto')
         hlg_spin = dialog.findChild(QSpinBox, "hlg_peak_spin")
         if hlg_spin is not None:
             hlg_spin.setValue(700)
-        pick('vo_combo', 'auto')
-        pick('video_sync_combo', 'audio')
+        pick('vo_combo', PLAYBACK_SETTINGS_DEFAULTS['vo'])
+        pick('video_sync_combo', PLAYBACK_SETTINGS_DEFAULTS['video_sync'])
+        pick('framedrop_combo', PLAYBACK_SETTINGS_DEFAULTS['framedrop'])
+        pick('deinterlace_combo', PLAYBACK_SETTINGS_DEFAULTS['deinterlace'])
         pick('close_behavior_combo', 'ask')
         pick('screensaver_idle_combo', 5)
         pick('github_proxy_combo', 'gh-proxy.com')
@@ -2905,7 +2907,7 @@ class SettingsFileOperations:
 
         check = dialog.findChild(QCheckBox, "tls_check")
         if check is not None:
-            check.setChecked(False)
+            check.setChecked(PLAYBACK_SETTINGS_DEFAULTS['tls_verify'])
         check = dialog.findChild(QCheckBox, "server_auto_start_check")
         if check is not None:
             check.setChecked(False)
@@ -2938,7 +2940,7 @@ class SettingsFileOperations:
         if edit is not None:
             edit.clear()
         # 播放行为
-        pick('queue_mode_combo', 'none')
+        pick('queue_mode_combo', PLAYBACK_SETTINGS_DEFAULTS['queue_mode'])
         for check_name in ('auto_skip_intro_check', 'auto_skip_outro_check',
                            'auto_resume_on_start_check', 'auto_open_last_playlist_check',
                            'video_eq_reset_check', 'sub_bold_check', 'sub_italic_check'):

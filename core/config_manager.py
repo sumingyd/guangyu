@@ -17,6 +17,55 @@ from core.stores.local_playlist_store import LocalPlaylistStore
 from core.stores.sync_settings_store import SyncSettingsStore
 
 
+# 播放设置的唯一默认值表：保存、读取、服务层回退与设置页“恢复默认”都引用这里，
+# 避免新增/调整默认值时只改一处导致实际生效值与界面不一致。
+PLAYBACK_SETTINGS_DEFAULTS = {
+    'hwdec': 'auto-copy',
+    'hls_readahead_secs': 0,
+    'user_agent': ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                   'AppleWebKit/537.36 (KHTML, like Gecko) '
+                   'Chrome/120.0.0.0 Safari/537.36'),
+    'tls_verify': False,
+    'http_headers': '',
+    'rtsp_transport': 'tcp',
+    'rtsp_user_agent': 'VLC/3.0.18Libmpv',
+    # 首次启动/配置项缺失时写入 30s；“Auto(0)”在播放层解析为
+    # services.mpv_common.DEFAULT_NETWORK_TIMEOUT_SEC（10s）。
+    'network_timeout_sec': 30,
+    'audio_passthrough': 'never',
+    'hdr_output_mode': 'disable',
+    # HLG 目标峰值：0=自动（面板峰值），>0=手动指定 nit
+    'hlg_target_peak': 0,
+    'queue_mode': 'none',
+    'http_referer': '',
+    'http_proxy': '',
+    'auto_skip_intro': False,
+    'skip_intro_seconds': 0.0,
+    'auto_skip_outro': False,
+    'skip_outro_seconds': 0.0,
+    # 启动自动续播：开启后启动时自动播放上次关闭前的频道（与安卓端同名开关对齐）
+    'auto_resume_last_channel': False,
+    # 启动自动打开上次的本地播放列表：只准备数据，不自动播放、不切页签
+    'auto_open_last_playlist': False,
+    # 高级播放器参数（与安卓端 PlayerSettingsPanel 对齐）
+    # vo: 'auto' 表示按 hdr_output_mode 自动推导
+    'vo': 'auto',
+    # video-sync: 'audio' 默认以音频时钟为基准
+    'video_sync': 'audio',
+    # framedrop: 'vo' 默认 VO 慢时丢帧
+    'framedrop': 'vo',
+    # 缓存覆盖：0 或空表示使用动态智能调整（按流类型/分辨率/HDR 计算）
+    'cache_secs_override': 0,
+    'demuxer_readahead_secs_override': 0,
+    'demuxer_max_bytes_mib_override': 0,
+    # demuxer 探测参数覆盖：0 表示使用自动值（按流类型自动选择）
+    'probesize_override': 0,
+    'analyzeduration_override': 0,
+    # 隔行扫描：'no' 默认不启用（与 mpv_player_service.py 默认值同步）
+    'deinterlace': 'no',
+}
+
+
 class ConfigManager(Singleton):
 
     def __init__(self, config_file='config.ini'):
@@ -656,49 +705,7 @@ class ConfigManager(Singleton):
         return self.save_config()
 
     def save_playback_settings(self, settings=None):
-        defaults = {
-            'hwdec': 'auto-copy',
-            'hls_readahead_secs': 0,
-            'user_agent': ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
-                           'AppleWebKit/537.36 (KHTML, like Gecko) '
-                           'Chrome/120.0.0.0 Safari/537.36'),
-            'tls_verify': False,
-            'http_headers': '',
-            'rtsp_transport': 'tcp',
-            'rtsp_user_agent': 'VLC/3.0.18Libmpv',
-            'network_timeout_sec': 30,
-            'audio_passthrough': 'never',
-            'hdr_output_mode': 'disable',
-            # HLG 目标峰值：0=自动（面板峰值），>0=手动指定 nit
-            'hlg_target_peak': 0,
-            'queue_mode': 'none',
-            'http_referer': '',
-            'http_proxy': '',
-            'auto_skip_intro': False,
-            'skip_intro_seconds': 0.0,
-            'auto_skip_outro': False,
-            'skip_outro_seconds': 0.0,
-            # 启动自动续播：开启后启动时自动播放上次关闭前的频道（与安卓端同名开关对齐）
-            'auto_resume_last_channel': False,
-            # 启动自动打开上次的本地播放列表：只准备数据，不自动播放、不切页签
-            'auto_open_last_playlist': False,
-            # 高级播放器参数（与安卓端 PlayerSettingsPanel 对齐）
-            # vo: 'auto' 表示按 hdr_output_mode 自动推导
-            'vo': 'auto',
-            # video-sync: 'audio' 默认以音频时钟为基准
-            'video_sync': 'audio',
-            # framedrop: 'vo' 默认 VO 慢时丢帧
-            'framedrop': 'vo',
-            # 缓存覆盖：0 或空表示使用动态智能调整（按流类型/分辨率/HDR 计算）
-            'cache_secs_override': 0,
-            'demuxer_readahead_secs_override': 0,
-            'demuxer_max_bytes_mib_override': 0,
-            # demuxer 探测参数覆盖：0 表示使用自动值（按流类型自动选择）
-            'probesize_override': 0,
-            'analyzeduration_override': 0,
-            # 隔行扫描：'no' 默认不启用（与 mpv_player_service.py 默认值同步）
-            'deinterlace': 'no',
-        }
+        defaults = dict(PLAYBACK_SETTINGS_DEFAULTS)
         if settings:
             defaults.update(settings)
         for key, value in defaults.items():
@@ -713,45 +720,7 @@ class ConfigManager(Singleton):
         return self.save_config()
 
     def load_playback_settings(self):
-        defaults = {
-            'hwdec': 'auto-copy',
-            'hls_readahead_secs': 0,
-            'user_agent': ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
-                           'AppleWebKit/537.36 (KHTML, like Gecko) '
-                           'Chrome/120.0.0.0 Safari/537.36'),
-            'tls_verify': False,
-            'http_headers': '',
-            'rtsp_transport': 'tcp',
-            'rtsp_user_agent': 'VLC/3.0.18Libmpv',
-            'network_timeout_sec': 30,
-            'audio_passthrough': 'never',
-            'hdr_output_mode': 'disable',
-            # HLG 目标峰值：0=自动（面板峰值），>0=手动指定 nit
-            'hlg_target_peak': 0,
-            'queue_mode': 'none',
-            'http_referer': '',
-            'http_proxy': '',
-            'auto_skip_intro': False,
-            'skip_intro_seconds': 0.0,
-            'auto_skip_outro': False,
-            'skip_outro_seconds': 0.0,
-            # 启动自动续播：开启后启动时自动播放上次关闭前的频道（与安卓端同名开关对齐）
-            'auto_resume_last_channel': False,
-            # 启动自动打开上次的本地播放列表：只准备数据，不自动播放、不切页签
-            'auto_open_last_playlist': False,
-            # 高级播放器参数（与安卓端 PlayerSettingsPanel 对齐）
-            'vo': 'auto',
-            'video_sync': 'audio',
-            'framedrop': 'vo',
-            'cache_secs_override': 0,
-            'demuxer_readahead_secs_override': 0,
-            'demuxer_max_bytes_mib_override': 0,
-            # demuxer 探测参数覆盖：0 表示使用自动值（按流类型自动选择）
-            'probesize_override': 0,
-            'analyzeduration_override': 0,
-            # 隔行扫描：'no' 默认不启用（与 mpv_player_service.py 默认值同步）
-            'deinterlace': 'no',
-        }
+        defaults = dict(PLAYBACK_SETTINGS_DEFAULTS)
         result = {}
         need_save = False
         # 批量收集缺失的键，减少锁争用和通知开销
