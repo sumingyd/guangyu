@@ -877,6 +877,58 @@ def _write_macos_entitlements():
     return ent_path
 
 
+def _prune_macos_bundle_for_signing(app_path):
+    """删掉 bundle 里运行期不需要、却会让 codesign 严格校验失败的内容。
+
+    - resources/AppIcon.iconset 只是生成 logo.icns 的输入，分发包只需 .icns；
+    - --collect-all 带进来的 *.dist-info / *.egg-info 是安装元数据，
+      numpy 版本探测在缺少元数据时会回退读取 version.py；
+    - __pycache__ / .DS_Store 属于构建噪音。
+    """
+    if not app_path.exists():
+        return
+    removed = []
+    for pattern in ("AppIcon.iconset", "*.dist-info", "*.egg-info", "__pycache__"):
+        for path in app_path.rglob(pattern):
+            if not path.is_dir():
+                continue
+            shutil.rmtree(path, ignore_errors=True)
+            removed.append(str(path.relative_to(app_path)))
+    for path in app_path.rglob(".DS_Store"):
+        if path.is_file():
+            path.unlink(missing_ok=True)
+            removed.append(str(path.relative_to(app_path)))
+    if removed:
+        print(f"签名前清理 {len(removed)} 个非运行期条目（避免 codesign 严格校验失败）:")
+        for item in removed:
+            print(f"  - {item}")
+
+
+def _record_macos_signing_status(status, detail):
+    """显式记录 macOS 签名/公证结果：CI 摘要、告警与 dist 标记文件。
+
+    未配置证书时不再静默跳过：发版日志与 GitHub Actions 摘要里都能直接
+    看到"未签名"，dist 里也会留下状态文件，避免把未签名包当成正式产物。
+    """
+    print(f"macOS 签名状态: {status}")
+    print(f"说明: {detail}")
+    if status != "signed-and-notarized":
+        print(f"::warning title=macOS 产物未完成签名/公证::{detail}")
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        try:
+            with open(summary_path, "a", encoding="utf-8") as f:
+                f.write(f"### macOS 签名/公证: {status}\n\n{detail}\n\n")
+        except OSError as exc:
+            print(f"警告: 写入 CI 摘要失败: {exc}")
+    try:
+        DIST_DIR.mkdir(parents=True, exist_ok=True)
+        (DIST_DIR / "macOS-signing-status.txt").write_text(
+            f"{status}\n{detail}\n", encoding="utf-8")
+    except OSError as exc:
+        print(f"警告: 写入签名状态文件失败: {exc}")
+
+
 def code_sign_and_notarize_macos(app_path):
     """对 .app 做 hardened runtime 签名，并在配置了凭据时提交公证。
 
@@ -886,11 +938,17 @@ def code_sign_and_notarize_macos(app_path):
     """
     identity = os.environ.get("MACOS_CODESIGN_IDENTITY", "").strip()
     if not identity:
-        print("提示: 未设置 MACOS_CODESIGN_IDENTITY，跳过签名/公证（产物仅适合本机测试）")
+        _record_macos_signing_status(
+            "unsigned",
+            "未设置 MACOS_CODESIGN_IDENTITY，产物未签名且未公证；"
+            "Release 中的 macOS 包需要用户手动 ad-hoc 重签并移除 quarantine",
+        )
         return
     if not app_path.exists():
         print(f"警告: 未找到 .app，跳过签名: {app_path}")
         return
+
+    _prune_macos_bundle_for_signing(app_path)
 
     ent_path = _write_macos_entitlements()
     print(f"使用证书签名: {identity}")
@@ -914,7 +972,11 @@ def code_sign_and_notarize_macos(app_path):
     team_id = os.environ.get("APPLE_TEAM_ID", "").strip()
     password = os.environ.get("APPLE_APP_PASSWORD", "").strip()
     if not (apple_id and team_id and password):
-        print("提示: 未配置 APPLE_ID/APPLE_TEAM_ID/APPLE_APP_PASSWORD，跳过公证")
+        _record_macos_signing_status(
+            "signed-not-notarized",
+            "已签名，但缺少 APPLE_ID/APPLE_TEAM_ID/APPLE_APP_PASSWORD，"
+            "未提交公证；未公证的包在部分机器上仍会被 Gatekeeper 拦截",
+        )
         return
 
     zip_path = DIST_DIR / f"{APP_NAME}-notarize.zip"
@@ -942,6 +1004,10 @@ def code_sign_and_notarize_macos(app_path):
         if staple.returncode != 0:
             _fail_build(f"stapler 失败: {staple.stderr.strip()}")
         print("公证与 stapling 完成")
+        _record_macos_signing_status(
+            "signed-and-notarized",
+            "签名、公证与 stapling 均已完成，产物可直接分发给 macOS 用户",
+        )
     finally:
         try:
             zip_path.unlink(missing_ok=True)
