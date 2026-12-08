@@ -654,7 +654,7 @@ adb install -g app/build/outputs/apk/release/GuangYu-Android-<版本号>-arm64.a
 >
 > - **x86**（主要为模拟器）：MPV 可用（官方 mpv-android 库）
 
-> **PC 端 Python 模块打包**：Chaquopy 构建时会将项目根目录的 `core/`、`services/`、`server/` 等 Python 包打包进 APK（通过 `extractPackages "server"` 指令解压 server 包，其余以 .zip 形式加载）。`android/app/src/main/python/android_bridge.py` 是 Android 端唯一的 Python 入口文件，运行时通过 `import server` / `import core` 等动态导入 PC 端模块。
+> **PC 端 Python 模块打包**：Chaquopy 实际打包的是 `android/app/src/main/python/` 下的副本（`core/`、`services/`、`server/`、`models/`、`utils/` 与根目录保持同步），而不是直接打包项目根目录。Windows 本地该副本是 Junction，改根目录会自动“同步”；干净检出后是两份独立文件，只改根目录会导致 APK 跑旧代码。`android/app/src/main/python/android_bridge.py` 是 Android 端唯一的 Python 入口文件，运行时通过 `import server` / `import core` 等动态导入共享模块。
 
 > **数据持久化**：覆盖安装 APK 后，订阅源、EPG 源、设置等数据自动保留。所有数据（config.ini、缓存、收藏等）统一存放在外部存储根目录的 `/sdcard/ISEP/` 下（三级回退：`/sdcard/ISEP/` → `getExternalFilesDir()/ISEP/` → `getFilesDir()/ISEP/`），与 Chaquopy 资产解压目录完全隔离，不受 APK 版本更新影响。首次启动时会自动从旧目录（`ISEPP` 或 `IPTV_Scanner_Editor_Pro`）迁移历史数据。
 
@@ -680,7 +680,7 @@ python main.py
 
 ### 系统要求
 
-- **操作系统**：Windows 10/11, macOS 11+（PySide6 6.7/Qt 6.7 的最低要求）, Linux (x86\_64 / ARM64), Android 9.0+ (API 28)
+- **操作系统**：Windows 10/11, macOS 11+（仅发布 Apple Silicon / ARM64 构建，Intel Mac 需自行构建）, Linux (x86\_64 / ARM64), Android 9.0+ (API 28)
 
 - **Python**：3.10+（PC 端，CI 使用 3.11）/ Python 3.11（Android 端，由 Chaquopy 内嵌）
 
@@ -719,7 +719,7 @@ python main.py
 
 - 内嵌 Python 3.11（Chaquopy 16.1.0），与 PC 端共用业务后端代码
 
-- 代码支持 arm64-v8a、armeabi-v7a、x86\_64、x86 四种 ABI；官方发布包只提供 arm64-v8a 与 armeabi-v7a，x86/x86\_64 主要用于模拟器调试（需自行构建）
+- 代码支持 arm64-v8a、armeabi-v7a、x86\_64、x86 四种 ABI；官方发布包提供 arm64-v8a、armeabi-v7a 与 x86\_64（x86\_64 使用官方基座库、不含 CAVS/AVS 解码），x86 主要用于模拟器调试（需自行构建）
 
 - 详见 `android/app/build.gradle` 构建配置
 
