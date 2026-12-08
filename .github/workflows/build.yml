@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Existing release tag to upload the executables to."
+        description: "Existing release tag to build and publish. Builds check out this tag's commit."
         required: true
         type: string
       only_platform:
@@ -13,6 +13,12 @@ on:
         required: false
         default: ""
         type: string
+      publish_partial:
+        # 单平台补发必须显式确认；未确认时 validate-version 直接失败，不会产生半成品 release
+        description: "只重建单个平台时，确认允许更新 release（仍会经过 draft 与资产校验）"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -20,45 +26,121 @@ permissions:
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: utf-8
-  MPV_URL: "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20260610/mpv-dev-x86_64-v3-20260610-git-304426c.7z"
+  # 外部二进制全部钉到固定版本并校验 SHA256：同一 tag 任意时间重跑都得到同一份输入。
+  # 升级依赖时必须同时替换 URL 与 SHA256，校验失败会直接终止构建，不再静默回退。
+  MPV_URL: "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261208/mpv-dev-x86_64-20261208-git-afd386480c.7z"
+  MPV_SHA256: "d538b2fa4cb23cccbc8cacba2971c6d44ce3b04087503a72ea9eaf3a8fec256d"
   FFMPEG_URL: "https://github.com/GyanD/codexffmpeg/releases/download/2026-06-08-git-6028720d70/ffmpeg-2026-06-08-git-6028720d70-essentials_build.7z"
-  FFMPEG_LINUX_ARM64_URL: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linuxarm64-gpl-8.1.tar.xz"
+  FFMPEG_SHA256: "868634ab565f6220d7e066911311c4e41e1e9c44a4b0e953421d02b0b74cd2c4"
+  FFMPEG_LINUX_X86_64_URL: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-07-13-42/ffmpeg-n8.1.4-4-g49be4137df-linux64-gpl-8.1.tar.xz"
+  FFMPEG_LINUX_X86_64_SHA256: "7baa7bd1bd821cd112d4a39e6365df9780088dd6fc24bbc67a26dde963035b2d"
+  FFMPEG_LINUX_ARM64_URL: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-07-13-42/ffmpeg-n8.1.4-4-g49be4137df-linuxarm64-gpl-8.1.tar.xz"
+  FFMPEG_LINUX_ARM64_SHA256: "af1b26b6124dd57a81d6cf02fb148e8241b48f88c366e1e81ddd428c59eb764a"
+  # CAVS 版 libmpv 仍发布在可变 tag 上；用固定 SHA256 锁住当前输入。
+  # 重新构建 libmpv 后必须同步更新这里的哈希，否则发布构建会明确失败。
+  CAVS_WINDOWS_SHA256: "9bf819ae0f267032b0515adef2a91df0d1d7d4e238e312b2da935e2aae68790f"
+  CAVS_MACOS_ARM64_SHA256: "9c841fe358b3d2523466513ae58a18d2c712e1e24792b0796a756399378fe48f"
+  CAVS_LINUX_X86_64_SHA256: "beb8e2c19f370f1b98d1c0d4cd763bbedc98f1d18f76ae361432ec2a49ad25c0"
+  CAVS_LINUX_ARM64_SHA256: "f711f56dbff6a0dc499ce9292551c18a7c6b897a40ad0a6a9438747cadef0aff"
+  ANDROID_MPV_ARM64_SHA256: "4400bcba6be9cec1128e24d1eba153d8727384926b0639fa7fe44d4e36b04f81"
+  ANDROID_MPV_ARM32_SHA256: "95a863eddc407f95bb1e5917957d7a9b0e6e290109ee5709b7eb3bc90458a024"
+  ANDROID_MPV_X86_64_SHA256: "af240afd26d7110f83ee14a6dbb6c2b451eb1849ea99bb8a27e1928a7df7d873"
+  ANDROID_MPV_AVS_SHA256: "03e50e78c934559b89cfbe694d7c53b82ea5032f3b9b1171dc06b1f22c55a459"
 
 jobs:
   validate-version:
     name: Validate release tag
     runs-on: ubuntu-latest
     outputs:
-      # 发布说明文件的仓库内相对路径，供各平台上传作业写入 release 正文
+      # 发布说明文件的仓库内相对路径，供最终发布作业写入 release 正文
       notes_path: ${{ steps.release-notes.outputs.notes_path }}
+      app_name: ${{ steps.version.outputs.app_name }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # 构建输入必须是指定 tag 的提交，而不是触发工作流时所在分支的头
+          ref: ${{ inputs.release_tag }}
 
-      - name: Check release tag matches core/version.py
+      - name: Check checkout matches release tag commit
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          CURRENT_VERSION=$(python3 - <<'PY'
+          set -euo pipefail
+          HEAD_SHA=$(git rev-parse HEAD)
+          TAG_SHA=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")
+          echo "HEAD=${HEAD_SHA}"
+          echo "tag=${TAG_SHA}"
+          if [ "${HEAD_SHA}" != "${TAG_SHA}" ]; then
+            echo "::error::checkout 的提交与 ${RELEASE_TAG} 指向的提交不一致"
+            exit 1
+          fi
+
+      - name: Check only_platform confirmation
+        env:
+          ONLY_PLATFORM: ${{ inputs.only_platform }}
+          PUBLISH_PARTIAL: ${{ inputs.publish_partial }}
+        run: |
+          case "${ONLY_PLATFORM}" in
+            ""|windows|macos|linux-x86_64|linux-arm64|android) ;;
+            *)
+              echo "::error::only_platform 取值无效: ${ONLY_PLATFORM}"
+              exit 1
+              ;;
+          esac
+          if [ -n "${ONLY_PLATFORM}" ] && [ "${PUBLISH_PARTIAL}" != "true" ]; then
+            echo "::error::只重建单个平台时必须勾选 publish_partial 确认，否则会跳过全部构建"
+            exit 1
+          fi
+
+      - name: Check version format and release tag
+        id: version
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os
           import pathlib
           import re
           import sys
 
           text = pathlib.Path("core/version.py").read_text(encoding="utf-8")
-          match = re.search(r"CURRENT_VERSION\s*(?::\s*str\s*)?=\s*[\"']([^\"']+)[\"']", text)
-          if not match:
-              sys.exit("无法从 core/version.py 解析 CURRENT_VERSION")
-          print(match.group(1))
-          PY
+          version_match = re.search(
+              r"CURRENT_VERSION\s*(?::\s*str\s*)?=\s*[\"']([^\"']+)[\"']", text
           )
-          # 允许 tag 带一个 v 前缀（v50.0.6.1），其余必须完全一致
-          TAG_VERSION="${RELEASE_TAG#[vV]}"
-          echo "release_tag=${RELEASE_TAG} -> ${TAG_VERSION}"
-          echo "CURRENT_VERSION=${CURRENT_VERSION}"
-          if [ "${TAG_VERSION}" != "${CURRENT_VERSION}" ]; then
-            echo "::error::发布 tag(${TAG_VERSION}) 与 core/version.py 的 CURRENT_VERSION(${CURRENT_VERSION}) 不一致，请先同步版本号"
-            exit 1
-          fi
+          if not version_match:
+              sys.exit("无法从 core/version.py 解析 CURRENT_VERSION")
+          version = version_match.group(1)
+
+          app_match = re.search(
+              r"^APP_NAME\s*(?::\s*str\s*)?=\s*[\"']([^\"']+)[\"']", text, re.MULTILINE
+          )
+          if not app_match:
+              sys.exit("无法从 core/version.py 解析 APP_NAME")
+          app_name = app_match.group(1)
+
+          # 与 tests/test_version_format.py 保持同一套规则：四段、每段 0-99、major <= 209
+          parts = version.split(".")
+          if len(parts) != 4 or not all(part.isdigit() for part in parts):
+              sys.exit(f"版本号必须是四段数字 major.minor.patch.build: {version}")
+          numbers = [int(part) for part in parts]
+          if any(value < 0 or value > 99 for value in numbers):
+              sys.exit(f"版本号每段必须在 0-99 之间: {version}")
+          if numbers[0] > 209:
+              sys.exit(f"主版本号超过上限 209: {version}")
+
+          release_tag = os.environ["RELEASE_TAG"]
+          tag_version = release_tag[1:] if release_tag[:1] in ("v", "V") else release_tag
+          print(f"release_tag={release_tag} -> {tag_version}", file=sys.stderr)
+          print(f"CURRENT_VERSION={version}", file=sys.stderr)
+          if tag_version != version:
+              sys.exit(
+                  f"发布 tag({tag_version}) 与 core/version.py 的 CURRENT_VERSION({version}) 不一致"
+              )
+
+          print(f"version={version}")
+          print(f"app_name={app_name}")
+          PY
 
       - name: Check Android version copy matches core/version.py
         # Android 侧的 version.py 是独立跟踪的副本：两边版本必须一致，
@@ -84,15 +166,14 @@ jobs:
               sys.exit(f"::error::Android 侧版本副本未同步：{echo_versions}")
           PY
 
-      - name: Check release notes exist
-        # 发布说明是发版的硬性前置条件：缺文件或只有空壳就在这里失败，
-        # 避免像 50.0.6.6 那样发出没有正文的 release。
+      - name: Check release notes exist and structure is valid
+        # 发布说明是发版的硬性前置条件：缺文件、空壳或缺少有效条目都在这里失败，
+        # 避免发出没有正文或正文结构不完整的 release。
         id: release-notes
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          TAG_VERSION="${RELEASE_TAG#[vV]}"
-          NOTES_PATH="release-notes/${TAG_VERSION}.md"
+          NOTES_PATH="release-notes/${VERSION}.md"
           echo "notes_path=${NOTES_PATH}" >> "$GITHUB_OUTPUT"
           echo "发布说明文件: ${NOTES_PATH}"
 
@@ -101,44 +182,141 @@ jobs:
             exit 1
           fi
 
-          # 去掉空行、标题行、列表符号与空白后再计数，防止只有几个小标题的空壳文件
-          CHARS=$(tr -d '[:space:]' < "${NOTES_PATH}" | tr -d '#' | wc -m)
-          echo "发布说明有效字符数: ${CHARS}"
-          if [ "${CHARS}" -lt 200 ]; then
-            echo "::error::${NOTES_PATH} 内容过少（${CHARS} 个有效字符），发布说明不能为空壳，格式见 .trae/rules/release-notes.md"
-            exit 1
-          fi
+          python3 - "${NOTES_PATH}" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          path = pathlib.Path(sys.argv[1])
+          text = path.read_text(encoding="utf-8")
+
+          effective_chars = len(re.sub(r"[\s#]", "", text))
+          print(f"发布说明有效字符数: {effective_chars}")
+          if effective_chars < 200:
+              sys.exit(f"{path} 内容过少（{effective_chars} 个有效字符），发布说明不能为空壳")
+
+          allowed = {"修复", "新增", "移除", "致谢"}
+          sections = {}
+          current = None
+          for raw_line in text.splitlines():
+              line = raw_line.strip()
+              if line.startswith("### "):
+                  heading = line[4:].strip()
+                  if heading not in allowed:
+                      sys.exit(f"{path} 包含未知段落标题: {heading}")
+                  current = heading
+                  sections.setdefault(heading, [])
+              elif line.startswith("- ") and current:
+                  entry = line[2:].strip()
+                  if entry:
+                      sections[current].append(entry)
+
+          core_sections = [name for name in ("修复", "新增", "移除") if name in sections]
+          if not core_sections:
+              sys.exit(f"{path} 至少需要 修复/新增/移除 中的一个段落")
+          for name in core_sections:
+              if not sections[name]:
+                  sys.exit(f"{path} 的「{name}」段落没有有效条目")
+
+          if "致谢" in sections:
+              for entry in sections["致谢"]:
+                  if "https://github.com/" not in entry or "/issues/" not in entry:
+                      sys.exit(f"{path} 的致谢条目缺少完整 issue 链接: {entry}")
+                  if not re.search(r"@[\w-]+", entry):
+                      sys.exit(f"{path} 的致谢条目缺少 @ 用户名: {entry}")
+
+          print("发布说明结构校验通过")
+          PY
+
+  test:
+    name: Run test suite
+    needs: validate-version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
+
+      - name: Install system dependencies
+        run: |
+          sudo apt update
+          # 与 Linux 打包作业一致：PySide6 需要 EGL/xcb，后端测试需要 ffmpeg 工具链
+          sudo apt install -y ffmpeg libxcb-cursor0 libass-dev zlib1g-dev libjpeg-dev \
+            libegl1 libgl1 libxkbcommon-x11-0 libva2 libva-drm2 libva-x11-2 libvdpau1 \
+            liblua5.1-0 libxpresent1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        # 无头 Qt 在 CI 上跑整场时会偶发段错误（崩溃点会漂移：5000 条列表填充、
+        # 频谱采集线程、空闲渲染采样都出现过）。用 pytest-forked 让每个测试在
+        # 独立子进程里执行：单个测试崩溃只算它自己失败，不会整场 abort。
+        run: |
+          pip install pytest-forked
+          python -m pytest -q --forked
 
   build-windows:
     name: Build Windows EXE
-    needs: validate-version
+    needs: [validate-version, test]
     if: inputs.only_platform == '' || inputs.only_platform == 'windows'
     runs-on: windows-latest
+    env:
+      APP_NAME: ${{ needs.validate-version.outputs.app_name }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
 
       - name: Download and Prepare MPV/FFmpeg
         shell: powershell
         run: |
+          function Assert-Sha256($Path, $Expected, $Label) {
+            $actual = (Get-FileHash $Path -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $Expected.ToLower()) {
+              throw "$Label SHA256 校验失败: 期望 $Expected 实际 $actual"
+            }
+            Write-Host "$Label SHA256 校验通过"
+          }
+
           # 优先从项目 Release 下载带 CAVS Guangdian profile 支持的 libmpv
           # 如果 Release 不存在（未构建过），fallback 到官方 shinchiro 构建
           $cavsUrl = "https://github.com/${{ github.repository }}/releases/download/libmpv-cavs-latest/mpv-dev-x86_64-cavs.7z"
+          $useCavs = $false
           try {
             Write-Host "Downloading CAVS-enabled libmpv from: $cavsUrl"
             Invoke-WebRequest -Uri $cavsUrl -OutFile "mpv.7z" -ErrorAction Stop
-            Write-Host "Successfully downloaded CAVS-enabled libmpv"
+            $useCavs = $true
           } catch {
             Write-Host "CAVS-enabled libmpv not found, falling back to official shinchiro build"
+          }
+          if ($useCavs) {
+            Assert-Sha256 "mpv.7z" $env:CAVS_WINDOWS_SHA256 "CAVS libmpv"
+          } else {
             Write-Host "Downloading mpv from: $env:MPV_URL"
             Invoke-WebRequest -Uri $env:MPV_URL -OutFile "mpv.7z"
+            Assert-Sha256 "mpv.7z" $env:MPV_SHA256 "fallback libmpv"
+            Write-Host "::warning title=libmpv::CAVS 资产不可用，本次使用 x86-64 基线 libmpv（无 CAVS/AVS2）"
           }
           7z x mpv.7z -ompv -y
           dir ./mpv
 
           Write-Host "Downloading ffmpeg from: $env:FFMPEG_URL"
           Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile "ffmpeg.7z"
+          Assert-Sha256 "ffmpeg.7z" $env:FFMPEG_SHA256 "ffmpeg"
           $ffmpegExtractDir = "_ffmpeg_extract"
           7z x ffmpeg.7z "-o$ffmpegExtractDir" -y
 
@@ -166,7 +344,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run tests
+      - name: Run Windows-specific tests
         env:
           QT_QPA_PLATFORM: offscreen
         # Windows 不支持 fork，无法像 Linux 那样用 pytest-forked 隔离。
@@ -184,63 +362,82 @@ jobs:
       - name: Verify and rename executable
         shell: pwsh
         run: |
-          if (-not (Test-Path "dist/GuangYu.exe")) {
+          if (-not (Test-Path "dist/${env:APP_NAME}.exe")) {
             throw "Expected executable was not found"
           }
-          Move-Item "dist/GuangYu.exe" "dist/GuangYu-Windows-x86_64.exe" -Force
+          Move-Item "dist/${env:APP_NAME}.exe" "dist/${env:APP_NAME}-Windows-x86_64.exe" -Force
 
-      - name: Generate checksum
+      - name: Package fallback assets
         shell: pwsh
         run: |
-          $hash = (Get-FileHash "dist/GuangYu-Windows-x86_64.exe" -Algorithm SHA256).Hash.ToLower()
-          "$hash  GuangYu-Windows-x86_64.exe" | Out-File -Encoding ascii "dist/GuangYu-Windows-x86_64.exe.sha256"
+          # onefile 解压目录可能被杀软清理；把 exe 同级的 mpv/ 与 ffmpeg/ 一并发布，
+          # 用户可解压到 exe 旁边恢复播放/探测能力
+          if (-not (Test-Path "dist/mpv") -or -not (Test-Path "dist/ffmpeg")) {
+            throw "Fallback mpv/ffmpeg directories were not generated"
+          }
+          Compress-Archive -Path "dist/mpv", "dist/ffmpeg" `
+            -DestinationPath "dist/${env:APP_NAME}-Windows-x86_64-fallback.zip" -Force
 
-      - name: Upload to release
-        uses: softprops/action-gh-release@v2
+      - name: Generate checksums
+        shell: pwsh
+        run: |
+          foreach ($file in @(
+            "dist/${env:APP_NAME}-Windows-x86_64.exe",
+            "dist/${env:APP_NAME}-Windows-x86_64-fallback.zip"
+          )) {
+            $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+            $name = Split-Path $file -Leaf
+            "$hash  $name" | Out-File -Encoding ascii "$file.sha256"
+          }
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ inputs.release_tag }}
-          # 正文统一取自 release-notes/<版本>.md（validate-version 已校验存在且非空壳）。
-          # 各平台作业写入的是同一份内容，并发更新结果一致。
-          body_path: ${{ needs.validate-version.outputs.notes_path }}
-          files: |
-            dist/GuangYu-Windows-x86_64.exe
-            dist/GuangYu-Windows-x86_64.exe.sha256
+          name: windows-release
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/${{ env.APP_NAME }}-Windows-x86_64.exe
+            dist/${{ env.APP_NAME }}-Windows-x86_64.exe.sha256
+            dist/${{ env.APP_NAME }}-Windows-x86_64-fallback.zip
+            dist/${{ env.APP_NAME }}-Windows-x86_64-fallback.zip.sha256
             dist/LICENSE
             dist/THIRD-PARTY-NOTICES
-          fail_on_unmatched_files: true
-          overwrite_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   build-macos-arm64:
     name: Build macOS ARM64
-    needs: validate-version
+    needs: [validate-version, test]
     if: inputs.only_platform == '' || inputs.only_platform == 'macos'
     runs-on: macos-latest
     env:
+      APP_NAME: ${{ needs.validate-version.outputs.app_name }}
       # secrets 上下文不允许出现在 if 条件中，这里通过 job 级 env 间接判断
       MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
 
-      - name: Download CAVS-enabled libmpv (macOS)
+      - name: Download CAVS-enabled libmpv and FFmpeg (macOS)
         # 优先从项目 Release 下载带 CAVS + AVS2 支持的 libmpv
         # 如果 Release 不存在，fallback 到 Homebrew（无 CAVS/AVS2 支持）
         run: |
-          brew install ffmpeg
+          set -euo pipefail
+          # ffmpeg 提供 ffprobe；dylibbundler 把 ffprobe 依赖收进包内，避免用户机缺少 Homebrew 库
+          brew install ffmpeg dylibbundler
           mkdir -p mpv
           CAVS_URL="https://github.com/${{ github.repository }}/releases/download/libmpv-cavs-latest/libmpv-cavs-macos-arm64.tar.gz"
           if curl -fsSL "$CAVS_URL" -o /tmp/cavs-libmpv.tar.gz; then
-            echo "Downloaded CAVS-enabled libmpv from: $CAVS_URL"
+            echo "$CAVS_MACOS_ARM64_SHA256  /tmp/cavs-libmpv.tar.gz" | shasum -a 256 -c -
             mkdir -p /tmp/cavs-libmpv
             tar xzf /tmp/cavs-libmpv.tar.gz -C /tmp/cavs-libmpv
             cp /tmp/cavs-libmpv/libmpv-cavs-macos-arm64/lib/*.dylib mpv/
             echo "Using CAVS-enabled libmpv"
           else
-            echo "CAVS-enabled libmpv not found, falling back to Homebrew"
-            brew install mpv dylibbundler
+            echo "::warning title=libmpv::CAVS 资产不可用，本次使用 Homebrew libmpv（无 CAVS/AVS2）"
+            brew install mpv
             MPV_LIB="$(brew --prefix mpv)/lib/libmpv.2.dylib"
             cp "$MPV_LIB" mpv/libmpv.2.dylib
             # 只拷 libmpv 本体不够：它依赖 ffmpeg/libass 等 Homebrew dylib，
@@ -293,7 +490,7 @@ jobs:
           MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
         run: |
           set -euo pipefail
-          APP="dist/GuangYu.app"
+          APP="dist/${APP_NAME}.app"
           if [ -z "${MACOS_CODESIGN_IDENTITY}" ]; then
             echo "::warning title=macOS 产物未签名::未配置 MACOS_CODESIGN_IDENTITY，Release 中的 macOS 包未签名、未公证"
             {
@@ -311,7 +508,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          BIN="dist/GuangYu.app/Contents/MacOS/GuangYu"
+          BIN="dist/${APP_NAME}.app/Contents/MacOS/${APP_NAME}"
           if [ ! -x "$BIN" ]; then
             echo "::error::未找到可执行文件: $BIN"
             exit 1
@@ -321,35 +518,36 @@ jobs:
       - name: Package .app as zip
         run: |
           cd dist
-          zip -r "GuangYu-macOS-ARM64.zip" "GuangYu.app"
+          zip -r "${APP_NAME}-macOS-ARM64.zip" "${APP_NAME}.app"
 
       - name: Generate checksum
         run: |
           cd dist
-          shasum -a 256 "GuangYu-macOS-ARM64.zip" | awk '{print $1"  GuangYu-macOS-ARM64.zip"}' > "GuangYu-macOS-ARM64.zip.sha256"
+          shasum -a 256 "${APP_NAME}-macOS-ARM64.zip" | awk -v name="${APP_NAME}-macOS-ARM64.zip" '{print $1"  "name}' > "${APP_NAME}-macOS-ARM64.zip.sha256"
 
-      - name: Upload .app to release
-        uses: softprops/action-gh-release@v2
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ inputs.release_tag }}
-          body_path: ${{ needs.validate-version.outputs.notes_path }}
-          files: |
-            dist/GuangYu-macOS-ARM64.zip
-            dist/GuangYu-macOS-ARM64.zip.sha256
-          fail_on_unmatched_files: true
-          overwrite_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: macos-release
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/${{ env.APP_NAME }}-macOS-ARM64.zip
+            dist/${{ env.APP_NAME }}-macOS-ARM64.zip.sha256
 
   build-linux-x86_64:
     name: Build Linux x86_64
-    needs: validate-version
+    needs: [validate-version, test]
     if: inputs.only_platform == '' || inputs.only_platform == 'linux-x86_64'
     runs-on: ubuntu-latest
+    env:
+      APP_NAME: ${{ needs.validate-version.outputs.app_name }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
 
       - name: Install system dependencies
         run: |
@@ -364,143 +562,41 @@ jobs:
         # 优先从项目 Release 下载带 CAVS + AVS2 支持的 libmpv
         # 如果 Release 不存在，fallback 到 apt（无 CAVS/AVS2 支持）
         run: |
+          set -euo pipefail
           mkdir -p mpv ffmpeg
           CAVS_URL="https://github.com/${{ github.repository }}/releases/download/libmpv-cavs-latest/libmpv-cavs-linux-x86_64.tar.gz"
           if curl -fsSL "$CAVS_URL" -o /tmp/cavs-libmpv.tar.gz; then
-            echo "Downloaded CAVS-enabled libmpv from: $CAVS_URL"
+            echo "$CAVS_LINUX_X86_64_SHA256  /tmp/cavs-libmpv.tar.gz" | sha256sum -c -
             mkdir -p /tmp/cavs-libmpv
             tar xzf /tmp/cavs-libmpv.tar.gz -C /tmp/cavs-libmpv
             cp /tmp/cavs-libmpv/libmpv-cavs-linux-x86_64/lib/*.so* mpv/
             echo "Using CAVS-enabled libmpv"
           else
-            echo "CAVS-enabled libmpv not found, falling back to apt"
+            echo "::warning title=libmpv::CAVS 资产不可用，本次使用 apt libmpv（无 CAVS/AVS2）"
             sudo apt install -y libmpv-dev
             cp /usr/lib/x86_64-linux-gnu/libmpv.so.2 mpv/ 2>/dev/null || cp /usr/lib/libmpv.so.2 mpv/ 2>/dev/null || true
           fi
-          cp /usr/bin/ffprobe ffmpeg/
-          cp /usr/bin/ffmpeg ffmpeg/ 2>/dev/null || true
-          chmod +x ffmpeg/ffprobe ffmpeg/ffmpeg 2>/dev/null || true
-          ls -la mpv/ ffmpeg/
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Run tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-        # 无头 Qt 在 CI 上跑整场时会偶发段错误（崩溃点会漂移：5000 条列表填充、
-        # 频谱采集线程、空闲渲染采样都出现过）。用 pytest-forked 让每个测试在
-        # 独立子进程里执行：单个测试崩溃只算它自己失败，不会整场 abort，
-        # 也顺带隔离跨测试的 Qt 对象生命周期问题。
-        run: |
-          pip install pytest-forked
-          python -m pytest -q --forked
-
-      - name: Build executable
-        run: python build.py
-
-      - name: Verify executable
-        run: |
-          if [ ! -f "dist/GuangYu" ]; then
-            echo "Expected executable was not found"
-            exit 1
-          fi
-          chmod +x "dist/GuangYu"
-          file "dist/GuangYu"
-
-      - name: Compress executable
-        run: |
-          cd dist
-          tar czf "GuangYu-Linux-x86_64.tar.gz" "GuangYu" "icons" "GuangYu.desktop" "install.sh" "LICENSE" "THIRD-PARTY-NOTICES"
-
-      - name: Generate checksum
-        run: |
-          cd dist
-          sha256sum "GuangYu-Linux-x86_64.tar.gz" > "GuangYu-Linux-x86_64.tar.gz.sha256"
-
-      - name: Upload executable to release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.release_tag }}
-          body_path: ${{ needs.validate-version.outputs.notes_path }}
-          files: |
-            dist/GuangYu-Linux-x86_64.tar.gz
-            dist/GuangYu-Linux-x86_64.tar.gz.sha256
-          fail_on_unmatched_files: true
-          overwrite_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  build-linux-arm64:
-    name: Build Linux ARM64
-    needs: validate-version
-    if: inputs.only_platform == '' || inputs.only_platform == 'linux-arm64'
-    runs-on: ubuntu-24.04-arm
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install system dependencies
-        run: |
-          sudo apt update
-          # CAVS 版 libmpv 链接了 VAAPI/VDPAU/Lua/Xpresent，ldd 检查需要能解析这些运行库
-          sudo apt install -y libxcb-cursor0 libass-dev zlib1g-dev libjpeg-dev \
-            libva2 libva-drm2 libva-x11-2 libvdpau1 liblua5.1-0 libxpresent1
-
-      - name: Download CAVS-enabled libmpv (Linux ARM64)
-        # 优先从项目 Release 下载带 CAVS + AVS2 支持的 libmpv
-        # 如果 Release 不存在，fallback 到 apt（无 CAVS/AVS2 支持）
-        run: |
-          mkdir -p mpv ffmpeg
-          CAVS_URL="https://github.com/${{ github.repository }}/releases/download/libmpv-cavs-latest/libmpv-cavs-linux-arm64.tar.gz"
-          if curl -fsSL "$CAVS_URL" -o /tmp/cavs-libmpv.tar.gz; then
-            echo "Downloaded CAVS-enabled libmpv from: $CAVS_URL"
-            mkdir -p /tmp/cavs-libmpv
-            tar xzf /tmp/cavs-libmpv.tar.gz -C /tmp/cavs-libmpv
-            cp /tmp/cavs-libmpv/libmpv-cavs-linux-arm64/lib/*.so* mpv/
-            echo "Using CAVS-enabled libmpv"
-          else
-            echo "CAVS-enabled libmpv not found, falling back to apt"
-            sudo apt install -y libmpv-dev
-            cp /usr/lib/aarch64-linux-gnu/libmpv.so.2 mpv/ 2>/dev/null || cp /usr/lib/libmpv.so.2 mpv/ 2>/dev/null || true
-          fi
           ls -la mpv/
 
-      - name: Prepare FFmpeg
+      - name: Prepare static FFmpeg (Linux x86_64)
+        # 不用 /usr/bin/ffprobe：它是动态链接版，用户机缺少对应 libav* 时无法启动
         run: |
+          set -euo pipefail
           mkdir -p ffmpeg
-
-          # Try BtbN FFmpeg build first
-          echo "Trying BtbN FFmpeg ARM64 build..."
-          wget -q "$FFMPEG_LINUX_ARM64_URL" -O /tmp/ffmpeg-arm64.tar.xz 2>/dev/null && {
-            tar -xf /tmp/ffmpeg-arm64.tar.xz -C /tmp/
-            find /tmp -name "ffprobe" -type f -exec cp {} ffmpeg/ \;
-            find /tmp -name "ffmpeg" -type f -exec cp {} ffmpeg/ \;
-          } || echo "BtbN download failed, trying apt..."
-
-          # Fallback: use system ffmpeg from apt
-          if [ ! -f ./ffmpeg/ffprobe ]; then
-            echo "Using system ffmpeg from apt..."
-            sudo apt install -y ffmpeg
-            cp /usr/bin/ffprobe ffmpeg/
-            cp /usr/bin/ffmpeg ffmpeg/
-          fi
-
-          if [ ! -f ./ffmpeg/ffprobe ]; then
-            echo "ffprobe not found"
+          wget -q "$FFMPEG_LINUX_X86_64_URL" -O /tmp/ffmpeg-x86_64.tar.xz
+          echo "$FFMPEG_LINUX_X86_64_SHA256  /tmp/ffmpeg-x86_64.tar.xz" | sha256sum -c -
+          rm -rf /tmp/ffmpeg-x86_64
+          mkdir -p /tmp/ffmpeg-x86_64
+          tar -xf /tmp/ffmpeg-x86_64.tar.xz -C /tmp/ffmpeg-x86_64
+          FFPROBE_BIN=$(find /tmp/ffmpeg-x86_64 -type f -name ffprobe | head -1)
+          FFMPEG_BIN=$(find /tmp/ffmpeg-x86_64 -type f -name ffmpeg | head -1)
+          if [ -z "$FFPROBE_BIN" ] || [ -z "$FFMPEG_BIN" ]; then
+            echo "::error::静态 FFmpeg 包中未找到 ffprobe/ffmpeg"
             exit 1
           fi
-
-          chmod +x ffmpeg/ffprobe ffmpeg/ffmpeg 2>/dev/null || true
+          cp "$FFPROBE_BIN" ffmpeg/ffprobe
+          cp "$FFMPEG_BIN" ffmpeg/ffmpeg
+          chmod +x ffmpeg/ffprobe ffmpeg/ffmpeg
           ls -la ffmpeg/
 
       - name: Set up Python
@@ -519,42 +615,145 @@ jobs:
 
       - name: Verify executable
         run: |
-          if [ ! -f "dist/GuangYu" ]; then
+          if [ ! -f "dist/${APP_NAME}" ]; then
             echo "Expected executable was not found"
             exit 1
           fi
-          chmod +x "dist/GuangYu"
-          file "dist/GuangYu"
+          chmod +x "dist/${APP_NAME}"
+          file "dist/${APP_NAME}"
 
       - name: Compress executable
         run: |
           cd dist
-          tar czf "GuangYu-Linux-ARM64.tar.gz" "GuangYu" "icons" "GuangYu.desktop" "install.sh" "LICENSE" "THIRD-PARTY-NOTICES"
+          tar czf "${APP_NAME}-Linux-x86_64.tar.gz" "${APP_NAME}" "icons" "${APP_NAME}.desktop" "install.sh" "LICENSE" "THIRD-PARTY-NOTICES"
 
       - name: Generate checksum
         run: |
           cd dist
-          sha256sum "GuangYu-Linux-ARM64.tar.gz" > "GuangYu-Linux-ARM64.tar.gz.sha256"
+          sha256sum "${APP_NAME}-Linux-x86_64.tar.gz" > "${APP_NAME}-Linux-x86_64.tar.gz.sha256"
 
-      - name: Upload executable to release
-        uses: softprops/action-gh-release@v2
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ inputs.release_tag }}
-          body_path: ${{ needs.validate-version.outputs.notes_path }}
-          files: |
-            dist/GuangYu-Linux-ARM64.tar.gz
-            dist/GuangYu-Linux-ARM64.tar.gz.sha256
-          fail_on_unmatched_files: true
-          overwrite_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: linux-x86_64-release
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/${{ env.APP_NAME }}-Linux-x86_64.tar.gz
+            dist/${{ env.APP_NAME }}-Linux-x86_64.tar.gz.sha256
+
+  build-linux-arm64:
+    name: Build Linux ARM64
+    needs: [validate-version, test]
+    if: inputs.only_platform == '' || inputs.only_platform == 'linux-arm64'
+    runs-on: ubuntu-24.04-arm
+    env:
+      APP_NAME: ${{ needs.validate-version.outputs.app_name }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
+
+      - name: Install system dependencies
+        run: |
+          sudo apt update
+          # CAVS 版 libmpv 链接了 VAAPI/VDPAU/Lua/Xpresent，ldd 检查需要能解析这些运行库
+          sudo apt install -y libxcb-cursor0 libass-dev zlib1g-dev libjpeg-dev \
+            libva2 libva-drm2 libva-x11-2 libvdpau1 liblua5.1-0 libxpresent1
+
+      - name: Download CAVS-enabled libmpv (Linux ARM64)
+        # 优先从项目 Release 下载带 CAVS + AVS2 支持的 libmpv
+        # 如果 Release 不存在，fallback 到 apt（无 CAVS/AVS2 支持）
+        run: |
+          set -euo pipefail
+          mkdir -p mpv ffmpeg
+          CAVS_URL="https://github.com/${{ github.repository }}/releases/download/libmpv-cavs-latest/libmpv-cavs-linux-arm64.tar.gz"
+          if curl -fsSL "$CAVS_URL" -o /tmp/cavs-libmpv.tar.gz; then
+            echo "$CAVS_LINUX_ARM64_SHA256  /tmp/cavs-libmpv.tar.gz" | sha256sum -c -
+            mkdir -p /tmp/cavs-libmpv
+            tar xzf /tmp/cavs-libmpv.tar.gz -C /tmp/cavs-libmpv
+            cp /tmp/cavs-libmpv/libmpv-cavs-linux-arm64/lib/*.so* mpv/
+            echo "Using CAVS-enabled libmpv"
+          else
+            echo "::warning title=libmpv::CAVS 资产不可用，本次使用 apt libmpv（无 CAVS/AVS2）"
+            sudo apt install -y libmpv-dev
+            cp /usr/lib/aarch64-linux-gnu/libmpv.so.2 mpv/ 2>/dev/null || cp /usr/lib/libmpv.so.2 mpv/ 2>/dev/null || true
+          fi
+          ls -la mpv/
+
+      - name: Prepare static FFmpeg (Linux ARM64)
+        # 固定到具体 BtbN autobuild，避免 latest 漂移；下载失败直接失败，不静默回退到 apt 动态版
+        run: |
+          set -euo pipefail
+          mkdir -p ffmpeg
+          wget -q "$FFMPEG_LINUX_ARM64_URL" -O /tmp/ffmpeg-arm64.tar.xz
+          echo "$FFMPEG_LINUX_ARM64_SHA256  /tmp/ffmpeg-arm64.tar.xz" | sha256sum -c -
+          rm -rf /tmp/ffmpeg-arm64
+          mkdir -p /tmp/ffmpeg-arm64
+          tar -xf /tmp/ffmpeg-arm64.tar.xz -C /tmp/ffmpeg-arm64
+          FFPROBE_BIN=$(find /tmp/ffmpeg-arm64 -type f -name ffprobe | head -1)
+          FFMPEG_BIN=$(find /tmp/ffmpeg-arm64 -type f -name ffmpeg | head -1)
+          if [ -z "$FFPROBE_BIN" ] || [ -z "$FFMPEG_BIN" ]; then
+            echo "::error::静态 FFmpeg 包中未找到 ffprobe/ffmpeg"
+            exit 1
+          fi
+          cp "$FFPROBE_BIN" ffmpeg/ffprobe
+          cp "$FFMPEG_BIN" ffmpeg/ffmpeg
+          chmod +x ffmpeg/ffprobe ffmpeg/ffmpeg
+          ls -la ffmpeg/
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Build executable
+        run: python build.py
+
+      - name: Verify executable
+        run: |
+          if [ ! -f "dist/${APP_NAME}" ]; then
+            echo "Expected executable was not found"
+            exit 1
+          fi
+          chmod +x "dist/${APP_NAME}"
+          file "dist/${APP_NAME}"
+
+      - name: Compress executable
+        run: |
+          cd dist
+          tar czf "${APP_NAME}-Linux-ARM64.tar.gz" "${APP_NAME}" "icons" "${APP_NAME}.desktop" "install.sh" "LICENSE" "THIRD-PARTY-NOTICES"
+
+      - name: Generate checksum
+        run: |
+          cd dist
+          sha256sum "${APP_NAME}-Linux-ARM64.tar.gz" > "${APP_NAME}-Linux-ARM64.tar.gz.sha256"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64-release
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/${{ env.APP_NAME }}-Linux-ARM64.tar.gz
+            dist/${{ env.APP_NAME }}-Linux-ARM64.tar.gz.sha256
 
   build-android:
     name: Build Android APK
-    needs: validate-version
+    needs: [validate-version, test]
     if: inputs.only_platform == '' || inputs.only_platform == 'android'
     runs-on: ubuntu-latest
     env:
+      APP_NAME: ${{ needs.validate-version.outputs.app_name }}
       # AVS 支持版 libmpv 发布标签（sggc/mpv-android-avs，自动递增 tag，
       # 升级时 bump 此值即可），提供 CAVS/AVS2/AVS3-P2/AV3A 解码支持
       MPV_AVS_RELEASE: "libmpv-cavs-dynamic-v003"
@@ -562,6 +761,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -605,16 +806,22 @@ jobs:
         #    由 IptvApplication 启动时拷贝到 filesDir 供 libavs3a_decoder 读取
         working-directory: android
         run: |
+          set -euo pipefail
           JNILIBS_DIR="app/src/main/jniLibs"
           ASSETS_DIR="app/src/main/assets"
           mkdir -p "$JNILIBS_DIR" "$ASSETS_DIR"
 
           # --- 1) 官方基座（x86_64 只有这一层，供模拟器使用）---
           BASE_URL="https://github.com/mpv-android/mpv-android/releases/download/2026-04-25"
-          BASE_ARCHS=("arm64-v8a" "armeabi-v7a" "x86_64")
-          for arch in "${BASE_ARCHS[@]}"; do
+          for arch in "arm64-v8a" "armeabi-v7a" "x86_64"; do
+            case "$arch" in
+              arm64-v8a) expected_sha="$ANDROID_MPV_ARM64_SHA256" ;;
+              armeabi-v7a) expected_sha="$ANDROID_MPV_ARM32_SHA256" ;;
+              x86_64) expected_sha="$ANDROID_MPV_X86_64_SHA256" ;;
+            esac
             APK="app-default-${arch}-release.apk"
             curl -fsSL -o "mpv-${arch}.apk" "${BASE_URL}/${APK}"
+            echo "$expected_sha  mpv-${arch}.apk" | sha256sum -c -
             echo "Downloaded mpv-${arch}.apk ($(ls -lh "mpv-${arch}.apk" | awk '{print $5}'))"
             mkdir -p "$JNILIBS_DIR/$arch"
             unzip -o "mpv-${arch}.apk" "lib/${arch}/*.so" -d /tmp/mpv-extract
@@ -631,9 +838,9 @@ jobs:
           AVS_URL="https://github.com/sggc/mpv-android-avs/releases/download/${MPV_AVS_RELEASE}/libmpv-cavs-android-dynamic.tar.gz"
           echo "Downloading AVS-enabled libmpv from: $AVS_URL"
           curl -fsSL -o /tmp/mpv-avs.tar.gz "$AVS_URL"
+          echo "$ANDROID_MPV_AVS_SHA256  /tmp/mpv-avs.tar.gz" | sha256sum -c -
           mkdir -p /tmp/mpv-avs-extract
-          AVS_ARCHS=("arm64-v8a" "armeabi-v7a")
-          for arch in "${AVS_ARCHS[@]}"; do
+          for arch in "arm64-v8a" "armeabi-v7a"; do
             tar xzf /tmp/mpv-avs.tar.gz -C /tmp/mpv-avs-extract "jniLibs/${arch}" 2>/dev/null || true
             if ls /tmp/mpv-avs-extract/jniLibs/${arch}/*.so >/dev/null 2>&1; then
               cp /tmp/mpv-avs-extract/jniLibs/${arch}/*.so "$JNILIBS_DIR/$arch/"
@@ -677,7 +884,7 @@ jobs:
         working-directory: android
         run: |
           mkdir -p apk-output
-          cp app/build/outputs/apk/release/GuangYu-Android-*-arm64.apk apk-output/
+          cp app/build/outputs/apk/release/${APP_NAME}-Android-*-arm64.apk apk-output/
 
       - name: Clean before arm32 build
         working-directory: android
@@ -693,7 +900,7 @@ jobs:
       - name: Stash arm32 APK
         working-directory: android
         run: |
-          cp app/build/outputs/apk/release/GuangYu-Android-*-arm32.apk apk-output/
+          cp app/build/outputs/apk/release/${APP_NAME}-Android-*-arm32.apk apk-output/
 
       - name: Clean before x86_64 build
         working-directory: android
@@ -709,18 +916,17 @@ jobs:
       - name: Stash x86_64 APK
         working-directory: android
         run: |
-          cp app/build/outputs/apk/release/GuangYu-Android-*-x86_64.apk apk-output/
+          cp app/build/outputs/apk/release/${APP_NAME}-Android-*-x86_64.apk apk-output/
 
       - name: Verify APKs
-        id: apk
         working-directory: android
         run: |
           echo "=== All APK files ==="
           ls -la apk-output/
 
-          ARM64_APK=$(ls apk-output/GuangYu-Android-*-arm64.apk 2>/dev/null | head -1)
-          ARM32_APK=$(ls apk-output/GuangYu-Android-*-arm32.apk 2>/dev/null | head -1)
-          X86_64_APK=$(ls apk-output/GuangYu-Android-*-x86_64.apk 2>/dev/null | head -1)
+          ARM64_APK=$(ls apk-output/${APP_NAME}-Android-*-arm64.apk 2>/dev/null | head -1)
+          ARM32_APK=$(ls apk-output/${APP_NAME}-Android-*-arm32.apk 2>/dev/null | head -1)
+          X86_64_APK=$(ls apk-output/${APP_NAME}-Android-*-x86_64.apk 2>/dev/null | head -1)
 
           if [ -z "$ARM64_APK" ]; then
             echo "ERROR: arm64 APK not found"
@@ -739,17 +945,240 @@ jobs:
           echo "arm32 APK: $ARM32_APK ($(ls -lh "$ARM32_APK" | awk '{print $5}'))"
           echo "x86_64 APK: $X86_64_APK ($(ls -lh "$X86_64_APK" | awk '{print $5}'))"
 
-          # 输出 glob 模式（相对于仓库根目录），匹配三个带版本号的 APK
-          echo "apk_glob=android/apk-output/GuangYu-Android-*.apk" >> "$GITHUB_OUTPUT"
+      - name: Generate APK checksums
+        working-directory: android/apk-output
+        run: |
+          for apk in *.apk; do
+            sha256sum "$apk" > "$apk.sha256"
+          done
+          ls -la
 
-      - name: Upload APKs to release
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            android/apk-output/*.apk
+            android/apk-output/*.apk.sha256
+
+  publish-release:
+    name: Publish release
+    needs: [validate-version, test, build-windows, build-macos-arm64, build-linux-x86_64, build-linux-arm64, build-android]
+    # 任一平台失败也要进来，先检查结果；只把完整资产写进 draft，校验通过后再公开
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      APP_NAME: ${{ needs.validate-version.outputs.app_name }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      ONLY_PLATFORM: ${{ inputs.only_platform }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Check platform job results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          platform_jobs = {
+              "windows": "build-windows",
+              "macos": "build-macos-arm64",
+              "linux-x86_64": "build-linux-x86_64",
+              "linux-arm64": "build-linux-arm64",
+              "android": "build-android",
+          }
+          for name in ("validate-version", "test"):
+              result = needs.get(name, {}).get("result")
+              if result != "success":
+                  sys.exit(f"{name} 结果不是 success（{result}），终止发布")
+
+          only = os.environ.get("ONLY_PLATFORM", "").strip()
+          if only:
+              if only not in platform_jobs:
+                  sys.exit(f"unknown only_platform: {only}")
+              if needs[platform_jobs[only]]["result"] != "success":
+                  sys.exit(f"{platform_jobs[only]} 未成功，终止发布")
+              for name, job in platform_jobs.items():
+                  if name == only:
+                      continue
+                  if needs[job]["result"] != "skipped":
+                      sys.exit(f"单平台发布时 {job} 状态异常: {needs[job]['result']}")
+          else:
+              failed = [
+                  job for job in platform_jobs.values()
+                  if needs.get(job, {}).get("result") != "success"
+              ]
+              if failed:
+                  sys.exit("以下平台未成功，终止发布: " + ", ".join(failed))
+
+          print("平台作业结果检查通过")
+          PY
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify local release assets
+        run: |
+          python3 - <<'PY'
+          import glob
+          import hashlib
+          import os
+          import sys
+
+          app = os.environ["APP_NAME"]
+          only = os.environ.get("ONLY_PLATFORM", "").strip()
+          root = "release-assets"
+
+          common = {
+              "windows": [
+                  f"{app}-Windows-x86_64.exe",
+                  f"{app}-Windows-x86_64.exe.sha256",
+                  f"{app}-Windows-x86_64-fallback.zip",
+                  f"{app}-Windows-x86_64-fallback.zip.sha256",
+                  "LICENSE",
+                  "THIRD-PARTY-NOTICES",
+              ],
+              "macos": [
+                  f"{app}-macOS-ARM64.zip",
+                  f"{app}-macOS-ARM64.zip.sha256",
+              ],
+              "linux-x86_64": [
+                  f"{app}-Linux-x86_64.tar.gz",
+                  f"{app}-Linux-x86_64.tar.gz.sha256",
+              ],
+              "linux-arm64": [
+                  f"{app}-Linux-ARM64.tar.gz",
+                  f"{app}-Linux-ARM64.tar.gz.sha256",
+              ],
+              "android": [],
+          }
+          platforms = [only] if only else list(common)
+          expected = [name for platform in platforms for name in common[platform]]
+
+          problems = []
+          for name in expected:
+              path = os.path.join(root, name)
+              if not os.path.isfile(path) or os.path.getsize(path) == 0:
+                  problems.append(f"缺少或为空: {name}")
+
+          if "android" in platforms:
+              for suffix in ("-arm64.apk", "-arm32.apk", "-x86_64.apk"):
+                  matches = glob.glob(os.path.join(root, f"{app}-Android-*{suffix}"))
+                  if len(matches) != 1:
+                      problems.append(f"Android {suffix} 期望 1 个，实际 {len(matches)} 个")
+                      continue
+                  sha_path = matches[0] + ".sha256"
+                  if not os.path.isfile(sha_path) or os.path.getsize(sha_path) == 0:
+                      problems.append(f"缺少 APK 校验和: {os.path.basename(sha_path)}")
+
+          for sha_path in glob.glob(os.path.join(root, "*.sha256")):
+              line = open(sha_path, encoding="utf-8", errors="replace").read().strip().split()
+              if len(line) < 2:
+                  problems.append(f"校验和格式无效: {os.path.basename(sha_path)}")
+                  continue
+              expected_hash = line[0].lower()
+              target_name = line[-1].lstrip("*")
+              target_path = os.path.join(root, target_name)
+              if not os.path.isfile(target_path):
+                  problems.append(f"校验和目标不存在: {target_name}")
+                  continue
+              actual_hash = hashlib.sha256(open(target_path, "rb").read()).hexdigest()
+              if actual_hash != expected_hash:
+                  problems.append(f"校验和不匹配: {target_name}")
+
+          if problems:
+              for problem in problems:
+                  print(f"::error::{problem}")
+              sys.exit(1)
+
+          print("发布资产清单校验通过:")
+          for name in sorted(os.listdir(root)):
+              print(f"  - {name}")
+          PY
+
+      - name: Create draft release (full run)
+        if: inputs.only_platform == ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          # 正文统一取自 release-notes/<版本>.md（validate-version 已校验结构与有效条目）
+          body_path: ${{ needs.validate-version.outputs.notes_path }}
+          draft: true
+          files: release-assets/*
+          fail_on_unmatched_files: true
+          overwrite_files: true
+
+      - name: Update release (confirmed partial run)
+        # 单平台补发已由 publish_partial 显式确认；直接更新已存在的 release，
+        # 不再把公开 release 切回 draft，避免 GitHub 不允许已发布 release 回到 draft
+        if: inputs.only_platform != ''
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag }}
           body_path: ${{ needs.validate-version.outputs.notes_path }}
-          files: ${{ steps.apk.outputs.apk_glob }}
+          draft: false
+          files: release-assets/*
           fail_on_unmatched_files: true
           overwrite_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Verify release assets
+        run: |
+          set -euo pipefail
+          RELEASE_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}")
+          if [ -z "$ONLY_PLATFORM" ]; then
+            IS_DRAFT=$(printf '%s' "$RELEASE_JSON" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["draft"]).lower())')
+            if [ "$IS_DRAFT" != "true" ]; then
+              echo "::error::完整发布时 release 必须处于 draft 状态，拒绝继续"
+              exit 1
+            fi
+          fi
+
+          printf '%s' "$RELEASE_JSON" | python3 -c 'import json,sys; [print(a["name"]) for a in json.load(sys.stdin)["assets"]]' | sort > /tmp/remote-assets.txt
+          ( cd release-assets && ls -1 ) | sort > /tmp/local-assets.txt
+          MISSING=$(comm -23 /tmp/local-assets.txt /tmp/remote-assets.txt)
+          if [ -n "$MISSING" ]; then
+            echo "::error::release 缺少以下资产:"
+            echo "$MISSING"
+            exit 1
+          fi
+          echo "release 资产校验通过"
+
+      - name: Publish release (full run)
+        # 只有上面的资产清单与 draft 校验全部通过才会走到这里；
+        # 任一失败都保留 draft，不会出现只有部分平台资产的公开 release
+        if: inputs.only_platform == ''
+        run: |
+          gh release edit "$RELEASE_TAG" --draft=false
+          {
+            echo "### 发布完成"
+            echo ""
+            echo "- tag: \`$RELEASE_TAG\`"
+            echo "- 平台: 全部"
+            echo "- 资产与校验和已验证"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record partial release summary
+        if: inputs.only_platform != ''
+        run: |
+          {
+            echo "### 单平台补发完成"
+            echo ""
+            echo "- tag: \`$RELEASE_TAG\`"
+            echo "- 平台: \`$ONLY_PLATFORM\`"
+            echo "- 已由 publish_partial 显式确认，资产与校验和已验证"
+          } >> "$GITHUB_STEP_SUMMARY"
