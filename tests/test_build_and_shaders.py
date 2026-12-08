@@ -97,6 +97,41 @@ def test_hidden_imports_cover_dynamic_controllers():
         importlib.import_module(module)
 
 
+def test_bundle_macos_ffprobe_stages_binary_outside_output_dir(monkeypatch, tmp_path):
+    # dylibbundler 的 -od 会先 rm -r 输出目录；ffprobe 以前就放在该目录里，
+    # 于是被删掉，处理结束 chmod 报 No such file or directory。
+    # 这里锁定修复后的行为：不用 -od、在输出目录之外处理副本、产出仍可执行。
+    ffmpeg_dir = tmp_path / "ffmpeg"
+    ffmpeg_dir.mkdir()
+    ffprobe = ffmpeg_dir / "ffprobe"
+    ffprobe.write_bytes(b"binary")
+    os.chmod(ffprobe, 0o755)
+
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append([str(part) for part in cmd])
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(build, "_run", fake_run)
+    monkeypatch.setattr(build.shutil, "which", lambda name: "/fake/dylibbundler")
+    refs = iter([True, False])
+    monkeypatch.setattr(build, "_macos_ffprobe_has_homebrew_refs", lambda path: next(refs))
+
+    build._bundle_macos_ffprobe(ffprobe, ffmpeg_dir)
+
+    bundler_cmd = next(cmd for cmd in calls if cmd[0] == "/fake/dylibbundler")
+    assert "-od" not in bundler_cmd
+    assert "-cd" in bundler_cmd and "-of" in bundler_cmd
+    staged = Path(bundler_cmd[bundler_cmd.index("-x") + 1])
+    dest = Path(bundler_cmd[bundler_cmd.index("-d") + 1])
+    assert dest == ffmpeg_dir
+    assert staged != ffprobe
+    assert ffmpeg_dir not in staged.parents
+    assert ffprobe.is_file()
+    assert os.access(ffprobe, os.X_OK)
+
+
 def test_frozen_shader_dirs_include_meipass_and_exe_dir(monkeypatch, tmp_path):
     exe_dir = tmp_path / "app"
     bundle_dir = tmp_path / "bundle"

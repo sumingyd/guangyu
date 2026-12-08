@@ -282,18 +282,21 @@ jobs:
           ref: ${{ inputs.release_tag }}
 
       - name: Download and Prepare MPV/FFmpeg
-        shell: powershell
+        # 该步骤曾用 shell: powershell（5.1）：Actions 以 UTF-8 无 BOM 写脚本，
+        # 5.1 按 cp1252 解码中文字节时把 0x94 当成右引号，整段解析失败。
+        # 现在脚本内容保持纯 ASCII，并显式使用 pwsh（默认 UTF-8）。
+        shell: pwsh
         run: |
           function Assert-Sha256($Path, $Expected, $Label) {
             $actual = (Get-FileHash $Path -Algorithm SHA256).Hash.ToLower()
             if ($actual -ne $Expected.ToLower()) {
-              throw "$Label SHA256 校验失败: 期望 $Expected 实际 $actual"
+              throw "$Label SHA256 check failed: expected $Expected, got $actual"
             }
-            Write-Host "$Label SHA256 校验通过"
+            Write-Host "$Label SHA256 check passed"
           }
 
-          # 优先从项目 Release 下载带 CAVS Guangdian profile 支持的 libmpv
-          # 如果 Release 不存在（未构建过），fallback 到官方 shinchiro 构建
+          # Prefer the project release drop of libmpv with CAVS Guangdian profile support.
+          # If that release does not exist, fall back to the official shinchiro build.
           $cavsUrl = "https://github.com/${{ github.repository }}/releases/download/libmpv-cavs-latest/mpv-dev-x86_64-cavs.7z"
           $useCavs = $false
           try {
@@ -309,7 +312,7 @@ jobs:
             Write-Host "Downloading mpv from: $env:MPV_URL"
             Invoke-WebRequest -Uri $env:MPV_URL -OutFile "mpv.7z"
             Assert-Sha256 "mpv.7z" $env:MPV_SHA256 "fallback libmpv"
-            Write-Host "::warning title=libmpv::CAVS 资产不可用，本次使用 x86-64 基线 libmpv（无 CAVS/AVS2）"
+            Write-Host "::warning title=libmpv::CAVS asset unavailable; using baseline x86-64 libmpv (no CAVS/AVS2 support)"
           }
           7z x mpv.7z -ompv -y
           dir ./mpv
@@ -443,7 +446,9 @@ jobs:
             # 只拷 libmpv 本体不够：它依赖 ffmpeg/libass 等 Homebrew dylib，
             # 用户机器上没有这些路径会直接加载失败（dyld: Library not loaded）。
             # 用 dylibbundler 把依赖一并收进 mpv/ 并改写成相对 @executable_path。
-            dylibbundler -od -b -x mpv/libmpv.2.dylib -d mpv/ \
+            # 注意不能用 -od：它会把整个输出目录删掉，若被处理的二进制就在输出目录里，
+            # 处理完再 chmod 会报 No such file or directory。用 -cd -of 原地补齐依赖即可。
+            dylibbundler -cd -of -b -x mpv/libmpv.2.dylib -d mpv/ \
               -p "@executable_path/../Resources/mpv/"
             # dylibbundler 改写了 install_name，原签名失效，arm64 下必须重签
             codesign --force --sign - mpv/*.dylib

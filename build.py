@@ -11,6 +11,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -527,6 +528,15 @@ def _bundle_macos_ffprobe(ffprobe_path, ffmpeg_dir):
     发布包里的 ffprobe 会直接启动失败。dylibbundler 把依赖拷进 ffmpeg/ 并
     改写为 @executable_path，随后对改动过的二进制做 ad-hoc 重签。
     """
+    ffprobe_path = Path(ffprobe_path)
+    ffmpeg_dir = Path(ffmpeg_dir)
+    ffmpeg_dir.mkdir(parents=True, exist_ok=True)
+
+    if not ffprobe_path.is_file():
+        print(f"错误: ffprobe 不存在，无法打包: {ffprobe_path}")
+        sys.exit(1)
+    os.chmod(ffprobe_path, 0o755)
+
     if not _macos_ffprobe_has_homebrew_refs(ffprobe_path):
         print(f"ffprobe 依赖检查通过（无 Homebrew 绝对路径）: {ffprobe_path}")
         return
@@ -538,14 +548,30 @@ def _bundle_macos_ffprobe(ffprobe_path, ffmpeg_dir):
         sys.exit(1)
 
     prefix = "@executable_path/../Resources/ffmpeg/"
-    result = _run(
-        [bundler, "-od", "-b", "-x", str(ffprobe_path),
-         "-d", str(ffmpeg_dir), "-p", prefix],
-        capture_output=True, text=True,
-    )
-    if result.returncode != 0:
-        print(f"错误: dylibbundler 处理 ffprobe 失败: {result.stderr.strip() or result.stdout.strip()}")
-        sys.exit(1)
+    # dylibbundler 的 -od 会 rm -r 整个输出目录；被处理的二进制如果就在该目录里，
+    # 会被一并删掉，处理结束再 chmod 就报 No such file or directory。
+    # 这里在独立临时目录处理副本，输出目录只用来收依赖，并用 -cd -of 保留已有文件。
+    with tempfile.TemporaryDirectory(prefix="guangyu-ffprobe-") as tmp_dir:
+        staged = Path(tmp_dir) / "ffprobe"
+        shutil.copy2(ffprobe_path, staged)
+        os.chmod(staged, 0o755)
+        result = _run(
+            [bundler, "-cd", "-of", "-b", "-x", str(staged),
+             "-d", str(ffmpeg_dir), "-p", prefix],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            print("错误: dylibbundler 处理 ffprobe 失败")
+            print(f"  命令: {bundler} -cd -of -b -x {staged} -d {ffmpeg_dir} -p {prefix}")
+            print(f"  stdout: {result.stdout.strip()}")
+            print(f"  stderr: {result.stderr.strip()}")
+            sys.exit(1)
+        if not staged.is_file():
+            print("错误: dylibbundler 处理结束后未找到 ffprobe 副本，无法产出发布包")
+            sys.exit(1)
+        shutil.copy2(staged, ffprobe_path)
+
+    os.chmod(ffprobe_path, 0o755)
 
     for lib in sorted(ffmpeg_dir.glob("*.dylib")):
         sign = _run(["codesign", "--force", "--sign", "-", str(lib)],
@@ -557,6 +583,10 @@ def _bundle_macos_ffprobe(ffprobe_path, ffmpeg_dir):
                 capture_output=True, text=True)
     if sign.returncode != 0:
         print(f"错误: ffprobe 重签名失败: {sign.stderr.strip()}")
+        sys.exit(1)
+
+    if not ffprobe_path.is_file() or not os.access(ffprobe_path, os.X_OK):
+        print(f"错误: ffprobe 处理后不存在或不可执行: {ffprobe_path}")
         sys.exit(1)
 
     if _macos_ffprobe_has_homebrew_refs(ffprobe_path):
@@ -600,16 +630,19 @@ def prepare_macos_dependencies():
             Path("/usr/local/bin/ffprobe"),
         ]:
             if src.exists():
-                shutil.copy2(src, ffprobe_dest)
+                # Homebrew 的 bin/ffprobe 是指向 Cellar 的符号链接，先解引用再复制，
+                # 避免后续按链接路径处理时指向不存在的目标。
+                real_src = src.resolve()
+                shutil.copy2(real_src, ffprobe_dest)
                 os.chmod(ffprobe_dest, 0o755)
-                print(f"ffprobe 已从 {src} 复制到 {ffprobe_dest}")
+                print(f"ffprobe 已从 {real_src} 复制到 {ffprobe_dest}")
                 ffprobe_found = True
                 break
 
         if not ffprobe_found:
             result = _run(["which", "ffprobe"], capture_output=True, text=True)
             if result.returncode == 0 and result.stdout.strip():
-                src = Path(result.stdout.strip())
+                src = Path(result.stdout.strip()).resolve()
                 shutil.copy2(src, ffprobe_dest)
                 os.chmod(ffprobe_dest, 0o755)
                 print(f"ffprobe 已从 {src} 复制到 {ffprobe_dest}")
