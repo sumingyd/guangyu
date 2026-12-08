@@ -17,6 +17,23 @@ from typing import Any, Dict
 from utils.platform_utils import is_windows
 
 
+def qt_object_alive(obj) -> bool:
+    """Qt 包装对象背后是否还有存活的 C++ 对象。
+
+    菜单栏重建、菜单栏换父对象后，之前拿到的子菜单（QMenu）可能已经被 Qt
+    销毁；继续调用其方法会抛 ``Internal C++ object already deleted``。
+    这里用 shiboken 的有效性判断，避免把悬空引用当成可用对象。
+    """
+    if obj is None:
+        return False
+    try:
+        from shiboken6 import isValid
+    except ImportError:
+        # 无 PySide6 的纯逻辑环境（如 Android 共享包）无法判定，按可用处理
+        return True
+    return isValid(obj)
+
+
 def get_display_channel_name(channel: Dict[str, Any], language_manager=None) -> str:
     """统一的频道显示名称获取函数
 
