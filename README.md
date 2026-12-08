@@ -970,10 +970,8 @@ guangyu/
 │   │   ├── bookmark_dialog.py # 书签管理对话框
 │   │   ├── burst_screenshot_dialog.py # 连拍截图对话框
 │   │   ├── clip_export_dialog.py # 切片导出/GIF制作对话框
-│   │   ├── epg_search_dialog.py # EPG 搜索对话框
 │   │   ├── epg_timeline_dialog.py # EPG 时间轴对话框
 │   │   ├── file_association_dialog.py # 文件关联对话框
-│   │   ├── global_search_dialog.py # 全局搜索对话框
 │   │   ├── mapping_manager_dialog.py # 映射管理器
 │   │   ├── playback_queue_dialog.py # 播放队列对话框（循环/AB循环/逐帧）
 │   │   ├── reminder_manager_dialog.py # 提醒管理对话框
@@ -1003,7 +1001,6 @@ guangyu/
 │   ├── styles_dialog.py / styles_player.py / styles_window.py / styles_icons.py # 对话框/播放器/窗口/图标样式
 │   ├── theme_manager.py       # 主题管理器
 │   ├── typography.py          # 字号档位与界面缩放
-│   ├── virtual_channel_list.py # 虚拟频道列表组件
 │   ├── volume_slider.py       # 音量滑块
 │   └── wallpaper_widget.py    # 壁纸背景组件（视频区域背景）
 ├── utils/                      # 工具模块
@@ -1020,7 +1017,6 @@ guangyu/
 │   ├── http_session.py        # 统一 HTTP 会话（自动套用代理）
 │   ├── logging_helper.py      # 日志辅助函数
 │   ├── mac_blur_helper.py     # macOS 模糊窗口辅助
-│   ├── memory_manager.py      # 内存管理器
 │   ├── numpy_compat.py        # numpy 缺失降级
 │   ├── platform_utils.py      # 平台工具（ffmpeg 路径定位等）
 │   ├── playback_error.py      # 播放错误归类

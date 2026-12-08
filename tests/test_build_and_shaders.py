@@ -53,6 +53,50 @@ def test_every_platform_builder_bundles_shaders(monkeypatch, tmp_path):
         assert ("shaders", "shaders") in _add_data_pairs(args), builder.__name__
 
 
+def test_windows_data_args_exclude_ffplay_and_import_libs(monkeypatch, tmp_path):
+    # ffplay 没有任何运行期引用，整目录打包会让每次下载都多背几十 MB
+    (tmp_path / "ffmpeg").mkdir()
+    (tmp_path / "mpv").mkdir()
+    for name in ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe", "avcodec.dll.a"):
+        (tmp_path / "ffmpeg" / name).write_bytes(b"x")
+    (tmp_path / "mpv" / "libmpv-2.dll").write_bytes(b"x")
+    (tmp_path / "mpv" / "libmpv.dll.a").write_bytes(b"x")
+    monkeypatch.setattr(build, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(build, "DATA_DIRS", ["ffmpeg", "mpv"])
+
+    build._windows_data_args()
+
+    staged = tmp_path / "build" / "windows-data"
+    assert (staged / "ffmpeg" / "ffmpeg.exe").exists()
+    assert (staged / "ffmpeg" / "ffprobe.exe").exists()
+    assert not (staged / "ffmpeg" / "ffplay.exe").exists()
+    assert not (staged / "ffmpeg" / "avcodec.dll.a").exists()
+    assert (staged / "mpv" / "libmpv-2.dll").exists()
+    assert not (staged / "mpv" / "libmpv.dll.a").exists()
+
+
+def test_hidden_imports_cover_dynamic_controllers():
+    # 控制器注册表与 pyqt_player 里的函数内导入都必须在打包清单中，
+    # 否则源码测试全绿、打包后运行才 ModuleNotFoundError。
+    import controllers
+
+    registry_modules = {
+        f"controllers{module}" for module in controllers._CONTROLLER_MODULES.values()
+    }
+    dynamic_modules = {
+        "controllers.screensaver_controller",
+        "controllers.playback_settings_controller",
+        "controllers.skip_intro_outro_controller",
+    }
+    missing = (registry_modules | dynamic_modules) - set(build.HIDDEN_IMPORTS)
+    assert not missing, f"hidden imports 缺少: {sorted(missing)}"
+
+    import importlib
+
+    for module in sorted(registry_modules | dynamic_modules):
+        importlib.import_module(module)
+
+
 def test_frozen_shader_dirs_include_meipass_and_exe_dir(monkeypatch, tmp_path):
     exe_dir = tmp_path / "app"
     bundle_dir = tmp_path / "bundle"

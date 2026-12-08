@@ -54,13 +54,12 @@ PROJECT_ROOT = Path(__file__).parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core.version import CURRENT_VERSION  # noqa: E402
+from core.version import APP_NAME, CURRENT_VERSION  # noqa: E402
 
 IS_WINDOWS = sys.platform == 'win32'
 IS_MACOS = sys.platform == 'darwin'
 IS_LINUX = sys.platform.startswith('linux')
 
-APP_NAME = "GuangYu"
 BUNDLE_ID = "com.iptv-scanner-editor-pro.app"
 
 DATA_SEP = ';' if IS_WINDOWS else ':'
@@ -106,8 +105,11 @@ HIDDEN_IMPORTS = [
     "controllers.multi_screen_controller",
     "controllers.pip_controller",
     "controllers.playback_controller",
+    "controllers.playback_settings_controller",
     "controllers.progress_controller",
+    "controllers.screensaver_controller",
     "controllers.settings_file_ops",
+    "controllers.skip_intro_outro_controller",
     "controllers.subscription_controller",
     "controllers.subscription_ui_controller",
     "controllers.ui_controller",
@@ -196,8 +198,6 @@ HIDDEN_IMPORTS = [
     "ui.dialogs.reminder_manager_dialog",
     "ui.dialogs.unified_search_dialog",
     "ui.dialogs.video_open_dialog",
-    "ui.dialogs.epg_search_dialog",
-    "ui.dialogs.global_search_dialog",
     "ui.dialogs.subtitle_style_dialog",
     "ui.dialogs.video_eq_dialog",
     "ui.dialogs.audio_eq_dialog",
@@ -216,7 +216,6 @@ HIDDEN_IMPORTS = [
     "ui.epg_timeline_widget",
     "ui.floating_dialog",
     "ui.multi_screen_widget",
-    "ui.virtual_channel_list",
     "ui.menu_proxy_style",
     "ui.cache_progress_slider",
     "ui.channel_transition_overlay",
@@ -230,7 +229,6 @@ HIDDEN_IMPORTS = [
     "utils.hdr_detect",
     "utils.logging_helper",
     "utils.mac_blur_helper",
-    "utils.memory_manager",
     "utils.numpy_compat",
     "utils.progress_manager",
     "utils.resource_cleaner",
@@ -272,6 +270,39 @@ def _data_args():
             print(f"错误: 缺少打包资源目录: {src}")
             sys.exit(1)
         args.extend(["--add-data", f"{src}{DATA_SEP}{name}"])
+    args.extend(_license_data_args())
+    return args
+
+
+def _windows_data_args():
+    """Windows --add-data 清单：ffmpeg 目录只保留 ffmpeg.exe/ffprobe.exe。
+
+    全仓库 Python 代码没有 ffplay 引用，整目录打包会让每次下载和更新都多背
+    几十 MB；mpv 目录里的 *.dll.a 是导入库，运行期也不需要。
+    """
+    staging_root = PROJECT_ROOT / "build" / "windows-data"
+    if staging_root.exists():
+        shutil.rmtree(staging_root)
+
+    def _ignore(dir_path, names):
+        base = Path(dir_path).name
+        ignored = []
+        for name in names:
+            if name.endswith(".dll.a"):
+                ignored.append(name)
+            elif base == "ffmpeg" and name not in ("ffmpeg.exe", "ffprobe.exe"):
+                ignored.append(name)
+        return ignored
+
+    args = []
+    for name in DATA_DIRS:
+        src = PROJECT_ROOT / name
+        if not src.exists():
+            print(f"错误: 缺少打包资源目录: {src}")
+            sys.exit(1)
+        dest = staging_root / name
+        shutil.copytree(src, dest, ignore=_ignore)
+        args.extend(["--add-data", f"{dest}{DATA_SEP}{name}"])
     args.extend(_license_data_args())
     return args
 
@@ -477,6 +508,65 @@ def _fix_dylib_install_name(dylib_path):
         print(f"  修复dylib引用路径失败: {e}")
 
 
+def _macos_ffprobe_has_homebrew_refs(ffprobe_path):
+    result = _run(["otool", "-L", str(ffprobe_path)], capture_output=True, text=True)
+    if result.returncode != 0:
+        # 检查失败时不能当作“依赖已可移植”，否则会静默产出不可执行的包
+        print(f"警告: otool 检查 ffprobe 失败，按仍需打包依赖处理: {result.stderr.strip()}")
+        return True
+    return any(
+        "/opt/homebrew/" in line or "/usr/local/" in line
+        for line in result.stdout.splitlines()
+    )
+
+
+def _bundle_macos_ffprobe(ffprobe_path, ffmpeg_dir):
+    """把 ffprobe 依赖的 Homebrew dylib 收进包内并改写为相对路径。
+
+    只复制 /opt/homebrew/bin/ffprobe 不够：它链接的 libav* 在用户机上不存在，
+    发布包里的 ffprobe 会直接启动失败。dylibbundler 把依赖拷进 ffmpeg/ 并
+    改写为 @executable_path，随后对改动过的二进制做 ad-hoc 重签。
+    """
+    if not _macos_ffprobe_has_homebrew_refs(ffprobe_path):
+        print(f"ffprobe 依赖检查通过（无 Homebrew 绝对路径）: {ffprobe_path}")
+        return
+
+    bundler = shutil.which("dylibbundler")
+    if not bundler:
+        print("错误: ffprobe 仍链接 Homebrew 动态库，但未安装 dylibbundler")
+        print("  请执行: brew install dylibbundler 后重试")
+        sys.exit(1)
+
+    prefix = "@executable_path/../Resources/ffmpeg/"
+    result = _run(
+        [bundler, "-od", "-b", "-x", str(ffprobe_path),
+         "-d", str(ffmpeg_dir), "-p", prefix],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        print(f"错误: dylibbundler 处理 ffprobe 失败: {result.stderr.strip() or result.stdout.strip()}")
+        sys.exit(1)
+
+    for lib in sorted(ffmpeg_dir.glob("*.dylib")):
+        sign = _run(["codesign", "--force", "--sign", "-", str(lib)],
+                    capture_output=True, text=True)
+        if sign.returncode != 0:
+            print(f"错误: dylib 重签名失败 {lib.name}: {sign.stderr.strip()}")
+            sys.exit(1)
+    sign = _run(["codesign", "--force", "--sign", "-", str(ffprobe_path)],
+                capture_output=True, text=True)
+    if sign.returncode != 0:
+        print(f"错误: ffprobe 重签名失败: {sign.stderr.strip()}")
+        sys.exit(1)
+
+    if _macos_ffprobe_has_homebrew_refs(ffprobe_path):
+        result = _run(["otool", "-L", str(ffprobe_path)], capture_output=True, text=True)
+        print("错误: ffprobe 仍包含 Homebrew 绝对路径，发布包在用户机上会加载失败:")
+        print(result.stdout)
+        sys.exit(1)
+    print(f"ffprobe 依赖已打包并重写路径: {ffprobe_path}")
+
+
 def prepare_macos_dependencies():
     mpv_dir = PROJECT_ROOT / "mpv"
     mpv_dir.mkdir(exist_ok=True)
@@ -567,6 +657,8 @@ def prepare_macos_dependencies():
     else:
         print(f"ffprobe 已就绪: {ffprobe_dest}")
 
+    _bundle_macos_ffprobe(ffprobe_dest, ffmpeg_dir)
+
 
 def prepare_windows_dependencies():
     mpv_dir = PROJECT_ROOT / "mpv"
@@ -609,7 +701,7 @@ def build_windows():
         cmd.extend(["--icon", str(ICO_ICON)])
     else:
         print(f"警告: 图标不存在，跳过: {ICO_ICON}")
-    cmd.extend(_data_args())
+    cmd.extend(_windows_data_args())
     cmd.extend(_hidden_import_args())
     cmd.append(str(PROJECT_ROOT / "main.py"))
     return cmd
@@ -679,7 +771,15 @@ def prepare_linux_dependencies():
         ffprobe_path.chmod(ffprobe_path.stat().st_mode | 0o111)
     except OSError as e:
         print(f"警告: 无法为 ffprobe 添加执行权限: {e}")
-    print(f"ffprobe 已就绪: {ffprobe_path}")
+
+    missing = _linux_missing_shared_deps(ffprobe_path)
+    if missing:
+        print("错误: ffprobe 依赖的共享库在打包机上未解析，用户机器上同样会加载失败:")
+        for name in missing:
+            print(f"  - {name}")
+        print("  请改用静态构建的 ffprobe（CI 使用 BtbN 静态包）后重试")
+        sys.exit(1)
+    print(f"ffprobe 已就绪（ldd 无未解析项）: {ffprobe_path}")
 
     # 打包 libxcb-cursor.so.0：Qt6 的 xcb 平台插件依赖此库，
     # PyInstaller 不会自动收集系统库，需手动打包以避免用户手动安装 libxcb-cursor0
@@ -765,16 +865,16 @@ def post_process_windows():
     else:
         print("警告: mpv/libmpv-2.dll 不存在，跳过备用 dll 复制")
 
-    # 复制 ffprobe.exe 到 dist/ffmpeg/（备用路径）
-    src_ffprobe = PROJECT_ROOT / "ffmpeg" / "ffprobe.exe"
-    if src_ffprobe.exists():
-        dest_ffmpeg_dir = dist_dir / "ffmpeg"
-        dest_ffmpeg_dir.mkdir(parents=True, exist_ok=True)
-        dest_ffprobe = dest_ffmpeg_dir / "ffprobe.exe"
-        shutil.copy2(str(src_ffprobe), str(dest_ffprobe))
-        print(f"备用 ffprobe.exe 已复制: {dest_ffprobe}")
-    else:
-        print("警告: ffmpeg/ffprobe.exe 不存在，跳过备用 ffprobe 复制")
+    # 复制 ffprobe.exe / ffmpeg.exe 到 dist/ffmpeg/（备用路径）
+    dest_ffmpeg_dir = dist_dir / "ffmpeg"
+    dest_ffmpeg_dir.mkdir(parents=True, exist_ok=True)
+    for filename in ("ffprobe.exe", "ffmpeg.exe"):
+        src = PROJECT_ROOT / "ffmpeg" / filename
+        if src.exists():
+            shutil.copy2(str(src), str(dest_ffmpeg_dir / filename))
+            print(f"备用 {filename} 已复制: {dest_ffmpeg_dir / filename}")
+        else:
+            print(f"警告: ffmpeg/{filename} 不存在，跳过备用复制")
 
 
 def post_process_macos_app():
