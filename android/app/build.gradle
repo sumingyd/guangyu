@@ -29,6 +29,13 @@ if (!versionMatcher.find()) {
 }
 def versionNameStr = versionMatcher.group(1)
 
+// 产物名同样从 core/version.py 的 APP_NAME 派生，避免 workflow 与打包脚本各写一份字面量
+def appNameMatcher = versionFile.text =~ /APP_NAME\s*=\s*["']([^"']+)["']/
+if (!appNameMatcher.find()) {
+    throw new GradleException("core/version.py 中无法解析 APP_NAME，拒绝使用硬编码产物名")
+}
+def appName = appNameMatcher.group(1)
+
 // versionCode 必须包含全部四段（含 build 段），否则仅第 4 段升级时
 // versionCode 不变，用户永远收不到更新。
 // 编码方式：major*1e7 + minor*1e5 + patch*1e2 + build（各段 0-99）
@@ -160,10 +167,10 @@ android {
     /* 自定义 APK 输出文件名：包含版本号 + ABI，避免不同版本的产物同名
      *
      * 通过 -PtargetAbi=xxx 控制单 ABI 构建：
-     * - gradlew assembleRelease -PtargetAbi=arm64-v8a   → GuangYu-Android-<version>-arm64.apk
-     * - gradlew assembleRelease -PtargetAbi=armeabi-v7a → GuangYu-Android-<version>-arm32.apk
-     * - gradlew assembleRelease -PtargetAbi=x86_64      → GuangYu-Android-<version>-x86_64.apk
-     * - 不传参数 → GuangYu-Android-<version>-universal.apk（含两个 ARM ABI）
+     * - gradlew assembleRelease -PtargetAbi=arm64-v8a   → <APP_NAME>-Android-<version>-arm64.apk
+     * - gradlew assembleRelease -PtargetAbi=armeabi-v7a → <APP_NAME>-Android-<version>-arm32.apk
+     * - gradlew assembleRelease -PtargetAbi=x86_64      → <APP_NAME>-Android-<version>-x86_64.apk
+     * - 不传参数 → <APP_NAME>-Android-<version>-universal.apk（含两个 ARM ABI）
      *
      * 三个 ABI 的 versionCode 与 versionName 完全一致，只有 ABI 与文件名不同：
      * 同名版本按 ABI 分发不会互相覆盖，设备只会装到匹配自身 ABI 的那一个。
@@ -183,11 +190,12 @@ android {
                 } else if (targetAbi == 'x86_64') {
                     abiSuffix = '-x86_64'
                 }
-                output.versionCodeOverride = variant.versionCode + versionCodeOffset
             } else {
                 abiSuffix = '-universal'
             }
-            output.outputFileName = "GuangYu-Android-${versionNameStr}${abiSuffix}.apk"
+            // universal 与单 ABI 走同一偏移；三个 ABI 的 versionCode 必须一致
+            output.versionCodeOverride = variant.versionCode + versionCodeOffset
+            output.outputFileName = "${appName}-Android-${versionNameStr}${abiSuffix}.apk"
         }
     }
 
