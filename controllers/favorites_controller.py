@@ -653,7 +653,7 @@ class FavoritesController:
         removed = [channels[i] for i in valid]
         file_candidates = [ch for ch in removed if _is_local_media_entry(ch)]
         if len(valid) > 1:
-            question = tr('confirm_delete_channels', '确定删除选中的 {n} 个频道？此操作不可恢复。').replace(
+            question = tr('confirm_delete_channels', '确定删除选中的 {n} 个频道？').replace(
                 '{n}', str(len(valid)))
         else:
             name = channels[valid[0]].get('name', '')
@@ -662,6 +662,10 @@ class FavoritesController:
             f"\n\n将删除 {len(valid)} 个列表条目；"
             f"勾选「同时删除本地文件」后最多删除 {len(file_candidates)} 个位于应用管理目录的文件。"
         )
+        if file_candidates:
+            question += "\n删除列表条目可用 Ctrl+Z 撤销；同时删除的本地文件无法恢复。"
+        else:
+            question += "\n删除后可用 Ctrl+Z 撤销。"
 
         box = QMessageBox(w)
         box.setIcon(QMessageBox.Icon.Warning)
@@ -691,6 +695,9 @@ class FavoritesController:
             for ch in removed:
                 ctrl.clear_settings_for_url(ch.get('url', ''))
         self._after_local_channels_changed()
+        # 只撤销列表条目；确实可能删除了本地文件时不登记撤销
+        if not (delete_files and file_candidates):
+            self._register_remove_undo(valid, removed)
 
         file_hint = ''
         if delete_files:
@@ -755,6 +762,22 @@ class FavoritesController:
                 file_hint += f"，跳过 {skipped} 个（不在应用管理目录）"
         w.status_bar_show_message(
             tr('local_list_cleared', '本地列表已清空') + f': {len(removed)}{file_hint}')
+
+    def _register_remove_undo(self, indices, removed):
+        """把已完成的本地删除登记到撤销栈，Ctrl+Z 可恢复列表条目。"""
+        stack = getattr(self.window, 'undo_stack', None)
+        if stack is None or not hasattr(stack, 'push_applied'):
+            return
+        try:
+            from services.undo_stack import RemoveLocalChannelsCommand
+            command = RemoveLocalChannelsCommand(
+                self.window,
+                list(zip(indices, removed)),
+                on_changed=self._after_local_channels_changed,
+            )
+            stack.push_applied(command)
+        except Exception as e:
+            logger.debug(f"登记删除撤销失败: {e}")
 
     def _after_local_channels_changed(self):
         """本地列表变更后统一刷新聚合表、分组、列表与本地 m3u。"""

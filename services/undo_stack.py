@@ -75,6 +75,18 @@ class UndoStack(QObject):
         self._emit_signals()
         return True
 
+    def push_applied(self, cmd: Command) -> None:
+        """登记一个界面上已经执行完成的命令（不会再次 execute）。
+
+        界面删除涉及确认框、文件删除与持久化，通常先完成操作再登记撤销；
+        此时只能用本方法，否则 push() 会重复执行。
+        """
+        self._undo_stack.append(cmd)
+        if len(self._undo_stack) > _MAX_STACK_SIZE:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+        self._emit_signals()
+
     def undo(self) -> bool:
         if not self._undo_stack:
             return False
@@ -207,19 +219,91 @@ class RemoveChannelCommand(Command):
                 # 重新插入到原位置（如果可能）
                 new_row = after_count - 1
                 if new_row != self._row and 0 <= self._row <= after_count - 1:
+                    # 这里操作的是模型内部列表，必须用 Qt 的整表重置通知；
+                    # 之前调用不存在的 beginResetRows/endResetRows，异常被吞后
+                    # 频道停在了末尾，看起来像“撤销无效”。
+                    begin = getattr(self._model, 'beginResetModel', None)
+                    end = getattr(self._model, 'endResetModel', None)
+                    if callable(begin):
+                        begin()
                     try:
-                        # 移动到原位置
                         ch = self._model.channels.pop(new_row)
-                        self._model.beginResetRows()
                         self._model.channels.insert(self._row, ch)
-                        self._model.endResetRows()
-                    except Exception as e:
-                        logger.debug(f"undo: {e}")
+                    finally:
+                        if callable(end):
+                            end()
                 return True
             return False
         except Exception as e:
             logger.error(f"RemoveChannelCommand undo 失败: {e}")
             return False
+
+
+class RemoveLocalChannelsCommand(Command):
+    """删除本地频道块中的一条或多条频道，可撤销。
+
+    界面删除直接作用在 window._local_channels（本地块），而不是聚合后的
+    channel_model 行号；聚合表会按 URL 去重，两者的下标并不等价。
+    """
+
+    def __init__(self, window, removed, on_changed=None, description: str = ''):
+        self._window = window
+        self._removed = [
+            (int(idx), dict(channel)) for idx, channel in removed
+        ]
+        self._on_changed = on_changed
+        names = [ch.get('name', '') for _idx, ch in self._removed if ch.get('name')]
+        if description:
+            text = description
+        elif len(names) == 1:
+            text = f"删除频道: {names[0]}"
+        else:
+            text = f"删除频道 ({len(self._removed)} 项)"
+        super().__init__(text)
+
+    def _channels(self):
+        return getattr(self._window, '_local_channels', None)
+
+    @staticmethod
+    def _find_position(channels, channel, preferred: int):
+        """优先命中原下标；列表已变化时按播放地址查找。"""
+        url = channel.get('url', '')
+        if 0 <= preferred < len(channels) and channels[preferred].get('url') == url:
+            return preferred
+        for i, item in enumerate(channels):
+            if item.get('url') == url:
+                return i
+        return None
+
+    def execute(self) -> bool:
+        channels = self._channels()
+        if channels is None:
+            return False
+        for idx, channel in sorted(self._removed, key=lambda x: x[0], reverse=True):
+            pos = self._find_position(channels, channel, idx)
+            if pos is not None:
+                channels.pop(pos)
+        self._notify()
+        return True
+
+    def undo(self) -> bool:
+        channels = self._channels()
+        if channels is None:
+            return False
+        for idx, channel in sorted(self._removed, key=lambda x: x[0]):
+            if any(item.get('url') == channel.get('url') for item in channels):
+                continue
+            channels.insert(max(0, min(idx, len(channels))), dict(channel))
+        self._notify()
+        return True
+
+    def _notify(self):
+        if not callable(self._on_changed):
+            return
+        try:
+            self._on_changed()
+        except Exception as e:
+            logger.debug(f"RemoveLocalChannelsCommand 刷新失败: {e}")
 
 
 class UpdateChannelCommand(Command):
