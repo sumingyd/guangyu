@@ -8,6 +8,11 @@ import time
 from PySide6.QtCore import QTimer
 from core.log_manager import global_logger as logger
 from services.fcc_service import is_fcc_url
+from services.stream_protocols import (
+    classify_stream_url,
+    is_http_url,
+    is_network_stream_url,
+)
 from utils.color_tags import analyze_color_tags
 from utils.general_utils import build_mpv_http_header_fields
 from utils.platform_utils import (
@@ -67,8 +72,7 @@ class MpvPlayback:
             if not url:
                 return
             u = url.lower()
-            is_network = (u.startswith(('http://', 'https://', 'rtmp://', 'rtsp://', 'rtp://', 'udp://')) or
-                          '.m3u8' in u)
+            is_network = is_network_stream_url(u) or '.m3u8' in u
             is_net_drive = not is_network and self._facade._is_network_drive(url)
             if not is_network and not is_net_drive:
                 return
@@ -697,19 +701,20 @@ class MpvPlayback:
         u = url.lower()
         if u.startswith('bd://'):
             return 'BLURAY'
-        if '.m3u8' in u or u.startswith('hls+'):
+        family = classify_stream_url(url)
+        if family == 'hls':
             return 'HLS'
-        if '.mpd' in u or u.startswith('dash+'):
+        if family == 'dash':
             return 'DASH'
-        if u.startswith('rtsp://'):
+        if family == 'rtsp':
             return 'RTSP'
-        if u.startswith('rtp://') or u.startswith('udp://'):
+        if family == 'rtp':
             return 'RTP/UDP'
-        if u.startswith('srt://'):
+        if family == 'srt':
             return 'SRT'
-        if u.startswith('http://') or u.startswith('https://'):
+        if family == 'http':
             return 'HTTP'
-        if u.startswith('file://') or ('://' not in url):
+        if family == 'file':
             if MpvPlayback._is_network_drive(url):
                 return 'NET-FILE'
             return 'FILE'
@@ -760,13 +765,13 @@ class MpvPlayback:
     def _is_network_url(self, url):
         if not url:
             return False
-        return url.lower().startswith(('http://', 'https://', 'rtsp://', 'rtp://', 'udp://', 'rtmp://'))
+        return is_network_stream_url(url)
 
     def _normalize_url(self, url):
         if not url:
             return url
         u = url.lower()
-        is_network = (u.startswith(('http://', 'https://', 'rtmp://', 'rtsp://', 'rtp://', 'udp://', 'file://')) or
+        is_network = (is_network_stream_url(u) or u.startswith('file://') or
                       '.m3u8' in u)
         if is_network:
             return url
@@ -919,8 +924,8 @@ class MpvPlayback:
                                 self._facade.logger.debug("END_FILE错误: 用户已停止，忽略")
                             elif self._facade.current_url:
                                 is_net_file = self._facade._is_network_drive(self._facade.current_url)
-                                is_network_url = self._facade.current_url.lower().startswith(
-                                    ('http://', 'https://', 'rtsp://', 'rtp://', 'udp://', 'rtmp://'))
+                                is_network_url = is_network_stream_url(
+                                    self._facade.current_url)
                                 if not is_net_file and not is_network_url:
                                     self._facade.logger.debug(f"END_FILE错误(本地文件)，不重连: reason={reason}")
                                     self._facade.is_playing = False
@@ -994,8 +999,7 @@ class MpvPlayback:
             return
         if getattr(facade, '_eof_notified_url', None) == url:
             return
-        is_network_url = url.lower().startswith(
-            ('http://', 'https://', 'rtsp://', 'rtp://', 'udp://', 'rtmp://'))
+        is_network_url = is_network_stream_url(url)
         if not is_network_url:
             return
         facade._eof_notified_url = url
@@ -1137,8 +1141,7 @@ class MpvPlayback:
         # 非 FCC 频道保留大 probesize 以兼容 CAVS 等编码。
         is_fcc = is_fcc_url(url)
 
-        is_network = (u.startswith(('http://', 'https://', 'rtmp://', 'rtsp://', 'rtp://', 'udp://')) or
-                      '.m3u8' in u)
+        is_network = is_network_stream_url(u) or '.m3u8' in u
         if u.startswith('bd://'):
             self._facade._setup_bluray_options()
             return
@@ -1246,7 +1249,7 @@ class MpvPlayback:
             self._facade._set_cache_param('demuxer-max-bytes', f'{max_bytes_mib}MiB')
             self._facade._set_mpv_string('demuxer-max-back-bytes', f'{max_bytes_mib}MiB')
             self._facade._set_cache_param('demuxer-readahead-secs', '300')
-            if u.startswith(('http://', 'https://')):
+            if is_http_url(u):
                 # mpegts-over-HTTP（FCC 代理典型形态）也要应用 Referer/自定义 Header/UA
                 _apply_http_options(apply_proxy=False)
             self._facade.logger.debug(
@@ -1267,7 +1270,7 @@ class MpvPlayback:
             # 可能导致部分 HLS 流（含损坏分片）无法正确识别编码
             _probe(5000000, 5)
 
-            if u.startswith(('http://', 'https://')):
+            if is_http_url(u):
                 # HLS 与 TS/通用分支对齐：应用 Referer/自定义 Header/UA/代理，
                 # 否则冷启动直接播 HLS 时防盗链头不生效、代理永不生效
                 _apply_http_options(apply_proxy=True)

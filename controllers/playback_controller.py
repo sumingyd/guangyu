@@ -9,6 +9,7 @@ from controllers.main_window_protocol import MainWindowProtocol
 from ui.styles import AppStyles
 from services.fcc_service import FCCService
 from services.mpv_common import DEFAULT_NETWORK_TIMEOUT_SEC
+from services.stream_protocols import is_network_stream_url
 from utils.delay_constants import DelayMs
 
 
@@ -321,7 +322,7 @@ class PlaybackController:
         if not url:
             return
         text = url.lower()
-        if not text.startswith(('http://', 'https://', 'rtsp://', 'rtp://', 'udp://', 'rtmp://')):
+        if not is_network_stream_url(text):
             return
         # 同一次失败可能同时触发 source_timeout 与 END_FILE 两条路径，
         # 3 秒内只认作一次断流，避免一次失败吃掉两次重连机会。

@@ -10,6 +10,7 @@ from aiohttp import web
 from urllib.parse import urlparse
 
 from server.app import get_channel_model, get_config, get_main_window, get_server, get_context
+from services.stream_protocols import PROXYABLE_SCHEMES, ROUTABLE_SCHEMES
 from utils.platform_utils import get_android_data_dir, is_android
 from utils.general_utils import redact_url
 
@@ -57,10 +58,10 @@ _AUTH_TOKEN = _resolve_auth_token()
 # 认证请求头名称（PC 管理面板使用 X-Auth-Token）
 _AUTH_HEADER_NAME = 'X-Auth-Token'
 
-# 允许的流代理 URL 协议
-_ALLOWED_STREAM_PROTOCOLS = {'http', 'https', 'rtsp', 'rtmp', 'rtp', 'udp', 'srt'}
+# 允许的流代理 URL 协议（与播放器/校验共用 services.stream_protocols）
+_ALLOWED_STREAM_PROTOCOLS = ROUTABLE_SCHEMES
 # 可被流代理转发的协议（aiohttp 只支持 http/https）
-_PROXYABLE_STREAM_PROTOCOLS = {'http', 'https'}
+_PROXYABLE_STREAM_PROTOCOLS = PROXYABLE_SCHEMES
 
 
 def get_auth_token() -> str:

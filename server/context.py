@@ -7,6 +7,7 @@ import logging
 from typing import Optional, List, Dict
 
 from core.config_manager import ConfigManager
+from services.stream_protocols import is_validatable_stream_url
 from services.m3u_parser import load_m3u_from_url_data, parse_m3u_content, extract_tvg_url_from_header
 from services.channel_dedup_service import normalize_stream_url
 from utils.general_utils import redact_url
@@ -445,8 +446,8 @@ class StandaloneScanner:
                 low = url.lower() if url else ''
                 if not low:
                     return (idx, url, {'validity': INVALID, 'status': 'URL 为空'})
-                if not low.startswith(('http://', 'https://', 'rtsp://',
-                                       'rtp://', 'udp://')):
+                # 与历史行为一致：rtmp/srt 等协议不在这里校验，返回“跳过”
+                if not is_validatable_stream_url(low):
                     return (idx, url, {'validity': None, 'status': '跳过'})
                 result = probe(url)
                 if result.get('skipped'):

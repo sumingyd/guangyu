@@ -1,5 +1,6 @@
 
 from core.log_manager import global_logger as logger
+from services.stream_protocols import is_network_stream_url
 from ui.styles import AppStyles
 
 
@@ -60,7 +61,7 @@ class SettingsMixin:
             return
         name = (channel or getattr(self, 'current_channel', None) or {}).get('name', '')
         u = url.lower()
-        is_network = (u.startswith(('http://', 'https://', 'rtsp://', 'rtp://', 'udp://', 'rtmp://'))
+        is_network = (is_network_stream_url(u)
                       or pc._is_network_drive(url))
         if not is_network:
             logger.warning(f"源超时（本地/网络盘文件，不重连）: {name} url={url}")
