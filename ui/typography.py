@@ -368,7 +368,7 @@ def relax_fixed_metrics(root) -> int:
         return 0
     try:
         from PySide6.QtWidgets import (
-            QWidget, QAbstractButton, QLineEdit, QComboBox, QAbstractSpinBox,
+            QWidget, QAbstractButton, QLineEdit, QComboBox, QAbstractSpinBox, QLabel,
         )
     except Exception:
         return 0
@@ -380,10 +380,14 @@ def relax_fixed_metrics(root) -> int:
         return 0
     for widget in widgets:
         try:
+            # 高度兜底只处理文本控件；QProgressBar/自绘进度线等固定 2-4px
+            # 的非文本控件必须保持原高度，否则会被撑成一行文字高。
+            is_text_widget = isinstance(
+                widget, (QAbstractButton, QLineEdit, QComboBox, QAbstractSpinBox, QLabel))
             font_metrics = widget.fontMetrics()
             min_h, max_h = widget.minimumHeight(), widget.maximumHeight()
             need_h = font_metrics.height() + 10
-            if min_h == max_h and 0 < min_h < need_h:
+            if is_text_widget and min_h == max_h and 0 < min_h < need_h:
                 widget.setMinimumHeight(need_h)
                 widget.setMaximumHeight(16777215)
                 changed += 1

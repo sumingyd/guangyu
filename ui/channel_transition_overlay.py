@@ -3,6 +3,7 @@ from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout, QHBoxLayout, QGraphi
 from PySide6.QtCore import Qt, QPropertyAnimation, QEasingCurve, QTimer, Property
 from PySide6.QtGui import QPixmap, QFont
 from ui.styles import AppStyles
+from ui.typography import scaled_pt, scaled_icon
 
 
 class ChannelTransitionOverlay(QWidget):
@@ -36,13 +37,15 @@ class ChannelTransitionOverlay(QWidget):
         top_row.setSpacing(12)
 
         self._logo_label = QLabel()
-        self._logo_label.setFixedSize(48, 48)
+        logo_size = scaled_icon(48)
+        self._logo_label.setFixedSize(logo_size, logo_size)
         self._logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         top_row.addWidget(self._logo_label)
 
         self._name_label = QLabel()
         self._name_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        name_font = QFont(self._resolve_font_family(), 18)
+        name_font = QFont(self._resolve_font_family())
+        name_font.setPointSizeF(scaled_pt(18))
         name_font.setBold(True)
         self._name_label.setFont(name_font)
         top_row.addWidget(self._name_label, 1)
@@ -51,7 +54,9 @@ class ChannelTransitionOverlay(QWidget):
 
         self._info_label = QLabel()
         self._info_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        self._info_label.setFont(QFont(self._resolve_font_family(), 10))
+        info_font = QFont(self._resolve_font_family())
+        info_font.setPointSizeF(scaled_pt(10))
+        self._info_label.setFont(info_font)
         card_layout.addWidget(self._info_label)
 
         layout.addWidget(self._card)
@@ -78,10 +83,13 @@ class ChannelTransitionOverlay(QWidget):
         r = AppStyles._get_style_border_radius()
         self._card.setStyleSheet(f"background: {bg_color}; border-radius: {r}px;")
         family = self._resolve_font_family()
-        name_font = QFont(family, 18)
+        name_font = QFont(family)
+        name_font.setPointSizeF(scaled_pt(18))
         name_font.setBold(True)
         self._name_label.setFont(name_font)
-        self._info_label.setFont(QFont(family, 10))
+        info_font = QFont(family)
+        info_font.setPointSizeF(scaled_pt(10))
+        self._info_label.setFont(info_font)
 
     def show_transition(self, channel_name: str, logo_pixmap: Optional[QPixmap] = None, info_text: str = ""):
         self._name_label.setText(channel_name)
@@ -97,7 +105,8 @@ class ChannelTransitionOverlay(QWidget):
             self._info_label.hide()
 
         if logo_pixmap and not logo_pixmap.isNull():
-            scaled = logo_pixmap.scaled(48, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            logo_size = scaled_icon(48)
+            scaled = logo_pixmap.scaled(logo_size, logo_size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             self._logo_label.setPixmap(scaled)
             self._logo_label.show()
         else:

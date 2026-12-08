@@ -498,6 +498,8 @@ class AVSyncDialog(FloatingDialog):
             self._sample_timer.start()
         if not self._ui_timer.isActive():
             self._ui_timer.start()
+        if self._sub_sync_enabled and not self._sub_sync_timer.isActive():
+            self._sub_sync_timer.start()
         self._wave_widget.clear_samples()
 
     def closeEvent(self, event):

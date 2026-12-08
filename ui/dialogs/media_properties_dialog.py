@@ -343,11 +343,12 @@ class MediaPropertiesDialog(FloatingDialog):
         )
         mode_width = max(56, max(self._fm.horizontalAdvance(t) for t in mode_texts) + 26)
         chip_widths = {'mode': mode_width, 'resolution': 108, 'fps': 72, 'hwdec': 60, 'hdr': 66}
+        self._chip_widths = chip_widths
         for key, default in (('mode', '直播'), ('resolution', '—'), ('fps', '—'),
                              ('hwdec', '—'), ('hdr', 'SDR')):
             chip = _ElidedValueLabel(default, width=chip_widths[key], role='chip')
             chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            chip.setFixedHeight(self._fm.height() + 10)
+            chip.setMinimumHeight(self._fm.height() + 10)
             self._chips[key] = chip
             chips.addWidget(chip)
         chips.addStretch()
@@ -381,11 +382,11 @@ class MediaPropertiesDialog(FloatingDialog):
             label.setProperty('role', 'label')
             label.setProperty('zebra', zebra)
             label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            label.setFixedSize(label_w, row_h)
+            label.setMinimumSize(label_w, row_h)
             value = _ElidedValueLabel('—')
             value.setProperty('zebra', zebra)
             value.setMinimumWidth(value_min)
-            value.setFixedHeight(row_h)
+            value.setMinimumHeight(row_h)
             grid.addWidget(label, row, col * 2)
             grid.addWidget(value, row, col * 2 + 1)
             self._labels[key + '__label'] = label
@@ -437,6 +438,28 @@ class MediaPropertiesDialog(FloatingDialog):
                 logger.debug(f"属性对话框居中失败: {e}")
 
     # ---------- 实时刷新 ----------
+    def refresh_typography(self):
+        """字号/界面缩放变化后重算字体度量与行高，避免复用旧尺寸裁字。"""
+        probe = QLabel('—', self)
+        probe.setProperty('role', 'value')
+        probe.ensurePolished()
+        self._fm = probe.fontMetrics()
+        probe.deleteLater()
+        row_h = self._fm.height() + 4
+        for label in self._labels.values():
+            label.setMinimumHeight(row_h)
+        chip_h = self._fm.height() + 10
+        base_widths = getattr(self, '_chip_widths', {})
+        for key, chip in self._chips.items():
+            chip.setMinimumHeight(chip_h)
+            base = base_widths.get(key, chip.width())
+            chip.setFixedWidth(max(base, self._fm.horizontalAdvance(chip.text()) + 26))
+        self._size_applied = False
+        self._repolish_children()
+        if self.isVisible():
+            self._size_applied = True
+            self._apply_compact_size()
+
     def _refresh(self):
         if not self.isVisible():
             return

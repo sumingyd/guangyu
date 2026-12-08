@@ -22,6 +22,20 @@ class VolumeSlider(QSlider):
         self._hide_timer = QTimer(self)
         self._hide_timer.setInterval(300)
         self._hide_timer.timeout.connect(self._check_hover)
+        try:
+            from ui.theme_manager import get_theme_manager
+            get_theme_manager().theme_changed.connect(self._on_theme_changed)
+        except Exception:
+            pass
+
+    def _on_theme_changed(self, *_):
+        # 气泡颜色在建时写入样式表，主题切换后丢弃旧标签，下次悬停按新主题重建
+        if self._bubble is not None:
+            try:
+                self._bubble.deleteLater()
+            except RuntimeError:
+                pass
+            self._bubble = None
 
     def set_bubble_parent(self, widget):
         self._bubble_parent = widget
@@ -44,8 +58,8 @@ class VolumeSlider(QSlider):
         colors = AppStyles._get_colors()
         bubble.setStyleSheet(
             "QLabel#volumePercentBubble {"
-            f"background: {colors.get('panel_bg', '#20242c')};"
-            f"color: {colors.get('player_panel_text', '#e8e8e8')};"
+            f"background: {colors.get('player_panel', colors.get('base', '#20242c'))};"
+            f"color: {colors.get('player_panel_text', colors.get('window_text', '#e8e8e8'))};"
             "border: 1px solid rgba(255,255,255,60);"
             "border-radius: 4px; padding: 1px 6px; font-size: 11px;"
             "}"

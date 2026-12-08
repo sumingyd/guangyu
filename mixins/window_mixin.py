@@ -272,14 +272,16 @@ class WindowMixin:
         self._apply_fullscreen_menu_button_style()
         try:
             from ui.theme_manager import get_theme_manager
-            get_theme_manager().theme_changed.connect(lambda *_: self._apply_fullscreen_menu_button_style())
+            tm = get_theme_manager()
+            tm.theme_changed.connect(self._apply_fullscreen_menu_button_style)
+            self._fs_menu_theme_connected = True
         except Exception as e:
             logger.debug(f"全屏菜单按钮主题订阅失败: {e}")
         self._position_fullscreen_menu_button()
         self._fs_menu_btn.show()
         self._fs_menu_btn.clicked.connect(self._toggle_fs_menu_bar)
 
-    def _apply_fullscreen_menu_button_style(self):
+    def _apply_fullscreen_menu_button_style(self, *_args):
         if not (hasattr(self, '_fs_menu_btn') and self._fs_menu_btn):
             return
         try:
@@ -305,6 +307,13 @@ class WindowMixin:
         self._fs_menu_btn.move(geo.x() + 4, geo.y() + 4)
 
     def _hide_fullscreen_menu_button(self):
+        if getattr(self, '_fs_menu_theme_connected', False):
+            try:
+                from ui.theme_manager import get_theme_manager
+                get_theme_manager().theme_changed.disconnect(self._apply_fullscreen_menu_button_style)
+            except Exception as e:
+                logger.debug(f"取消全屏菜单按钮主题订阅失败: {e}")
+            self._fs_menu_theme_connected = False
         if hasattr(self, '_fs_menu_btn') and self._fs_menu_btn:
             try:
                 self._fs_menu_btn.deleteLater()
@@ -415,6 +424,16 @@ class WindowMixin:
     def open_scan_ui(self):
         try:
             from ui.dialogs.scan_channel_dialog import ScanChannelDialog
+            from utils.general_utils import qt_object_alive
+
+            dialog = getattr(self, '_scan_dialog', None)
+            if qt_object_alive(dialog):
+                from ui.theme_manager import safe_register_window
+                safe_register_window(dialog)
+                dialog.show()
+                dialog.raise_()
+                dialog.activateWindow()
+                return
 
             dialog = ScanChannelDialog(self)
             self._scan_dialog = dialog

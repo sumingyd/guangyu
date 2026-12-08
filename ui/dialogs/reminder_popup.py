@@ -57,6 +57,8 @@ class ReminderPopup(FloatingDialog):
 
         program_label = QLabel(tr('reminder_popup_program', '节目: {title}').format(title=self._program_title))
         program_label.setObjectName('popupProgram')
+        program_label.setWordWrap(True)
+        program_label.setToolTip(self._program_title)
         program_font = QFont()
         program_font.setBold(True)
         program_font.setPointSizeF(scaled_pt(10))
@@ -112,7 +114,9 @@ class ReminderPopup(FloatingDialog):
             dismiss_btn.clicked.connect(self._on_dismiss_clicked)
             layout.addWidget(dismiss_btn)
 
-        self.setFixedSize(360, self.sizeHint().height() + 60)
+        self.setMinimumWidth(360)
+        self.setMaximumWidth(520)
+        self.adjustSize()
 
     def _setup_timers(self):
         self._auto_close_timer = QTimer(self)
@@ -145,9 +149,10 @@ class ReminderPopup(FloatingDialog):
         self.close()
 
     def enterEvent(self, event):
-        # 鼠标悬停时暂停自动关闭，避免正在阅读时被关掉
+        # 鼠标悬停时暂停自动关闭与进度推进，避免正在阅读时被关掉
         try:
             self._auto_close_timer.stop()
+            self._progress_timer.stop()
         except Exception:
             pass
         super().enterEvent(event)
@@ -156,6 +161,7 @@ class ReminderPopup(FloatingDialog):
         try:
             remaining = max(1000, self._AUTO_CLOSE_MS - self._elapsed_ms)
             self._auto_close_timer.start(remaining)
+            self._progress_timer.start(self._PROGRESS_UPDATE_MS)
         except Exception:
             pass
         super().leaveEvent(event)

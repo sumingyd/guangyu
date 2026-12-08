@@ -152,6 +152,15 @@ class CacheProgressSlider(QSlider):
             self.setValue(new_value)
             self.preview_position_changed.emit(self.value())
             self.update()
+            # 控件高度只有十几像素，自绘气泡会被裁掉；拖动时用 system tooltip
+            # 保证目标时间始终可见。
+            if self._tooltip_formatter:
+                try:
+                    text = self._tooltip_formatter(self.value())
+                    if text:
+                        QToolTip.showText(event.globalPosition().toPoint(), text, self)
+                except Exception:
+                    pass
         else:
             if self._tooltip_formatter:
                 try:

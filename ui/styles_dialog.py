@@ -538,6 +538,7 @@ class StylesDialog(StylesBase):
             }}
             QPushButton:hover {{
                 background-color: {c.get('accent', AppStyles._safe_fallback('accent'))};
+                color: {c.get('on_accent', AppStyles.COLOR_WHITE)};
             }}
             QCheckBox {{
                 color: {c.get('window_text', AppStyles._safe_fallback('window_text'))};
@@ -554,6 +555,7 @@ class StylesDialog(StylesBase):
             QCheckBox::indicator:checked {{
                 background-color: {c.get('accent', AppStyles._safe_fallback('accent'))};
                 border-color: {c.get('accent', AppStyles._safe_fallback('accent'))};
+                image: url({AppStyles._get_check_image(AppStyles.COLOR_WHITE)});
             }}
         """
 

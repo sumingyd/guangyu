@@ -65,6 +65,7 @@ class ReminderManagerDialog(FloatingDialog):
             }}
             QPushButton:hover {{
                 background-color: {c.get('accent')};
+                color: {c.get('on_accent', '#ffffff')};
             }}
         """)
 
