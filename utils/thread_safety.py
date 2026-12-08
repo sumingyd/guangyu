@@ -14,10 +14,22 @@ def safe_single_shot(ms: int, target, callback):
 
     若 target 是 Qt 对象且已被销毁，回调不会执行，避免 RuntimeError。
     target 为 None 时直接执行回调。
+    从非 target 线程调用时，QTimer.singleShot 不会触发；此时自动改为
+    信号-槽投递到 target 所在线程（忽略 ms，按下一轮事件循环执行）。
     """
     def _guarded():
         if target is None or _shiboken_isvalid is None or _shiboken_isvalid(target):
             callback()
+
+    if target is not None:
+        try:
+            target_thread = target.thread()
+        except Exception:
+            # 非 Qt 对象（测试替身/已销毁对象）：按普通 singleShot 处理
+            target_thread = None
+        if target_thread is not None and QThread.currentThread() != target_thread:
+            invoke_on_thread(target, _guarded)
+            return
     QTimer.singleShot(ms, _guarded)
 
 

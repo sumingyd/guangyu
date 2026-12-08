@@ -71,6 +71,34 @@ def calculate_optimal_queue_size(thread_count: int = 10) -> int:
         return 10000
 
 
+class _ScanRound:
+    """一轮扫描/验证的独立状态。
+
+    每一轮持有自己的停止事件、队列和统计对象，工作线程只读取本轮引用，
+    不再在运行中重复读取 self.stop_event / self.scan_queue。
+    """
+
+    __slots__ = (
+        'generation', 'kind', 'stop_event', 'scan_queue', 'validation_queue',
+        'stats', 'workers', 'filler_thread', 'stats_thread', 'skip_attempts',
+        'skip_urls', 'optimal_queue_size',
+    )
+
+    def __init__(self, generation: int, kind: str):
+        self.generation = generation
+        self.kind = kind  # 'scan' | 'validation'
+        self.stop_event = threading.Event()
+        self.scan_queue = queue.Queue() if kind == 'scan' else None
+        self.validation_queue = queue.Queue() if kind == 'validation' else None
+        self.stats: Dict[str, Any] = {}
+        self.workers: List[threading.Thread] = []
+        self.filler_thread = None
+        self.stats_thread = None
+        self.skip_attempts: Dict[str, int] = {}
+        self.skip_urls: set = set()
+        self.optimal_queue_size = 10000
+
+
 class ScannerController(QObject):
     """扫描控制器，管理多线程扫描过程"""
 
@@ -122,6 +150,9 @@ class ScannerController(QObject):
         self._is_suspected_recheck = False
         # 轮次编号：上一轮统计线程收尾时不能清掉新一轮的上下文快照
         self._round_generation = 0
+        # 当前轮次与仍可能存活的旧轮次（停止时要通知所有轮次退出）
+        self._current_round: _ScanRound | None = None
+        self._rounds: List[_ScanRound] = []
         self._mapping_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="mapper")
         self._pending_channels = []
         self._pending_lock = threading.Lock()
@@ -148,15 +179,20 @@ class ScannerController(QObject):
         else:
             QtCore.QTimer.singleShot(DelayMs.NEXT_TICK, functools.partial(func, *args))
 
-    def _worker(self) -> None:
-        """工作线程函数"""
-        while not self.stop_event.is_set():
+    def _worker(self, scan_round: _ScanRound) -> None:
+        """工作线程函数（只使用本轮自己的队列/停止事件/统计对象）"""
+        stop_event = scan_round.stop_event
+        scan_queue = scan_round.scan_queue
+        stats = scan_round.stats
+        skip_attempts = scan_round.skip_attempts
+        while not stop_event.is_set():
             try:
-                url = self.scan_queue.get(timeout=0.5)
+                url = scan_queue.get(timeout=0.5)
             except queue.Empty:
-                if hasattr(self, 'filler_thread') and not self.filler_thread.is_alive():
+                filler = scan_round.filler_thread
+                if filler is None or not filler.is_alive():
                     try:
-                        url = self.scan_queue.get_nowait()
+                        url = scan_queue.get_nowait()
                     except queue.Empty:
                         break
                 else:
@@ -167,10 +203,10 @@ class ScannerController(QObject):
 
                 # 并发槽位不足：本轮跳过、下一轮再测，绝不判无效
                 if result.get('skipped'):
-                    attempts = self._skip_attempts.get(url, 0) + 1
-                    self._skip_attempts[url] = attempts
-                    if attempts <= 5 and not self.stop_event.is_set():
-                        self.scan_queue.put(url)
+                    attempts = skip_attempts.get(url, 0) + 1
+                    skip_attempts[url] = attempts
+                    if attempts <= 5 and not stop_event.is_set():
+                        scan_queue.put(url)
                         continue
                     # 多次抢不到槽位：保留为疑似弱结果，仍不判无效
                     result['validity'] = SUSPECTED
@@ -203,70 +239,75 @@ class ScannerController(QObject):
                         'needs_details': False
                     }
 
+                is_current = self._current_round is scan_round
                 if valid or suspected:
                     channel_info.setdefault(
                         'name', channel_info.get(
                             'raw_name', extract_channel_name_from_url(url)
                         )
                     )
-                    self._run_on_main(self._handle_channel_add, channel_info.copy())
-                    if valid:
-                        self._start_async_mapping_check(channel_info.copy())
+                    if is_current:
+                        self._run_on_main(self._handle_channel_add, channel_info.copy())
+                        if valid:
+                            self._start_async_mapping_check(channel_info.copy())
 
                 with self.stats_lock:
                     if valid:
-                        self.stats['valid'] += 1
+                        stats['valid'] += 1
                     elif suspected:
-                        self.stats['suspected'] += 1
+                        stats['suspected'] += 1
                         self.logger.debug(
                             f"扫描疑似: {url} | error_type={result.get('error_type')} | "
                             f"error={result.get('error', '')}"
                         )
                     else:
-                        self.stats['invalid'] += 1
+                        stats['invalid'] += 1
                         error_type = result.get('error_type') or 'unknown_error'
                         error_msg = result.get('error', '')
                         self.logger.debug(f"扫描无效: {url} | error_type={error_type} | error={error_msg}")
-                        if self.stats['invalid'] % 50 == 1:
+                        if stats['invalid'] % 50 == 1:
                             self.logger.debug(
-                                f"扫描进度: 有效={self.stats['valid']}, "
-                                f"疑似={self.stats['suspected']}, "
-                                f"无效={self.stats['invalid']}, "
+                                f"扫描进度: 有效={stats['valid']}, "
+                                f"疑似={stats['suspected']}, "
+                                f"无效={stats['invalid']}, "
                                 f"最新错误类型={error_type}"
                             )
                         self.scan_state_manager.add_invalid_url(
                             self.scan_id, url, error_type, error_msg
                         )
 
-                    current = self.stats['valid'] + self.stats['suspected'] + self.stats['invalid']
-                    total = self.stats['total']
+                    current = stats['valid'] + stats['suspected'] + stats['invalid']
+                    total = stats['total']
 
                 if total <= 0:
                     total = 100
-                    self._run_on_main(self.progress_updated.emit, current, total)
+                    if is_current:
+                        self._run_on_main(self.progress_updated.emit, current, total)
 
             except Exception as e:
                 self.logger.warning(f"扫描URL异常: {url} - {e}")
                 with self.stats_lock:
-                    self.stats['invalid'] += 1
+                    stats['invalid'] += 1
                     self.scan_state_manager.add_invalid_url(
                         self.scan_id, url, f'exception: {e}', str(e)
                     )
-                    current = self.stats['valid'] + self.stats['invalid']
-                    total = self.stats['total']
+                    current = stats['valid'] + stats['invalid']
+                    total = stats['total']
                     if total <= 0:
                         total = 100
-                    self._run_on_main(self.progress_updated.emit, current, total)
+                    if self._current_round is scan_round:
+                        self._run_on_main(self.progress_updated.emit, current, total)
 
                 continue
 
         self._run_on_main(self._flush_pending_channels)
 
-        with self.stats_lock:
-            current = self.stats['valid'] + self.stats['invalid']
-            total = self.stats['total']
-            if current < total:
-                self._run_on_main(self.progress_updated.emit, total, total)
+        if self._current_round is scan_round:
+            with self.stats_lock:
+                current = stats['valid'] + stats['invalid']
+                total = stats['total']
+                if current < total:
+                    self._run_on_main(self.progress_updated.emit, total, total)
 
     def _handle_channel_add(self, channel_info: dict):
         """处理频道添加：攒批后一次性插入模型，减少视图通知次数"""
@@ -548,13 +589,49 @@ class ScannerController(QObject):
             timeout=self.timeout
         )
 
-    def _fill_queue(self):
-        """动态填充扫描队列 - 优化版，避免内存爆炸"""
+    def _prune_rounds(self):
+        """丢弃已经彻底结束的旧轮次，避免轮次列表无限增长。"""
+        alive = []
+        for scan_round in self._rounds:
+            threads = [
+                t for t in (
+                    scan_round.filler_thread,
+                    scan_round.stats_thread,
+                    *scan_round.workers,
+                )
+                if t is not None
+            ]
+            if any(t.is_alive() for t in threads):
+                alive.append(scan_round)
+        self._rounds = alive
+
+    def _activate_round(self, scan_round: _ScanRound):
+        """把新一轮设为当前轮次，并同步对外的兼容属性。"""
+        self._prune_rounds()
+        self._current_round = scan_round
+        self._rounds.append(scan_round)
+        self.stop_event = scan_round.stop_event
+        if scan_round.scan_queue is not None:
+            self.scan_queue = scan_round.scan_queue
+        if scan_round.validation_queue is not None:
+            self.validation_queue = scan_round.validation_queue
+        self.stats = scan_round.stats
+        self.workers = scan_round.workers
+        self.filler_thread = scan_round.filler_thread
+        self.stats_thread = scan_round.stats_thread
+        self._skip_attempts = scan_round.skip_attempts
+        self._optimal_queue_size = scan_round.optimal_queue_size
+
+    def _fill_queue(self, scan_round: _ScanRound):
+        """动态填充扫描队列（只使用本轮自己的生成器/队列/停止事件）"""
         try:
             batch_count = 0
-            skip_urls = getattr(self, '_skip_urls', set())
+            skip_urls = scan_round.skip_urls
+            stop_event = scan_round.stop_event
+            scan_queue = scan_round.scan_queue
+            stats = scan_round.stats
             for batch in self.url_generator:
-                if self.stop_event.is_set():
+                if stop_event.is_set():
                     break
 
                 batch_count += 1
@@ -563,21 +640,21 @@ class ScannerController(QObject):
                     filtered = [url for url in batch if url not in skip_urls]
                     skipped = len(batch) - len(filtered)
                     with self.stats_lock:
-                        self.stats['total'] += len(filtered)
+                        stats['total'] += len(filtered)
                     if skipped > 0:
                         self.logger.debug(f"追加扫描跳过 {skipped} 个已存在URL")
                 else:
                     filtered = batch
                     with self.stats_lock:
-                        self.stats['total'] += len(batch)
+                        stats['total'] += len(batch)
 
                 for url in filtered:
-                    if self.stop_event.is_set():
+                    if stop_event.is_set():
                         break
-                    self.scan_queue.put(url)
+                    scan_queue.put(url)
 
                 # 保持队列适度填充，避免内存占用过高（使用动态计算的队列大小）
-                while self.scan_queue.qsize() > self._optimal_queue_size and not self.stop_event.is_set():
+                while not stop_event.is_set() and scan_queue.qsize() > scan_round.optimal_queue_size:
                     time.sleep(0.1)
 
                 # 每处理100个批次后稍微休息，避免CPU占用过高
@@ -591,7 +668,13 @@ class ScannerController(QObject):
 
     def is_scanning(self):
         """检查是否正在扫描"""
-        return len(self.workers) > 0 and not self.stop_event.is_set()
+        scan_round = self._current_round
+        return bool(
+            scan_round
+            and scan_round.kind == 'scan'
+            and scan_round.workers
+            and not scan_round.stop_event.is_set()
+        )
 
     def start_scan(
         self, base_url: str, thread_count: int = 10, timeout: int = 10,
@@ -599,9 +682,8 @@ class ScannerController(QObject):
         skip_urls: set | None = None
     ) -> None:
         """开始扫描 - 优化版本"""
-        # 确保停止之前的扫描
+        # 确保停止之前的扫描；新一轮使用全新的停止事件，不能清空旧事件
         self.stop_scan()
-        self.stop_event.clear()
 
         ValidatorClass = self._get_validator_class()
         ValidatorClass.reset_terminating()
@@ -620,13 +702,17 @@ class ScannerController(QObject):
         """内部扫描启动方法"""
 
         self.timeout = timeout
-        self._skip_attempts = {}
         self._round_generation += 1
+        scan_round = _ScanRound(self._round_generation, 'scan')
+        scan_round.skip_attempts = {}
+        scan_round.skip_urls = self._skip_urls
+        scan_round.optimal_queue_size = calculate_optimal_queue_size(thread_count)
 
         self.scan_state_manager.clear_invalid_urls(self.scan_id)
 
-        self._optimal_queue_size = calculate_optimal_queue_size(thread_count)
-        self.logger.debug(f"动态计算最优队列大小: {self._optimal_queue_size}（线程数: {thread_count}）")
+        self.logger.debug(
+            f"动态计算最优队列大小: {scan_round.optimal_queue_size}（线程数: {thread_count}）"
+        )
 
         ValidatorClass = self._get_validator_class()
         if self._scan_engine == 'mpv':
@@ -642,7 +728,7 @@ class ScannerController(QObject):
         self._snapshot_network_context(timeout, user_agent, referer)
 
         # 初始化统计信息
-        self.stats = {
+        scan_round.stats = {
             'total': 0,  # 初始为0，由填充线程动态更新
             'valid': 0,
             'suspected': 0,
@@ -650,45 +736,50 @@ class ScannerController(QObject):
             'start_time': time.time(),
             'elapsed': 0
         }
+        self._activate_round(scan_round)
 
         # 更新扫描状态管理器
         self.scan_state_manager.update_scan_state(self.scan_id, {
             'is_scanning': True,
             'scanner': self
         })
-        self.scan_state_manager.update_stats(self.scan_id, self.stats)
+        self.scan_state_manager.update_stats(self.scan_id, scan_round.stats)
 
         # 初始化队列和生成器
-        self.scan_queue = queue.Queue()
         self.url_generator = self.url_parser.parse_url(base_url)
 
         # 启动队列填充线程（不再预填充，所有URL都由填充线程处理）
-        self.filler_thread = threading.Thread(
+        scan_round.filler_thread = threading.Thread(
             target=self._fill_queue,
+            args=(scan_round,),
             name="QueueFiller",
             daemon=True
         )
-        self.filler_thread.start()
+        scan_round.filler_thread.start()
         optimal_threads = thread_count if thread_count > 0 else 1  # 至少1个线程
 
         # 使用优化后的线程数
-        self.workers = []
         for i in range(optimal_threads):
             worker = threading.Thread(
                 target=self._worker,
+                args=(scan_round,),
                 name=f"ScannerWorker-{i}",
                 daemon=True
             )
             worker.start()
-            self.workers.append(worker)
+            scan_round.workers.append(worker)
 
-        self.stats_thread = threading.Thread(
+        scan_round.stats_thread = threading.Thread(
             target=self._update_stats,
+            args=(scan_round,),
             name="StatsUpdater",
-            args=(self._round_generation,),
             daemon=True
         )
-        self.stats_thread.start()
+        scan_round.stats_thread.start()
+        # 对外仍暴露当前轮次的线程引用（UI/停止逻辑读取）
+        self.filler_thread = scan_round.filler_thread
+        self.stats_thread = scan_round.stats_thread
+        self.workers = scan_round.workers
 
         # 扫描开始时发送进度更新信号
         self._run_on_main(self.progress_updated.emit, 0, 1)
@@ -704,9 +795,8 @@ class ScannerController(QObject):
             is_validation_retry: 是否为检测重试模式，为True时is_validating设为True，
                                  确保统计显示正确显示"检测"而非"扫描"
         """
-        # 确保停止之前的扫描
+        # 确保停止之前的扫描；新一轮使用全新的停止事件，不能清空旧事件
         self.stop_scan()
-        self.stop_event.clear()
 
         ValidatorClass = self._get_validator_class()
         ValidatorClass.reset_terminating()
@@ -734,8 +824,10 @@ class ScannerController(QObject):
         """内部从URL列表开始扫描方法"""
 
         self.timeout = timeout
-        self._skip_attempts = {}
         self._round_generation += 1
+        scan_round = _ScanRound(self._round_generation, 'scan')
+        scan_round.skip_attempts = {}
+        scan_round.optimal_queue_size = calculate_optimal_queue_size(thread_count)
 
         ValidatorClass = self._get_validator_class()
         if self._scan_engine == 'mpv':
@@ -750,7 +842,7 @@ class ScannerController(QObject):
         self._snapshot_network_context(timeout, user_agent, referer)
 
         # 初始化统计信息
-        self.stats = {
+        scan_round.stats = {
             'total': len(urls),
             'valid': 0,
             'suspected': 0,
@@ -758,42 +850,46 @@ class ScannerController(QObject):
             'start_time': time.time(),
             'elapsed': 0
         }
+        self._activate_round(scan_round)
 
         # 更新扫描状态管理器
         self.scan_state_manager.update_scan_state(self.scan_id, {
             'is_scanning': True,
             'scanner': self
         })
-        self.scan_state_manager.update_stats(self.scan_id, self.stats)
-
-        # 初始化队列
-        self.scan_queue = queue.Queue()
+        self.scan_state_manager.update_stats(self.scan_id, scan_round.stats)
 
         # 填充队列
         for url in urls:
-            self.scan_queue.put(url)
+            scan_round.scan_queue.put(url)
 
         # 使用用户设置的线程数
-        self.workers = []
         for i in range(thread_count):
             worker = threading.Thread(
                 target=self._worker,
+                args=(scan_round,),
                 name=f"RetryScannerWorker-{i}",
                 daemon=True
             )
             worker.start()
-            self.workers.append(worker)
+            scan_round.workers.append(worker)
 
-        self.stats_thread = threading.Thread(
+        scan_round.stats_thread = threading.Thread(
             target=self._update_stats,
+            args=(scan_round,),
             name="RetryStatsUpdater",
-            args=(self._round_generation,),
             daemon=True
         )
-        self.stats_thread.start()
+        scan_round.stats_thread.start()
+        self.stats_thread = scan_round.stats_thread
 
     def stop_scan(self):
-        self.stop_event.set()
+        # 通知所有可能仍存活的轮次退出，避免旧线程只看到旧事件
+        active_round = self._current_round
+        for scan_round in list(self._rounds):
+            scan_round.stop_event.set()
+        if self.stop_event is not None:
+            self.stop_event.set()
 
         self.scan_state_manager.update_scan_state(self.scan_id, {
             'is_scanning': False
@@ -803,27 +899,57 @@ class ScannerController(QObject):
         ValidatorClass.set_terminating()
         self._clear_network_context()
 
-        self._clear_all_queues()
+        if active_round is not None:
+            self._current_round = None
+            workers_to_join = [
+                w for w in active_round.workers if w.is_alive()
+            ]
+            self._clear_round_queues(active_round)
+        else:
+            workers_to_join = [w for w in self.workers if w.is_alive()]
+            self._clear_all_queues()
 
-        alive_workers = [w for w in self.workers if w.is_alive()]
-        if alive_workers:
-            for worker in alive_workers:
-                worker.join(timeout=2.0)
-            still_alive = [w for w in alive_workers if w.is_alive()]
-            if still_alive:
-                self.logger.warning(f"{len(still_alive)} 个扫描工作线程未在2秒内退出")
+        # 统一给所有工作线程一个总等待预算，而不是每个线程各等 2 秒
+        deadline = time.time() + 2.0
+        for worker in workers_to_join:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            worker.join(timeout=remaining)
+        still_alive = [w for w in workers_to_join if w.is_alive()]
+        if still_alive:
+            self.logger.warning(
+                f"{len(still_alive)} 个扫描工作线程未在2秒内退出，交给线程自行收尾"
+            )
 
         ValidatorClass.destroy_all_handles()
         self._validator = None
 
         if self._mapping_executor is not None:
             try:
-                self._mapping_executor.shutdown(wait=True)
+                # 不阻塞 UI 等待映射任务结束；未开始的任务直接取消
+                self._mapping_executor.shutdown(wait=False, cancel_futures=True)
+            except TypeError:
+                # Python < 3.9 不支持 cancel_futures
+                self._mapping_executor.shutdown(wait=False)
             except Exception as e:
                 global_logger.debug(f"stop_scan: {e}")
             self._mapping_executor = None
 
         self.workers = []
+        self._prune_rounds()
+
+
+    def _clear_round_queues(self, scan_round: _ScanRound):
+        """清空指定轮次的队列（旧轮次的队列不应影响新一轮）。"""
+        for q in (scan_round.scan_queue, scan_round.validation_queue):
+            if q is None:
+                continue
+            while not q.empty():
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
 
 
     def _clear_all_queues(self):
@@ -940,10 +1066,12 @@ class ScannerController(QObject):
         self.is_validating = True
         self._is_validation_retry = False
         self._is_suspected_recheck = is_suspected_recheck
-        self.stop_event.clear()
-        self._skip_attempts = {}
+        # 先结束仍在进行的扫描/验证，再创建本轮独立的停止事件
+        self.stop_scan()
         self.timeout = timeout
         self._round_generation += 1
+        validation_round = _ScanRound(self._round_generation, 'validation')
+        validation_round.skip_attempts = {}
 
         ValidatorClass = self._get_validator_class()
         ValidatorClass.reset_terminating()
@@ -967,10 +1095,10 @@ class ScannerController(QObject):
 
         total = 0
         for url, index in self._collect_validation_targets(model, only_suspected):
-            self.validation_queue.put((url, index))
+            validation_round.validation_queue.put((url, index))
             total += 1
 
-        self.stats = {
+        validation_round.stats = {
             'total': total,
             'valid': 0,
             'suspected': 0,
@@ -978,31 +1106,38 @@ class ScannerController(QObject):
             'start_time': time.time(),
             'elapsed': 0
         }
+        self._activate_round(validation_round)
 
-        self.workers = []
         for i in range(threads):
             worker = threading.Thread(
                 target=self._validation_worker,
+                args=(validation_round,),
                 name=f"ValidationWorker-{i}",
                 daemon=True
             )
             worker.start()
-            self.workers.append(worker)
+            validation_round.workers.append(worker)
 
-        self.stats_thread = threading.Thread(
+        validation_round.stats_thread = threading.Thread(
             target=self._update_stats,
+            args=(validation_round,),
             name="ValidationStatsUpdater",
-            args=(self._round_generation,),
             daemon=True
         )
-        self.stats_thread.start()
+        validation_round.stats_thread.start()
+        self.stats_thread = validation_round.stats_thread
 
         # 验证开始时发送进度更新信号
         self._run_on_main(self.progress_updated.emit, 0, 1)
 
     def stop_validation(self):
         """停止有效性验证"""
-        self.stop_event.set()
+        active_round = self._current_round
+        for scan_round in list(self._rounds):
+            if scan_round.kind == 'validation':
+                scan_round.stop_event.set()
+        if active_round is not None and active_round.kind == 'validation':
+            self.stop_event.set()
         self.is_validating = False
 
         self.scan_state_manager.update_scan_state(self.scan_id, {
@@ -1013,28 +1148,41 @@ class ScannerController(QObject):
         ValidatorClass.set_terminating()
         self._clear_network_context()
 
-        while not self.validation_queue.empty():
-            try:
-                self.validation_queue.get_nowait()
-            except queue.Empty:
-                break
+        if active_round is not None and active_round.kind == 'validation':
+            self._current_round = None
+            self._clear_round_queues(active_round)
+            workers_to_join = [w for w in active_round.workers if w.is_alive()]
+        else:
+            while not self.validation_queue.empty():
+                try:
+                    self.validation_queue.get_nowait()
+                except queue.Empty:
+                    break
+            workers_to_join = [w for w in self.workers if w.is_alive()]
 
-        alive_workers = [w for w in self.workers if w.is_alive()]
-        if alive_workers:
-            for worker in alive_workers:
-                worker.join(timeout=2.0)
+        deadline = time.time() + 2.0
+        for worker in workers_to_join:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            worker.join(timeout=remaining)
 
         ValidatorClass.destroy_all_handles()
         self._validator = None
 
         self.workers = []
+        self._prune_rounds()
 
 
-    def _validation_worker(self):
-        while not self.stop_event.is_set():
+    def _validation_worker(self, validation_round: _ScanRound):
+        stop_event = validation_round.stop_event
+        validation_queue = validation_round.validation_queue
+        stats = validation_round.stats
+        skip_attempts = validation_round.skip_attempts
+        while not stop_event.is_set():
             try:
                 try:
-                    url, index = self.validation_queue.get(timeout=0.5)
+                    url, index = validation_queue.get(timeout=0.5)
                 except queue.Empty:
                     break
 
@@ -1042,10 +1190,10 @@ class ScannerController(QObject):
 
                 # 并发槽位不足：本轮跳过、下一轮再测，不判无效
                 if result.get('skipped'):
-                    attempts = self._skip_attempts.get(url, 0) + 1
-                    self._skip_attempts[url] = attempts
-                    if attempts <= 5 and not self.stop_event.is_set():
-                        self.validation_queue.put((url, index))
+                    attempts = skip_attempts.get(url, 0) + 1
+                    skip_attempts[url] = attempts
+                    if attempts <= 5 and not stop_event.is_set():
+                        validation_queue.put((url, index))
                         continue
                     result['validity'] = SUSPECTED
                     result['valid'] = False
@@ -1056,16 +1204,21 @@ class ScannerController(QObject):
                 valid = validity == VALID
                 latency = result['latency']
                 resolution = result.get('resolution', '')
+                is_current = self._current_round is validation_round
 
-                self._run_on_main(self._handle_validation_result, url, valid, index, latency, resolution, result)
+                if is_current:
+                    self._run_on_main(
+                        self._handle_validation_result, url, valid, index,
+                        latency, resolution, result,
+                    )
 
                 with self.stats_lock:
                     if valid:
-                        self.stats['valid'] += 1
+                        stats['valid'] += 1
                     elif validity == SUSPECTED:
-                        self.stats['suspected'] += 1
+                        stats['suspected'] += 1
                     else:
-                        self.stats['invalid'] += 1
+                        stats['invalid'] += 1
                         error_type = result.get('error_type', 'unknown')
                         error_msg = result.get('error', '')
                         self.logger.debug(f"验证无效: {url} | error_type={error_type} | error={error_msg}")
@@ -1073,12 +1226,13 @@ class ScannerController(QObject):
                             self.scan_id, url, error_type, error_msg
                         )
 
-                    current = self.stats['valid'] + self.stats['suspected'] + self.stats['invalid']
-                    total = self.stats['total']
+                    current = stats['valid'] + stats['suspected'] + stats['invalid']
+                    total = stats['total']
                     if total <= 0:
                         total = 1
 
-                    self._run_on_main(self.progress_updated.emit, current, total)
+                    if is_current:
+                        self._run_on_main(self.progress_updated.emit, current, total)
             except queue.Empty:
                 break
             except Exception as e:
@@ -1131,24 +1285,28 @@ class ScannerController(QObject):
                         break
             self.model.endResetModel()
 
-    def _update_stats(self, generation: int | None = None):
-        """更新统计信息线程"""
+    def _update_stats(self, scan_round: _ScanRound):
+        """更新统计信息线程（只处理本轮状态，过期轮次不得改写当前轮次）"""
+        stats = scan_round.stats
+        stop_event = scan_round.stop_event
         was_validation = False
-        workers_snapshot = list(self.workers)
+        workers_snapshot = list(scan_round.workers)
         try:
-            # 简化逻辑：只要没有停止事件就持续更新统计信息
-            while not self.stop_event.is_set():
+            # 简化逻辑：只要本轮没有停止事件就持续更新统计信息
+            while not stop_event.is_set():
+                is_current = self._current_round is scan_round
                 try:
                     # 使用锁确保获取最新的统计信息
                     with self.stats_lock:
-                        self.stats['elapsed'] = time.time() - self.stats['start_time']
+                        stats['elapsed'] = time.time() - stats['start_time']
 
                         # 更新扫描状态管理器中的统计信息
-                        self.scan_state_manager.update_stats(self.scan_id, self.stats)
+                        if is_current:
+                            self.scan_state_manager.update_stats(self.scan_id, stats)
 
                         # 直接调用主窗口的更新方法，避免信号连接问题
-                        if self.main_window and hasattr(self.main_window, '_update_stats_display'):
-                            stats_copy = self.stats.copy()
+                        if is_current and self.main_window and hasattr(self.main_window, '_update_stats_display'):
+                            stats_copy = stats.copy()
                             is_validating = self.is_validating
                             try:
                                 self._run_on_main(
@@ -1157,8 +1315,8 @@ class ScannerController(QObject):
                                 )
                             except RuntimeError:
                                 break
-                        else:
-                            stats_copy = self.stats.copy()
+                        elif is_current:
+                            stats_copy = stats.copy()
                             is_validating_copy = self.is_validating
                             self._run_on_main(self.stats_updated.emit, {
                                 'stats': stats_copy, 'is_validation': is_validating_copy
@@ -1166,20 +1324,17 @@ class ScannerController(QObject):
 
                     # 检查扫描是否完成：填充线程结束、所有工作线程都完成且队列为空
                     filler_alive = (
-                        self.filler_thread.is_alive()
-                        if hasattr(self, 'filler_thread') and self.filler_thread else False
+                        scan_round.filler_thread.is_alive()
+                        if scan_round.filler_thread else False
                     )
-                    workers_alive = (
-                        any(w.is_alive() for w in self.workers)
-                        if self.workers else False
-                    )
+                    workers_alive = any(w.is_alive() for w in scan_round.workers)
                     queue_empty = (
-                        self.scan_queue.empty()
-                        if hasattr(self, 'scan_queue') else True
+                        scan_round.scan_queue.empty()
+                        if scan_round.scan_queue is not None else True
                     )
                     validation_queue_empty = (
-                        self.validation_queue.empty()
-                        if hasattr(self, 'validation_queue') else True
+                        scan_round.validation_queue.empty()
+                        if scan_round.validation_queue is not None else True
                     )
 
                     # 如果填充线程结束、所有工作线程都完成且队列为空，则扫描完成
@@ -1190,8 +1345,12 @@ class ScannerController(QObject):
                 except RuntimeError:
                     break
 
-            if self.stop_event.is_set():
-                self.logger.info("扫描被用户停止")
+            if stop_event.is_set():
+                if self._current_round is scan_round:
+                    self.logger.info("扫描被用户停止")
+            elif self._current_round is not scan_round:
+                # 旧轮次已不是当前轮次：只收尾，不去改新一轮的界面/回调
+                pass
             elif self.is_validating and not self._is_validation_retry:
                 was_validation = True
                 self.is_validating = False
@@ -1200,10 +1359,10 @@ class ScannerController(QObject):
                     'is_validating': False
                 })
                 self.logger.info(
-                    f"验证完成: 总数={self.stats['total']}, "
-                    f"有效={self.stats['valid']}, "
-                    f"疑似={self.stats['suspected']}, "
-                    f"无效={self.stats['invalid']}"
+                    f"验证完成: 总数={stats['total']}, "
+                    f"有效={stats['valid']}, "
+                    f"疑似={stats['suspected']}, "
+                    f"无效={stats['invalid']}"
                 )
                 if self._is_suspected_recheck:
                     self._is_suspected_recheck = False
@@ -1224,10 +1383,10 @@ class ScannerController(QObject):
                         'is_validating': False
                     })
                 self.logger.info(
-                    f"扫描完成: 总数={self.stats['total']}, "
-                    f"有效={self.stats['valid']}, "
-                    f"疑似={self.stats['suspected']}, "
-                    f"无效={self.stats['invalid']}"
+                    f"扫描完成: 总数={stats['total']}, "
+                    f"有效={stats['valid']}, "
+                    f"疑似={stats['suspected']}, "
+                    f"无效={stats['invalid']}"
                 )
 
                 invalid_urls = self.scan_state_manager.get_invalid_urls(self.scan_id)
@@ -1259,13 +1418,14 @@ class ScannerController(QObject):
                 if worker.is_alive():
                     worker.join(timeout=1.0)
 
-            # 发送最终的统计信息更新
+            # 发送最终的统计信息更新（只更新当前轮次）
             try:
                 with self.stats_lock:
-                    self.stats['elapsed'] = time.time() - self.stats['start_time']
+                    stats['elapsed'] = time.time() - stats['start_time']
+                    is_current = self._current_round is scan_round
 
-                    if self.main_window and hasattr(self.main_window, '_update_stats_display'):
-                        stats_copy = self.stats.copy()
+                    if is_current and self.main_window and hasattr(self.main_window, '_update_stats_display'):
+                        stats_copy = stats.copy()
                         is_validating = self.is_validating or was_validation
                         try:
                             self._run_on_main(
@@ -1274,9 +1434,9 @@ class ScannerController(QObject):
                             )
                         except RuntimeError:
                             pass
-                    else:
+                    elif is_current:
                         try:
-                            stats_copy = self.stats.copy()
+                            stats_copy = stats.copy()
                             is_validating_copy = self.is_validating or was_validation
                             self._run_on_main(self.stats_updated.emit, {
                                 'stats': stats_copy, 'is_validation': is_validating_copy
@@ -1286,6 +1446,6 @@ class ScannerController(QObject):
             except Exception as e:
                 self.logger.error(f"发送最终统计信息失败: {e}")
 
-            # 本轮结束即丢弃网络上下文快照，下一轮重新读设置
-            if generation is None or generation == self._round_generation:
+            # 本轮结束即丢弃网络上下文快照；新一轮已开始则不能清掉新一轮的快照
+            if scan_round.generation == self._round_generation:
                 self._clear_network_context()

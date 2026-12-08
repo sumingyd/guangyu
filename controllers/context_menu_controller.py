@@ -829,9 +829,13 @@ class ContextMenuController:
             return False
 
     def _on_scene_changed(self, params: dict, scene_type: str):
-        """场景检测回调：在主线程应用参数"""
+        """场景检测回调：无论从哪个线程触发，都投递回 Qt 主线程应用参数"""
         try:
-            safe_single_shot(0, self._facade.window, lambda: self._facade._apply_scene_params(params, scene_type))
+            from utils.thread_safety import invoke_on_thread
+            invoke_on_thread(
+                self._facade.window,
+                lambda: self._facade._apply_scene_params(params, scene_type),
+            )
         except Exception as e:
             logger.debug(f"场景检测回调调度失败: {e}")
 

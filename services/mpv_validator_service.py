@@ -146,6 +146,8 @@ class MpvStreamValidator:
     _referer: str | None = None
     _headers_lock = threading.Lock()
     _active_handles: list = []
+    # 句柄 -> 创建/使用它的线程；跨线程销毁是崩溃来源，只有属主线程或属主已退出才能销毁
+    _handle_owners: dict = {}
     _handles_lock = threading.Lock()
     _terminating = False
     # 整轮扫描开始时快照一次；本轮内改设置不生效，结束后由扫描器丢弃
@@ -227,6 +229,11 @@ class MpvStreamValidator:
                 result['error_type'] = 'mpv_create_failed'
                 return result
 
+            # 创建后立即登记属主线程，避免在 loadfile 前后出现无人认领的窗口
+            with self._handles_lock:
+                self._active_handles.append(handle)
+                self._handle_owners[handle] = threading.current_thread()
+
             u = url.lower()
             looks_ts = '/rtp/' in u or u.endswith('.ts') or 'proto=http' in u or u.startswith('udp://')
             if u.startswith('rtsp://'):
@@ -251,9 +258,6 @@ class MpvStreamValidator:
             start_time = time.time()
 
             _mpv_send_command(handle, ['loadfile', url])
-
-            with self._handles_lock:
-                self._active_handles.append(handle)
 
             found_tracks = False
             found_tracks_time = 0.0
@@ -422,6 +426,7 @@ class MpvStreamValidator:
                     was_active = handle in self._active_handles
                     if was_active:
                         self._active_handles.remove(handle)
+                    self._handle_owners.pop(handle, None)
                 if was_active:
                     try:
                         terminate_destroy_mpv(handle)
@@ -474,16 +479,36 @@ class MpvStreamValidator:
             return cls._referer
 
     @classmethod
-    def terminate_all(cls):
-        cls._terminating = True
+    def _destroy_abandoned_handles(cls, caller: str):
+        """只销毁属主线程已退出的句柄。
+
+        仍在验证中的句柄由其工作线程在 finally 里销毁；主线程/其他线程
+        此时强行 terminate_destroy 会与 mpv_wait_event 竞争，导致崩溃。
+        """
+        current = threading.current_thread()
+        to_destroy = []
         with cls._handles_lock:
-            handles_to_destroy = list(cls._active_handles)
-            cls._active_handles.clear()
-        for handle in handles_to_destroy:
+            for handle in list(cls._active_handles):
+                owner = cls._handle_owners.get(handle)
+                if owner is None or owner is current or not owner.is_alive():
+                    cls._active_handles.remove(handle)
+                    cls._handle_owners.pop(handle, None)
+                    to_destroy.append(handle)
+            abandoned = len(cls._active_handles)
+        for handle in to_destroy:
             try:
                 terminate_destroy_mpv(handle)
             except Exception as e:
-                global_logger.debug(f"terminate_all: {e}")
+                global_logger.debug(f"{caller}: {e}")
+        if abandoned:
+            global_logger.debug(
+                f"{caller}: {abandoned} 个句柄仍由工作线程使用，交由其自行销毁"
+            )
+
+    @classmethod
+    def terminate_all(cls):
+        cls._terminating = True
+        cls._destroy_abandoned_handles('terminate_all')
 
     @classmethod
     def set_terminating(cls):
@@ -492,15 +517,8 @@ class MpvStreamValidator:
 
     @classmethod
     def destroy_all_handles(cls):
-        """销毁所有活跃mpv句柄（应在工作线程退出后调用）"""
-        with cls._handles_lock:
-            handles_to_destroy = list(cls._active_handles)
-            cls._active_handles.clear()
-        for handle in handles_to_destroy:
-            try:
-                terminate_destroy_mpv(handle)
-            except Exception as e:
-                global_logger.debug(f"destroy_all_handles: {e}")
+        """销毁属主线程已退出的句柄（工作线程退出后才会真正清理全部）"""
+        cls._destroy_abandoned_handles('destroy_all_handles')
 
     @classmethod
     def reset_terminating(cls):
