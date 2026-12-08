@@ -8,9 +8,40 @@ from typing import Optional, List, Dict
 
 from core.config_manager import ConfigManager
 from services.m3u_parser import load_m3u_from_url_data, parse_m3u_content, extract_tvg_url_from_header
+from services.channel_dedup_service import normalize_stream_url
 from utils.general_utils import redact_url
 
 logger = logging.getLogger('server.context')
+
+
+def merge_scanned_channels(existing: List[Dict], found: List[Dict],
+                           append: bool, scan_group: str = '扫描结果'):
+    """合并一次 URL 扫描的结果，返回 (合并后的列表, 本次实际新增的频道)。
+
+    - append=True：保留现有频道，本次结果按归一化地址去重后追加
+    - append=False：先移除上一轮扫描结果（group == scan_group），再加入本次结果
+    - 无论哪种模式，都不与订阅/本地频道产生重复地址
+    """
+    existing = list(existing or [])
+    found = list(found or [])
+    if append:
+        base = existing
+    else:
+        base = [c for c in existing if c.get('group') != scan_group]
+    seen = {
+        normalize_stream_url(c.get('url', ''))
+        for c in base
+        if c.get('url', '')
+    }
+    added: List[Dict] = []
+    for ch in found:
+        key = normalize_stream_url(ch.get('url', ''))
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        added.append(ch)
+    return base + added, added
 
 
 class StandaloneScanner:
@@ -303,14 +334,16 @@ class StandaloneScanner:
             if found_channels and not self._stop_event.is_set():
                 # 追加到现有频道列表（不覆盖订阅源加载的频道）
                 with self._ctx._channels_lock:
+                    merged, added = merge_scanned_channels(
+                        self._ctx._channels, found_channels, append
+                    )
+                    self._ctx._channels = merged
                     if append:
-                        # 追加模式：按 URL 去重后追加
-                        existing_urls = {c.get('url', '') for c in self._ctx._channels if c.get('url', '')}
-                        new_channels = [c for c in found_channels if c.get('url', '') not in existing_urls]
-                        self._ctx._channels = self._ctx._channels + new_channels
-                        self.last_message = f'完成：追加 {len(new_channels)} 个有效频道（共 {len(self._ctx._channels)} 个）'
+                        self.last_message = (
+                            f'完成：追加 {len(added)} 个有效频道'
+                            f'（共 {len(self._ctx._channels)} 个）'
+                        )
                     else:
-                        self._ctx._channels = self._ctx._channels + found_channels
                         self.last_message = f'完成：发现 {len(found_channels)} 个有效频道'
                 # 持久化到 channels_cache.json：进程重启后扫描频道不丢失
                 self._ctx._save_channels_to_cache()
@@ -766,11 +799,15 @@ class ServerContext:
                 # 合并而非覆盖：保留不在订阅源中的手动添加/本地频道（按 URL 去重）
                 # 根因：之前 self._channels = all_channels 完全覆盖，导致手动添加的本地频道丢失
                 # （与 _reload_sources_worker 的合并逻辑对齐）
-                existing_urls = {c.get('url', '') for c in all_channels if c.get('url', '')}
+                existing_urls = {
+                    normalize_stream_url(c.get('url', ''))
+                    for c in all_channels if c.get('url', '')
+                }
                 with self._channels_lock:
                     extra_channels = [
                         c for c in self._channels
-                        if c.get('url', '') and c.get('url', '') not in existing_urls
+                        if c.get('url', '')
+                        and normalize_stream_url(c.get('url', '')) not in existing_urls
                     ]
                     if extra_channels:
                         self._channels = all_channels + extra_channels
@@ -939,11 +976,15 @@ class ServerContext:
                 ]
                 all_channels = self._carry_over_channel_state(all_channels, old_channels)
                 if all_channels:
-                    # 去重：本地频道中 URL 与订阅频道重复的移除
-                    sub_urls = {c.get('url', '') for c in all_channels if c.get('url', '')}
+                    # 去重：本地频道中 URL 与订阅频道重复的移除（按归一化地址比较）
+                    sub_urls = {
+                        normalize_stream_url(c.get('url', ''))
+                        for c in all_channels if c.get('url', '')
+                    }
                     local_channels = [
                         c for c in local_channels
-                        if not c.get('url', '') or c.get('url', '') not in sub_urls
+                        if not c.get('url', '')
+                        or normalize_stream_url(c.get('url', '')) not in sub_urls
                     ]
                     self._channels = all_channels + local_channels
                     ch_count = len(self._channels)
@@ -953,8 +994,9 @@ class ServerContext:
                     # 保留现有频道（含订阅频道），不覆盖缓存。
                     # 否则瞬时网络抖动会把可用订阅数据洗掉并污染缓存，
                     # 重启后也无法恢复（频道全空的根因）。
-                    with self._channels_lock:
-                        ch_count = len(self._channels)
+                    # 注意：此处已持有 _channels_lock，直接读取长度，不能再重复加锁
+                    # （threading.Lock 不可重入，重复加锁会让请求线程永久阻塞）。
+                    ch_count = len(self._channels)
                     logger.warning(
                         f"订阅源加载全部失败（{';'.join(fetch_errors[:3])}），"
                         f"保留现有 {ch_count} 个频道，不覆盖缓存")
