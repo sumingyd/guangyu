@@ -288,6 +288,36 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: python build.py
 
+      - name: Verify macOS signature and notarization
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          APP="dist/GuangYu.app"
+          if [ -z "${MACOS_CODESIGN_IDENTITY}" ]; then
+            echo "::warning title=macOS 产物未签名::未配置 MACOS_CODESIGN_IDENTITY，Release 中的 macOS 包未签名、未公证"
+            {
+              echo "### macOS 签名/公证：未签名"
+              echo ""
+              echo '未配置 `MACOS_CODESIGN_IDENTITY`（以及 `MACOS_CERT_P12`、公证凭据），本版 Release 的 macOS 包未签名、未公证，用户需要手动移除 quarantine。'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          xcrun stapler validate "$APP"
+          spctl --assess --type execute --verbose=2 "$APP"
+
+      - name: Smoke test macOS app
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          BIN="dist/GuangYu.app/Contents/MacOS/GuangYu"
+          if [ ! -x "$BIN" ]; then
+            echo "::error::未找到可执行文件: $BIN"
+            exit 1
+          fi
+          "$BIN" --smoke-test
+
       - name: Package .app as zip
         run: |
           cd dist

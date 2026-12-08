@@ -127,6 +127,76 @@ class _FileOpenEventFilter(QObject):
         return False
 
 
+_SMOKE_TEST_ARG = '--smoke-test'
+
+
+def _smoke_test_requested() -> bool:
+    return _SMOKE_TEST_ARG in sys.argv[1:] or os.environ.get('GUANGYU_SMOKE_TEST') == '1'
+
+
+def _install_smoke_test(player) -> None:
+    """CI 启动冒烟：主窗口可见、菜单栏与「最近打开」菜单有效，并短时存活。
+
+    启动期崩溃（如菜单栏重建后 QMenu 已被销毁）发生在 IPTVPlayer() 构造期，
+    进程会直接以非零码退出；能执行到这里说明构造成功，再校验运行期状态。
+    """
+    from shiboken6 import isValid
+
+    def _problems():
+        items = []
+        if not player.isVisible():
+            items.append('主窗口未显示')
+        menu_bar = getattr(player, '_custom_menu_bar', None)
+        if menu_bar is None or not isValid(menu_bar):
+            items.append('菜单栏对象无效')
+            return items
+        recent = getattr(player, 'recent_menu', None)
+        if recent is None or not isValid(recent):
+            items.append('「最近打开」菜单对象无效')
+            return items
+        if not recent.actions():
+            items.append('「最近打开」菜单未填充')
+        bound = False
+        for top_action in menu_bar.actions():
+            top_menu = top_action.menu()
+            if top_menu is None or not isValid(top_menu):
+                continue
+            if any(action.menu() is recent for action in top_menu.actions()):
+                bound = True
+                break
+        if not bound:
+            items.append('「最近打开」菜单未挂在当前菜单栏')
+        return items
+
+    def _exit(code):
+        # 冒烟只看启动结果：直接退出，避免解释器/图形栈的收尾顺序把退出码
+        # 覆盖成崩溃（Windows 上已观察到 app.exec() 返回后收尾阶段崩溃）。
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+
+    def _fail():
+        print('SMOKE FAIL: ' + '；'.join(_problems()), flush=True)
+        _exit(1)
+
+    def _first_check():
+        if _problems():
+            _fail()
+            return
+        # 再存活一段时间，确认事件循环内对象没有被回收或销毁
+        QTimer.singleShot(3000, _finish)
+
+    def _finish():
+        if _problems():
+            _fail()
+            return
+        print('SMOKE OK: 主窗口已显示，菜单栏与「最近打开」菜单有效且短时存活', flush=True)
+        _exit(0)
+
+    QTimer.singleShot(3000, _first_check)
+    QTimer.singleShot(25000, lambda: (print('SMOKE FAIL: 启动超时', flush=True), _exit(1)))
+
+
 def main():
 
     # 覆盖安装会在旧进程存活时留下 <exe>.old，启动早期尝试清理一次；
@@ -200,6 +270,7 @@ def main():
 
     from pyqt_player import IPTVPlayer
 
+    smoke_test = _smoke_test_requested()
     player = IPTVPlayer()
 
     # 退出兜底：更新重启等路径会直接 QApplication.quit()，不经过 closeEvent，
@@ -220,12 +291,14 @@ def main():
         splash.finish(player)
 
     # numpy 不可用（常见于缺少 SSE4.x 的老 CPU）：明确告知降级范围，程序继续可用
-    if should_show_hint():
+    if should_show_hint() and not smoke_test:
         QTimer.singleShot(
             300,
             lambda: QMessageBox.warning(player, 'GuangYu', unavailable_message()))
 
-    if len(sys.argv) > 1:
+    if smoke_test:
+        _install_smoke_test(player)
+    elif len(sys.argv) > 1:
         _open_path_from_os(player, sys.argv[1])
 
     sys.exit(app.exec())
