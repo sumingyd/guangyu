@@ -1695,6 +1695,13 @@ exoWrapper = ExoPlayerWrapper(getApplication()).also {
 it.setHardwareDecode(_hardwareDecode.value)
 it.setVolume(mpv.volume.value)
 it.setMute(mpv.muted.value)
+// 与初始创建保持一致：音频链路起不来时切回 MPV
+it.onStalledAudio = {
+    if (_playerType.value == PlayerType.EXO) {
+        showOsd("音频异常", "音频无法解码，已切换到 MPV 内核")
+        switchPlayerType(PlayerType.MPV)
+    }
+}
 }
 exoWrapper!!
 }

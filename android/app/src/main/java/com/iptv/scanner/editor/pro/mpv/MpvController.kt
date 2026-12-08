@@ -220,6 +220,10 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     // -----------------------------------------------------------------
     fun attach(view: MPVViewLike) {
         this.mpvView = view
+        // MPVLib.observers 允许重复加入、removeObserver 只删第一个：重建 vo 会反复
+        // attach，若只 add 会累积同一 observer，导致一次事件被处理多次。先删再加，
+        // 让 attach 具备幂等性。
+        MPVLib.removeObserver(this)
         MPVLib.addObserver(this)
         try {
             MPVLib.observeProperty("chapter", MPVLib.MpvFormat.MPV_FORMAT_INT64)
@@ -305,13 +309,19 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     override fun detach() {
         val v = mpvView
         if (v != null) {
+            // 清空全部回调：旧 View 的 surfaceDestroyed 仍可能晚于 detach 触发，
+            // 若保留 onSurfaceAboutToDestroy，会把新会话的 suppressFileErrorFlag
+            // 置位，导致断流不报错、不换源。
+            v.onInstanceRecreated = null
+            v.onSurfaceRebuilt = null
+            v.onSurfaceAboutToDestroy = null
+            v.onCoreUnavailable = null
             v.asView().post {
                 try {
                     v.stop()
                 } catch (e: Throwable) {
                     Log.w(TAG, "detach: stop failed: ${e.message}")
                 }
-                v.onInstanceRecreated = null
             }
         }
         try {
@@ -1057,6 +1067,12 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         val index = parent.indexOfChild(oldView)
         return try {
             Log.i(TAG, "rebuildWithVo: vo=$newVo, hwdec=$newHwdec")
+            // 旧 View 正在被替换：先摘掉回调，避免 removeView 触发的 surfaceDestroyed
+            // 清掉新实例的错误抑制标记，也避免旧 View 继续影响新会话。
+            old.onInstanceRecreated = null
+            old.onSurfaceRebuilt = null
+            old.onSurfaceAboutToDestroy = null
+            old.onCoreUnavailable = null
             // 先移除旧 View（触发 surfaceDestroyed → detach），再销毁实例
             parent.removeView(oldView)
             old.destroy()

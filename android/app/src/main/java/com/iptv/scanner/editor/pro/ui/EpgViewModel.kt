@@ -77,14 +77,20 @@ import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal fun AppViewModel.toggleReminder(program: IptvEpgProgram, channel: IptvChannel?) {
+internal fun AppViewModel.toggleReminder(
+    program: IptvEpgProgram,
+    channel: IptvChannel?,
+    channelIdx: Int = _currentIdx.value,
+) {
     val startMs = program.startTs * 1000L
     val stopMs = program.stopTs * 1000L
     if (startMs <= 0) {
         showOsd("提醒", "节目时间无效")
         return
     }
-    val chIdx = _currentIdx.value
+    // 提醒必须绑定节目所属频道，而不是当前播放频道：EPG 时间线/统一面板
+    // 可以给非当前频道设提醒，用 _currentIdx 会到点切错台、铃铛状态也显示错位。
+    val chIdx = channelIdx
     val id = "${chIdx}_${program.title}_${startMs}"
 
     if (userPrefs.hasReminder(id)) {
@@ -116,8 +122,11 @@ internal fun AppViewModel.toggleReminder(program: IptvEpgProgram, channel: IptvC
     }
 }
 
-internal fun AppViewModel.isReminderSet(program: IptvEpgProgram): Boolean {
-    val chIdx = _currentIdx.value
+internal fun AppViewModel.isReminderSet(
+    program: IptvEpgProgram,
+    channelIdx: Int = _currentIdx.value,
+): Boolean {
+    val chIdx = channelIdx
     val startMs = program.startTs * 1000L
     val id = "${chIdx}_${program.title}_${startMs}"
     _reminders.value
@@ -215,7 +224,12 @@ internal fun AppViewModel.playResume(item: ResumeItem) {
         // 频道：切台后延迟 seek
         playChannel(item.channelIdx)
         viewModelScope.launch {
-            delay(800)  // 等待 fileLoaded
+            // 固定 delay(800) 在慢源上 fileLoaded 还没到，seek 会被 mpv 丢弃却仍提示成功。
+            val loaded = withTimeoutOrNull(15_000L) { mpv.fileLoaded.first { it } }
+            if (loaded == null) {
+                showOsd("续播", "频道加载超时，未能恢复到 ${formatDuration(item.position)}")
+                return@launch
+            }
             mpv.seekAbsolute(item.position.toDouble())
             showOsd("续播", "${item.name} · ${formatDuration(item.position)} / ${formatDuration(item.duration)}")
         }
@@ -228,7 +242,11 @@ internal fun AppViewModel.playResume(item: ResumeItem) {
         _playbackState.value = PlaybackState(mode = PlayMode.LIVE)
         mpv.playFile(item.url)
         viewModelScope.launch {
-            delay(800)
+            val loaded = withTimeoutOrNull(15_000L) { mpv.fileLoaded.first { it } }
+            if (loaded == null) {
+                showOsd("续播", "文件加载超时，未能恢复到 ${formatDuration(item.position)}")
+                return@launch
+            }
             mpv.seekAbsolute(item.position.toDouble())
             showOsd("续播", "${item.name} · ${formatDuration(item.position)} / ${formatDuration(item.duration)}")
         }

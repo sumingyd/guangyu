@@ -433,6 +433,11 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
 
 
     override fun playFile(path: String) {
+        // 显式播放新地址（换台/回看/打开文件）时，丢弃 destroy()/initialize() 为
+        // “旋转恢复”保存的旧路径，避免渲染路径重建后 surfaceCreated 又用旧 URL
+        // loadfile，与新地址竞争导致画面停留在上一个频道。
+        instanceState.savedPlaybackPath = null
+        filePath = null
         // 确保 mpv 核心存活：如果核心已 shutdown，先重新创建
         if (!ensureInstanceAlive()) {
             Log.e(TAG, "playFile: mpv instance not alive, cannot play")
