@@ -1,6 +1,6 @@
 from PySide6.QtGui import QIcon
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QMenu, QSystemTrayIcon, QDialog
 from core.log_manager import global_logger as logger
 from utils.platform_utils import is_macos, is_android
 
@@ -117,6 +117,7 @@ class TrayMixin:
             if dock:
                 dock.show()
                 dock.setFloating(True)
+        self._restore_tray_tool_windows()
         # 隐藏到托盘时若正在播放而暂停，恢复窗口后继续播放
         if getattr(self, '_was_playing_before_tray', False):
             pc = getattr(self, 'player_controller', None)
@@ -172,8 +173,32 @@ class TrayMixin:
                 dock.blockSignals(True)
                 dock.setFloating(False)
                 dock.blockSignals(False)
+        self._hide_tray_tool_windows()
         self.hide()
         tray = self._system_tray
         if tray:
             tray.show()
             tray.setToolTip(tr('app_title', 'GuangYu'))
+
+    def _hide_tray_tool_windows(self):
+        """隐藏父窗口不会连带隐藏 Qt.Window 子窗口，进入托盘前统一收起来。"""
+        self._tray_hidden_tool_windows = []
+        find_children = getattr(self, 'findChildren', None)
+        if not callable(find_children):
+            return
+        for dialog in find_children(QDialog):
+            try:
+                if not dialog.isVisible() or dialog.isModal():
+                    continue
+                self._tray_hidden_tool_windows.append(dialog)
+                dialog.hide()
+            except RuntimeError:
+                continue
+
+    def _restore_tray_tool_windows(self):
+        for dialog in getattr(self, '_tray_hidden_tool_windows', []):
+            try:
+                dialog.show()
+            except RuntimeError:
+                continue
+        self._tray_hidden_tool_windows = []

@@ -1,4 +1,5 @@
 import os
+import threading
 from PySide6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
@@ -23,6 +24,36 @@ _VIDEO_EXTS = ('.mp4', '.mkv', '.avi', '.mov', '.flv', '.wmv', '.ts', '.m2ts', '
 _AUDIO_EXTS = ('.mp3', '.flac', '.wav', '.aac', '.ogg', '.opus', '.wma', '.m4a', '.ape', '.alac', '.wv', '.tta', '.dts', '.ac3', '.mid', '.midi')
 _MEDIA_EXTS = _VIDEO_EXTS + _AUDIO_EXTS
 
+# 盘符卷标查询走后台线程：GetVolumeInformationW 在断开的网络映射盘上可能
+# 阻塞数百毫秒，构造函数里逐盘串行等待会让窗口迟迟不出现。
+_DRIVE_LABEL_CACHE = {}
+_DRIVE_LABEL_PENDING = set()
+_DRIVE_LABEL_LOCK = threading.Lock()
+
+
+def _query_volume_label(root_path: str) -> str:
+    if not is_windows():
+        return ''
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        vol_name_buf = ctypes.create_unicode_buffer(256)
+        fs_name_buf = ctypes.create_unicode_buffer(256)
+        serial = ctypes.c_uint32(0)
+        max_comp = ctypes.c_uint32(0)
+        fs_flags = ctypes.c_uint32(0)
+        ret = kernel32.GetVolumeInformationW(
+            root_path, vol_name_buf, ctypes.sizeof(vol_name_buf) // 2,
+            ctypes.byref(serial), ctypes.byref(max_comp),
+            ctypes.byref(fs_flags), fs_name_buf, ctypes.sizeof(fs_name_buf) // 2
+        )
+        if ret:
+            return vol_name_buf.value
+    except Exception:
+        pass
+    return ''
+
+
 
 class VideoOpenDialog(FloatingDialog):
     def __init__(self, parent=None, language_manager=None):
@@ -33,7 +64,8 @@ class VideoOpenDialog(FloatingDialog):
         self._selected_path = None
         self._lm = language_manager
         self._current_dir = QDir.homePath()
-        self._show_video_only = True
+        self._media_only = True
+        self._show_video_only = False
         self._show_audio_only = False
 
         self.setWindowTitle(self._tr("open_media", "打开音视频"))
@@ -144,35 +176,42 @@ class VideoOpenDialog(FloatingDialog):
         return default
 
     def _get_volume_label(self, root_path):
-        if not is_windows():
-            return ''
-        try:
-            import ctypes
-            import threading
-            result = [None]
-            def _query():
-                try:
-                    kernel32 = ctypes.windll.kernel32
-                    vol_name_buf = ctypes.create_unicode_buffer(256)
-                    fs_name_buf = ctypes.create_unicode_buffer(256)
-                    serial = ctypes.c_uint32(0)
-                    max_comp = ctypes.c_uint32(0)
-                    fs_flags = ctypes.c_uint32(0)
-                    ret = kernel32.GetVolumeInformationW(
-                        root_path, vol_name_buf, ctypes.sizeof(vol_name_buf) // 2,
-                        ctypes.byref(serial), ctypes.byref(max_comp),
-                        ctypes.byref(fs_flags), fs_name_buf, ctypes.sizeof(fs_name_buf) // 2
-                    )
-                    if ret:
-                        result[0] = vol_name_buf.value
-                except Exception:
-                    pass
-            t = threading.Thread(target=_query, daemon=True)
-            t.start()
-            t.join(timeout=0.3)
-            return result[0] or ''
-        except Exception:
-            return ''
+        with _DRIVE_LABEL_LOCK:
+            return _DRIVE_LABEL_CACHE.get(root_path, '')
+
+    def _request_drive_labels(self, roots):
+        with _DRIVE_LABEL_LOCK:
+            todo = [r for r in roots
+                    if r not in _DRIVE_LABEL_CACHE and r not in _DRIVE_LABEL_PENDING]
+            _DRIVE_LABEL_PENDING.update(todo)
+        if not todo:
+            return
+
+        def _worker():
+            for root in todo:
+                label = _query_volume_label(root)
+                with _DRIVE_LABEL_LOCK:
+                    _DRIVE_LABEL_CACHE[root] = label
+                    _DRIVE_LABEL_PENDING.discard(root)
+            try:
+                from utils.thread_safety import invoke_on_thread
+                invoke_on_thread(self, self._apply_drive_labels)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _apply_drive_labels(self):
+        self._drives_cache = None
+        for root, action in getattr(self, '_drive_actions', {}).items():
+            label = self._get_volume_label(root)
+            try:
+                action.setText(f"{root} ({label})" if label else root)
+            except RuntimeError:
+                continue
+        # 当前停在盘符根目录时同步刷新列表项文字
+        if is_windows() and not self._path_edit.text():
+            self._show_drives_root()
 
     def _get_win_drives(self):
         if not is_windows():
@@ -207,17 +246,20 @@ class VideoOpenDialog(FloatingDialog):
                 if os.path.isdir(root):
                     drives.append(root)
         result = []
+        missing_labels = []
         for root_path in drives:
             root_path = root_path.rstrip('\\') + '\\'
             display = root_path
-            try:
-                vol_label = self._get_volume_label(root_path)
-                if vol_label:
-                    display = f"{root_path} ({vol_label})"
-            except Exception:
-                pass
+            with _DRIVE_LABEL_LOCK:
+                known = _DRIVE_LABEL_CACHE.get(root_path)
+            if known is None:
+                missing_labels.append(root_path)
+            elif known:
+                display = f"{root_path} ({known})"
             result.append((root_path, display))
         self._drives_cache = result
+        if missing_labels:
+            self._request_drive_labels(missing_labels)
         return result
 
     def _build_drive_menu(self):
@@ -248,10 +290,12 @@ class VideoOpenDialog(FloatingDialog):
             }}
         """)
         current_drive = os.path.splitdrive(self._current_dir)[0]
+        self._drive_actions = {}
         for root_path, display in self._get_drives_cached():
             action = QAction(display, self)
             action.setData(root_path)
             action.triggered.connect(self._on_drive_action)
+            self._drive_actions[root_path] = action
             if root_path.rstrip('\\') == current_drive:
                 f = action.font()
                 f.setBold(True)
@@ -284,18 +328,28 @@ class VideoOpenDialog(FloatingDialog):
             if os.path.isdir(net_path):
                 self._current_dir = net_path
                 self._refresh_list()
+            else:
+                self._path_edit.setText(self._current_dir)
+                self._show_status_item(self._tr('path_not_found', '路径不存在或无权限'))
+
+    def _show_status_item(self, text):
+        self._list.clear()
+        item = QListWidgetItem(text)
+        item.setFlags(Qt.ItemDataFlag.NoItemFlags)
+        self._list.addItem(item)
 
     def _refresh_list(self):
-        self._list.clear()
         self._path_edit.setText(self._current_dir)
-
-
         try:
             entries = sorted(os.listdir(self._current_dir))
         except PermissionError:
+            self._show_status_item(self._tr('path_no_permission', '无权限访问此目录'))
             return
         except OSError:
+            self._show_status_item(self._tr('path_unavailable', '目录不存在或无法访问'))
             return
+
+        self._list.clear()
 
         dirs = []
         files = []
@@ -308,11 +362,15 @@ class VideoOpenDialog(FloatingDialog):
             if is_dir:
                 dirs.append(name)
             elif os.path.isfile(full):
+                lower = name.lower()
                 if self._show_audio_only:
-                    if name.lower().endswith(_AUDIO_EXTS):
+                    if lower.endswith(_AUDIO_EXTS):
                         files.append(name)
                 elif self._show_video_only:
-                    if name.lower().endswith(_MEDIA_EXTS):
+                    if lower.endswith(_VIDEO_EXTS):
+                        files.append(name)
+                elif self._media_only:
+                    if lower.endswith(_MEDIA_EXTS):
                         files.append(name)
                 else:
                     files.append(name)
@@ -369,9 +427,14 @@ class VideoOpenDialog(FloatingDialog):
         if os.path.isdir(path):
             self._current_dir = path
             self._refresh_list()
+        else:
+            # 保留上一个有效目录，只提示本次输入不可用
+            self._path_edit.setText(self._current_dir)
+            self._show_status_item(self._tr('path_not_found', '路径不存在或无权限'))
 
     def _on_filter_changed(self, index):
-        self._show_video_only = (index == 0 or index == 1)
+        self._media_only = (index == 0)
+        self._show_video_only = (index == 1)
         self._show_audio_only = (index == 2)
         self._refresh_list()
 

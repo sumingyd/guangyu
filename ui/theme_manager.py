@@ -122,7 +122,7 @@ class ThemeManager(Singleton, QtCore.QObject):
         if app is None:
             return
         try:
-            qss = AppStyles.tooltip_style()
+            qss = AppStyles.tooltip_style() + AppStyles.message_box_style()
             if getattr(self, '_app_qss', None) != qss:
                 self._app_qss = qss
                 app.setStyleSheet(qss)

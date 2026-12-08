@@ -1398,12 +1398,8 @@ class UIController:
                 file_menu.addSeparator()
 
                 exit_action = QAction(tr("menu_exit", "Exit\tCtrl+Q"), self.window)
-                # macOS 上"退出"必须真正退出：窗口的关闭按钮走的是"关闭到托盘"，
-                # 菜单里的 Exit 如果也走 close() 就永远退不掉。
-                if is_macos():
-                    exit_action.triggered.connect(self._quit_from_menu)
-                else:
-                    exit_action.triggered.connect(self.window.close)
+                # 菜单“退出”必须在所有平台都真正退出：关闭按钮才按用户设置走“关闭到托盘”
+                exit_action.triggered.connect(self._quit_from_menu)
                 file_menu.addAction(exit_action)
 
             self.window.recent_menu = recent_menu
@@ -1838,7 +1834,7 @@ class UIController:
             self.window.update_recent_files_menu()
 
     def _quit_from_menu(self):
-        """菜单"退出"：macOS 上强制退出（不进入托盘）。"""
+        """菜单"退出"：任何平台都强制退出（不进入托盘）。"""
         quit_handler = getattr(self.window, '_tray_quit', None)
         if callable(quit_handler):
             quit_handler()
@@ -1958,11 +1954,25 @@ class UIController:
 
     def _show_reminder_manager(self):
         from ui.dialogs.reminder_manager_dialog import ReminderManagerDialog
-        dialog = ReminderManagerDialog(self.window, parent=self.window)
+        dialog = getattr(self.window, '_reminder_manager_dialog', None)
+        if not qt_object_alive(dialog):
+            dialog = ReminderManagerDialog(self.window, parent=self.window)
+            self.window._reminder_manager_dialog = dialog
+        from ui.theme_manager import safe_register_window
+        safe_register_window(dialog)
         dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def _open_clip_export_dialog(self):
         """打开切片导出 / GIF 制作对话框"""
         from ui.dialogs.clip_export_dialog import ClipExportDialog
-        dialog = ClipExportDialog(self.window, parent=self.window)
+        dialog = getattr(self.window, '_clip_export_dialog', None)
+        if not qt_object_alive(dialog):
+            dialog = ClipExportDialog(self.window, parent=self.window)
+            self.window._clip_export_dialog = dialog
+        from ui.theme_manager import safe_register_window
+        safe_register_window(dialog)
         dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()

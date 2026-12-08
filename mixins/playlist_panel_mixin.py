@@ -414,6 +414,9 @@ class PlaylistPanelMixin:
         return widget
 
     def _create_channel_search_row(self, tr, view_icon_color, search_handler, view_scope):
+        from ui.typography import scaled_icon, scale_px
+        btn_icon = QSize(scaled_icon(14), scaled_icon(14))
+        btn_size = (scale_px(24), scale_px(20))
         search_row = QHBoxLayout()
         search_row.setContentsMargins(0, 0, 0, 0)
         search_row.setSpacing(4)
@@ -428,8 +431,8 @@ class PlaylistPanelMixin:
 
         list_btn = QToolButton()
         list_btn.setIcon(QIcon(AppStyles.get_icon('list_view', view_icon_color)))
-        list_btn.setIconSize(QSize(14, 14))
-        list_btn.setFixedSize(24, 20)
+        list_btn.setIconSize(btn_icon)
+        list_btn.setFixedSize(*btn_size)
         list_btn.setStyleSheet(AppStyles.player_button_style())
         list_btn.setCheckable(True)
         list_btn.setChecked(True)
@@ -439,8 +442,8 @@ class PlaylistPanelMixin:
 
         grid_btn = QToolButton()
         grid_btn.setIcon(QIcon(AppStyles.get_icon('grid_view', view_icon_color)))
-        grid_btn.setIconSize(QSize(14, 14))
-        grid_btn.setFixedSize(24, 20)
+        grid_btn.setIconSize(btn_icon)
+        grid_btn.setFixedSize(*btn_size)
         grid_btn.setStyleSheet(AppStyles.player_button_style())
         grid_btn.setCheckable(True)
         grid_btn.setToolTip(tr("grid_view", "网格视图"))
@@ -449,8 +452,8 @@ class PlaylistPanelMixin:
 
         detail_btn = QToolButton()
         detail_btn.setIcon(QIcon(AppStyles.get_icon('detail_view', view_icon_color)))
-        detail_btn.setIconSize(QSize(14, 14))
-        detail_btn.setFixedSize(24, 20)
+        detail_btn.setIconSize(btn_icon)
+        detail_btn.setFixedSize(*btn_size)
         detail_btn.setStyleSheet(AppStyles.player_button_style())
         detail_btn.setCheckable(True)
         detail_btn.setToolTip(tr("detail_view", "详情视图"))

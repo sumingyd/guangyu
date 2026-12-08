@@ -2,7 +2,7 @@ import time
 
 from PySide6.QtCore import Qt, QTimer, QSize
 from PySide6.QtGui import QPixmap, QIcon
-from PySide6.QtWidgets import QListWidget
+from PySide6.QtWidgets import QListWidget, QApplication
 
 from core.log_manager import global_logger as logger
 from core.application_state import app_state
@@ -406,6 +406,13 @@ class ChannelMixin:
             logger.error(f"select_channel: 选择频道失败: {e}", exc_info=True)
 
     def _on_channel_single_click(self, item):
+        # Ctrl/Shift 点击用于多选，不能触发延迟播放；否则批量选择会被打断
+        modifiers = QApplication.keyboardModifiers()
+        if modifiers & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+            self._click_timer.stop()
+            self._pending_click_item = None
+            self._pending_click_source = None
+            return
         self._pending_click_item = item
         self._pending_click_source = self.sender()
         self._click_timer.start(self.CHANNEL_CLICK_DELAY_MS)
@@ -490,24 +497,59 @@ class ChannelMixin:
         if not hasattr(self, '_previous_channel') or not self._previous_channel:
             return
         prev = self._previous_channel
-        self._previous_channel = None
-        if hasattr(self, 'channel_list'):
-            sender = self.sender()
-            if sender is getattr(self, 'local_channel_list', None):
-                channels = self._local_channels
-            else:
-                channels = self._sub_channels
-            for i in range(self.channel_list.count()):
-                item = self.channel_list.item(i)
+        # 以当前激活页签为准：收藏/历史页签不会更新 self.channel_list，
+        # 继续用它会把聚合索引套到隐藏列表上，甚至播到别的频道。
+        active = getattr(self, 'active_channel_list', None) or getattr(self, 'channel_list', None)
+        if active is None:
+            return
+        prev_url = prev.get('url', '')
+
+        fav_list = getattr(self, 'fav_channel_list', None)
+        history_list = getattr(self, 'history_channel_list', None)
+        if active is fav_list or active is history_list:
+            service = getattr(getattr(self, 'favorites_ctrl', None), '_service', None)
+            if service is None:
+                return
+            channels = service.get_favorites() if active is fav_list else service.get_play_history()
+            target = None
+            for i in range(active.count()):
+                item = active.item(i)
                 if item is None:
                     continue
                 idx = item.data(Qt.ItemDataRole.UserRole)
                 if isinstance(idx, int) and 0 <= idx < len(channels or []):
-                    ch = channels[idx]
-                    if ch.get('url') == prev.get('url'):
-                        self.channel_list.setCurrentItem(item)
-                        self.select_channel(item, source_list=self.channel_list)
-                        return
+                    if channels[idx].get('url') == prev_url:
+                        target = item
+                        break
+            if target is None:
+                return
+            old_channel = getattr(self, 'current_channel', None)
+            self._previous_channel = None
+            active.setCurrentItem(target)
+            if active is fav_list:
+                self.favorites_ctrl.on_favorite_item_clicked(target)
+            else:
+                self.favorites_ctrl.on_history_item_clicked(target)
+            if old_channel and old_channel.get('url', '') != prev_url:
+                self._previous_channel = dict(old_channel)
+            return
+
+        channels = self._local_channels if active is getattr(self, 'local_channel_list', None) else self._sub_channels
+        target = None
+        for i in range(active.count()):
+            item = active.item(i)
+            if item is None:
+                continue
+            idx = item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(idx, int) and 0 <= idx < len(channels or []):
+                if channels[idx].get('url') == prev_url:
+                    target = item
+                    break
+        if target is None:
+            return
+        self._previous_channel = None
+        active.setCurrentItem(target)
+        self.select_channel(target, source_list=active)
 
     def _set_channel_view_mode(self, mode, tab='sub'):
         if mode not in ('list', 'grid', 'detail'):
@@ -557,9 +599,11 @@ class ChannelMixin:
             if hasattr(self, '_thumbnail_service'):
                 self._thumbnail_service.stop()
         elif mode == 'grid':
+            from ui.typography import layout_factor
+            scale = layout_factor()
             list_widget.setViewMode(QListWidget.ViewMode.IconMode)
-            list_widget.setGridSize(QSize(230, 160))
-            list_widget.setIconSize(QSize(210, 110))
+            list_widget.setGridSize(QSize(int(round(230 * scale)), int(round(160 * scale))))
+            list_widget.setIconSize(QSize(int(round(210 * scale)), int(round(110 * scale))))
             list_widget.setSpacing(4)
             list_widget.setWrapping(True)
             list_widget.setResizeMode(QListWidget.ResizeMode.Adjust)

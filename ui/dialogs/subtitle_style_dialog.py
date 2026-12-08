@@ -33,6 +33,21 @@ from core.log_manager import global_logger as logger
 from utils.delay_constants import DelayMs
 
 
+# 关闭对话框后线程可能仍在跑；保留强引用直到 finished，避免
+# “QThread: Destroyed while thread is still running”。
+_RUNNING_WORKERS = set()
+
+
+def _track_worker(worker):
+    _RUNNING_WORKERS.add(worker)
+
+    def _release():
+        _RUNNING_WORKERS.discard(worker)
+
+    worker.finished.connect(_release)
+    worker.finished.connect(worker.deleteLater)
+
+
 def _color_to_mpv(color: QColor) -> str:
     """转 #AARRGGBB 格式（mpv sub-color 等属性需要）"""
     return f"#{color.alpha():02X}{color.red():02X}{color.green():02X}{color.blue():02X}".upper()
@@ -799,17 +814,24 @@ class SubtitleDownloadDialog(FloatingDialog):
 
             def run(self):
                 try:
+                    if self.isInterruptionRequested():
+                        return
                     items = self._service.search(self._query, language=self._lang,
                                                 file_path=self._file)
                 except Exception:
                     items = []
+                if self.isInterruptionRequested():
+                    return
                 self.done.emit(items)
 
         self._worker = _Worker(self._service, query, lang, self._video_path)
         self._worker.done.connect(self._on_search_done)
+        _track_worker(self._worker)
         self._worker.start()
 
     def _on_search_done(self, items: list):
+        if not self.isVisible():
+            return
         self.progress.setVisible(False)
         self.search_btn.setEnabled(True)
         tr = self.window.language_manager.tr
@@ -887,10 +909,14 @@ class SubtitleDownloadDialog(FloatingDialog):
 
             def run(self):
                 try:
+                    if self.isInterruptionRequested():
+                        return
                     path = self._service.download(self._link, self._dest, self._fname,
                                                   language=self._lang)
                 except Exception:
                     path = ''
+                if self.isInterruptionRequested():
+                    return
                 self.done.emit(path)
 
         # 目标目录：和视频文件同目录
@@ -902,9 +928,12 @@ class SubtitleDownloadDialog(FloatingDialog):
         fname = it.get('file_name') or 'subtitle.srt'
         self._dl_worker = _DLWorker(self._service, it['download_link'], dest_dir, fname, language)
         self._dl_worker.done.connect(self._on_download_done)
+        _track_worker(self._dl_worker)
         self._dl_worker.start()
 
     def _on_download_done(self, path: str):
+        if not self.isVisible():
+            return
         self.progress.setVisible(False)
         self.download_btn.setEnabled(True)
         tr = self.window.language_manager.tr
@@ -923,13 +952,17 @@ class SubtitleDownloadDialog(FloatingDialog):
     def closeEvent(self, event):
         for worker_attr in ('_worker', '_dl_worker'):
             worker = getattr(self, worker_attr, None)
-            if worker and worker.isRunning():
-                try:
+            if worker is None:
+                continue
+            try:
+                if worker.isRunning():
+                    # 只发取消信号，不阻塞 GUI；线程结束后自行释放
                     worker.requestInterruption()
                     worker.quit()
-                    worker.wait(2000)
-                except Exception as e:
-                    logger.debug(f"closeEvent: {e}")
+            except RuntimeError:
+                continue
+            except Exception as e:
+                logger.debug(f"closeEvent: {e}")
         from ui.theme_manager import safe_unregister_window
         safe_unregister_window(self)
         super().closeEvent(event)

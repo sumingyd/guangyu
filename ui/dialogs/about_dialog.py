@@ -26,17 +26,17 @@ class AboutDialog(FloatingDialog):
             self.language_manager = LanguageManager()
         from ..styles import AppStyles
         self._colors = AppStyles._get_colors()
-        self._init_ui()
-        self._latest_version_result = None
+        # 线程在 _init_ui 里启动，_closing 必须先就绪，避免极快返回时 AttributeError
         self._closing = False
+        self._latest_version_result = None
+        self._init_ui()
 
         from ..theme_manager import get_theme_manager
         get_theme_manager().register_window(self)
 
     def closeEvent(self, event):
+        # 版本检查是短时网络请求，关闭时只置标志；在 UI 线程 join 会卡住界面
         self._closing = True
-        if hasattr(self, '_version_thread') and self._version_thread.is_alive():
-            self._version_thread.join(timeout=2.0)
         from ui.theme_manager import safe_unregister_window
         safe_unregister_window(self)
         super().closeEvent(event)
@@ -118,7 +118,7 @@ class AboutDialog(FloatingDialog):
             row.setSpacing(8)
             lbl = QtWidgets.QLabel(label_text)
             lbl.setStyleSheet(lbl_style)
-            lbl.setFixedWidth(100)
+            lbl.setMinimumWidth(100)
             val = QtWidgets.QLabel(value_text if value_text else tr("checking_update", "Checking..."))
             val.setStyleSheet(val_style if is_accent else lbl_style)
             if value_text is None:
@@ -137,7 +137,7 @@ class AboutDialog(FloatingDialog):
         sys_row.setSpacing(8)
         sys_lbl = QtWidgets.QLabel(f"{tr('system_info', 'System Info')}")
         sys_lbl.setStyleSheet(lbl_style)
-        sys_lbl.setFixedWidth(100)
+        sys_lbl.setMinimumWidth(100)
         sys_val = QtWidgets.QLabel(f"Python {sys.version.split()[0]}, {platform.system()} {platform.release()}")
         sys_val.setStyleSheet(lbl_style)
         sys_row.addWidget(sys_lbl)

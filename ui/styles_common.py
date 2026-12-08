@@ -813,3 +813,27 @@ class StylesCommon(StylesBase):
             }}
         """
 
+    @classmethod
+    def message_box_style(cls):
+        """QMessageBox 是独立顶层窗口，必须在 QApplication 级补背景。
+
+        主窗口 QSS 会把 QLabel 文字颜色继承给子级 QMessageBox，但不会给它
+        设置背景；只改 ToolTip 的调色板也不覆盖消息框。结果是深色主题下
+        「白字 + 系统浅色底」，确认框正文不可读。
+        """
+        c = cls._get_colors()
+        bg = c.get('player_panel', c.get('base', '#2b2b2b'))
+        text = c.get('window_text', '#ffffff')
+        border = c.get('mid', '#555555')
+        return f"""
+            QMessageBox {{
+                background-color: {bg};
+                color: {text};
+                border: 1px solid {border};
+            }}
+            QMessageBox QLabel {{
+                color: {text};
+                background-color: transparent;
+            }}
+        """
+
