@@ -2703,6 +2703,7 @@ class ScanChannelDialog(FloatingDialog):
         """延迟执行重量级停止清理（在主线程中安全执行）"""
         if not hasattr(self, 'scanner') or self.scanner is None:
             return
+        completed = False
         try:
             ValidatorClass = self._get_validator_class()
             ValidatorClass.terminate_all()
@@ -2724,9 +2725,13 @@ class ScanChannelDialog(FloatingDialog):
 
             still_running = any(w.is_alive() for w in self.scanner.workers)
             if still_running:
+                # 仍有线程存活时必须保持 _terminating=True，否则刚被要求
+                # 终止的 worker 下一轮会继续创建新的校验会话。
                 QtCore.QTimer.singleShot(DelayMs.FINALIZE_STOP, self._finalize_stop_scan)
                 return
 
+            # 已确认没有存活线程，后续即使清理抛错也可以安全清掉终止标记
+            completed = True
             self.scanner.workers = []
 
             ValidatorClass = self._get_validator_class()
@@ -2748,11 +2753,12 @@ class ScanChannelDialog(FloatingDialog):
         except Exception as e:
             log_ui_error(f"停止扫描清理失败: {e}")
         finally:
-            try:
-                ValidatorClass = self._get_validator_class()
-                ValidatorClass.reset_terminating()
-            except Exception as e:
-                logger.debug(f"_finalize_stop_scan: {e}")
+            if completed:
+                try:
+                    ValidatorClass = self._get_validator_class()
+                    ValidatorClass.reset_terminating()
+                except Exception as e:
+                    logger.debug(f"_finalize_stop_scan: {e}")
 
     def _on_scan_clicked(self):
         """处理扫描按钮点击事件"""
@@ -2978,6 +2984,7 @@ class ScanChannelDialog(FloatingDialog):
         """延迟执行停止验证清理"""
         if not hasattr(self, 'scanner') or self.scanner is None:
             return
+        completed = False
         try:
             ValidatorClass = self._get_validator_class()
             ValidatorClass.terminate_all()
@@ -3001,20 +3008,24 @@ class ScanChannelDialog(FloatingDialog):
 
             still_running = any(w.is_alive() for w in self.scanner.workers)
             if still_running:
+                # 与停止扫描相同：重试期间不能提前清掉终止标记
                 QtCore.QTimer.singleShot(DelayMs.FINALIZE_STOP, self._finalize_stop_validation)
                 return
 
+            # 已确认没有存活线程，后续即使清理抛错也可以安全清掉终止标记
+            completed = True
             self.scanner.workers = []
             ValidatorClass.destroy_all_handles()
             self._set_browse_model()
         except Exception as e:
             log_ui_error(f"停止验证清理失败: {e}")
         finally:
-            try:
-                ValidatorClass = self._get_validator_class()
-                ValidatorClass.reset_terminating()
-            except Exception as e:
-                logger.debug(f"_finalize_stop_validation: {e}")
+            if completed:
+                try:
+                    ValidatorClass = self._get_validator_class()
+                    ValidatorClass.reset_terminating()
+                except Exception as e:
+                    logger.debug(f"_finalize_stop_validation: {e}")
 
     def _on_channel_validated(self, index, valid, latency, resolution, validity=''):
         """处理频道验证结果（_flush_pending_validations 已通过URL更新模型，此方法为辅助更新）"""
