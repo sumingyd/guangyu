@@ -1031,8 +1031,10 @@ internal fun PortraitEpgContent(viewModel: AppViewModel, firstItemFocus: FocusRe
                         state = epgListState,
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(filteredEpg) { program ->
-                            val programIdx = filteredEpg.indexOf(program)
+                        itemsIndexed(
+                            items = filteredEpg,
+                            key = { index, p -> "$index:${p.startTs}:${p.start}:${p.title}" }
+                        ) { programIdx, program ->
                             val isCurrent = programIdx == currentProgramIdx
                             val isPast = portraitIsPastProgram(program, now)
                             val isUpcoming = !isCurrent && !isPast

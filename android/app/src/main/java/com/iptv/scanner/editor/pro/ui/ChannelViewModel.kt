@@ -52,6 +52,8 @@ import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.player.ProgressHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -260,7 +262,9 @@ internal fun AppViewModel.prevMusic() {
 
 internal fun AppViewModel.playChannelDebounced(idx: Int) {
     val channel = _channels.value.getOrNull(idx) ?: return
-    _currentIdx.value = idx
+    // 不要在这里提前写 _currentIdx：playChannel 需要用它取得 oldIdx 做
+    // “上一频道设置保存 / EPG 中间态清理”，提前写入会让 oldIdx == idx，
+    // 两步都被跳过。_currentIdx 由 playChannel 真正起播时更新。
     _channelDisplayInfo.value = ChannelDisplayInfo(
         // 显示名带分辨率后缀：同名多路流在 OSD/控制栏/分屏标题等其他展示位
         // 也要能区分，否则只有频道列表加了后缀，其它地方仍是两个一样的名字
@@ -913,12 +917,15 @@ internal fun AppViewModel.fetchEpgForCurrent() {
         result.fold(
             onSuccess = { epgList ->
                 epgMetaCache[idx] = EpgMatchMeta.from(epgList)
-                _currentEpgMeta.value = epgMetaCache[idx]
+                val stillCurrent = idx == _currentIdx.value
+                if (stillCurrent) _currentEpgMeta.value = epgMetaCache[idx]
                 val programs = epgList.programmes
                 if (programs.isEmpty()) {
                     // EPG 数据可能还在后台加载，3秒后重试一次
                     Log.w(AppViewModel.TAG, "fetchEpgForCurrent: empty programs, will retry in 3s")
                     delay(3000)
+                    // 3 秒内用户可能已换台：过期结果只写缓存，不覆盖当前频道节目区。
+                    if (idx != _currentIdx.value) return@fold
                     val retry = withContext(Dispatchers.IO) {
                         // 重试同样使用去后缀的 baseName，避免写错 keyed 缓存
                         repository.getEpg(baseName, channel.tvgId, channel.tvgName, channel.name)
@@ -935,11 +942,9 @@ internal fun AppViewModel.fetchEpgForCurrent() {
                     _currentEpg.value = trimEpgNearNow(retryPrograms)
                     Log.i(AppViewModel.TAG, "fetchEpgForCurrent (retry): ${retryPrograms.size} programs for ${channel.name}")
                 } else {
-                    if (programs.isNotEmpty()) {
-                        epgCache[idx] = programs
-                        _epgCacheVersion.value++
-                    }
-                    _currentEpg.value = trimEpgNearNow(programs)
+                    epgCache[idx] = programs
+                    _epgCacheVersion.value++
+                    if (stillCurrent) _currentEpg.value = trimEpgNearNow(programs)
                     Log.i(AppViewModel.TAG, "fetchEpgForCurrent: ${programs.size} programs for ${channel.name}")
                 }
             },
@@ -947,9 +952,11 @@ internal fun AppViewModel.fetchEpgForCurrent() {
                 Log.w(AppViewModel.TAG, "fetchEpgForCurrent failed: ${e.message}")
                 // EPG 服务器可能还没准备好，3秒后重试
                 delay(3000)
+                if (idx != _currentIdx.value) return@fold
                 try {
                     val retry = withContext(Dispatchers.IO) {
-                        repository.getEpg(channel.name, channel.tvgId, channel.tvgName, channel.name)
+                        // 与首次请求一致，使用去掉画质后缀的 baseName
+                        repository.getEpg(baseName, channel.tvgId, channel.tvgName, channel.name)
                     }
                     retry.getOrNull()?.let { retryEpg ->
                         epgMetaCache[idx] = EpgMatchMeta.from(retryEpg)
@@ -972,7 +979,8 @@ internal fun AppViewModel.fetchEpgForCurrent() {
                 }
             }
         )
-        _epgLoading.value = false
+        // 过期请求不得关闭新频道的加载态
+        if (idx == _currentIdx.value) _epgLoading.value = false
     }
 }
 
@@ -1041,48 +1049,57 @@ internal fun AppViewModel.fetchEpgForChannel(idx: Int) {
     }
 }
 
+/** 单次预加载上限：只补齐当前频道附近的一段，避免上千频道全量请求与无上限缓存。 */
+private const val EPG_PRELOAD_LIMIT = 120
+
 internal fun AppViewModel.preloadEpgForAllChannels() {
     val channels = _channels.value
     if (channels.isEmpty()) return
-    val uncachedIdxs = channels.indices.filter { it !in epgCache }
+    val currentIdx = _currentIdx.value
+    // 只预加载当前频道附近、尚未缓存的频道：全量预加载会让首屏数分钟内持续
+    // 重组、CPU/网络与内存随频道数线性增长（大 M3U 必现）。
+    val uncachedIdxs = channels.indices
+        .filter { !epgCache.containsKey(it) }
+        .sortedBy { idx -> if (currentIdx >= 0) kotlin.math.abs(idx - currentIdx) else idx }
+        .take(EPG_PRELOAD_LIMIT)
     if (uncachedIdxs.isEmpty()) return
     Log.i(AppViewModel.TAG, "preloadEpgForAllChannels: ${uncachedIdxs.size} channels need EPG preload")
     viewModelScope.launch {
-        // 分批并发，每批 5 个
+        // 分批并发，每批 5 个；批次内全部完成后再自增一次版本号，
+        // 避免每条成功都触发列表重组。
         uncachedIdxs.chunked(5).forEach { batch ->
-            batch.forEach { idx ->
-                launch {
-                    val channel = channels.getOrNull(idx) ?: return@launch
-                    // 与 fetchEpgForChannel/fetchEpgForCurrent 一致：去掉画质后缀再匹配，
-                    // 否则 "XXX-4K" 这类频道名匹配不到/错配到其他频道，
-                    // 导致频道列表下方"当前节目名"与底栏节目名显示错乱
-                    val baseName = channel.name
-                        .removeSuffix("-4K").removeSuffix("-HDR").removeSuffix("-8K")
-                        .removeSuffix(" 4K").removeSuffix(" HDR").removeSuffix(" 8K")
-                    try {
-                        val result = repository.getEpg(
-                            channelName = baseName,
-                            tvgId = channel.tvgId,
-                            tvgName = channel.tvgName,
-                            commaName = channel.name
-                        )
-                        result.fold(
-                            onSuccess = { epgList ->
-                                epgMetaCache[idx] = EpgMatchMeta.from(epgList)
-                                val programs = epgList.programmes
-                                if (programs.isNotEmpty()) {
-                                    epgCache[idx] = programs
-                                    _epgCacheVersion.value++
-                                    Log.d(AppViewModel.TAG, "preloadEpg: ${programs.size} programs for ${channel.name}")
-                                }
-                            },
-                            onFailure = { /* 静默失败，不打扰用户 */ }
-                        )
-                    } catch (_: Throwable) {}
-                }
+            val loadedAny = kotlinx.coroutines.coroutineScope {
+                batch.map { idx ->
+                    async {
+                        val channel = channels.getOrNull(idx) ?: return@async false
+                        // 与 fetchEpgForChannel/fetchEpgForCurrent 一致：去掉画质后缀再匹配，
+                        // 否则 "XXX-4K" 这类频道名匹配不到/错配到其他频道，
+                        // 导致频道列表下方"当前节目名"与底栏节目名显示错乱
+                        val baseName = channel.name
+                            .removeSuffix("-4K").removeSuffix("-HDR").removeSuffix("-8K")
+                            .removeSuffix(" 4K").removeSuffix(" HDR").removeSuffix(" 8K")
+                        try {
+                            val epgList = repository.getEpg(
+                                channelName = baseName,
+                                tvgId = channel.tvgId,
+                                tvgName = channel.tvgName,
+                                commaName = channel.name
+                            ).getOrNull() ?: return@async false
+                            epgMetaCache[idx] = EpgMatchMeta.from(epgList)
+                            val programs = epgList.programmes
+                            if (programs.isNotEmpty()) {
+                                epgCache[idx] = programs
+                                Log.d(AppViewModel.TAG, "preloadEpg: ${programs.size} programs for ${channel.name}")
+                                true
+                            } else false
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    }
+                }.awaitAll()
             }
-            // 等待当前批次完成
-            kotlinx.coroutines.delay(500)
+            if (loadedAny.any { it }) _epgCacheVersion.value++
+            kotlinx.coroutines.delay(200)
         }
     }
 }
@@ -1135,20 +1152,27 @@ internal fun AppViewModel.toggleFavoriteChannel(idx: Int): Boolean {
         return false
     }
     val target = !userPrefs.isFavoriteUrl(channel.url)
-    val ok = repository.setFavoriteSync(
-        channel.url, target, channel.name, channel.logo, channel.group, channel.tvgId
-    )
-    if (!ok) {
-        showOsd("收藏失败", "本地保存失败，请重试")
-        return !target
+    // Chaquopy 调用是同步阻塞的：放到 IO 线程执行，避免点收藏时卡住主线程
+    // （Python 正在扫描/解析时可到数百毫秒甚至数秒）。
+    viewModelScope.launch {
+        val ok = withContext(Dispatchers.IO) {
+            ensureFavoritesMigrated() && repository.setFavoriteSync(
+                channel.url, target, channel.name, channel.logo, channel.group, channel.tvgId
+            )
+        }
+        if (!ok) {
+            showOsd("收藏失败", "本地保存失败，请重试")
+            return@launch
+        }
+        favoritesWriteGeneration++
+        userPrefs.setFavoriteUrl(channel.url, target)
+        userPrefs.setFavorite(idx, target)
+        _favorites.value = _favorites.value.toMutableSet().apply {
+            if (target) add(idx) else remove(idx)
+        }
+        showOsd(if (target) "已收藏" else "已取消收藏")
     }
-    favoritesWriteGeneration++
-    userPrefs.setFavoriteUrl(channel.url, target)
-    userPrefs.setFavorite(idx, target)
-    _favorites.value = _favorites.value.toMutableSet().apply {
-        if (target) add(idx) else remove(idx)
-    }
-    showOsd(if (target) "已收藏" else "已取消收藏")
+    // 返回值仅用于调用方即时反馈，实际结果以协程内 Python 写入为准。
     return target
 }
 

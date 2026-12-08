@@ -453,7 +453,9 @@ private fun EpgList(
         modifier = Modifier.fillMaxSize(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 4.dp)
     ) {
-        itemsIndexed(items = programs, key = { _, p -> p.start + p.title }) { idx, program ->
+        // 多源合并后 start+title 可能重复，LazyColumn 遇到重复 key 会直接崩溃；
+        // 追加稳定下标保证唯一。
+        itemsIndexed(items = programs, key = { index, p -> "$index:${p.startTs}:${p.start}:${p.title}" }) { idx, program ->
             val isCurrent = idx == currentProgramIdx
             val isPast = isProgramPast(program, now)
             EpgItem(

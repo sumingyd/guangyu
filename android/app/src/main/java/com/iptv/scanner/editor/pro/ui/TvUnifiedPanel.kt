@@ -451,10 +451,14 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                                                     // 双 loadfile 竞态，回看可能被 superseded 跳过播成直播
                                                     openOverlay { viewModel.startCatchup(program, epgChannelIdx) }
                                                 }
-                                                else -> viewModel.toggleReminder(program, focusedChannel)
+                                                else -> viewModel.toggleReminder(
+                                                    program, focusedChannel, epgChannelIdx
+                                                )
                                             }
                                         },
-                                        isReminderSet = { program -> viewModel.isReminderSet(program) },
+                                        isReminderSet = { program ->
+                                            viewModel.isReminderSet(program, epgChannelIdx)
+                                        },
                                         modifier = Modifier.width(260.dp)
                                     )
                                 } else {

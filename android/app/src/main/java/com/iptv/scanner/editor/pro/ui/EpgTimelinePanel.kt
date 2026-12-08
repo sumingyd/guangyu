@@ -304,8 +304,8 @@ maxLines = 1
                         onVisibleRows = { from, to ->
                             viewModel.ensureEpgTimelineRowsLoaded(from, to)
                         },
-                        onProgramClick = { program ->
-                            handleTimelineProgramClick(program, viewModel)
+                        onProgramClick = { program, channelIdx ->
+                            handleTimelineProgramClick(program, channelIdx, viewModel)
                         },
                         // 平板（含电视切平板）：打开 EPG 时间线即把焦点交给网格
                         autoFocusOnShow = viewModel.uiMode.collectAsState().value == UiMode.TABLET,
@@ -520,8 +520,8 @@ private fun EpgTimelinePanelAptvInner(viewModel: AppViewModel, glassContainer: B
                         onVisibleRows = { from, to ->
                             viewModel.ensureEpgTimelineRowsLoaded(from, to)
                         },
-                        onProgramClick = { program ->
-                            handleTimelineProgramClick(program, viewModel)
+                        onProgramClick = { program, channelIdx ->
+                            handleTimelineProgramClick(program, channelIdx, viewModel)
                         },
                         // 平板（含电视切平板）：打开 EPG 时间线即把焦点交给网格
                         autoFocusOnShow = viewModel.uiMode.collectAsState().value == UiMode.TABLET,
@@ -570,7 +570,7 @@ private fun TimelineGrid(
     verticalScroll: androidx.compose.foundation.ScrollState,
     channels: List<com.iptv.scanner.editor.pro.data.IptvChannel> = emptyList(),
     onVisibleRows: (Int, Int) -> Unit = { _, _ -> },
-    onProgramClick: (IptvEpgProgram) -> Unit,
+    onProgramClick: (IptvEpgProgram, Int) -> Unit,
     autoFocusOnShow: Boolean = false,
     // 首行按上时回到筛选 chip（视觉上 chips 就在网格正上方，避免斜跳到右上角日期按钮）
     upFocusRequester: FocusRequester? = null,
@@ -792,10 +792,13 @@ private fun TimelineGrid(
                         // 会让该按钮的 clickable 再次点击 → 面板刚打开就被关闭（闪一下消失）。
                         if (e.type == KeyEventType.KeyUp) {
                             if (e.key == Key.DirectionCenter || e.key == Key.Enter) {
-                                val prog = rows.getOrNull(selectedRow)?.programs?.getOrNull(selectedProgramIdx)
-                                if (prog != null) {
-                                    onProgramClick(prog)
-                                    return@onPreviewKeyEvent true
+                                val row = rows.getOrNull(selectedRow)
+                                if (row != null) {
+                                    val prog = row.programs.getOrNull(selectedProgramIdx)
+                                    if (prog != null) {
+                                        onProgramClick(prog, row.channelIdx)
+                                        return@onPreviewKeyEvent true
+                                    }
                                 }
                             }
                             return@onPreviewKeyEvent false
@@ -1256,7 +1259,7 @@ private fun handleGridTap(
     dayStartMs: Long,
     hourWidthPx: Float,
     rowHeightPx: Float,
-    onProgramClick: (IptvEpgProgram) -> Unit
+    onProgramClick: (IptvEpgProgram, Int) -> Unit
 ) {
     val rowIdx = (offset.y / rowHeightPx).toInt()
     if (rowIdx < 0 || rowIdx >= rows.size) return
@@ -1272,7 +1275,7 @@ private fun handleGridTap(
         startMs > 0 && endMs > startMs && tapMs >= startMs && tapMs < endMs
     }
     if (hit != null) {
-        onProgramClick(hit)
+        onProgramClick(hit, row.channelIdx)
     }
 }
 
@@ -1281,7 +1284,11 @@ private fun handleGridTap(
  * - past 程序 → startCatchup
  * - current/future 程序 → toggleReminder
  */
-private fun handleTimelineProgramClick(program: IptvEpgProgram, viewModel: AppViewModel) {
+private fun handleTimelineProgramClick(
+    program: IptvEpgProgram,
+    channelIdx: Int,
+    viewModel: AppViewModel,
+) {
     val now = System.currentTimeMillis()
     val endMs = parseTimelineTimeMs(program.end.ifEmpty { program.stop }, program.stopTs)
     val startMs = parseTimelineTimeMs(program.start, program.startTs)
@@ -1289,9 +1296,10 @@ private fun handleTimelineProgramClick(program: IptvEpgProgram, viewModel: AppVi
     val isCurrent = startMs > 0 && endMs > startMs && now >= startMs && now < endMs
 
     if (isPast && !isCurrent) {
-        viewModel.startCatchup(program)
+        viewModel.startCatchup(program, channelIdx)
     } else {
-        viewModel.toggleReminder(program, viewModel.currentChannel.value)
+        val channel = viewModel.channels.value.getOrNull(channelIdx)
+        viewModel.toggleReminder(program, channel, channelIdx)
     }
 }
 

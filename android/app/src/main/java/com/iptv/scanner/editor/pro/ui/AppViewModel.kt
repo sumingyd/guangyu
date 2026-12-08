@@ -211,6 +211,14 @@ it.onRequestTextureViewFallback = {
         setExoSurfaceView(false)
     }
 }
+// MP2 等音频链路在 EXO 下可能只有画面没有声音：回调此前从未赋值，
+// 导致该兜底是死代码。收到后切回 MPV 内核（回调在主线程 Handler 上触发）。
+it.onStalledAudio = {
+    if (_playerType.value == PlayerType.EXO) {
+        showOsd("音频异常", "音频无法解码，已切换到 MPV 内核")
+        switchPlayerType(PlayerType.MPV)
+    }
+}
 }
 }
 }
@@ -514,8 +522,8 @@ internal var switchPlayJob: Job? = null
     internal val shuffleBackStack = mutableListOf<Int>()
 
     // EPG
-    /** key=channel idx, value=EPG 节目列表 */
-    internal val epgCache = mutableMapOf<Int, List<IptvEpgProgram>>()
+    /** key=channel idx, value=EPG 节目列表。懒加载在 IO 线程写、主线程读，需并发容器。 */
+    internal val epgCache = java.util.concurrent.ConcurrentHashMap<Int, List<IptvEpgProgram>>()
 
     /** EPG 缓存版本号，每次更新缓存时递增，用于触发 UI 刷新 */
     internal val _epgCacheVersion = MutableStateFlow(0)
@@ -525,7 +533,8 @@ internal var switchPlayJob: Job? = null
     val currentEpg: StateFlow<List<IptvEpgProgram>> = _currentEpg.asStateFlow()
 
     /** key=channel idx, value=该频道 EPG 的匹配来源（信息弹窗展示"匹配到哪个源/哪个频道"） */
-    internal val epgMetaCache = mutableMapOf<Int, com.iptv.scanner.editor.pro.data.EpgMatchMeta>()
+    internal val epgMetaCache =
+        java.util.concurrent.ConcurrentHashMap<Int, com.iptv.scanner.editor.pro.data.EpgMatchMeta>()
 
     internal val _currentEpgMeta = MutableStateFlow<com.iptv.scanner.editor.pro.data.EpgMatchMeta?>(null)
     val currentEpgMeta: StateFlow<com.iptv.scanner.editor.pro.data.EpgMatchMeta?> =
