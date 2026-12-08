@@ -1116,6 +1116,20 @@ jobs:
               print(f"  - {name}")
           PY
 
+      - name: Remove existing draft release (full run)
+        # 同一 tag 重跑时可能残留上次门禁失败留下的 draft；同名创建会报 already_exists。
+        # 这里按 id 删除草稿后重建，只删 draft，绝不动已公开的 release。
+        if: inputs.only_platform == ''
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
+            --jq ".[] | select(.tag_name == \"${RELEASE_TAG}\" and .draft == true) | .id" |
+          while read -r release_id; do
+            [ -z "$release_id" ] && continue
+            echo "删除已存在的 draft release: id=${release_id}"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${release_id}"
+          done
+
       - name: Create draft release (full run)
         if: inputs.only_platform == ''
         uses: softprops/action-gh-release@v2
@@ -1142,26 +1156,34 @@ jobs:
           overwrite_files: true
 
       - name: Verify release assets
+        # GET /releases/tags/{tag} 对 draft 一律 404；改用 gh release view（能读到草稿），
+        # 再校验 draft 状态与资产清单。逻辑内联，避免依赖 tag 提交里不存在的文件。
         run: |
           set -euo pipefail
-          RELEASE_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}")
-          if [ -z "$ONLY_PLATFORM" ]; then
-            IS_DRAFT=$(printf '%s' "$RELEASE_JSON" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["draft"]).lower())')
-            if [ "$IS_DRAFT" != "true" ]; then
-              echo "::error::完整发布时 release 必须处于 draft 状态，拒绝继续"
-              exit 1
-            fi
-          fi
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,isDraft,assets > /tmp/release.json
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
 
-          printf '%s' "$RELEASE_JSON" | python3 -c 'import json,sys; [print(a["name"]) for a in json.load(sys.stdin)["assets"]]' | sort > /tmp/remote-assets.txt
-          ( cd release-assets && ls -1 ) | sort > /tmp/local-assets.txt
-          MISSING=$(comm -23 /tmp/local-assets.txt /tmp/remote-assets.txt)
-          if [ -n "$MISSING" ]; then
-            echo "::error::release 缺少以下资产:"
-            echo "$MISSING"
-            exit 1
-          fi
-          echo "release 资产校验通过"
+          data = json.loads(pathlib.Path("/tmp/release.json").read_text(encoding="utf-8"))
+          only_platform = os.environ.get("ONLY_PLATFORM", "").strip()
+          if not only_platform and not data.get("isDraft"):
+              sys.exit("完整发布时 release 必须处于 draft 状态，拒绝继续")
+
+          local = sorted(path.name for path in pathlib.Path("release-assets").iterdir())
+          remote = sorted(asset["name"] for asset in data.get("assets", []))
+          missing = sorted(set(local) - set(remote))
+          if missing:
+              print("::error::release 缺少以下资产:")
+              for name in missing:
+                  print(name)
+              sys.exit(1)
+
+          print("release 资产校验通过")
+          PY
 
       - name: Publish release (full run)
         # 只有上面的资产清单与 draft 校验全部通过才会走到这里；
