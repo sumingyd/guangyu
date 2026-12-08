@@ -494,7 +494,7 @@ class PlaylistPanelMixin:
             on_double_click=self._on_channel_double_clicked,
             on_context_menu=self._on_sub_channel_context_menu,
         )
-        self.sub_channel_list.setToolTip(tr('sub_channel_list_tooltip', '订阅频道列表，双击播放，右键打开菜单'))
+        self.sub_channel_list.setToolTip(tr('sub_channel_list_tooltip', '订阅频道列表，单击播放，右键打开菜单'))
         sub_layout.addWidget(self.sub_channel_list, 1)
 
         self.sub_empty_label = EmptyStateLabel(
@@ -538,7 +538,7 @@ class PlaylistPanelMixin:
             on_double_click=self._on_channel_double_clicked,
             on_context_menu=self._on_local_channel_context_menu,
         )
-        self.local_channel_list.setToolTip(tr('local_channel_list_tooltip', '本地频道列表，双击播放，Ctrl/Shift 多选，右键打开菜单'))
+        self.local_channel_list.setToolTip(tr('local_channel_list_tooltip', '本地频道列表，单击播放，Ctrl/Shift 多选，右键打开菜单'))
         # 本地列表允许 Ctrl/Shift 多选，右键菜单可对选中项批量删除
         self.local_channel_list.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -561,7 +561,7 @@ class PlaylistPanelMixin:
         fav_layout.setSpacing(4)
 
         self.fav_channel_list = self._create_channel_list_widget(
-            on_click=self.favorites_ctrl.on_favorite_item_clicked,
+            on_double_click=self.favorites_ctrl.on_favorite_item_clicked,
             on_context_menu=self.favorites_ctrl.show_favorites_context_menu,
         )
         self.fav_channel_list.setToolTip(tr('fav_channel_list_tooltip', '收藏频道列表，双击播放，右键管理收藏'))
@@ -580,7 +580,7 @@ class PlaylistPanelMixin:
         history_layout.setSpacing(4)
 
         self.history_channel_list = self._create_channel_list_widget(
-            on_click=self.favorites_ctrl.on_history_item_clicked,
+            on_double_click=self.favorites_ctrl.on_history_item_clicked,
             on_context_menu=self.favorites_ctrl.show_history_context_menu,
         )
         self.history_channel_list.setToolTip(tr('history_channel_list_tooltip', '播放历史列表，双击播放，右键管理历史'))
