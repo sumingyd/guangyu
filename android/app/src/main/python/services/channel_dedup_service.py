@@ -71,6 +71,34 @@ def carry_over_channel_state(new_channels: List[Dict[str, Any]],
     return new_channels
 
 
+def merge_channel_blocks_with_origin(local_channels: List[Dict[str, Any]],
+                                     sub_channels: List[Dict[str, Any]],
+                                     fill_missing: bool = True
+                                     ) -> Tuple[List[Dict[str, Any]], List[Tuple[str, int]]]:
+    """聚合并返回每个结果条目在原始块中的位置。
+
+    返回的频道对象就是传入列表中的原对象（不复制），写回时可直接修改；
+    origins 与 merged 一一对应，元素为 ('local'|'subscription', 块内下标)。
+    fill_missing=False 时只计算顺序，不修改任何频道对象（供只读解析下标使用）。
+    """
+    merged: List[Dict[str, Any]] = []
+    origins: List[Tuple[str, int]] = []
+    seen: Dict[str, int] = {}
+    blocks = (('local', local_channels or []), ('subscription', sub_channels or []))
+    for block, channels in blocks:
+        for block_index, ch in enumerate(channels):
+            key = normalize_stream_url(ch.get('url', ''))
+            if key and key in seen:
+                if fill_missing:
+                    ChannelDedupService._fill_missing(merged[seen[key]], ch)
+                continue
+            if key:
+                seen[key] = len(merged)
+            merged.append(ch)
+            origins.append((block, block_index))
+    return merged, origins
+
+
 def merge_channel_blocks(local_channels: List[Dict[str, Any]],
                          sub_channels: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """把「本地块 + 订阅块」聚合成一张频道表（本地块在前、订阅块在后）。
@@ -80,17 +108,7 @@ def merge_channel_blocks(local_channels: List[Dict[str, Any]],
     - 同地址保留第一条（本地优先），并把后面条目缺失的元数据补到保留条目
     - 同名不同地址全部保留（不同分辨率/线路）
     """
-    merged: List[Dict[str, Any]] = []
-    seen: Dict[str, int] = {}
-    for ch in list(local_channels or []) + list(sub_channels or []):
-        key = normalize_stream_url(ch.get('url', ''))
-        if key and key in seen:
-            ChannelDedupService._fill_missing(merged[seen[key]], ch)
-            continue
-        if key:
-            seen[key] = len(merged)
-        merged.append(ch)
-    return merged
+    return merge_channel_blocks_with_origin(local_channels, sub_channels)[0]
 
 
 class ChannelDedupService:

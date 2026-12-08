@@ -270,6 +270,37 @@ def _get_all_channels():
     return []
 
 
+def _get_desktop_channel_origin(mw, aggregate_index: int):
+    """把聚合表下标解析为桌面端真实块位置。
+
+    返回 (块名, 块列表, 块内下标)；越界或非桌面窗口返回 None。
+    只计算顺序、不复制/不修改频道对象，避免在请求线程里产生副作用。
+    """
+    if mw is None:
+        return None
+    # 必须保留原列表引用：删除操作要直接从 _local_channels/_sub_channels 中移除
+    local = getattr(mw, '_local_channels', None)
+    if not isinstance(local, list):
+        local = []
+    sub = getattr(mw, '_sub_channels', None)
+    if not isinstance(sub, list):
+        sub = []
+    from services.channel_dedup_service import merge_channel_blocks_with_origin
+    _, origins = merge_channel_blocks_with_origin(local, sub, fill_missing=False)
+    if not (0 <= aggregate_index < len(origins)):
+        return None
+    block, block_index = origins[aggregate_index]
+    block_list = local if block == 'local' else sub
+    return block, block_list, block_index
+
+
+def _schedule_desktop_rebuild(mw):
+    """在 Qt 主线程重建聚合表（频道块只能由主线程修改）"""
+    rebuild = getattr(mw, '_rebuild_channel_aggregation', None)
+    if callable(rebuild):
+        rebuild()
+
+
 def _call_model_on_qt_thread(model, func, *args, **kwargs):
     """Qt 模型只能在所属线程操作：跨线程调用投递回主线程，避免界面错乱/崩溃"""
     try:
@@ -976,7 +1007,7 @@ async def handle_channels_list(request):
         page = max(1, int(request.rel_url.query.get('page', '1')))
         page_size = min(500, max(1, int(request.rel_url.query.get('size', '100'))))
         from services.validity_tiers import INVALID, VALID, channel_tier
-        channels = []
+        matched_indices = []
         for i, ch in enumerate(all_channels):
             if valid_only == '1' and channel_tier(ch) != VALID:
                 continue
@@ -990,11 +1021,15 @@ async def handle_channels_list(request):
                 continue
             if source_filter == 'sub' and not ch.get('source', ''):
                 continue
-            channels.append({**ch, '_index': i})
-        total_filtered = len(channels)
+            matched_indices.append(i)
+        total_filtered = len(matched_indices)
         start = (page - 1) * page_size
         end = start + page_size
-        page_items = channels[start:end]
+        # 只为本页条目复制 dict，避免为全量过滤结果重复复制一遍
+        page_items = [
+            {**all_channels[i], '_index': i}
+            for i in matched_indices[start:end]
+        ]
         # 分组按 M3U 文件中的首次出现顺序（保持原序，去重），与 PC 端 _update_groups_for 逻辑一致
         groups = list(dict.fromkeys(ch.get('group', '') for ch in all_channels if ch.get('group')))
         return _json_success(
@@ -1053,22 +1088,21 @@ async def handle_channel_update(request):
         return _json_error('没有可更新的字段')
     mw = get_main_window()
     if mw is not None and hasattr(mw, '_local_channels'):
-        # 桌面端：下标按聚合顺序（本地块在前、订阅块在后）寻址
+        # 桌面端：下标按聚合顺序（本地块在前、订阅块在后）寻址。
+        # 聚合表会去掉订阅块里与本地重复的地址，不能简单用 idx - len(local) 换算。
+        origin = _get_desktop_channel_origin(mw, idx)
+        if origin is None:
+            return _json_error('频道不存在', 404)
+
         def _apply_update():
-            local_list = getattr(mw, '_local_channels', []) or []
-            if 0 <= idx < len(local_list):
-                local_list[idx].update(data)
-            else:
-                sub_list = getattr(mw, '_sub_channels', []) or []
-                sub_idx = idx - len(local_list)
-                if 0 <= sub_idx < len(sub_list):
-                    sub_list[sub_idx].update(data)
-                else:
-                    return
-            rebuild = getattr(mw, '_rebuild_channel_aggregation', None)
-            if callable(rebuild):
-                rebuild()
-        _call_model_on_qt_thread(mw, _apply_update)
+            resolved = _get_desktop_channel_origin(mw, idx)
+            if resolved is None:
+                return
+            _, block_list, block_index = resolved
+            block_list[block_index].update(data)
+            _schedule_desktop_rebuild(mw)
+        if not _call_model_on_qt_thread(mw, _apply_update):
+            return _json_error('更新失败', 500)
         return _json_success()
     if model and 0 <= idx < model.rowCount():
         _call_model_on_qt_thread(model, model.update_channel, idx, data)
@@ -1087,21 +1121,21 @@ async def handle_channel_delete(request):
         return _json_error('无效的频道ID')
     mw = get_main_window()
     if mw is not None and hasattr(mw, '_local_channels'):
-        # 桌面端：下标按聚合顺序（本地块在前、订阅块在后）寻址
+        # 桌面端：下标按聚合顺序（本地块在前、订阅块在后）寻址。
+        # 聚合表会去掉订阅块里与本地重复的地址，不能简单用 idx - len(local) 换算。
+        origin = _get_desktop_channel_origin(mw, idx)
+        if origin is None:
+            return _json_error('频道不存在', 404)
+
         def _apply_delete():
-            local_list = getattr(mw, '_local_channels', []) or []
-            if 0 <= idx < len(local_list):
-                local_list.pop(idx)
-            else:
-                sub_list = getattr(mw, '_sub_channels', []) or []
-                sub_idx = idx - len(local_list)
-                if not (0 <= sub_idx < len(sub_list)):
-                    return
-                sub_list.pop(sub_idx)
-            rebuild = getattr(mw, '_rebuild_channel_aggregation', None)
-            if callable(rebuild):
-                rebuild()
-        _call_model_on_qt_thread(mw, _apply_delete)
+            resolved = _get_desktop_channel_origin(mw, idx)
+            if resolved is None:
+                return
+            _, block_list, block_index = resolved
+            block_list.pop(block_index)
+            _schedule_desktop_rebuild(mw)
+        if not _call_model_on_qt_thread(mw, _apply_delete):
+            return _json_error('删除失败', 500)
         return _json_success()
     if model and 0 <= idx < model.rowCount():
         _call_model_on_qt_thread(model, model.remove_channel, idx)
@@ -1164,8 +1198,22 @@ async def handle_channels_import(request):
     try:
         from services.m3u_parser import parse_m3u_content
         channels, _ = parse_m3u_content(content)
-        # 标记为手动导入（source=''），在 Android 端 LOCAL tab 显示
-        # 同时补全 id 字段（与 android_bridge.py import_channels 对齐）
+        # 标记为手动导入（source=''），在 Android 端 LOCAL tab / 桌面端本地块显示
+        mw = get_main_window()
+        if mw is not None and hasattr(mw, '_local_channels'):
+            # 桌面端：导入到本地块并重建聚合表（此前只写独立模式上下文，桌面端空转）
+            base_id = len(getattr(mw, '_local_channels', None) or [])
+            for i, c in enumerate(channels):
+                c['source'] = ''
+                c.setdefault('id', base_id + i + 1)
+
+            def _apply_import():
+                mw._local_channels.extend(dict(c) for c in channels)
+                _schedule_desktop_rebuild(mw)
+            if not _call_model_on_qt_thread(mw, _apply_import):
+                return _json_error('导入失败', 500)
+            return _json_success(imported=len(channels))
+        # 独立模式（Android）：写上下文并持久化
         ctx = get_context()
         if not ctx or not hasattr(ctx, '_channels'):
             return _json_error('上下文未初始化', 503)
@@ -1206,10 +1254,45 @@ async def handle_channels_batch(request):
     if not channels:
         return _json_error('暂无频道数据')
 
+    mw = get_main_window()
+    desktop_mode = mw is not None and hasattr(mw, '_local_channels')
+    # 记录操作前快照，用于把批量结果精确写回桌面端真实频道块
+    original_channels = [dict(ch) for ch in channels]
     model = get_channel_model() if ctx else None
 
-    async def _persist():
-        """持久化修改到模型或缓存"""
+    async def _persist(sort_key=None):
+        """持久化修改：桌面端写回本地/订阅块，独立模式写回上下文缓存"""
+        if desktop_mode:
+            updates = {}
+            for i, ch in enumerate(channels):
+                if i >= len(original_channels):
+                    continue
+                orig = original_channels[i]
+                diff = {k: v for k, v in ch.items() if orig.get(k) != v}
+                if diff:
+                    updates[i] = diff
+
+            def _apply_batch():
+                for i, fields in updates.items():
+                    resolved = _get_desktop_channel_origin(mw, i)
+                    if resolved is None:
+                        continue
+                    _, block_list, block_index = resolved
+                    block_list[block_index].update(fields)
+                if sort_key is not None:
+                    # 聚合表由「本地块 + 订阅块」拼成，排序必须落到两个块本身才能保存
+                    for attr in ('_local_channels', '_sub_channels'):
+                        block = getattr(mw, attr, None)
+                        if isinstance(block, list):
+                            block[:] = sorted(block, key=sort_key)
+                _schedule_desktop_rebuild(mw)
+
+            _call_model_on_qt_thread(mw, _apply_batch)
+            return
+        if sort_key is not None and ctx and hasattr(ctx, '_channels'):
+            # 独立模式下 channels 只是列表副本，原地排序不会影响真实数据
+            with getattr(ctx, '_channels_lock', _noop_lock):
+                ctx._channels[:] = sorted(ctx._channels, key=sort_key)
         if model:
             # Qt 模型信号必须在主线程发射（本协程运行在事件循环线程）
             try:
@@ -1344,7 +1427,7 @@ async def handle_channels_batch(request):
         sorted_channels = sorted(channels, key=_sort_key)
         # 原地替换列表内容
         channels[:] = sorted_channels
-        await _persist()
+        await _persist(sort_key=_sort_key)
         return _json_success(total=len(channels))
 
     else:
@@ -1982,6 +2065,7 @@ async def handle_stream_proxy(request):
     if scheme not in _PROXYABLE_STREAM_PROTOCOLS:
         return _json_error(f'该协议不支持 HTTP 流代理: {scheme}', 400)
     session = await _get_stream_session()
+    prepared = False
     try:
         async with session.get(stream_url) as resp:
             if resp.status >= 400:
@@ -1994,6 +2078,7 @@ async def handle_stream_proxy(request):
                 headers={'Content-Type': content_type}
             )
             await response.prepare(request)
+            prepared = True
             async for chunk in resp.content.iter_chunked(8192):
                 await response.write(chunk)
             await response.write_eof()
@@ -2002,11 +2087,19 @@ async def handle_stream_proxy(request):
         raise
     except ConnectionResetError:
         # 客户端断开连接，正常终止
+        if prepared:
+            response.force_close()
+            return response
         return web.Response(status=499)
     except Exception as e:
         logger.error(f"流代理失败: {redact_url(stream_url)} - {e}")
         logger.exception(f'流代理失败:')
-        return _json_error(f'流代理失败:', 502)
+        if prepared:
+            # 响应头已发出，不能再返回新的 json 响应，否则二次发送会抛异常
+            with contextlib.suppress(Exception):
+                response.force_close()
+            return response
+        return _json_error(f'流代理失败: {type(e).__name__}', 502)
 
 
 # ===================== 播放器远程控制 =====================
@@ -2054,18 +2147,35 @@ async def handle_player_hdr(request):
         return _json_error(f'无效的 HDR 模式: {mode}，支持: disable, tonemap, passthrough')
     from services.mpv_hdr import normalize_hdr_mode
     mode = normalize_hdr_mode(mode)
+    from server.app import is_shutting_down
+    if is_shutting_down():
+        return _json_error('服务正在关闭', 503)
     pc = _get_player()
     if not pc:
         return _json_error('播放器未初始化', 503)
+    mw = get_main_window()
+    if mw is not None:
+        # 重新初始化 mpv 必须回到 Qt 主线程执行：
+        # 跨线程调用会与播放线程/退出清理竞争同一句柄，可能崩溃或泄漏。
+        # HTTP 只确认请求已投递，实际切换在主线程完成。
+        from utils.thread_safety import invoke_on_thread
+
+        def _reinit_hdr():
+            try:
+                pc.reinit_for_hdr_change(mode)
+            except Exception as e:
+                logger.error(f"主线程切换 HDR 模式失败: {type(e).__name__}")
+                logger.exception('主线程切换 HDR 失败:')
+        invoke_on_thread(mw, _reinit_hdr)
+        return _json_success(mode=mode, accepted=True)
     try:
-        # reinit_for_hdr_change 是阻塞操作（涉及 mpv 重新初始化）
-        # 放到线程池执行，避免阻塞 event loop
+        # 无窗口（独立模式）时没有 Qt 主线程，退化为工作线程执行
         await asyncio.to_thread(pc.reinit_for_hdr_change, mode)
         return _json_success(mode=mode)
     except Exception as e:
-        logger.error(f"切换 HDR 模式失败: {e}")
-        logger.exception(f'切换 HDR 失败:')
-        return _json_error(f'切换 HDR 失败:', 500)
+        logger.error(f"切换 HDR 模式失败: {type(e).__name__}")
+        logger.exception('切换 HDR 失败:')
+        return _json_error(f'切换 HDR 失败: {type(e).__name__}', 500)
 
 
 async def handle_player_screenshot(request):
@@ -2088,13 +2198,19 @@ async def handle_player_screenshot(request):
         fpath = os.path.join(cache_dir, fname)
         # 在线程池执行截图（send_command 是带锁的同步调用）
         ret = await asyncio.to_thread(pc.send_command, ['screenshot-to-file', fpath, mode])
-        if ret != 0 and not os.path.exists(fpath):
-            return _json_error('截图失败（mpv 返回错误）', 500)
+        # mpv 的命令可能先返回、写盘稍后完成，短暂等待文件真正落盘
+        deadline = _t.time() + 2.0
+        while _t.time() < deadline:
+            if os.path.exists(fpath) and os.path.getsize(fpath) > 0:
+                break
+            await asyncio.sleep(0.05)
+        if not (os.path.exists(fpath) and os.path.getsize(fpath) > 0):
+            return _json_error(f'截图失败（mpv 返回 {ret}，未生成文件）', 500)
         return _json_success(path=fpath)
     except Exception as e:
-        logger.error(f"截图失败: {e}")
+        logger.error(f"截图失败: {type(e).__name__}")
         logger.exception(f'截图失败:')
-        return _json_error(f'截图失败:', 500)
+        return _json_error(f'截图失败: {type(e).__name__}', 500)
 
 
 # ===================== 字幕在线下载 =====================

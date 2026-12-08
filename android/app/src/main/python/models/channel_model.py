@@ -145,6 +145,11 @@ class ChannelListModel(QtCore.QAbstractTableModel):
         # 原始频道数据存储（用于非隐藏状态下的保存）
         self._original_channel_data = {}
 
+        # URL -> 行号缓存：扫描回填详情时避免对全表反复线性查找
+        self._url_index: Dict[str, int] = {}
+        # 隐藏无效频道时记录被隐藏的条目（保持位置的轻量快照）
+        self._hidden_channel_entries = []
+
         # 排序状态
         self._sort_column = -1  # 当前排序列
         self._sort_order = QtCore.Qt.SortOrder.AscendingOrder  # 排序顺序
@@ -174,8 +179,25 @@ class ChannelListModel(QtCore.QAbstractTableModel):
     def _reset_filter_state(self):
         """列表内容被整体替换后，旧的筛选快照必须丢弃。"""
         self._is_hiding_invalid = False
+        self._hidden_channel_entries = []
+        self._url_index = {}
         if hasattr(self, '_original_channels'):
             del self._original_channels
+
+    def _find_row_by_url(self, url: str):
+        """按 URL 查找行号；缓存命中时 O(1)，失效时重建一次索引。"""
+        if not url:
+            return None
+        idx = self._url_index.get(url)
+        if (idx is not None and 0 <= idx < len(self.channels)
+                and self.channels[idx].get('url') == url):
+            return idx
+        self._url_index = {}
+        for i, ch in enumerate(self.channels):
+            key = ch.get('url')
+            if key and key not in self._url_index:
+                self._url_index[key] = i
+        return self._url_index.get(url)
 
     def sort_by_indices(self, row_order: list):
         """按指定行顺序重新排列频道"""
@@ -622,20 +644,58 @@ class ChannelListModel(QtCore.QAbstractTableModel):
 
     def hide_invalid(self):
         """只保留确证有效的频道（疑似与不可用一起隐藏）"""
-        if not hasattr(self, '_original_channels'):
-            self._original_channels = [dict(c) for c in self.channels]
+        from services.channel_dedup_service import normalize_stream_url
         from services.validity_tiers import VALID, channel_tier
+        if not hasattr(self, '_hidden_channel_entries'):
+            self._hidden_channel_entries = []
+        # 兼容外部（扫描对话框）读取的全量快照：已隐藏条目 + 当前频道
+        hidden_snapshot = [ch for _idx, _key, ch in self._hidden_channel_entries]
+        self._original_channels = (
+            [dict(c) for c in hidden_snapshot]
+            + [dict(c) for c in self.channels]
+        )
+        hidden_keys = {key for _idx, key, _ch in self._hidden_channel_entries}
+        for i, ch in enumerate(self.channels):
+            if channel_tier(ch) == VALID:
+                continue
+            key = normalize_stream_url(ch.get('url', ''))
+            if key and key in hidden_keys:
+                continue
+            self._hidden_channel_entries.append((i, key, dict(ch)))
+            if key:
+                hidden_keys.add(key)
         self.beginResetModel()
         self.channels = [c for c in self.channels if channel_tier(c) == VALID]
         self._is_hiding_invalid = True
         self.endResetModel()
 
     def show_all(self):
-        """显示所有频道"""
+        """显示所有频道。
+
+        以当前可见频道为准（保留隐藏期间的新增/编辑/删除），
+        只把隐藏时记下的无效/疑似频道按原位置补回，避免用旧快照覆盖新数据。
+        """
+        from services.channel_dedup_service import normalize_stream_url
+        restored = [dict(c) for c in self.channels]
+        present = {
+            normalize_stream_url(c.get('url', ''))
+            for c in restored
+            if c.get('url', '')
+        }
+        for idx, key, ch in sorted(
+            getattr(self, '_hidden_channel_entries', []),
+            key=lambda item: item[0],
+        ):
+            if key and key in present:
+                continue
+            insert_at = min(max(idx, 0), len(restored))
+            restored.insert(insert_at, dict(ch))
+            if key:
+                present.add(key)
         self.beginResetModel()
-        # 重新加载所有频道数据
-        if hasattr(self, '_original_channels'):
-            self.channels = [dict(c) for c in self._original_channels]
+        self.channels = restored
+        self._original_channels = [dict(c) for c in restored]
+        self._hidden_channel_entries = []
         self._is_hiding_invalid = False
         self.endResetModel()
 
@@ -1048,53 +1108,56 @@ class ChannelListModel(QtCore.QAbstractTableModel):
 
     def update_channel_by_url(self, url: str, channel_info: Dict[str, Any]) -> bool:
         """根据URL更新频道信息"""
-        for i, channel in enumerate(self.channels):
-            if channel.get('url') == url:
-                # 记录原始数据用于调试
-                old_name = channel.get('name', '')
-                old_group = channel.get('group', '')
-                old_groups = channel.get('_groups', [])
+        i = self._find_row_by_url(url)
+        if i is not None:
+            channel = self.channels[i]
+            # 记录原始数据用于调试
+            old_name = channel.get('name', '')
+            old_group = channel.get('group', '')
+            old_groups = channel.get('_groups', [])
 
-                # 更新频道数据
-                self.channels[i].update(channel_info)
+            # 更新频道数据
+            self.channels[i].update(channel_info)
 
-                # 同时更新原始数据存储（如果存在）
-                if url in self._original_channel_data:
-                    # 更新原始数据存储中的对应频道
-                    original_channel = self._original_channel_data[url]
-                    # 只更新原始数据中存在的字段
-                    for key in ['name', 'group', 'logo', 'tvg_id', 'resolution',
-                                'tvg_chno', 'tvg_shift', 'catchup', 'catchup_days', 'catchup_source']:
-                        if key in channel_info:
-                            original_channel[key] = channel_info[key]
+            # 同时更新原始数据存储（如果存在）
+            if url in self._original_channel_data:
+                # 更新原始数据存储中的对应频道
+                original_channel = self._original_channel_data[url]
+                # 只更新原始数据中存在的字段
+                for key in ['name', 'group', 'logo', 'tvg_id', 'resolution',
+                            'tvg_chno', 'tvg_shift', 'catchup', 'catchup_days', 'catchup_source']:
+                    if key in channel_info:
+                        original_channel[key] = channel_info[key]
 
-                # 更新名称和分组缓存
-                if 'name' in channel_info:
-                    self._name_cache.add(channel_info['name'])
-                    if old_name and old_name != channel_info['name']:
-                        self._name_cache.discard(old_name)
-                for g in channel_info.get('_groups', [channel_info.get('group', '')]):
-                    if g:
-                        self._group_cache.add(g)
-                for g in old_groups:
-                    if g:
-                        self._group_cache.discard(g)
+            # 更新名称和分组缓存
+            if 'name' in channel_info:
+                self._name_cache.add(channel_info['name'])
+                if old_name and old_name != channel_info['name']:
+                    self._name_cache.discard(old_name)
+            for g in channel_info.get('_groups', [channel_info.get('group', '')]):
+                if g:
+                    self._group_cache.add(g)
+            for g in old_groups:
+                if g:
+                    self._group_cache.discard(g)
 
-                # 发送数据变化信号，确保特定行更新 - 使用更全面的角色列表
-                top_left = self.index(i, 0)
-                # 使用实际列数而不是逻辑列数
-                bottom_right = self.index(i, len(self.headers) - 1)
-                self.dataChanged.emit(top_left, bottom_right, [
-                    QtCore.Qt.ItemDataRole.DisplayRole,
-                    QtCore.Qt.ItemDataRole.DecorationRole,
-                    QtCore.Qt.ItemDataRole.BackgroundRole,
-                    QtCore.Qt.ItemDataRole.ForegroundRole
-                ])
+            # URL 变化后索引失效，按需重建
+            if channel_info.get('url') and channel_info['url'] != url:
+                self._url_index = {}
 
-                # 强制刷新整个视图以确保所有列都更新
-                self.layoutChanged.emit()
+            # 发送数据变化信号，确保特定行更新 - 使用更全面的角色列表
+            top_left = self.index(i, 0)
+            # 使用实际列数而不是逻辑列数
+            bottom_right = self.index(i, len(self.headers) - 1)
+            self.dataChanged.emit(top_left, bottom_right, [
+                QtCore.Qt.ItemDataRole.DisplayRole,
+                QtCore.Qt.ItemDataRole.DecorationRole,
+                QtCore.Qt.ItemDataRole.BackgroundRole,
+                QtCore.Qt.ItemDataRole.ForegroundRole
+            ])
 
-                return True
+            return True
+
         return False
 
     def update_channel(self, index: int, new_channel: Dict[str, Any]) -> bool:
