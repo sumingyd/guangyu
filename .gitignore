@@ -226,6 +226,9 @@ channel_mappings_cache.json
 channel_mappings_cache.json.etag
 epg_cache/
 screenshots/
+# 运行时数据（可能含本地路径/内网地址），不进仓库
+resume_positions.json
+temp_channels_cache.json
 
 # 台标缓存
 logo_cache/
