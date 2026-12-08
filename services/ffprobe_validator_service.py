@@ -147,53 +147,47 @@ class FfprobeStreamValidator:
             with self._process_lock:
                 self._active_processes[proc.pid] = proc
 
+            stdout_data = b''
+            stderr_data = b''
             try:
-                while proc.poll() is None:
+                deadline = start_time + max_wait
+                while True:
                     if self._terminating:
                         try:
                             proc.kill()
-                            proc.wait(timeout=1)
+                            proc.communicate(timeout=1)
                         except Exception as e:
                             global_logger.debug(f"validate_stream: {e}")
                         result['error'] = '验证器正在关闭'
                         result['error_type'] = 'terminating'
                         return result
-                    elapsed = time.time() - start_time
-                    if elapsed > max_wait:
+                    remaining = deadline - time.time()
+                    if remaining <= 0:
                         try:
                             proc.kill()
-                            proc.wait(timeout=1)
+                            proc.communicate(timeout=1)
                         except Exception as e:
                             global_logger.debug(f"validate_stream: {e}")
-                        latency = int(elapsed * 1000)
+                        latency = int((time.time() - start_time) * 1000)
                         result['latency'] = latency
                         result['error'] = f'超时({timeout}秒)'
                         result['error_type'] = 'timeout'
                         return result
-                    time.sleep(0.2)
-
-                if proc.returncode is None:
-                    latency = int((time.time() - start_time) * 1000)
-                    result['latency'] = latency
-                    result['error'] = f'超时({timeout}秒)'
-                    result['error_type'] = 'timeout'
-                    return result
+                    try:
+                        # communicate 会持续排空 stdout/stderr，避免管道写满后
+                        # 子进程阻塞、父进程空等直到超时
+                        stdout_data, stderr_data = proc.communicate(
+                            timeout=min(0.2, remaining)
+                        )
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
             finally:
                 with self._process_lock:
                     self._active_processes.pop(proc.pid, None)
 
-
             latency = int((time.time() - start_time) * 1000)
             result['latency'] = latency
-
-            stdout_data = proc.stdout.read() if proc.stdout else b''
-            stderr_data = proc.stderr.read() if proc.stderr else b''
-            
-            try:
-                proc.stdout.close()
-                proc.stderr.close()
-            except Exception as e:
-                global_logger.debug(f"validate_stream: {e}")
 
             stderr_output = stderr_data.decode('utf-8', errors='ignore').strip()
 

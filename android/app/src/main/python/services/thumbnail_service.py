@@ -14,6 +14,7 @@ from services.mpv_common import (
     create_mpv_handle,
     initialize_mpv,
     destroy_mpv,
+    terminate_destroy_mpv,
     set_option_string as _mpv_set_option_string,
     send_command as _mpv_send_command,
     wait_for_specific_event,
@@ -147,7 +148,12 @@ def _capture_single(url: str, timeout: int = 8, wid: int = 0, force: bool = Fals
         return None
     finally:
         if handle:
-            destroy_mpv(handle)
+            # 先让 mpv 退出事件循环，再销毁句柄，避免截图线程残留事件/资源
+            try:
+                _mpv_send_command(handle, ['quit'])
+            except Exception:
+                pass
+            terminate_destroy_mpv(handle)
 
 
 class ThumbnailService(QObject):
@@ -184,7 +190,7 @@ class ThumbnailService(QObject):
                         self._queue.append((name, url, False))
                         existing_urls.add(url)
                         added = True
-            if added and not self._running:
+            if added and not self._running and not self._worker_alive():
                 self._stop_event.clear()
                 self._running = True
                 need_start = True
@@ -195,12 +201,19 @@ class ThumbnailService(QObject):
                 target=self._worker, daemon=True, name="thumbnail-worker")
             self._thread.start()
 
+    def _worker_alive(self) -> bool:
+        return bool(self._thread and self._thread.is_alive())
+
     def stop(self):
         self._stop_event.set()
         self._running = False
-        if self._thread and self._thread.is_alive():
+        if self._worker_alive():
             self._thread.join(timeout=3)
-        self._thread = None
+        # 线程仍在收尾时保留引用，下次 capture_channels 不会重复启动第二个 worker
+        if self._worker_alive():
+            logger.warning("缩略图工作线程未在3秒内退出，将在当前任务结束后自行退出")
+        else:
+            self._thread = None
         with self._lock:
             self._queue.clear()
 

@@ -43,6 +43,8 @@ class ClipExportService:
         # 当前正在运行的子进程
         self._proc = None
         self._proc_lock = threading.Lock()
+        # 已成功预留导出槽位（从校验完成到子进程登记之间也不能被第二个任务插入）
+        self._busy = False
         # 是否请求取消
         self._cancel = False
 
@@ -57,7 +59,20 @@ class ClipExportService:
 
     def is_busy(self) -> bool:
         with self._proc_lock:
-            return self._proc is not None
+            return self._busy or self._proc is not None
+
+    def _reserve(self) -> bool:
+        """原子预留导出槽位；防止两个任务同时通过 is_busy 检查后都启动。"""
+        with self._proc_lock:
+            if self._busy:
+                return False
+            self._busy = True
+            return True
+
+    def _release(self):
+        with self._proc_lock:
+            self._busy = False
+            self._proc = None
 
     def cancel(self):
         """请求取消当前导出"""
@@ -136,6 +151,11 @@ class ClipExportService:
             cmd += ['-c:v', 'libx264', '-preset', 'fast', '-crf', '22',
                     '-c:a', 'aac', '-b:a', '128k']
         cmd += ['-avoid_negative_ts', 'make_zero', output_path]
+        # 校验全部通过后再原子占位，避免两个点击同时通过前面的 is_busy 检查
+        if not self._reserve():
+            if done_callback:
+                done_callback(False, self._tr('clip_export_busy', '已有导出任务在运行'))
+            return
         # 异步执行
         self._cancel = False
         t = threading.Thread(target=self._run_export,
@@ -191,6 +211,11 @@ class ClipExportService:
         # 临时目录
         tmp_dir = os.path.join(os.path.dirname(output_path), f'_gif_tmp_{int(time.time())}')
         os.makedirs(tmp_dir, exist_ok=True)
+        if not self._reserve():
+            self._cleanup_tmp(tmp_dir)
+            if done_callback:
+                done_callback(False, self._tr('clip_export_busy', '已有导出任务在运行'))
+            return
         # 异步执行
         self._cancel = False
         t = threading.Thread(
@@ -203,6 +228,15 @@ class ClipExportService:
 
     # ---------- 工作线程 ----------
     def _run_export(self, cmd, output_path, done_callback):
+        try:
+            if self._cancel:
+                self._call(done_callback, False, self._tr('clip_export_cancelled', '已取消'))
+                return
+            self._run_export_inner(cmd, output_path, done_callback)
+        finally:
+            self._release()
+
+    def _run_export_inner(self, cmd, output_path, done_callback):
         try:
             logger.info(f"切片导出: {' '.join(cmd)}")
             proc = subprocess.Popen(
@@ -245,8 +279,18 @@ class ClipExportService:
             self._call(done_callback, False,
                        self._tr('clip_export_exception', '异常: {err}').format(err=e))
 
-    def _run_gif(self, ffmpeg, source, start_sec, duration, tmp_dir,
-                 output_path, width, fps, done_callback):
+    def _run_gif(self, *args):
+        try:
+            if self._cancel:
+                self._call(args[-1], False, self._tr('clip_export_cancelled', '已取消'))
+                self._cleanup_tmp(args[4])
+                return
+            self._run_gif_inner(*args)
+        finally:
+            self._release()
+
+    def _run_gif_inner(self, ffmpeg, source, start_sec, duration, tmp_dir,
+                       output_path, width, fps, done_callback):
         tmp_pattern = os.path.join(tmp_dir, 'frame_%05d.png')
         try:
             # 1. 抽帧

@@ -43,6 +43,10 @@ class SubscriptionManager(Singleton):
         self._update_callbacks = []
         # 全量 EPG 加载单飞锁：同一时刻只允许一个 load_all_epg_data 在跑
         self._epg_load_lock = threading.Lock()
+        # 合并请求等待正在执行的那次加载，并复用它的结果
+        self._epg_load_cond = threading.Condition()
+        self._epg_load_running = False
+        self._epg_load_result = False
         # 同一 URL 的下载单飞/结果复用表：{url: {'lock': Lock, 'ts': float, 'data': dict|None}}
         self._epg_download_entries = {}
         self._epg_download_guard = threading.Lock()
@@ -311,11 +315,40 @@ class SubscriptionManager(Singleton):
         if not self._epg_load_lock.acquire(blocking=False):
             logger.info("已有 EPG 全量加载在进行中，本次请求合并等待其完成")
             if status_callback:
-                status_callback("EPG 正在加载中，已合并本次请求")
-            return True
+                status_callback("EPG 正在加载中，等待其完成")
+            cond = getattr(self, '_epg_load_cond', None)
+            if cond is None:
+                cond = threading.Condition()
+                self._epg_load_cond = cond
+            deadline = _time.time() + 300
+            with cond:
+                while (self._epg_load_lock.locked()
+                       or getattr(self, '_epg_load_running', False)):
+                    remaining = deadline - _time.time()
+                    if remaining <= 0:
+                        logger.warning("等待 EPG 全量加载完成超时，本次请求返回失败")
+                        return False
+                    # 释放条件锁，让执行线程可以通知完成
+                    cond.wait(min(remaining, 0.2))
+                return bool(getattr(self, '_epg_load_result', False))
+        result = False
+        cond = getattr(self, '_epg_load_cond', None)
+        if cond is None:
+            cond = threading.Condition()
+            self._epg_load_cond = cond
+        with cond:
+            self._epg_load_running = True
+            self._epg_load_result = False
         try:
-            return self._load_all_epg_data_inner(status_callback, force_download=force_download)
+            result = self._load_all_epg_data_inner(
+                status_callback, force_download=force_download
+            )
+            return result
         finally:
+            with cond:
+                self._epg_load_result = bool(result)
+                self._epg_load_running = False
+                cond.notify_all()
             self._epg_load_lock.release()
 
     def _load_all_epg_data_inner(self, status_callback=None, force_download: bool = False) -> bool:

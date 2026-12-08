@@ -864,6 +864,19 @@ class UpdateController:
             text
         )
 
+    def _shutdown_before_restart(self):
+        """启动新进程前执行与正常退出相同的清理。
+
+        必须在 Popen 之前完成：否则旧进程的 HTTP 服务/播放器仍占用端口和
+        文件句柄，新进程启动时可能绑定失败或读到半写入的配置。
+        """
+        handler = getattr(getattr(self, 'window', None), 'event_handler', None)
+        if handler is not None and hasattr(handler, 'shutdown_for_restart'):
+            try:
+                handler.shutdown_for_restart()
+            except Exception as e:
+                logger.error(f"更新重启清理失败，仍继续启动新版本: {e}")
+
     def _install_windows(self, filepath):
         """Windows: 用下载包替换当前 exe
 
@@ -884,6 +897,7 @@ class UpdateController:
             return False
 
         try:
+            self._shutdown_before_restart()
             subprocess.Popen(
                 [target_exe],
                 cwd=os.path.dirname(target_exe),
@@ -893,6 +907,8 @@ class UpdateController:
             logger.error(f"Windows 新版本启动失败，回滚旧版本: {e}")
             restore_backup(backup, target_exe)
             self._show_install_error(f"{target_exe}\n{e}")
+            # 清理已执行，当前进程不再适合继续运行，提示后退出，避免半死状态
+            QApplication.quit()
             return False
 
         _remove_path(backup)
@@ -928,11 +944,13 @@ class UpdateController:
             return False
 
         try:
+            self._shutdown_before_restart()
             subprocess.Popen(['open', target_app], env=build_restart_env())
         except Exception as e:
             logger.error(f"macOS 新版本启动失败，回滚旧版本: {e}")
             restore_backup(backup, target_app)
             self._show_install_error(f"{target_app}\n{e}")
+            QApplication.quit()
             return False
 
         _remove_path(backup)
@@ -969,6 +987,7 @@ class UpdateController:
             return False
 
         try:
+            self._shutdown_before_restart()
             subprocess.Popen(
                 [target_exe],
                 start_new_session=True,
@@ -978,6 +997,7 @@ class UpdateController:
             logger.error(f"Linux 新版本启动失败，回滚旧版本: {e}")
             restore_backup(backup, target_exe)
             self._show_install_error(f"{target_exe}\n{e}")
+            QApplication.quit()
             return False
 
         _remove_path(backup)

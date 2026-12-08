@@ -22,6 +22,19 @@ DEFAULT_BLACK_THRESHOLD = 16
 MIN_ASPECT_RATIO = 0.5
 
 
+def _wait_for_screenshot(path: str, timeout: float = 2.0) -> bool:
+    """等待 mpv 截图真正落盘（send_command 返回时文件可能还没写完）。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if os.path.exists(path) and os.path.getsize(path) > 0:
+                return True
+        except OSError:
+            pass
+        time.sleep(0.05)
+    return False
+
+
 class AutoCropService:
     """动态裁剪黑边服务"""
 
@@ -87,7 +100,7 @@ class AutoCropService:
             os.makedirs(cache_dir, exist_ok=True)
             tmp_path = os.path.join(cache_dir, f'frame_{int(time.time())}.png')
             ret = pc.send_command(['screenshot-to-file', tmp_path, 'video'])
-            if ret != 0 or not os.path.exists(tmp_path):
+            if ret != 0 or not _wait_for_screenshot(tmp_path):
                 self._finish(done_callback, False, None, '截图失败')
                 return
             # 2. 用 PIL 分析

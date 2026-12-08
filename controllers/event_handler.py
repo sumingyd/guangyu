@@ -1019,6 +1019,19 @@ class EventHandler:
 
     def closeEvent(self, event):
         """窗口关闭事件"""
+        self.shutdown_for_restart()
+        event.accept()
+        try:
+            QApplication.instance().quit()
+        except Exception as e:
+            logger.debug(f"应用退出失败: {e}")
+
+    def shutdown_for_restart(self):
+        """执行完整的退出清理（不关闭事件、不退出事件循环）。
+
+        在线更新重启时先调用本方法，确保 HTTP 服务、mpv、外部进程和配置
+        都处理完毕，再启动新进程，避免新旧进程抢端口或旧进程残留资源。
+        """
         logger.debug("关闭事件 - 清理所有资源")
 
         if hasattr(self.window, '_stop_auto_hide_timer'):
@@ -1301,14 +1314,6 @@ class EventHandler:
             ServerContext._instance = None
         except Exception as e:
             logger.debug(f"清理 ServerContext 失败: {e}")
-
-        # 8. 退出应用
-        event.accept()
-
-        try:
-            QApplication.instance().quit()
-        except Exception as e:
-            logger.debug(f"应用退出失败: {e}")
 
     def register_shortcut(self, key_sequence: str, callback):
         """注册自定义快捷键"""

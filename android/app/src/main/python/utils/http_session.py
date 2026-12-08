@@ -18,6 +18,8 @@ except ImportError:
 _session = None
 _probe_session = None
 _lock = threading.Lock()
+# 保护会话 headers/proxies 的运行期改写；requests.Session 本身不是线程安全的
+_config_lock = threading.RLock()
 
 DEFAULT_TIMEOUT = 30.0
 # 连接池与扫描线程上限（32）对齐，避免高并发下「Connection pool is full, discarding connection」
@@ -59,6 +61,26 @@ def _read_config(section, key, default=''):
 
 
 def _apply_runtime_config(session):
+    """串行化并仅在配置变化时改写共享会话，避免并发请求互相踩 headers/proxies。"""
+    global _direct_mode
+    proxy_url = str(_read_config('Playback', 'http_proxy', '') or '').strip()
+    user_agent = (_read_config('Network', 'user_agent', '')
+                  or _read_config('Playback', 'user_agent', ''))
+    raw_headers = str(_read_config('Playback', 'http_headers', '') or '')
+    referer = str(_read_config('Playback', 'http_referer', '') or '').strip()
+    if not referer:
+        referer = str(_read_config('Network', 'referer', '') or '').strip()
+    with _config_lock:
+        snapshot = (proxy_url, user_agent, raw_headers, referer, _direct_mode)
+        if getattr(session, '_isep_config_snapshot', None) == snapshot:
+            return
+        _apply_runtime_config_locked(session)
+        session._isep_config_snapshot = (
+            proxy_url, user_agent, raw_headers, referer, _direct_mode
+        )
+
+
+def _apply_runtime_config_locked(session):
     """每次取会话时同步代理与默认请求头，保证运行期修改配置即时生效
 
     配置来源统一到「设置 → 网络 → 流媒体请求」：
@@ -87,6 +109,10 @@ def _apply_runtime_config(session):
                   or _read_config('Playback', 'user_agent', ''))
     if user_agent:
         session.headers['User-Agent'] = user_agent
+    elif getattr(session, '_isep_user_agent', ''):
+        # 配置清空后要移除上一次写入的 UA，否则会一直带着旧值
+        session.headers.pop('User-Agent', None)
+    session._isep_user_agent = user_agent or ''
     # 自定义请求头：整体替换，并在配置清空时移除上一次写入的键
     desired_headers = {}
     raw_headers = str(_read_config('Playback', 'http_headers', '') or '')
@@ -203,10 +229,12 @@ def _send(method, url, retry: bool = True, **kwargs):
         if _direct_mode or not _is_dead_local_proxy_error(exc):
             raise
         # 本地代理已死：本次改直连重试一次，之后所有请求都保持直连
-        _direct_mode = True
-        session.proxies = {}
-        session._isep_proxies = {}
-        session.trust_env = False
+        with _config_lock:
+            _direct_mode = True
+            session.proxies = {}
+            session._isep_proxies = {}
+            session.trust_env = False
+            session._isep_config_snapshot = None
         return getattr(session, method)(target, **kwargs)
 
 

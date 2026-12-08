@@ -59,6 +59,8 @@ class SubscriptionController:
         self._epg_busy = False
         # 最近一次因「频道表与 EPG 解析表不一致」触发强制重载的频道表指纹
         self._last_epg_force_signature = ''
+        # 正在执行（尚未成功）的强制重载指纹；成功后才会写入 _last_epg_force_signature
+        self._pending_epg_force_signature = ''
 
     def _cleanup_worker(self, worker):
         """从_workers列表中移除已完成的worker"""
@@ -604,14 +606,16 @@ class SubscriptionController:
             return
         if signature == self._last_epg_force_signature:
             return
-        self._last_epg_force_signature = signature
+        # 指纹只在本次强制重载真正成功后提交；失败/被合并时保留，下次还能重试
+        self._pending_epg_force_signature = signature
         logger.info("当前频道表与已加载的 EPG 不一致，后台按当前频道表重新加载 EPG")
-        self._spawn_epg_refresh(force=True)
+        if not self._spawn_epg_refresh(force=True):
+            self._pending_epg_force_signature = ''
 
-    def _spawn_epg_refresh(self, force: bool = False):
+    def _spawn_epg_refresh(self, force: bool = False) -> bool:
         if self._epg_busy:
             logger.info("已有 EPG 刷新在进行中，跳过本次请求")
-            return
+            return False
         self._epg_busy = True
         worker = SubscriptionWorker(
             lambda: self._refresh_epg_blocking(force=force), self.window)
@@ -619,6 +623,7 @@ class SubscriptionController:
         worker.error.connect(lambda err, w=worker: self._on_epg_worker_error(w, err))
         self._workers.append(worker)
         worker.start()
+        return True
 
     def _on_epg_worker_done(self, worker, result):
         self._epg_busy = False
@@ -629,6 +634,7 @@ class SubscriptionController:
         self._epg_busy = False
         # 强制重载异常时清掉指纹记录，下次加载同一份频道表还能再试
         self._last_epg_force_signature = ''
+        self._pending_epg_force_signature = ''
         logger.error(f"EPG刷新错误: {err}")
         self._cleanup_worker(worker)
 
@@ -707,9 +713,16 @@ class SubscriptionController:
 
     def _on_epg_refresh_finished(self, result):
         """EPG 刷新完成：立即重绘节目单，失败原因带到状态栏"""
-        if not result:
+        if result:
+            # 只有真正成功才认领这份频道表，避免失败后被指纹挡住不再重试
+            pending = getattr(self, '_pending_epg_force_signature', '')
+            if pending:
+                self._last_epg_force_signature = pending
+            self._pending_epg_force_signature = ''
+        else:
             # 强制重载失败时清掉指纹记录，下次加载同一份频道表还能再试
             self._last_epg_force_signature = ''
+            self._pending_epg_force_signature = ''
 
         def refresh():
             try:
