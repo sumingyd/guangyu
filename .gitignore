@@ -295,6 +295,7 @@ ku9_extracted/
 
 # 其他不需要同步的目录
 .codeartsdoer/
+.vscode/
 .opencode/
 .arts/
 screen_check.png
