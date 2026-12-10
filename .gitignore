@@ -261,6 +261,7 @@ android/app/src/main/jniLibs/
 # 校验/排查时解压出来的临时目录
 apk_check/
 android/mpv_check/
+.tmp_check/
 # extract_mpv_native.py 的两阶段提取临时目录（正常会自清理，被强杀时可能残留）
 android/jni-*/
 android/avs-*/
