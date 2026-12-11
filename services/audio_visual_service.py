@@ -2109,8 +2109,6 @@ class AudioVisualService:
         try:
             from services.audio_visual_service import extract_lyrics
             lyrics = extract_lyrics(self._current_file) if self._current_file else None
-            if not lyrics:
-                return
             w = self._get_main_window()
             if not w:
                 return
@@ -2120,7 +2118,13 @@ class AudioVisualService:
             vf = w.video_frame
             if vf:
                 w._lyrics_widget.setGeometry(0, 0, vf.width(), vf.height())
-            w._lyrics_widget.set_lyrics(lyrics, is_lrc='[' in lyrics)
+            if lyrics:
+                w._lyrics_widget.set_lyrics(lyrics, is_lrc='[' in lyrics, source='embedded')
+            else:
+                # 读不到内嵌歌词也要给明确占位，不能残留上一首的歌词内容
+                lm = getattr(w, 'language_manager', None)
+                text = lm.tr("no_lyrics", "未找到内嵌歌词") if lm else "未找到内嵌歌词"
+                w._lyrics_widget.set_lyrics(text, is_lrc=False, source='placeholder')
             w._lyrics_widget.show()
             w._lyrics_widget.raise_()
             w._lyrics_widget.start()
@@ -2132,6 +2136,8 @@ class AudioVisualService:
             w = self._get_main_window()
             if w and hasattr(w, '_lyrics_widget') and w._lyrics_widget:
                 w._lyrics_widget.stop()
+                # 隐藏前先清空内容，防止下次显示时残留上一首的歌词
+                w._lyrics_widget.set_lyrics('', is_lrc=False, source='')
                 w._lyrics_widget.hide()
         except Exception as e:
             logger.debug(f"_auto_hide_lyrics: {e}")
@@ -2232,6 +2238,22 @@ def extract_cover_art(file_path):
     return None
 
 
+def _lyric_text_from_frame(frame):
+    """从 ID3 帧对象（USLT/SYLT）提取非空歌词文本。USLT.text 是 str，
+    SYLT.text 是 [(text, timestamp), ...] 列表。"""
+    text = getattr(frame, 'text', None)
+    if isinstance(text, str):
+        return text.strip() or None
+    if isinstance(text, (list, tuple)):
+        for item in text:
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+            if isinstance(item, (list, tuple)) and item \
+                    and isinstance(item[0], str) and item[0].strip():
+                return item[0].strip()
+    return None
+
+
 def extract_lyrics(file_path):
     try:
         import mutagen
@@ -2239,32 +2261,34 @@ def extract_lyrics(file_path):
         if audio is None:
             return None
         if hasattr(audio, 'tags') and audio.tags:
-            for key in ('USLT', 'SYLT', 'lyrics:eng', 'lyrics', 'LYRICS', 'unsyncedlyrics'):
-                if key in audio.tags:
-                    val = audio.tags[key]
-                    if hasattr(val, 'text'):
-                        for t in val.text:
-                            if isinstance(t, str) and t.strip():
-                                return t.strip()
-                    elif isinstance(val, list):
-                        for item in val:
-                            if hasattr(item, 'text'):
-                                for t in item.text:
-                                    if isinstance(t, str) and t.strip():
-                                        return t.strip()
-                            elif isinstance(item, str) and item.strip():
-                                return item.strip()
-        if hasattr(audio, 'get'):
-            for key in ('lyrics', 'LYRICS', 'synctext'):
-                val = audio.get(key)
-                if val:
-                    if isinstance(val, str):
-                        return val.strip()
-                    if isinstance(val, list):
-                        for item in val:
-                            text = str(item).strip()
-                            if text:
-                                return text
+            tags = audio.tags
+            getall = getattr(tags, 'getall', None)
+            if getall:
+                # ID3：USLT/SYLT 的实际存储键带 "::lang[:desc]" 后缀（如 USLT::eng），
+                # 裸键做 in 判断恒为 False，必须用 getall 按帧名匹配
+                for name in ('USLT', 'SYLT'):
+                    for frame in getall(name):
+                        text = _lyric_text_from_frame(frame)
+                        if text:
+                            return text
+                # TXXX 自定义歌词帧（desc 为 LYRICS / LYRICS-ZH 等）
+                for frame in getall('TXXX'):
+                    if (getattr(frame, 'desc', '') or '').upper().startswith('LYRIC'):
+                        text = _lyric_text_from_frame(frame)
+                        if text:
+                            return text
+            # dict 风格标签（Vorbis / M4A / ASF / APE 等）
+            for key in ('lyrics', 'LYRICS', 'unsyncedlyrics', 'synctext', '©lyr'):
+                if key not in tags:
+                    continue
+                val = tags[key]
+                items = val if isinstance(val, (list, tuple)) else [val]
+                for item in items:
+                    text = getattr(item, 'text', None)
+                    if not isinstance(text, str):
+                        text = item
+                    if isinstance(text, str) and text.strip():
+                        return text.strip()
     except Exception as e:
         logger.debug(f"extract_lyrics: {e}")
     return None

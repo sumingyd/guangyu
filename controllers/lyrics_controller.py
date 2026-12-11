@@ -120,11 +120,11 @@ class LyricsController:
             return
         from services.audio_visual_service import extract_lyrics
         lyrics = extract_lyrics(url)
+        tr = self._facade.window.language_manager.tr
         if lyrics:
             lw.set_lyrics(lyrics, is_lrc='[' in lyrics, source='embedded')
-        elif not lw.has_lyrics():
-            # 仅在没有任何歌词时显示提示，避免覆盖已有内容
-            tr = self._facade.window.language_manager.tr
+        else:
+            # 读不到内嵌歌词时明确显示占位，绝不能残留上一首的歌词内容
             lw.set_lyrics(tr("no_lyrics", "未找到内嵌歌词"), is_lrc=False, source='placeholder')
         self._embedded_loaded_url = url
 
