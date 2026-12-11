@@ -1452,6 +1452,9 @@ internal fun markAudioPlayback() {
     /** 当前歌词行列表 */
     internal val _lyricsLines = MutableStateFlow<List<LyricsLine>>(emptyList())
     val lyricsLines: StateFlow<List<LyricsLine>> = _lyricsLines.asStateFlow()
+    /** 当前歌词是否没有时间轴（纯文本内嵌歌词）：不做逐行高亮 */
+    internal val _lyricsUnsynced = MutableStateFlow(false)
+    val lyricsUnsynced: StateFlow<Boolean> = _lyricsUnsynced.asStateFlow()
     /** 当前高亮的歌词行索引 */
     internal val _currentLyricLine = MutableStateFlow(-1)
     val currentLyricLine: StateFlow<Int> = _currentLyricLine.asStateFlow()

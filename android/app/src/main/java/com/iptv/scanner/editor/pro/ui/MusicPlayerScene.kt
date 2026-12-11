@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -304,6 +306,7 @@ internal fun MusicPlayerPage(
     val fileLoadSeq by viewModel.fileLoadSeq.collectAsState()
     val lyricsLines by viewModel.lyricsLines.collectAsState()
     val currentLine by viewModel.currentLyricLine.collectAsState()
+    val lyricsUnsynced by viewModel.lyricsUnsynced.collectAsState()
     val spectrumError by viewModel.audioSpectrumError.collectAsState()
     val visualizerStyle by viewModel.visualizerStyle.collectAsState()
     val musicPlayMode by viewModel.musicPlayMode.collectAsState()
@@ -493,6 +496,7 @@ internal fun MusicPlayerPage(
                             LyricsBlock(
                                 lyrics = lyricsLines,
                                 currentLine = currentLine,
+                                unsynced = lyricsUnsynced,
                                 compact = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -535,6 +539,7 @@ internal fun MusicPlayerPage(
                         LyricsBlock(
                             lyrics = lyricsLines,
                             currentLine = currentLine,
+                            unsynced = lyricsUnsynced,
                             compact = compactLyrics,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1202,6 +1207,7 @@ private fun MusicTitle(title: String, subtitle: String, large: Boolean) {
 private fun LyricsBlock(
     lyrics: List<LyricsLine>,
     currentLine: Int,
+    unsynced: Boolean = false,
     compact: Boolean = false,
     onLoadLrc: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1222,6 +1228,31 @@ private fun LyricsBlock(
                 TextButton(onClick = onLoadLrc, modifier = Modifier.tvFocusBorder()) {
                     Text("加载 LRC", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
                 }
+            }
+        }
+        return
+    }
+    if (unsynced) {
+        // 无时间轴歌词（ID3 USLT 等纯文本）：整段静态展示，不做逐行高亮，
+        // 避免按伪造的时间轴滚动到错误位置。
+        Column(
+            modifier = modifier
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            lyrics.forEach { line ->
+                Text(
+                    text = line.text,
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = if (compact) 12.sp else 13.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp)
+                )
             }
         }
         return

@@ -154,15 +154,19 @@ internal fun AppViewModel.parseLrc(content: String) {
         }
     }
     if (timed.isNotEmpty()) {
+        _lyricsUnsynced.value = false
         _lyricsLines.value = timed.sortedBy { it.time }
         _currentLyricLine.value = -1
         return
     }
-    // 纯文本歌词：按 PC 端规则每行 5 秒均分，保证仍能随播放高亮
-    _lyricsLines.value = content.lines()
+    // 无时间轴歌词（ID3 USLT 等）：保留文本但不伪造时间轴，
+    // 由界面整段静态展示，不再按 5 秒一行硬铺。
+    val plain = content.lines()
         .map { it.trim() }
         .filter { it.isNotEmpty() }
-        .mapIndexed { index, text -> LyricsLine(index * 5000L, text) }
+        .map { LyricsLine(-1L, it) }
+    _lyricsUnsynced.value = plain.isNotEmpty()
+    _lyricsLines.value = plain
     _currentLyricLine.value = -1
 }
 
@@ -173,7 +177,7 @@ internal fun AppViewModel.startLyricsSync() {
     lyricsSyncJob = viewModelScope.launch {
         while (true) {
             try {
-                if (mpv.fileLoaded.value && _lyricsLines.value.isNotEmpty()) {
+                if (mpv.fileLoaded.value && _lyricsLines.value.isNotEmpty() && !_lyricsUnsynced.value) {
                     val posMs = (mpv.timePos.value * 1000).toLong()
                     val idx = _lyricsLines.value.indexOfLast { it.time <= posMs }
                     if (idx != _currentLyricLine.value) {
@@ -205,25 +209,72 @@ internal fun AppViewModel.stopLyricsSync() {
 internal fun AppViewModel.autoLoadLyricsForCurrentFile() {
     val url = currentPlaybackUrl
     if (url.isEmpty() || lyricsOwnerUrl == url) return
-    // 换曲：先清掉上一首的歌词，再按当前文件重新加载
-    if (lyricsOwnerUrl.isNotEmpty()) {
-        _lyricsLines.value = emptyList()
-        _currentLyricLine.value = -1
+    // 换曲：先清掉上一首的歌词，避免任何情况下残留
+    if (lyricsOwnerUrl.isNotEmpty() || _lyricsLines.value.isNotEmpty()) {
+        resetLyricsState()
     }
-    lyricsOwnerUrl = url
+    // mpv 还没切到这首时，metadata 要么仍是上一首、要么刚被清空，
+    // 此时只清空显示，不占已读标记，等 FILE_LOADED 后的下一次调用再读。
+    if (!isMpvLoadedUrl(url)) return
     viewModelScope.launch {
         val text = withContext(kotlinx.coroutines.Dispatchers.IO) {
             readEmbeddedLyrics(url) ?: readSiblingLrc(url)
         }
         // 读取期间又换曲：丢弃过期结果
-        if (lyricsOwnerUrl != url) return@launch
-        if (!text.isNullOrBlank()) parseLrc(text)
+        if (currentPlaybackUrl != url) return@launch
+        // 读不到（含 metadata 尚未就绪）不置已读标记，允许下次调用重试
+        if (text.isNullOrBlank()) return@launch
+        lyricsOwnerUrl = url
+        parseLrc(text)
     }
 }
 
-/** 从 mpv metadata 读取内嵌歌词（ID3 USLT / Vorbis LYRICS 等） */
+private fun AppViewModel.resetLyricsState() {
+    _lyricsLines.value = emptyList()
+    _currentLyricLine.value = -1
+    _lyricsUnsynced.value = false
+}
+
+/** mpv 当前真正加载的是否就是目标文件：切歌瞬间 path 仍指向上一首。 */
+private fun AppViewModel.isMpvLoadedUrl(url: String): Boolean {
+    // content:// 原始 URI 与 mpv 实际加载的缓存文件路径不可比，
+    // 这里不拦，靠「读到内容才置已读标记」兜底。
+    if (url.startsWith("content://")) return true
+    val loaded = try { mpv.getPropertyString("path") } catch (_: Exception) { null }
+    if (loaded.isNullOrBlank()) return false
+    return normalizePlayPath(loaded) == normalizePlayPath(url)
+}
+
+private fun normalizePlayPath(path: String): String =
+    path.removePrefix("file://").substringBefore('?').substringBefore('#')
+
+/**
+ * 从 mpv metadata 读取内嵌歌词（ID3 USLT / Vorbis LYRICS / MP4 ©lyr 等）。
+ *
+ * ffmpeg 把 ID3 的 USLT 导出成 `lyrics-<lang>`（如 lyrics-eng / lyrics-chi），
+ * 裸键 `lyrics` 取不到，所以先遍历整份 metadata 做忽略大小写的 `lyrics*` 匹配，
+ * 再用历史上用过的固定键兜底。
+ */
 private fun AppViewModel.readEmbeddedLyrics(url: String): String? {
     if (!ProgressHelper.isLocalFile(url)) return null
+    val raw = try { mpv.getPropertyString("metadata") } catch (_: Exception) { null }
+    if (!raw.isNullOrBlank()) {
+        val obj = runCatching { JSONObject(raw) }.getOrNull()
+        if (obj != null) {
+            var langPrefixed: String? = null
+            for (key in obj.keys()) {
+                val value = obj.optString(key, "")
+                if (value.isBlank()) continue
+                val lower = key.lowercase(Locale.US)
+                if (lower == "lyrics" || lower == "unsyncedlyrics" || lower == "synctext") {
+                    return value
+                }
+                if (langPrefixed == null && lower.startsWith("lyrics")) langPrefixed = value
+            }
+            if (langPrefixed != null) return langPrefixed
+        }
+    }
+    // mpv 的 by-key 查询本身忽略大小写，这里只留历史键名兜底
     val keys = listOf(
         "metadata/by-key/lyrics",
         "metadata/by-key/LYRICS",
@@ -254,8 +305,7 @@ private fun readSiblingLrc(url: String): String? {
 }
 
 internal fun AppViewModel.clearLyrics() {
-    _lyricsLines.value = emptyList()
-    _currentLyricLine.value = -1
+    resetLyricsState()
     showOsd("歌词", "已清除")
 }
 

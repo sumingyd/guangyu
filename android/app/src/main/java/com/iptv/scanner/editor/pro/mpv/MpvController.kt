@@ -1206,6 +1206,9 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
             return
         }
         userStopped = false
+        // 新一次加载立即把播放位置归零：mpv 在换文件后要过一小段时间才发出新的 time-pos，
+        // 期间若沿用上一首的位置，歌词高亮会按旧时间轴错位。
+        _timePos.value = 0.0
         // 从发起加载起就标记「播放中」：硬解崩溃可能发生在 FILE_LOADED 之前的解码器初始化阶段，
         // 等到 FILE_LOADED 再写会漏判成后台回收，导致黑名单兜底失效。
         mpvView?.asView()?.context?.applicationContext?.let {
@@ -1550,7 +1553,11 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     // -----------------------------------------------------------------
     // EventObserver 实现
     // -----------------------------------------------------------------
-    override fun eventProperty(property: String) {}
+    override fun eventProperty(property: String) {
+        // 换文件时 mpv 会把 time-pos 置为不可用：此时旧值已经失效，必须归零，
+        // 否则新歌词会按上一首的位置去索引。
+        if (property == "time-pos") _timePos.value = 0.0
+    }
 
     override fun eventProperty(property: String, value: Long) {
         when (property) {
