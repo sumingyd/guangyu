@@ -516,7 +516,7 @@ def _macos_ffprobe_has_homebrew_refs(ffprobe_path):
         print(f"警告: otool 检查 ffprobe 失败，按仍需打包依赖处理: {result.stderr.strip()}")
         return True
     return any(
-        "/opt/homebrew/" in line or "/usr/local/" in line
+        "/opt/homebrew/" in line or "/usr/local/" in line or "/opt/local/" in line
         for line in result.stdout.splitlines()
     )
 

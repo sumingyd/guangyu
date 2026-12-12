@@ -46,6 +46,8 @@ env:
   ANDROID_MPV_ARM32_SHA256: "95a863eddc407f95bb1e5917957d7a9b0e6e290109ee5709b7eb3bc90458a024"
   ANDROID_MPV_X86_64_SHA256: "af240afd26d7110f83ee14a6dbb6c2b451eb1849ea99bb8a27e1928a7df7d873"
   ANDROID_MPV_AVS_SHA256: "03e50e78c934559b89cfbe694d7c53b82ea5032f3b9b1171dc06b1f22c55a459"
+  # macOS Intel 作业用 MacPorts 预编译包（Homebrew 已无 Intel macOS 包，装 mpv 会源码编译 ffmpeg）
+  MACPORTS_PKG_SHA256: "87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63"
 
 jobs:
   validate-version:
@@ -560,18 +562,29 @@ jobs:
         with:
           ref: ${{ inputs.release_tag }}
 
-      - name: Prepare Homebrew libmpv and FFmpeg (macOS x86_64)
-        # CAVS 版 libmpv 只发布 arm64 资产（libmpv-cavs-macos-arm64.tar.gz），
-        # Intel 包没有可用的 CAVS 构建，这里直接用 Homebrew libmpv：
-        # 因此 Intel 包不含 CAVS/AVS2（含 AVS3）解码，日志与发布说明里都会注明。
+      - name: Install MacPorts and prepare libmpv/FFmpeg (macOS x86_64)
+        # CAVS 版 libmpv 只发布 arm64 资产，Intel 包没有 CAVS 构建，用预编译的
+        # 开源 libmpv 替代，因此不含 CAVS/AVS2（含 AVS3）解码。
+        # 不用 Homebrew：它已不再为 Intel macOS 提供 mpv/ffmpeg 预编译包（只剩 arm64），
+        # 在 Intel runner 上 brew install 会从源码编译 ffmpeg，实测 100 分钟后失败。
+        # MacPorts 仍为 darwin_24 x86_64 提供 mpv +libmpv / ffmpeg 预编译包，分钟级完成。
+        timeout-minutes: 25
         run: |
           set -euo pipefail
-          brew install mpv ffmpeg dylibbundler
+          MP_PKG="MacPorts-2.12.7-15-Sequoia.pkg"
+          MP_URL="https://github.com/macports/macports-base/releases/download/v2.12.7/${MP_PKG}"
+          curl -fsSL "$MP_URL" -o /tmp/macports.pkg
+          echo "${MACPORTS_PKG_SHA256}  /tmp/macports.pkg" | shasum -a 256 -c -
+          sudo installer -pkg /tmp/macports.pkg -target /
+          export PATH="/opt/local/bin:/opt/local/sbin:${PATH}"
+          echo "/opt/local/bin" >> "$GITHUB_PATH"
+          echo "/opt/local/sbin" >> "$GITHUB_PATH"
+          sudo -E port -N -q selfupdate
+          # dylibbundler 把 libmpv 依赖的 ffmpeg/libass 等 dylib 一并收进 mpv/
+          sudo port -N install mpv +libmpv ffmpeg dylibbundler
           mkdir -p mpv
-          MPV_LIB="$(brew --prefix mpv)/lib/libmpv.2.dylib"
-          cp "$MPV_LIB" mpv/libmpv.2.dylib
-          # libmpv 依赖 ffmpeg/libass 等 Homebrew dylib，用户机没有这些路径会直接
-          # dyld: Library not loaded。用 dylibbundler 把依赖收进 mpv/ 并改写为相对路径。
+          cp /opt/local/lib/libmpv.2.dylib mpv/libmpv.2.dylib
+          # 用户机没有 /opt/local，必须把依赖收进包内并改写为相对路径。
           # 不能用 -od：它会清空输出目录，故用 -cd -of 原地补齐依赖。
           dylibbundler -cd -of -b -x mpv/libmpv.2.dylib -d mpv/ \
             -p "@executable_path/../Resources/mpv/"
