@@ -540,6 +540,153 @@ jobs:
             dist/${{ env.APP_NAME }}-macOS-ARM64.zip
             dist/${{ env.APP_NAME }}-macOS-ARM64.zip.sha256
 
+  build-macos-x86_64:
+    name: Build macOS x86_64
+    needs: [validate-version, test]
+    if: inputs.only_platform == '' || inputs.only_platform == 'macos'
+    # macos-13 已下线，Intel 机器只能用 -intel 标签；仓库是公有库，Intel runner 不额外计费
+    runs-on: macos-15-intel
+    env:
+      APP_NAME: ${{ needs.validate-version.outputs.app_name }}
+      # secrets 上下文不允许出现在 if 条件中，这里通过 job 级 env 间接判断
+      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+      # 与 build.py 里 Info.plist 的 LSMinimumSystemVersion=11.0 对齐，
+      # 避免 Homebrew 二进制按 runner 最新 SDK 链接后在 macOS 11 上加载失败
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
+
+      - name: Prepare Homebrew libmpv and FFmpeg (macOS x86_64)
+        # CAVS 版 libmpv 只发布 arm64 资产（libmpv-cavs-macos-arm64.tar.gz），
+        # Intel 包没有可用的 CAVS 构建，这里直接用 Homebrew libmpv：
+        # 因此 Intel 包不含 CAVS/AVS2（含 AVS3）解码，日志与发布说明里都会注明。
+        run: |
+          set -euo pipefail
+          brew install mpv ffmpeg dylibbundler
+          mkdir -p mpv
+          MPV_LIB="$(brew --prefix mpv)/lib/libmpv.2.dylib"
+          cp "$MPV_LIB" mpv/libmpv.2.dylib
+          # libmpv 依赖 ffmpeg/libass 等 Homebrew dylib，用户机没有这些路径会直接
+          # dyld: Library not loaded。用 dylibbundler 把依赖收进 mpv/ 并改写为相对路径。
+          # 不能用 -od：它会清空输出目录，故用 -cd -of 原地补齐依赖。
+          dylibbundler -cd -of -b -x mpv/libmpv.2.dylib -d mpv/ \
+            -p "@executable_path/../Resources/mpv/"
+          # install_name 被改写后原签名失效，重新 ad-hoc 签名
+          codesign --force --sign - mpv/*.dylib
+          ls -la mpv/
+
+      - name: Verify libmpv architecture is x86_64 only
+        # 防止把 arm64 的 CAVS .dylib 误拷进 x86_64 包：架构不符直接失败
+        run: |
+          set -euo pipefail
+          ARCHS="$(lipo -archs mpv/libmpv.2.dylib)"
+          echo "mpv/libmpv.2.dylib 架构: ${ARCHS}"
+          if ! echo " ${ARCHS} " | grep -q " x86_64 "; then
+            echo "::error::mpv/libmpv.2.dylib 不含 x86_64 架构: ${ARCHS}"
+            exit 1
+          fi
+          if echo " ${ARCHS} " | grep -q " arm64 "; then
+            echo "::error::mpv/libmpv.2.dylib 混入 arm64 架构: ${ARCHS}"
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Import code signing certificate
+        # 仓库未配置证书时跳过，产物为未签名 .app（仅本地测试可用）
+        if: ${{ env.MACOS_CERT_P12 != '' }}
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          echo "$MACOS_CERT_P12" | base64 --decode > /tmp/macos_cert.p12
+          security create-keychain -p actions build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p actions build.keychain
+          security import /tmp/macos_cert.p12 -k build.keychain \
+            -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k actions build.keychain
+          rm -f /tmp/macos_cert.p12
+
+      - name: Build .app
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: python build.py
+
+      - name: Verify macOS signature and notarization
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          APP="dist/${APP_NAME}.app"
+          if [ -z "${MACOS_CODESIGN_IDENTITY}" ]; then
+            echo "::warning title=macOS 产物未签名::未配置 MACOS_CODESIGN_IDENTITY，Release 中的 macOS 包未签名、未公证"
+            {
+              echo "### macOS x86_64 签名/公证：未签名"
+              echo ""
+              echo '未配置 `MACOS_CODESIGN_IDENTITY`（以及 `MACOS_CERT_P12`、公证凭据），本版 Release 的 macOS x86_64 包未签名、未公证，用户需要手动移除 quarantine。'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          xcrun stapler validate "$APP"
+          spctl --assess --type execute --verbose=2 "$APP"
+
+      - name: Smoke test macOS app
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          BIN="dist/${APP_NAME}.app/Contents/MacOS/${APP_NAME}"
+          if [ ! -x "$BIN" ]; then
+            echo "::error::未找到可执行文件: $BIN"
+            exit 1
+          fi
+          "$BIN" --smoke-test
+
+      - name: Record package limitation
+        run: |
+          {
+            echo "### macOS x86_64 包说明"
+            echo ""
+            echo "该包使用 Homebrew libmpv 构建，不含 CAVS/AVS2（含 AVS3）解码；需要这些编码请使用 macOS ARM64 包。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package .app as zip
+        run: |
+          cd dist
+          zip -r "${APP_NAME}-macOS-x86_64.zip" "${APP_NAME}.app"
+
+      - name: Generate checksum
+        run: |
+          cd dist
+          shasum -a 256 "${APP_NAME}-macOS-x86_64.zip" | awk -v name="${APP_NAME}-macOS-x86_64.zip" '{print $1"  "name}' > "${APP_NAME}-macOS-x86_64.zip.sha256"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-x86_64-release
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/${{ env.APP_NAME }}-macOS-x86_64.zip
+            dist/${{ env.APP_NAME }}-macOS-x86_64.zip.sha256
+
   build-linux-x86_64:
     name: Build Linux x86_64
     needs: [validate-version, test]
@@ -970,7 +1117,7 @@ jobs:
 
   publish-release:
     name: Publish release
-    needs: [validate-version, test, build-windows, build-macos-arm64, build-linux-x86_64, build-linux-arm64, build-android]
+    needs: [validate-version, test, build-windows, build-macos-arm64, build-macos-x86_64, build-linux-x86_64, build-linux-arm64, build-android]
     # 任一平台失败也要进来，先检查结果；只把完整资产写进 draft，校验通过后再公开
     if: always()
     runs-on: ubuntu-latest
@@ -992,12 +1139,14 @@ jobs:
           import sys
 
           needs = json.loads(os.environ["NEEDS_JSON"])
+          # 一个平台可以对应多个 job（macOS 同时出 arm64 与 x86_64 包），
+          # 补发时该平台下的每个 job 都必须成功，其余平台的 job 必须全部 skipped
           platform_jobs = {
-              "windows": "build-windows",
-              "macos": "build-macos-arm64",
-              "linux-x86_64": "build-linux-x86_64",
-              "linux-arm64": "build-linux-arm64",
-              "android": "build-android",
+              "windows": ["build-windows"],
+              "macos": ["build-macos-arm64", "build-macos-x86_64"],
+              "linux-x86_64": ["build-linux-x86_64"],
+              "linux-arm64": ["build-linux-arm64"],
+              "android": ["build-android"],
           }
           for name in ("validate-version", "test"):
               result = needs.get(name, {}).get("result")
@@ -1008,16 +1157,18 @@ jobs:
           if only:
               if only not in platform_jobs:
                   sys.exit(f"unknown only_platform: {only}")
-              if needs[platform_jobs[only]]["result"] != "success":
-                  sys.exit(f"{platform_jobs[only]} 未成功，终止发布")
-              for name, job in platform_jobs.items():
+              for job in platform_jobs[only]:
+                  if needs[job]["result"] != "success":
+                      sys.exit(f"{job} 未成功，终止发布")
+              for name, jobs in platform_jobs.items():
                   if name == only:
                       continue
-                  if needs[job]["result"] != "skipped":
-                      sys.exit(f"单平台发布时 {job} 状态异常: {needs[job]['result']}")
+                  for job in jobs:
+                      if needs[job]["result"] != "skipped":
+                          sys.exit(f"单平台发布时 {job} 状态异常: {needs[job]['result']}")
           else:
               failed = [
-                  job for job in platform_jobs.values()
+                  job for jobs in platform_jobs.values() for job in jobs
                   if needs.get(job, {}).get("result") != "success"
               ]
               if failed:
@@ -1061,6 +1212,8 @@ jobs:
               "macos": [
                   f"{app}-macOS-ARM64.zip",
                   f"{app}-macOS-ARM64.zip.sha256",
+                  f"{app}-macOS-x86_64.zip",
+                  f"{app}-macOS-x86_64.zip.sha256",
               ],
               "linux-x86_64": [
                   f"{app}-Linux-x86_64.tar.gz",

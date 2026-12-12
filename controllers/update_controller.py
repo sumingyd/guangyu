@@ -97,6 +97,9 @@ def _get_platform_asset_name(system=None, machine=None):
     if system == "Windows":
         return f"{APP_NAME}-Windows-x86_64.exe"
     elif system == "Darwin":
+        machine = machine or platform.machine()
+        if machine in ("x86_64", "i386"):
+            return f"{APP_NAME}-macOS-x86_64.zip"
         return f"{APP_NAME}-macOS-ARM64.zip"
     elif system == "Linux":
         machine = machine or platform.machine()

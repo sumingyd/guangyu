@@ -680,7 +680,7 @@ python main.py
 
 ### 系统要求
 
-- **操作系统**：Windows 10/11, macOS 11+（仅发布 Apple Silicon / ARM64 构建，Intel Mac 需自行构建）, Linux (x86\_64 / ARM64), Android 9.0+ (API 28)
+- **操作系统**：Windows 10/11, macOS 11+（同时发布 Apple Silicon / ARM64 与 Intel / x86\_64 构建）, Linux (x86\_64 / ARM64), Android 9.0+ (API 28)
 
 - **Python**：3.10+（PC 端，CI 使用 3.11）/ Python 3.11（Android 端，由 Chaquopy 内嵌）
 
@@ -710,6 +710,10 @@ python main.py
 - 运行前请安装依赖：`brew install mpv ffmpeg`
 
 - 打包为 `.app` bundle，可直接分发
+
+- 发布包按架构分开下载：Apple Silicon（ARM64）用 `GuangYu-macOS-ARM64.zip`，Intel Mac 用 `GuangYu-macOS-x86_64.zip`，两者都要求 macOS 11+
+
+- ARM64 包内置带 CAVS/AVS2 解码的 libmpv；Intel 包使用 Homebrew 版 libmpv，**不含 CAVS/AVS2（含 AVS3）解码**，需要这些编码的 Intel 用户请自行构建带 CAVS 的 libmpv 后替换包内 `Contents/Resources/mpv/libmpv.2.dylib`
 
 ### Android 支持
 

@@ -19,6 +19,7 @@ from controllers import update_controller as uc  # noqa: E402
 def test_platform_asset_names_derived_from_app_name():
     assert uc._get_platform_asset_name("Windows", "AMD64") == "GuangYu-Windows-x86_64.exe"
     assert uc._get_platform_asset_name("Darwin", "arm64") == "GuangYu-macOS-ARM64.zip"
+    assert uc._get_platform_asset_name("Darwin", "x86_64") == "GuangYu-macOS-x86_64.zip"
     assert uc._get_platform_asset_name("Linux", "aarch64") == "GuangYu-Linux-ARM64.tar.gz"
     assert uc._get_platform_asset_name("Linux", "x86_64") == "GuangYu-Linux-x86_64.tar.gz"
     assert uc._get_platform_asset_name("FreeBSD", "x86_64") is None
