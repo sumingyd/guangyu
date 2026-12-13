@@ -38,9 +38,21 @@ class EpgSettingsStore(private val prefs: SharedPreferences) {
         return (idx - 1) * 2
     }
 
+    /**
+     * EPG 数据允许的最大陈旧时长（小时），0 表示不自动刷新。
+     * 与设置页“缓存”档位文案一一对应：关闭/1h/2h/3h/4h/6h/8h/12h/24h/48h/72h/7d。
+     */
+    fun getEpgRefreshIntervalHours(): Int {
+        val idx = getEpgCacheSchedule()
+        return EPG_REFRESH_INTERVAL_HOURS.getOrElse(idx) { DEFAULT_EPG_REFRESH_HOURS }
+    }
+
     companion object {
         private const val KEY_EPG_TIMEZONE_OFFSET = "epg_timezone_offset"
         private const val KEY_EPG_CACHE_SCHEDULE = "epg_cache_schedule"
         private const val DEFAULT_EPG_CACHE_SCHEDULE = 4
+        private const val DEFAULT_EPG_REFRESH_HOURS = 4
+        private val EPG_REFRESH_INTERVAL_HOURS =
+            intArrayOf(0, 1, 2, 3, 4, 6, 8, 12, 24, 48, 72, 168)
     }
 }

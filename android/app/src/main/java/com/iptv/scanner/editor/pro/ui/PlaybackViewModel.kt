@@ -214,6 +214,7 @@ internal fun AppViewModel.startInitialization() {
                             // 加载频道列表和用户偏好
                             loadChannels()
                             loadUserPrefs()
+                            loadEpgSources()
                             loadGithubProxySettings()
                             // 初始化完成后延迟 5 秒自动检查更新（避免影响启动性能）
                             viewModelScope.launch {
@@ -244,6 +245,7 @@ internal fun AppViewModel.startBackgroundStatusRefresh() {
     statusPollJob?.cancel()
     statusPollJob = viewModelScope.launch {
         var lastTotal = _iptvStatus.value?.channelsTotal ?: 0
+        var lastEpgUpdatedAt = _iptvStatus.value?.epgUpdatedAt ?: ""
         while (isActive) {
             delay(3_000L)
             repository.getStatus().fold(
@@ -255,11 +257,56 @@ internal fun AppViewModel.startBackgroundStatusRefresh() {
                         lastTotal = status.channelsTotal
                         loadChannels()
                     }
+                    // EPG 换了一份（启动期后台下载完成/手动重载）：Kotlin 侧的 epgCache
+                    // 与 _currentEpg 是旧快照，不重建的话左侧列表和底栏会一直显示
+                    // 「精彩节目」，而右侧节目单每次现取所以看起来正常。
+                    if (status.epgUpdatedAt != lastEpgUpdatedAt) {
+                        Log.i(
+                            AppViewModel.TAG,
+                            "EPG data updated: '$lastEpgUpdatedAt' → '${status.epgUpdatedAt}', rebuild epg state"
+                        )
+                        lastEpgUpdatedAt = status.epgUpdatedAt
+                        onEpgDataRefreshed()
+                    }
+                    // Android 端原本只在进程启动时检查一次 EPG 是否过期；电视长期不退出时，
+                    // EPG 源只覆盖往后几天，过了窗口所有频道都匹配不到"当前节目"，
+                    // 左侧列表和底栏就永远显示「精彩节目」。这里在运行期补上过期刷新。
+                    if (shouldAutoRefreshEpg(status)) {
+                        lastAutoEpgReloadAt = System.currentTimeMillis()
+                        Log.i(
+                            AppViewModel.TAG,
+                            "EPG data stale (age=${status.epgAgeSeconds}s), request reload"
+                        )
+                        viewModelScope.launch {
+                            withContext(Dispatchers.IO) { repository.reloadEpg() }
+                        }
+                    }
                 },
                 onFailure = { /* 静默忽略 */ }
             )
         }
     }
+}
+
+/**
+ * 运行期 EPG 是否已旧到需要重新下载。
+ *
+ * - 只在配置了 EPG 源、且没有手动重载在跑时介入；
+ * - 启动 10 分钟内不介入，避开 Python 启动期的缓存加载/下载；
+ * - 触发后冷却 30 分钟，避免下载/解析期间每 3 秒重复发起；
+ * - 没有 EPG 数据时按冷却重试；有数据时超过设置里的「缓存」档位（默认 4h）才刷新，
+ *   该档位为 0（关闭）时不做自动刷新。
+ */
+private fun AppViewModel.shouldAutoRefreshEpg(status: IptvStatus): Boolean {
+    if (_epgSources.value.isEmpty()) return false
+    if (epgReloadJob?.isActive == true) return false
+    val intervalHours = userPrefs.getEpgRefreshIntervalHours()
+    if (intervalHours <= 0) return false
+    val now = System.currentTimeMillis()
+    if (now - processStartedAt < 10 * 60_000L) return false
+    if (now - lastAutoEpgReloadAt < 30 * 60_000L) return false
+    if (!status.epgHasData) return true
+    return status.epgAgeSeconds >= intervalHours * 3600L
 }
 
 internal fun AppViewModel.loadChannels() {

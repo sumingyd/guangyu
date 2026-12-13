@@ -307,19 +307,44 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
                     break
                 }
             }
-            epgCache.clear()
-            epgMetaCache.clear()
-            _epgCacheVersion.value++
-            preloadEpgForAllChannels()
-            if (_currentIdx.value >= 0) fetchEpgForCurrent()
-            fetchEpgForChannel(_currentIdx.value)
+            rebuildEpgState()
             loadEpgSources()
-            // 时间线行骨架持有的是旧 epgCache 的加载状态：EPG 更新后重建骨架，
-            // 让可视窗口重新拉取节目，否则车机时间线会一直是空白网格。
-            if (_epgTimelineRows.value.isNotEmpty()) loadEpgTimeline()
         }
             .onFailure { if (notify) showOsd("EPG 重载失败", it.message ?: "") }
     }
+}
+
+/**
+ * Python 侧 EPG 数据更新后重建 Kotlin 侧节目单缓存。
+ *
+ * 启动期 EPG 由 Python 后台线程下载/解析（见 server/context.py `_init_epg_parser`），
+ * 完成后只更新 Python 内存，不会通知 Kotlin。Kotlin 的 epgCache / _currentEpg /
+ * _focusedEpg 是在下载完成前填进去的旧快照：旧节目单里没有覆盖"现在"的节目，
+ * `findCurrentProgram` 一律返回 null，左侧频道列表与底栏就永远停在占位文案
+ * 「精彩节目」。右侧节目单每次展开都现取，所以看起来是正常的。
+ */
+internal fun AppViewModel.onEpgDataRefreshed() {
+    // 手动重载（reloadEpgSources）在自身流程末尾会重建，避免重复预载
+    if (epgReloadJob?.isActive == true) return
+    rebuildEpgState()
+}
+
+/** 丢弃当前 EPG 快照并按最新数据重新预载频道列表、当前频道与节目时间线 */
+internal fun AppViewModel.rebuildEpgState() {
+    epgCache.clear()
+    epgMetaCache.clear()
+    _epgCacheVersion.value++
+    _focusedEpg.value = emptyList()
+    _currentEpg.value = emptyList()
+    _currentEpgMeta.value = null
+    preloadEpgForAllChannels()
+    if (_currentIdx.value >= 0) {
+        fetchEpgForCurrent()
+        fetchEpgForChannel(_currentIdx.value)
+    }
+    // 时间线行骨架持有的是旧 epgCache 的加载状态：EPG 更新后重建骨架，
+    // 让可视窗口重新拉取节目，否则车机时间线会一直是空白网格。
+    if (_epgTimelineRows.value.isNotEmpty()) loadEpgTimeline()
 }
 
 internal fun AppViewModel.pollSourceStatus(auto: Boolean = false) {

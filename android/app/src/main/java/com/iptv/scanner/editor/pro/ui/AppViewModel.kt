@@ -278,6 +278,9 @@ it.onStalledAudio = {
     internal val _iptvStatus = MutableStateFlow<IptvStatus?>(null)
     val iptvStatus: StateFlow<IptvStatus?> = _iptvStatus.asStateFlow()
 
+    /** 进程启动时间（毫秒）：EPG 自动刷新在启动阶段不介入，避免与 Python 启动期下载并发 */
+    internal val processStartedAt = System.currentTimeMillis()
+
     // 所有属性初始化完成后再启动初始化（Kotlin 按声明顺序初始化，init 块必须在所有 StateFlow 声明之后）
     init {
         startInitialization()
@@ -296,6 +299,9 @@ it.onStalledAudio = {
 
     /** EPG 重载单飞 Job：同一时刻只允许一个 reloadEpg 在跑，期间请求合并 */
     internal var epgReloadJob: Job? = null
+
+    /** 最近一次「自动」EPG 刷新时间戳（毫秒）：EPG 数据变旧触发的刷新必须有冷却 */
+    internal var lastAutoEpgReloadAt = 0L
 
     // 频道列表
     internal val _channels = MutableStateFlow<List<IptvChannel>>(emptyList())

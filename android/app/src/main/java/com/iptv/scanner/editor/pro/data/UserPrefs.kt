@@ -234,6 +234,7 @@ class UserPrefs private constructor() {
     fun getEpgCacheSchedule(): Int = epgSettingsStore.getEpgCacheSchedule()
     fun setEpgCacheSchedule(value: Int) = epgSettingsStore.setEpgCacheSchedule(value)
     fun getEpgCacheHour(): Int = epgSettingsStore.getEpgCacheHour()
+    fun getEpgRefreshIntervalHours(): Int = epgSettingsStore.getEpgRefreshIntervalHours()
 
     // -----------------------------------------------------------------
     // 网络设置（委托 NetworkSettingsStore）

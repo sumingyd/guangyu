@@ -554,23 +554,47 @@ def _get_ctx():
 # -------------------------------------------------------------------
 
 def get_status_json():
-    """返回 standalone 状态 JSON：channels_total / source_loading / source_message / source_warning"""
+    """返回 standalone 状态 JSON：channels_total / source_loading / source_message / source_warning
+    / epg_updated_at / epg_age_seconds / epg_has_data
+
+    epg_updated_at 是 Python 侧 EPG 数据的版本（最后加载/下载完成时间）。
+    Android 端后台下载 EPG 时不会同步通知 Kotlin，Kotlin 只能靠轮询这个值
+    判断 EPG 是否已经换了一份，从而重建自己缓存过的那份节目单。
+    epg_age_seconds 用来判断数据是否已经太旧（EPG 源只覆盖往后几天）。
+    """
     if not _inited:
         return _ok({'inited': False, 'channels_total': 0,
                     'source_loading': False, 'source_message': 'not inited',
-                    'source_warning': ''})
+                    'source_warning': '', 'epg_updated_at': '',
+                    'epg_age_seconds': -1, 'epg_has_data': False})
     try:
         ctx = _get_ctx()
         if ctx is None:
             return _err('no context')
         status = ctx.get_source_load_status() or {}
         channels = ctx.get_all_channels() or []
+        epg_updated = ''
+        epg_age_seconds = -1
+        epg_has_data = False
+        try:
+            sm = ctx.get_epg_parser()
+            if sm is not None:
+                epg_has_data = bool(sm.has_epg_data())
+                last_update = getattr(sm, '_last_epg_update', None)
+                if last_update is not None:
+                    epg_updated = last_update.isoformat()
+                    epg_age_seconds = max(0, int(time.time() - last_update.timestamp()))
+        except Exception:
+            epg_updated = ''
         return _ok({
             'inited': True,
             'channels_total': len(channels),
             'source_loading': bool(status.get('loading', False)),
             'source_message': str(status.get('message', '')),
             'source_warning': str(status.get('warning', '')),
+            'epg_updated_at': epg_updated,
+            'epg_age_seconds': epg_age_seconds,
+            'epg_has_data': epg_has_data,
         })
     except Exception as e:
         _ab_logger.exception('get_status_json failed')

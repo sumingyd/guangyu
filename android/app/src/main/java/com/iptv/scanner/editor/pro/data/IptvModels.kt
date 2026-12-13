@@ -25,6 +25,12 @@ data class IptvStatus(
     @SerialName("source_message") val sourceMessage: String = "",
     /** 非空表示订阅源刷新失败但已使用缓存频道（如网络异常），UI 应提示用户数据未丢失 */
     @SerialName("source_warning") val sourceWarning: String = "",
+    /** Python 侧 EPG 数据版本（最后加载/下载完成时间）。变化表示后台换了一份 EPG，Kotlin 需要重建缓存。 */
+    @SerialName("epg_updated_at") val epgUpdatedAt: String = "",
+    /** 距离上次 EPG 数据加载完成的秒数，-1 表示未知。 */
+    @SerialName("epg_age_seconds") val epgAgeSeconds: Long = -1,
+    /** Python 侧当前是否有 EPG 数据。 */
+    @SerialName("epg_has_data") val epgHasData: Boolean = false,
 )
 
 /** GitHub 加速代理配置（与 Python 端 config.ini [Network] 段共用同一份数据） */
