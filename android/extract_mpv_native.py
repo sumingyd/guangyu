@@ -6,17 +6,17 @@ libmpv 来源（2026-10 起，安卓端切换到 AVS 支持版）：
   1. 官方 mpv-android APK（基座）：提供 libplayer.so（mpv-android 的 JNI 层，
      MPVLib.kt 需同时加载 libmpv 与 libplayer）与 libc++_shared.so
      （davs2 为 C++ 编译，dlopen 时必需，见 mpv-android-avs README 已知坑）
-  2. sggc/mpv-android-avs（覆盖）：带 CAVS/AVS2/AVS3-P2/AV3A 解码支持的
-     libmpv.so / libavcodec.so / libdavs2.so / libuavs3d.so /
-     libavs3a_decoder.so 等一套 .so，覆盖 arm64-v8a / armeabi-v7a。
-     该仓库只发布这两个 ABI，x86/x86_64（仅模拟器用）沿用官方库
+  2. 本仓库 libmpv-cavs-latest 的 libmpv-cavs-android.tar.gz（覆盖）：带
+     CAVS/AVS2/AVS3-P2/AV3A 解码支持的 libmpv.so / libavcodec.so /
+     libdavs2.so / libuavs3d.so / libavs3a_decoder.so 等一套 .so，覆盖
+     arm64-v8a / armeabi-v7a / x86_64。x86（仅模拟器用）沿用官方库
   3. assets/model.bin：AV3A(Audio Vivid) 解码器运行时模型。
      libavs3a_decoder 内部会 fopen("model.bin")，找不到会初始化失败；
      由 IptvApplication 启动时从 APK assets 拷贝到 filesDir 供其读取
 
 CI 下载 URL:
   https://github.com/mpv-android/mpv-android/releases/download/2026-04-25/app-default-{arch}-release.apk
-  https://github.com/sggc/mpv-android-avs/releases/download/libmpv-cavs-dynamic-v003/libmpv-cavs-android-dynamic.tar.gz
+  https://github.com/sumingyd/guangyu/releases/download/libmpv-cavs-latest/libmpv-cavs-android.tar.gz
 
 注意：下载文件先写入 .part 临时文件并做完整性校验，校验通过后才原子替换；
 提取过程也先写临时目录，成功后再原子移动到 jniLibs，避免中断后留下
@@ -32,15 +32,16 @@ import zipfile
 
 ANDROID_DIR = os.path.dirname(os.path.abspath(__file__))
 OFFICIAL_BASE_URL = "https://github.com/mpv-android/mpv-android/releases/download/2026-04-25"
-# AVS 支持版 libmpv 发布仓库，升级时 bump 标签即可
-AVS_RELEASE_TAG = "libmpv-cavs-dynamic-v003"
-AVS_BASE_URL = "https://github.com/sggc/mpv-android-avs/releases/download"
-AVS_ASSET = "libmpv-cavs-android-dynamic.tar.gz"
+# CAVS/AVS 支持版 libmpv 由本仓库的 build-libmpv-android.yml 构建并发布，
+# 升级时 bump 标签即可
+AVS_RELEASE_TAG = "libmpv-cavs-latest"
+AVS_BASE_URL = "https://github.com/sumingyd/guangyu/releases/download"
+AVS_ASSET = "libmpv-cavs-android.tar.gz"
 
 # 官方 APK 覆盖全部 4 种架构（x86 系仅供模拟器）
 ARCHS = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"]
-# AVS 版库只发布 ARM 双架构
-AVS_ARCHS = ["arm64-v8a", "armeabi-v7a"]
+# CAVS/AVS 版库覆盖三个 ABI
+AVS_ARCHS = ["arm64-v8a", "armeabi-v7a", "x86_64"]
 
 JNILIBS_DIR = os.path.join(ANDROID_DIR, "app", "src", "main", "jniLibs")
 ASSETS_DIR = os.path.join(ANDROID_DIR, "app", "src", "main", "assets")
@@ -131,7 +132,7 @@ def extract_apk_so(apk_path, arch):
 
 
 def extract_avs_libs():
-    """下载 AVS 支持版 libmpv 并覆盖 ARM 双架构的解码库，同时提取 model.bin"""
+    """下载 CAVS/AVS 支持版 libmpv 并覆盖三个 ABI 的解码库，同时提取 model.bin"""
     tar_path = os.path.join(ANDROID_DIR, AVS_ASSET)
     downloaded = download_file(f"{AVS_BASE_URL}/{AVS_RELEASE_TAG}/{AVS_ASSET}", tar_path)
     if not downloaded:
@@ -190,7 +191,7 @@ def main():
     print("=" * 60)
     print("提取 mpv-android native 库到 jniLibs（官方基座 + AVS 支持版覆盖）")
     print(f"jniLibs 目录: {JNILIBS_DIR}")
-    print(f"AVS 来源: sggc/mpv-android-avs @ {AVS_RELEASE_TAG}")
+    print(f"AVS 来源: {AVS_BASE_URL}/{AVS_RELEASE_TAG}")
     print("=" * 60)
 
     success_count = 0
