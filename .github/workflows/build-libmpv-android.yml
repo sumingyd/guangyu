@@ -31,7 +31,7 @@ env:
   MPV_ANDROID_REF: "2026-04-25"
   NDK_VERSION: "29.0.14206865"
   # 打进 libmpv-cavs-android.tar.gz 的 ABI 清单（必须与上面的 matrix 一致）
-  RELEASE_ABIS: "arm64-v8a"
+  RELEASE_ABIS: "arm64-v8a armeabi-v7a"
   # mpv 固定版本：不要改回跟踪 master，升级时同步重跑样片解码验证
   MPV_VERSION: "v0.42.0"
   # FFmpeg 固定 commit：上游已原生支持 AVS1-P16，不再使用 llawsxx/FFmpeg 的 CAVS 补丁
@@ -60,6 +60,12 @@ jobs:
             cc: aarch64-linux-android21-clang
             cxx: aarch64-linux-android21-clang++
             qemu: qemu-aarch64
+          - abi: armeabi-v7a
+            arch: armv7l
+            triple: arm-linux-androideabi
+            cc: armv7a-linux-androideabi21-clang
+            cxx: armv7a-linux-androideabi21-clang++
+            qemu: qemu-arm
 
     steps:
       - name: Checkout repository
