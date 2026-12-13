@@ -40,6 +40,7 @@ env:
   # 重新构建 libmpv 后必须同步更新这里的哈希，否则发布构建会明确失败。
   CAVS_WINDOWS_SHA256: "37e730cdff6d64894f53b1641a78c31e7e5f619c96baa3be130083e25b8876d0"
   CAVS_MACOS_ARM64_SHA256: "c734ee09d832be2b18d6b3a0644cff255b8231209e1d15980f9487488b5f1ab1"
+  CAVS_MACOS_X86_64_SHA256: "239801c6f250684a209cfe209240d9ca2c9b4f8f605cb316649a1f2dfc08a733"
   CAVS_LINUX_X86_64_SHA256: "e4cab7fba43382ecc50fb1d2b54d430fc59ef25ffc2450dd9bbc8cff7aa75747"
   CAVS_LINUX_ARM64_SHA256: "b79463787d8e030e9e6eeb4af28c34d1741fda2f70ef2172a9f1d7a108740f92"
   ANDROID_MPV_ARM64_SHA256: "4400bcba6be9cec1128e24d1eba153d8727384926b0639fa7fe44d4e36b04f81"
@@ -562,13 +563,13 @@ jobs:
         with:
           ref: ${{ inputs.release_tag }}
 
-      - name: Install MacPorts and prepare libmpv/FFmpeg (macOS x86_64)
-        # CAVS 版 libmpv 只发布 arm64 资产，Intel 包没有 CAVS 构建，用预编译的
-        # 开源 libmpv 替代，因此不含 CAVS/AVS2（含 AVS3）解码。
-        # 不用 Homebrew：它已不再为 Intel macOS 提供 mpv/ffmpeg 预编译包（只剩 arm64），
+      - name: Install MacPorts, ffprobe and libmpv (macOS x86_64)
+        # CAVS 版 libmpv 现在也发布 x86_64 资产，Intel 包优先用它，因此与 ARM64 包一样支持
+        # CAVS/AVS2/AVS3 解码；只有资产不可用时才回退 MacPorts 的开源 mpv（无 CAVS/AVS2）。
+        # ffprobe 仍走 MacPorts：Homebrew 已不再为 Intel macOS 提供 ffmpeg/mpv 预编译包，
         # 在 Intel runner 上 brew install 会从源码编译 ffmpeg，实测 100 分钟后失败。
-        # MacPorts 仍为 darwin_24 x86_64 提供 mpv +libmpv / ffmpeg 预编译包，分钟级完成。
-        timeout-minutes: 25
+        # MacPorts 仍为 darwin_24 x86_64 提供 ffmpeg / mpv +libmpv 预编译包，分钟级完成。
+        timeout-minutes: 40
         run: |
           set -euo pipefail
           MP_PKG="MacPorts-2.12.7-15-Sequoia.pkg"
@@ -580,8 +581,24 @@ jobs:
           echo "/opt/local/bin" >> "$GITHUB_PATH"
           echo "/opt/local/sbin" >> "$GITHUB_PATH"
           sudo -E port -N -q selfupdate
-          sudo port -N install mpv +libmpv ffmpeg
+          sudo port -N install ffmpeg
           mkdir -p mpv ffmpeg
+          # CAVS 资产里的 dylib 已经互相写成 @rpath 并在同目录查找，直接用即可；
+          # 校验和锁住输入，资产被替换会在这里失败，而不是悄悄装进没有 CAVS 的库。
+          CAVS_URL="https://github.com/${{ github.repository }}/releases/download/libmpv-cavs-latest/libmpv-cavs-macos-x86_64.tar.gz"
+          if curl -fsSL "$CAVS_URL" -o /tmp/cavs-libmpv.tar.gz; then
+            echo "$CAVS_MACOS_X86_64_SHA256  /tmp/cavs-libmpv.tar.gz" | shasum -a 256 -c -
+            mkdir -p /tmp/cavs-libmpv
+            tar xzf /tmp/cavs-libmpv.tar.gz -C /tmp/cavs-libmpv
+            cp /tmp/cavs-libmpv/libmpv-cavs-macos-x86_64/lib/*.dylib mpv/
+            echo "LIBMPV_SOURCE=CAVS" >> "$GITHUB_ENV"
+            echo "Using CAVS-enabled libmpv"
+          else
+            echo "::warning title=libmpv::CAVS 资产不可用，本次使用 MacPorts libmpv（无 CAVS/AVS2）"
+            sudo port -N install mpv +libmpv
+            echo "LIBMPV_SOURCE=MACPORTS" >> "$GITHUB_ENV"
+          fi
+          ls -la mpv/
           # 用户机没有 /opt/local，必须把依赖闭包收进包内并改写为相对路径。
           # 不用 dylibbundler：它改写成 @executable_path/../Resources/... 后字符串
           # 变长，MacPorts 的 dylib 没有 header padding，install_name_tool 会报
@@ -643,8 +660,13 @@ jobs:
               root = place(pathlib.Path(entry), pathlib.Path(entry).name)
               return root, copied
 
-          for entry, dest in (("/opt/local/lib/libmpv.2.dylib", "mpv"),
-                              ("/opt/local/bin/ffprobe", "ffmpeg")):
+          entries = [("/opt/local/bin/ffprobe", "ffmpeg")]
+          # 只有回退到 MacPorts libmpv 时才需要把它和依赖一起收进 mpv/；
+          # CAVS 资产是自带的 @rpath 依赖集，直接拷贝即可（见上一步）
+          if os.environ.get("LIBMPV_SOURCE") == "MACPORTS":
+              entries.append(("/opt/local/lib/libmpv.2.dylib", "mpv"))
+
+          for entry, dest in entries:
               if not pathlib.Path(entry).is_file():
                   sys.exit(f"缺少预编译产物: {entry}")
               _, copied = bundle(entry, dest)
@@ -660,6 +682,12 @@ jobs:
                   subprocess.run(["codesign", "--force", "--sign", "-", str(f)],
                                  check=False, capture_output=True)
                   for dep in otool_deps(f):
+                      # CAVS 资产用 @rpath/<name> 互相引用，同目录查找；缺一个用户机就加载失败
+                      if dep.startswith("@rpath/"):
+                          rpath_target = pathlib.Path(dest) / os.path.basename(dep)
+                          if not rpath_target.is_file():
+                              problems.append(f"{f}: 缺少依赖 {dep}（应为 {rpath_target}）")
+                          continue
                       if dep.startswith(SYSTEM_PREFIXES):
                           continue
                       if not dep.startswith("@loader_path/"):
@@ -756,12 +784,16 @@ jobs:
           fi
           "$BIN" --smoke-test
 
-      - name: Record package limitation
+      - name: Record libmpv source in step summary
         run: |
           {
             echo "### macOS x86_64 包说明"
             echo ""
-            echo "该包使用 Homebrew libmpv 构建，不含 CAVS/AVS2（含 AVS3）解码；需要这些编码请使用 macOS ARM64 包。"
+            if [ "${LIBMPV_SOURCE:-}" = "CAVS" ]; then
+              echo "该包使用项目 Release 的 CAVS 版 libmpv，支持 CAVS/AVS2/AVS3 解码。"
+            else
+              echo "CAVS 资产不可用，该包回退 MacPorts 的开源 libmpv，不含 CAVS/AVS2 解码。"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Package .app as zip
