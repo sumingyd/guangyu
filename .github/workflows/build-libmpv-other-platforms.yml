@@ -373,12 +373,17 @@ jobs:
         run: |
           STAGING="release/libmpv-cavs-macos-arm64/lib"
           for lib in libmpv.2.dylib libavcodec.dylib libavformat.dylib libavutil.dylib \
-                     libdavs2.dylib libuavs3d.dylib libplacebo.dylib; do
+                     libdavs2.dylib libuavs3d.dylib; do
             ls "$STAGING"/$lib >/dev/null 2>&1 || {
               echo "ERROR: 打包缺少 $lib" >&2
               exit 1
             }
           done
+          # brew 的 libplacebo 兼容性名称不一定就是 libplacebo.dylib，按前缀检查
+          ls "$STAGING"/libplacebo* >/dev/null 2>&1 || {
+            echo "ERROR: 打包缺少 libplacebo" >&2
+            exit 1
+          }
           echo "=== otool output (libmpv dependencies) ==="
           otool -L "$STAGING"/libmpv.*.dylib 2>/dev/null
           echo "=== Verify all dylib deps use @rpath (no absolute /opt/homebrew or /usr/local or /Users paths) ==="
