@@ -1,0 +1,713 @@
+name: Build libmpv with AVS support (Android)
+
+# 构建 Android 版 libmpv（CAVS 广电 profile + AVS2/libdavs2 + AVS3/libuavs3d + AV3A）
+#
+# 方案与 Linux/macOS 保持完全一致：
+#   - mpv 固定 v0.42.0
+#   - FFmpeg 固定 commit e31778ac（上游自 2026-08 起原生支持 AVS1-P16，CAVS 补丁作废）
+#   - AVS2 走 saindriches/davs2（10-bit + 崩溃修复），AVS3 走 uavs3d 1.2（10-bit）
+#   - AV3A(AVS3-P3 音频) 用固定版本的 av3a_dec.c + libavs3a_decoder.so
+#
+# 每个 ABI 单独做「真实解出帧」的验证：用同一份 FFmpeg/davs2/uavs3d 源码、同一套
+# ABI 与编译期常量，额外编一份全静态的 ffmpeg CLI，经 qemu-user 跑真实样片并解析出帧数。
+# 交叉编出来的动态库没法在宿主上直接运行，所以这里不能用打包用的那套 shared 库来验证；
+# 只看符号表或 strings 都不算验证。
+#
+# 产物：libmpv-cavs-android.tar.gz（jniLibs/<abi>/*.so + assets/model.bin），
+# 由 release 作业合并三个 ABI 后上传到指定 release tag。
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to upload libmpv to (e.g. libmpv-cavs-latest)"
+        required: true
+        default: "libmpv-cavs-latest"
+
+permissions:
+  contents: write
+
+env:
+  MPV_ANDROID_REF: "2026-04-25"
+  NDK_VERSION: "29.0.14206865"
+  # 打进 libmpv-cavs-android.tar.gz 的 ABI 清单（必须与上面的 matrix 一致）
+  RELEASE_ABIS: "arm64-v8a"
+  # mpv 固定版本：不要改回跟踪 master，升级时同步重跑样片解码验证
+  MPV_VERSION: "v0.42.0"
+  # FFmpeg 固定 commit：上游已原生支持 AVS1-P16，不再使用 llawsxx/FFmpeg 的 CAVS 补丁
+  FFMPEG_COMMIT: "e31778ac9ca14d76061f2bc23517a3e0824094e3"
+  # AVS3-P2 走 libuavs3d 外部库（FFmpeg 要求 uavs3d >= 1.1.41）
+  UAVS3D_TAG: "1.2"
+  # AV3A 解码器包装代码与预编译解码库，固定到 sggc/mpv-android-avs 的提交
+  AV3A_COMMIT: "51413dfb83fcac810d6d15448c1ffa2538a5b614"
+  AV3A_DEC_SHA256: "b9160afe1e3ab381649bcdd43d8ce923fb4265858b3d0eaafb915a39a0808547"
+  AV3A_LIB_ARM64_SHA256: "594b19602b17aadba0ae3b954e2b51005154928ed56847da76a1ed3cfa32c8ca"
+  AV3A_LIB_ARMV7_SHA256: "b5e8413a6f2a9f40cc8e401e8759d8ba7151c82fe8cbc9ac65116cf924231a3f"
+  AV3A_MODEL_SHA256: "55d56a17dbfa22da21f2fa945ebe13824d246fe8b2669a63e0440316282ae068"
+
+jobs:
+  build:
+    name: Build libmpv ${{ matrix.abi }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            arch: arm64
+            triple: aarch64-linux-android
+            cc: aarch64-linux-android21-clang
+            cxx: aarch64-linux-android21-clang++
+            qemu: qemu-aarch64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        # mpv/libass 要求较新的 meson（apt 版本过旧），改用 pip 安装最新版。
+        # qemu-user-binfmt 提供 qemu-aarch64/qemu-arm/qemu-x86_64，用于跑静态验证二进制。
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential ninja-build pkg-config cmake \
+            nasm yasm python3-pip git autoconf automake libtool \
+            unzip wget curl gperf ccache file \
+            qemu-user-binfmt
+          sudo pip3 install --upgrade --break-system-packages meson mako
+          meson --version
+          for q in qemu-aarch64 qemu-arm qemu-x86_64; do
+            command -v "$q" >/dev/null || { echo "缺少 $q"; exit 1; }
+          done
+
+      - name: Install Android NDK
+        run: |
+          set -euo pipefail
+          NDK_ROOT="$ANDROID_HOME/ndk/${NDK_VERSION}"
+          if [ ! -f "$NDK_ROOT/source.properties" ]; then
+            SDKM=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+            [ -n "$SDKM" ] || { echo "找不到 sdkmanager"; exit 1; }
+            yes | "$SDKM" --licenses >/dev/null || true
+            yes | "$SDKM" "ndk;${NDK_VERSION}" >/dev/null
+          fi
+          grep -q "${NDK_VERSION}" "$NDK_ROOT/source.properties"
+          echo "NDK_ROOT=$NDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Clone mpv-android buildscripts
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$MPV_ANDROID_REF" \
+            https://github.com/mpv-android/mpv-android.git
+          test -d mpv-android/buildscripts/scripts
+          # buildscripts 要求 NDK 位于 sdk/android-ndk-<v_ndk>，用符号链接指向已装好的 NDK
+          mkdir -p mpv-android/buildscripts/sdk
+          ln -sfn "$NDK_ROOT" mpv-android/buildscripts/sdk/android-ndk-r29
+
+      - name: Pin dependency sources
+        # download-deps.sh 见到目录已存在就跳过，所以先把四个源码目录按固定版本放好：
+        # mpv/FFmpeg 与 Linux/macOS 完全一致，davs2 用 saindriches fork 的 master，
+        # uavs3d 固定 tag。
+        run: |
+          set -euo pipefail
+          cd mpv-android/buildscripts
+          mkdir -p deps
+
+          # --- FFmpeg：固定 commit，并在配置前断言 AVS1-P16 代码确实参与编译 ---
+          rm -rf deps/ffmpeg && mkdir -p deps/ffmpeg
+          cd deps/ffmpeg
+          git init -q .
+          git remote add origin https://github.com/FFmpeg/FFmpeg.git
+          git fetch -q --depth 1 origin "$FFMPEG_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$FFMPEG_COMMIT" || {
+            echo "FFmpeg 没有 checkout 到 $FFMPEG_COMMIT"; exit 1; }
+          test -f libavcodec/cavs_aec.c || {
+            echo "固定的 FFmpeg 不含 AVS1-P16 支持（缺 libavcodec/cavs_aec.c）"; exit 1; }
+          grep -q 'cavs_aec.o' libavcodec/Makefile || {
+            echo "libavcodec/Makefile 没有编译 cavs_aec.o，广电 profile 会缺失"; exit 1; }
+          echo "FFmpeg commit: $(git rev-parse HEAD)"
+          cd ../..
+
+          # --- mpv：固定 tag ---
+          rm -rf deps/mpv && mkdir -p deps/mpv
+          cd deps/mpv
+          git init -q .
+          git remote add origin https://github.com/mpv-player/mpv.git
+          git fetch -q --depth 1 origin "refs/tags/${MPV_VERSION}:refs/tags/${MPV_VERSION}"
+          git checkout -q "$MPV_VERSION"
+          test "$(git describe --tags)" = "$MPV_VERSION" || {
+            echo "mpv 没有 checkout 到 $MPV_VERSION"; exit 1; }
+          cd ../..
+
+          # --- davs2：saindriches fork（10-bit + 解码崩溃修复）---
+          rm -rf deps/davs2
+          git clone --depth 1 https://github.com/saindriches/davs2.git deps/davs2
+          # version.sh 用 `git rev-list --count origin/master` 取构建号，浅克隆必须显式建引用，
+          # 否则 davs2.pc 的版本号变成 "1.6."，FFmpeg 的 davs2 >= 1.6.0 检查会失败
+          (cd deps/davs2 && git fetch origin --depth 1 master:refs/remotes/origin/master)
+
+          # --- uavs3d：固定 tag ---
+          rm -rf deps/uavs3d && mkdir -p deps/uavs3d
+          cd deps/uavs3d
+          git init -q .
+          git remote add origin https://github.com/uavs3/uavs3d.git
+          git fetch -q --depth 1 origin "refs/tags/${UAVS3D_TAG}:refs/tags/${UAVS3D_TAG}"
+          git checkout -q "$UAVS3D_TAG"
+          # uavs3d 对 armv7 硬写 -mfloat-abi=hard，NDK 的 armeabi-v7a 是 softfp，
+          # 混用会让链接直接失败；只保留 NEON，浮点 ABI 跟随 NDK 默认
+          sed -i 's|^  set(ARMV7_FLAGS .*|  set(ARMV7_FLAGS "-mfpu=neon")|' source/CMakeLists.txt
+          grep -q 'set(ARMV7_FLAGS "-mfpu=neon")' source/CMakeLists.txt
+          # bionic 把 pthread 放在 libc 里，没有独立的 libpthread；NDK 的 toolchain 又会把
+          # CMAKE_USE_PTHREADS_INIT 置真，上游这段会无条件链 -lpthread，静态与共享链接都会失败
+          python3 - <<'PY'
+          import pathlib
+          import sys
+
+          path = pathlib.Path("source/CMakeLists.txt")
+          text = path.read_text(encoding="utf-8")
+          block = ("if(CMAKE_USE_PTHREADS_INIT)\n"
+                   "target_link_libraries(${LIBNAME} pthread)\n"
+                   "endif()")
+          if block in text:
+              text = text.replace(
+                  block, "# Android: pthread 在 libc 内，不额外链接 -lpthread")
+              path.write_text(text, encoding="utf-8")
+              print("已移除 uavs3d 的 -lpthread")
+          elif "target_link_libraries(${LIBNAME} pthread)" in text:
+              sys.exit("uavs3d CMakeLists 的 pthread 链接格式变了，需要人工确认")
+          else:
+              print("uavs3d CMakeLists 已不含 pthread 链接")
+
+          # armv7 的 NEON 汇编用 adr 取 DC_tab_div 的地址，而它被声明成 .global：
+          # 链共享库时该符号是可抢占的，lld 会拒绝 R_ARM_ALU_PC_G0 并报错。
+          # 这个符号只在同一个 .S 里使用，改成 .local 由汇编器就地解析，NEON 汇编得以保留。
+          asm = pathlib.Path("source/decore/armv7/intra_pred_armv7.S")
+          asm_text = asm.read_text(encoding="utf-8")
+          if "\n.global DC_tab_div\n" in asm_text:
+              asm.write_text(asm_text.replace(
+                  "\n.global DC_tab_div\n", "\n.local DC_tab_div\n", 1), encoding="utf-8")
+              print("已把 DC_tab_div 改为 .local")
+          elif "\n.local DC_tab_div\n" in asm_text:
+              print("DC_tab_div 已经是 .local")
+          else:
+              sys.exit("intra_pred_armv7.S 里找不到 DC_tab_div 的 .global 声明")
+          PY
+          cd ../..
+
+          ls -d deps/*
+
+      - name: Download remaining dependency sources
+        # 其余依赖（mbedtls/dav1d/libass/lua/libplacebo/local 等）交给 buildscripts 自己拉取；
+        # 上一步已经放好的 ffmpeg/mpv/davs2/uavs3d 目录会被 download-deps.sh 自动跳过
+        run: |
+          set -euo pipefail
+          cd mpv-android/buildscripts
+          ./include/download-deps.sh
+          ls -d deps/*
+
+      - name: Patch buildscripts for davs2 / uavs3d
+        # 1) depinfo.sh：声明两个依赖并挂到 FFmpeg 上
+        # 2) scripts/davs2.sh、scripts/uavs3d.sh：交叉编译脚本
+        # 3) scripts/ffmpeg.sh：打开 --enable-libuavs3d/--enable-libdavs2，并补上 liblog
+        #    （AV3A 包装代码用 __android_log_print 打日志）
+        run: |
+          set -euo pipefail
+          cd mpv-android/buildscripts
+
+          sed -i '/^dep_libxml2=()/a dep_davs2=()\ndep_uavs3d=()' include/depinfo.sh
+          sed -i 's/^dep_ffmpeg=(mbedtls dav1d libxml2)$/dep_ffmpeg=(mbedtls dav1d libxml2 davs2 uavs3d)/' include/depinfo.sh
+          grep -q '^dep_ffmpeg=(mbedtls dav1d libxml2 davs2 uavs3d)$' include/depinfo.sh
+
+          cat > scripts/davs2.sh <<'DAVS2_EOF'
+          #!/bin/bash -e
+          . ../../include/path.sh
+          if [ "$1" == "build" ]; then
+          	true
+          elif [ "$1" == "clean" ]; then
+          	rm -rf _build$ndk_suffix
+          	exit 0
+          else
+          	exit 255
+          fi
+          # davs2 是 C++ 项目（configure 默认用 g++），NDK 只有 clang++
+          export CC="$CXX"
+          # 浅克隆缺 origin/master 会让版本号变成 "1.6."，FFmpeg 的版本检查会失败
+          git fetch origin --depth 1 master:refs/remotes/origin/master
+          # 解码出错时 aec_read_intra_pmode_c() 直接 return 4 却没置 b_bit_error，
+          # 调用方的 AEC_RETURN_ON_ERROR 捕不到错误，后续 CU 用错色度模式直到段错误
+          if grep -q "Error in intra_chroma_pred_mode" source/common/aec.cc && \
+             ! grep -q "b_bit_error = 1; return 4;" source/common/aec.cc; then
+          	sed -i '/Error in intra_chroma_pred_mode/{n;s/return 4;/p_aec->b_bit_error = 1; return 4;/}' source/common/aec.cc
+          fi
+          grep -q "b_bit_error = 1; return 4;" source/common/aec.cc
+          cd build/linux
+          ./configure \
+          	--host=$ndk_triple \
+          	--prefix=/ \
+          	--enable-shared \
+          	--disable-static \
+          	--enable-pic \
+          	--disable-asm \
+          	--bit-depth=10
+          # Android 动态链接器不接受带版本号的 SONAME（libdavs2.so.16），
+          # FFmpeg 会把 SONAME 写进 NEEDED，加载时报 UnsatisfiedLinkError
+          sed -i 's/^SONAME=libdavs2\.so\..*/SONAME=libdavs2.so/' config.mak
+          grep -q '^SONAME=libdavs2\.so$' config.mak
+          # 只要共享库：cli 目标会链接 -llog 而 configure 没加
+          make -j$cores lib-shared
+          make DESTDIR="$prefix_dir" install-lib-shared
+          # install 出来的是 libdavs2.so.<ver> + libdavs2.so 符号链接，统一成不带版本号的实际文件
+          cd "$prefix_dir/lib"
+          cp -L libdavs2.so libdavs2_real.so && mv -f libdavs2_real.so libdavs2.so
+          rm -f libdavs2.so.[0-9]*
+          ls -la libdavs2*
+          DAVS2_EOF
+          chmod +x scripts/davs2.sh
+
+          cat > scripts/uavs3d.sh <<'UAVS3D_EOF'
+          #!/bin/bash -e
+          . ../../include/path.sh
+
+          build=_build$ndk_suffix
+
+          if [ "$1" == "build" ]; then
+          	true
+          elif [ "$1" == "clean" ]; then
+          	rm -rf $build
+          	exit 0
+          else
+          	exit 255
+          fi
+
+          case "$ndk_triple" in
+          	aarch64-linux-android) android_abi=arm64-v8a ;;
+          	arm-linux-androideabi) android_abi=armeabi-v7a ;;
+          	x86_64-linux-android) android_abi=x86_64 ;;
+          	*) echo "不支持的 ndk_triple: $ndk_triple" >&2; exit 1 ;;
+          esac
+
+          ndk_dir="$DIR/sdk/android-ndk-r29"
+          # 上游 CMakeLists 仍写 cmake_minimum_required(3.1)，CMake 4 需要放宽策略版本。
+          # 安装前缀用 /usr：buildscripts 的 setup_prefix() 会建 prefix/usr -> . 的符号链接，
+          # 这样 .pc 里的 /usr/lib 能经 PKG_CONFIG_SYSROOT_DIR 落到 prefix 下；
+          # 直接写 /=会生成 "//lib" 这样的 DESTINATION，CMake 拒绝配合 DESTDIR 使用。
+          cmake -S . -B "$build" \
+          	-DCMAKE_TOOLCHAIN_FILE="$ndk_dir/build/cmake/android.toolchain.cmake" \
+          	-DANDROID_ABI="$android_abi" \
+          	-DANDROID_PLATFORM=android-21 \
+          	-DCMAKE_BUILD_TYPE=Release \
+          	-DCMAKE_INSTALL_PREFIX=/usr \
+          	-DBUILD_SHARED_LIBS=ON \
+          	-DCOMPILE_10BIT=ON \
+          	-DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build "$build" -j$cores
+          DESTDIR="$prefix_dir" cmake --install "$build"
+          # bionic 没有独立的 libpthread，.pc 里的 -lpthread 会让 FFmpeg 链接失败
+          ${SED:-sed} -i 's/ -lpthread//' "$prefix_dir/lib/pkgconfig/uavs3d.pc"
+          grep -q -- '-luavs3d' "$prefix_dir/lib/pkgconfig/uavs3d.pc"
+          UAVS3D_EOF
+          chmod +x scripts/uavs3d.sh
+
+          sed -i 's/--enable-{jni,mediacodec,mbedtls,libdav1d,libxml2}/--enable-{jni,mediacodec,mbedtls,libdav1d,libxml2,libdavs2,libuavs3d}/' scripts/ffmpeg.sh
+          grep -q 'libuavs3d' scripts/ffmpeg.sh
+          sed -i 's|--extra-ldflags="-L$prefix_dir/lib"|--extra-ldflags="-L$prefix_dir/lib" --extra-libs="-llog"|' scripts/ffmpeg.sh
+          grep -q 'extra-libs="-llog"' scripts/ffmpeg.sh
+
+          grep -E 'davs2|uavs3d' include/depinfo.sh
+          grep -E 'enable-.*lib|extra-libs' scripts/ffmpeg.sh
+
+      - name: Build static AVS decoders for verification
+        # 验证用的 ffmpeg 必须能全静态链接：Android 交叉编出来的动态二进制在宿主上没有
+        # bionic 动态链接器，qemu 跑不起来。这里单独编一份静态 davs2/uavs3d 到验证前缀。
+        run: |
+          set -euo pipefail
+          cd mpv-android/buildscripts
+          export PATH="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          VERIFY_PREFIX="$RUNNER_TEMP/verify-prefix"
+          rm -rf "$VERIFY_PREFIX" && mkdir -p "$VERIFY_PREFIX"
+          # 与 buildscripts 的 setup_prefix() 对齐：prefix/usr -> .，
+          # 让 uavs3d 以 /usr 为前缀安装的 .pc 能经 PKG_CONFIG_SYSROOT_DIR 落到这里
+          ln -sfn . "$VERIFY_PREFIX/usr"
+
+          # --- davs2 静态库 ---
+          rm -rf "$RUNNER_TEMP/davs2-static"
+          cp -a deps/davs2 "$RUNNER_TEMP/davs2-static"
+          cd "$RUNNER_TEMP/davs2-static"
+          if grep -q "Error in intra_chroma_pred_mode" source/common/aec.cc && \
+             ! grep -q "b_bit_error = 1; return 4;" source/common/aec.cc; then
+            sed -i '/Error in intra_chroma_pred_mode/{n;s/return 4;/p_aec->b_bit_error = 1; return 4;/}' source/common/aec.cc
+          fi
+          cd build/linux
+          CC="${{ matrix.cxx }}" ./configure \
+            --host=${{ matrix.triple }} \
+            --prefix=/ \
+            --enable-static \
+            --disable-shared \
+            --enable-pic \
+            --disable-asm \
+            --bit-depth=10
+          make -j"$(nproc)" lib-static
+          make DESTDIR="$VERIFY_PREFIX" install-lib-static
+          # 静态链接时 bionic 没有独立的 libpthread/libdl 共享库，davs2 自己的 .pc 里
+          # 会带上 -lpthread -lm -ldl，只保留库本身，其余由 clang 驱动按需带上
+          ${SED:-sed} -i 's|^Libs:.*|Libs: -L${libdir} -ldavs2|' "$VERIFY_PREFIX/lib/pkgconfig/davs2.pc"
+
+          # --- uavs3d 静态库 ---
+          cd "$GITHUB_WORKSPACE/mpv-android/buildscripts/deps/uavs3d"
+          rm -rf "$RUNNER_TEMP/uavs3d-static"
+          cmake -S . -B "$RUNNER_TEMP/uavs3d-static" \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=${{ matrix.abi }} \
+            -DANDROID_PLATFORM=android-21 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DCOMPILE_10BIT=ON \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build "$RUNNER_TEMP/uavs3d-static" -j"$(nproc)"
+          DESTDIR="$VERIFY_PREFIX" cmake --install "$RUNNER_TEMP/uavs3d-static"
+          ${SED:-sed} -i 's|^Libs:.*|Libs: -L${libdir} -luavs3d|' "$VERIFY_PREFIX/lib/pkgconfig/uavs3d.pc"
+
+          ls -la "$VERIFY_PREFIX/lib" "$VERIFY_PREFIX/lib/pkgconfig"
+          cat "$VERIFY_PREFIX/lib/pkgconfig/davs2.pc" "$VERIFY_PREFIX/lib/pkgconfig/uavs3d.pc"
+
+      - name: Build static FFmpeg and verify real AVS decoding
+        # 用与打包完全相同的 FFmpeg/davs2/uavs3d 源码与 ABI 编一个静态 ffmpeg，
+        # 在 qemu 下真正跑样片解码；帧数是脚本从输出里数出来的，不是看符号表。
+        env:
+          TRIPLE: ${{ matrix.triple }}
+          CC_BIN: ${{ matrix.cc }}
+          CXX_BIN: ${{ matrix.cxx }}
+          QEMU_BIN: ${{ matrix.qemu }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/mpv-android/buildscripts/deps/ffmpeg"
+          export PATH="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          VERIFY_PREFIX="$RUNNER_TEMP/verify-prefix"
+          SRC="$PWD"
+          BUILD_DIR="$RUNNER_TEMP/ff-verify"
+          rm -rf "$BUILD_DIR" && mkdir -p "$BUILD_DIR"
+          cd "$BUILD_DIR"
+
+          cpu=armv7-a
+          [[ "$TRIPLE" == aarch64-* ]] && cpu=armv8-a
+          [[ "$TRIPLE" == x86_64-* ]] && cpu=generic
+          cpuflags=
+          [[ "$TRIPLE" == arm-* ]] && cpuflags="-mfpu=neon -mcpu=cortex-a8"
+
+          # 静态链接：-static 让 libc/libc++ 都走静态库，--ld 用 clang++ 才能自动带上
+          # libc++_static（davs2 是 C++ 库）。动态库会依赖 bionic 的 linker，qemu 跑不起来。
+          PKG_CONFIG_SYSROOT_DIR="$VERIFY_PREFIX" \
+          PKG_CONFIG_LIBDIR="$VERIFY_PREFIX/lib/pkgconfig" \
+          "$SRC/configure" \
+            --target-os=android --enable-cross-compile \
+            --cross-prefix="$TRIPLE-" \
+            --cc="$CC_BIN" --ld="$CXX_BIN" \
+            --ar=llvm-ar --ranlib=llvm-ranlib --nm=llvm-nm \
+            --pkg-config=pkg-config \
+            --arch="${TRIPLE%%-*}" --cpu="$cpu" \
+            --extra-cflags="-I$VERIFY_PREFIX/include $cpuflags" \
+            --extra-ldflags="-L$VERIFY_PREFIX/lib -static" \
+            --enable-static --disable-shared \
+            --enable-gpl --enable-libdavs2 --enable-libuavs3d \
+            --disable-ffplay --disable-doc --disable-network --disable-stripping
+
+          make -j"$(nproc)"
+          file ffmpeg
+
+          mkdir -p "$RUNNER_TEMP/ff-verify-bin"
+          printf '#!/bin/sh\nexec %s %s "$@"\n' "$QEMU_BIN" "$BUILD_DIR/ffmpeg" \
+            > "$RUNNER_TEMP/ff-verify-bin/ffmpeg"
+          chmod +x "$RUNNER_TEMP/ff-verify-bin/ffmpeg"
+
+          bash "$GITHUB_WORKSPACE/scripts/ci/fetch-avs-test-samples.sh" "$RUNNER_TEMP/avs-samples"
+          # 这一步必须通过：三个 ABI 各自独立解 CAVS/AVS2/AVS3，任何一个失败都不能发产物
+          bash "$GITHUB_WORKSPACE/scripts/ci/verify-avs-decode.sh" \
+            "$RUNNER_TEMP/ff-verify-bin" "$RUNNER_TEMP/avs-samples"
+
+      - name: Add AV3A (AVS3-P3 audio) decoder
+        # av3a_dec.c 在运行时 dlopen libavs3a_decoder.so，编 FFmpeg 只需要 liblog；
+        # 解码库本身随包发布。补丁全部按锚点插入并逐项断言，锚点失配就立刻失败，
+        # 不会出现「构建过了但 AV3A 悄悄没了」的情况。
+        run: |
+          set -euo pipefail
+          cd mpv-android/buildscripts
+          FFMPEG_DIR="$PWD/deps/ffmpeg"
+          export FFMPEG_DIR
+
+          curl -fsSL -o "$RUNNER_TEMP/av3a_dec.c" \
+            "https://raw.githubusercontent.com/sggc/mpv-android-avs/${AV3A_COMMIT}/src/av3a_dec.c"
+          echo "$AV3A_DEC_SHA256  $RUNNER_TEMP/av3a_dec.c" | sha256sum -c -
+          cp "$RUNNER_TEMP/av3a_dec.c" "$FFMPEG_DIR/libavcodec/av3a_dec.c"
+          # 这份 av3a_dec.c 是按更早的 FFmpeg 写的，用到了 AVCodec.sample_fmts；
+          # 固定的 e31778ac 已经把这个字段移出 AVCodec，删掉即可——初始化回调里
+          # 已经设置 avctx->sample_fmt 与 ch_layout（见 av3a_decode_init）
+          sed -i '/\.p\.sample_fmts/d' "$FFMPEG_DIR/libavcodec/av3a_dec.c"
+          grep -q 'avctx->sample_fmt = AV_SAMPLE_FMT_S16;' "$FFMPEG_DIR/libavcodec/av3a_dec.c"
+          ! grep -q '\.p\.sample_fmts' "$FFMPEG_DIR/libavcodec/av3a_dec.c"
+
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import sys
+
+          root = pathlib.Path(os.environ["FFMPEG_DIR"])
+
+          def patch(rel, old, new, what):
+              path = root / rel
+              text = path.read_text(encoding="utf-8")
+              if new.strip() and new.strip() in text:
+                  print("已存在: " + what)
+                  return
+              if old not in text:
+                  sys.exit("%s 里找不到%s的锚点" % (rel, what))
+              path.write_text(text.replace(old, new, 1), encoding="utf-8")
+              print("已插入: " + what)
+
+          # 编解码 ID：FFmpeg 的 libavcodec/version.c 有 static_assert 钉住已有 id 的值，
+          # 新 id 只能追加在音频段末尾（IVTV_VBI 之后），插在中间会让整个构建失败
+          patch("libavcodec/codec_id.h",
+                "    AV_CODEC_ID_IVTV_VBI,\n",
+                "    AV_CODEC_ID_IVTV_VBI,\n    AV_CODEC_ID_AV3A,\n",
+                " AV_CODEC_ID_AV3A")
+
+          # 解码器声明（configure 扫描 allcodecs.c 生成 codec_list.c）
+          patch("libavcodec/allcodecs.c",
+                "extern const FFCodec ff_aac_decoder;\n",
+                "extern const FFCodec ff_aac_decoder;\nextern const FFCodec ff_av3a_decoder;\n",
+                " ff_av3a_decoder 声明")
+
+          makefile = root / "libavcodec/Makefile"
+          text = makefile.read_text(encoding="utf-8")
+          if "av3a_dec.o" not in text:
+              makefile.write_text(
+                  text + "\nOBJS-$(CONFIG_AV3A_DECODER)             += av3a_dec.o\n",
+                  encoding="utf-8")
+          print("Makefile 已包含 av3a_dec.o")
+
+          # MPEG-TS：AV3A 走 registration descriptor，且码流里没有采样率/声道信息，
+          # 必须先给出可用默认值，否则 avcodec_open2() 在打开解码器前就报错
+          patch("libavformat/mpegts.c",
+                '        av_log(fc, AV_LOG_TRACE, "reg_desc=%.4s\\n", (char *)&st->codecpar->codec_tag);\n',
+                '        av_log(fc, AV_LOG_TRACE, "reg_desc=%.4s\\n", (char *)&st->codecpar->codec_tag);\n'
+                "        if (st->codecpar->codec_tag == MKTAG('a', 'v', '3', 'a')) {\n"
+                "            st->codecpar->codec_id   = AV_CODEC_ID_AV3A;\n"
+                "            st->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;\n"
+                "            st->codecpar->sample_rate = 48000;\n"
+                "            st->codecpar->format     = AV_SAMPLE_FMT_S16;\n"
+                "            av_channel_layout_default(&st->codecpar->ch_layout, 2);\n"
+                "        }\n",
+                " AV3A registration descriptor 映射")
+
+          # 编解码描述表：avcodec_descriptor_get() 是二分查找，条目必须按 id 递增，
+          # 缺这一条 ff_decode_preinit() 会直接解引用 NULL 崩溃
+          desc_path = root / "libavcodec/codec_desc.c"
+          desc = desc_path.read_text(encoding="utf-8")
+          if "AV_CODEC_ID_AV3A" not in desc:
+              hdr = (root / "libavcodec/codec_id.h").read_text(encoding="utf-8")
+              body = hdr.split("enum AVCodecID {", 1)[1].split("\n};", 1)[0]
+              body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+              body = re.sub(r"//[^\n]*", "", body)
+              values = {}
+              last = -1
+              for token in body.split(","):
+                  match = re.match(r"\s*(AV_CODEC_ID_\w+)\s*(?:=\s*(.+?))?\s*$", token, re.S)
+                  if not match:
+                      continue
+                  name = match.group(1)
+                  expr = (match.group(2) or "").strip()
+                  if expr:
+                      value = values.get(expr)
+                      if value is None:
+                          num = re.match(r"^(0x[0-9a-fA-F]+|\d+)(?:\s*\+\s*(\d+))?$", expr)
+                          if not num:
+                              sys.exit("无法解析 codec_id.h 里的 " + expr)
+                          value = int(num.group(1), 0)
+                          if num.group(2):
+                              value += int(num.group(2))
+                  else:
+                      value = last + 1
+                  values[name] = value
+                  last = value
+
+              if "AV_CODEC_ID_AV3A" not in values:
+                  sys.exit("codec_id.h 里没有 AV_CODEC_ID_AV3A")
+              target = values["AV_CODEC_ID_AV3A"]
+
+              entry = (
+                  "    {\n"
+                  "        .id         = AV_CODEC_ID_AV3A,\n"
+                  "        .type       = AVMEDIA_TYPE_AUDIO,\n"
+                  '        .name       = "av3a",\n'
+                  '        .long_name  = NULL_IF_CONFIG_SMALL("AVS3-P3 Audio Vivid (AV3A)"),\n'
+                  "        .props      = AV_CODEC_PROP_LOSSY,\n"
+                  "    },\n"
+              )
+
+              insert_at = None
+              for match in re.finditer(r"\.id\s*=\s*(AV_CODEC_ID_\w+)", desc):
+                  value = values.get(match.group(1))
+                  if value is None:
+                      continue
+                  if value > target:
+                      brace = desc.rfind("{", 0, match.start())
+                      insert_at = desc.rfind("\n", 0, brace) + 1
+                      break
+              if insert_at is None:
+                  sys.exit("codec_desc.c 里找不到比 AV3A 更大的 id 条目")
+
+              out = desc[:insert_at] + entry + desc[insert_at:]
+
+              ids = [values[n] for n in re.findall(r"\.id\s*=\s*(AV_CODEC_ID_\w+)", out)
+                     if n in values]
+              if ids != sorted(ids):
+                  sys.exit("codec_desc.c 插入后不再按 id 递增，二分查找会失效")
+              desc_path.write_text(out, encoding="utf-8")
+              print("已插入 AV3A 描述符（%d 条，id 递增）" % len(ids))
+          else:
+              print("已存在: AV3A 描述符")
+
+          for rel, needle in (
+              ("libavcodec/codec_id.h", "AV_CODEC_ID_AV3A"),
+              ("libavcodec/allcodecs.c", "ff_av3a_decoder"),
+              ("libavcodec/Makefile", "av3a_dec.o"),
+              ("libavcodec/codec_desc.c", "AV_CODEC_ID_AV3A"),
+              ("libavformat/mpegts.c", "AV_CODEC_ID_AV3A"),
+          ):
+              if needle not in (root / rel).read_text(encoding="utf-8"):
+                  sys.exit("%s 缺少 %s" % (rel, needle))
+          print("AV3A 补丁自检通过")
+          PY
+
+      - name: Build libmpv for ${{ matrix.abi }}
+        run: |
+          set -euo pipefail
+          cd mpv-android/buildscripts
+          export IN_CI=1
+          ./buildall.sh --arch ${{ matrix.arch }} mpv
+          ls -la "prefix/${{ matrix.arch }}/lib/"
+
+      - name: Verify packaged FFmpeg found the AVS decoders
+        # 这不是解码验证，只是防止打包这套库时漏掉 --enable-libuavs3d/--enable-libdavs2 或
+        # 漏掉外部库依赖；真实解帧验证在上面的静态 ffmpeg 步骤里已经做过。
+        run: |
+          set -euo pipefail
+          cd mpv-android/buildscripts
+          LIB="prefix/${{ matrix.arch }}/lib"
+          export PATH="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          NEEDED=$(llvm-readelf -d "$LIB/libavcodec.so" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
+          echo "$NEEDED"
+          echo "$NEEDED" | grep -qx 'libdavs2.so' || { echo "libavcodec.so 没有依赖 libdavs2.so"; exit 1; }
+          echo "$NEEDED" | grep -qx 'libuavs3d.so' || { echo "libavcodec.so 没有依赖 libuavs3d.so"; exit 1; }
+          test -f "$LIB/libdavs2.so"
+          test -f "$LIB/libuavs3d.so"
+          # libavcodec 默认隐藏内部符号，ff_*_decoder 不会出现在动态符号表里，
+          # 所以编解码器是否真的编进来，看生成的 config_components.h
+          CFG=$(ls deps/ffmpeg/_build*/config_components.h 2>/dev/null | head -1)
+          [ -n "$CFG" ] || { echo "找不到 FFmpeg 的 config_components.h"; exit 1; }
+          echo "配置头: $CFG"
+          for flag in CONFIG_CAVS_DECODER CONFIG_AV3A_DECODER \
+                      CONFIG_LIBDAVS2_DECODER CONFIG_LIBUAVS3D_DECODER; do
+            grep -q "define ${flag} 1" "$CFG" || { echo "FFmpeg 没有启用 $flag"; exit 1; }
+          done
+          grep -q 'AVS1-P2/P16' deps/ffmpeg/libavcodec/cavsdec.c || {
+            echo "固定的 FFmpeg 不含 AVS1-P16（广电 profile）"; exit 1; }
+
+      - name: Collect and strip libraries
+        run: |
+          set -euo pipefail
+          cd mpv-android/buildscripts
+          LIB="prefix/${{ matrix.arch }}/lib"
+          ART="$GITHUB_WORKSPACE/artifacts/${{ matrix.abi }}"
+          rm -rf "$ART" && mkdir -p "$ART"
+          export PATH="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          # 只收不带版本号的 .so（Android 动态链接器不认 libxxx.so.62 这种名字）；
+          # 静态依赖已经链进 libmpv.so，不会出现在这里
+          for f in "$LIB"/*.so; do
+            [ -e "$f" ] || continue
+            cp -L "$f" "$ART/"
+          done
+          for f in "$ART"/*.so; do
+            llvm-strip --strip-debug "$f"
+          done
+
+          # AV3A 解码库只有 ARM 版（上游只提供 arm64-v8a / armeabi-v7a）
+          case "${{ matrix.abi }}" in
+            arm64-v8a|armeabi-v7a)
+              curl -fsSL -o "$ART/libavs3a_decoder.so" \
+                "https://raw.githubusercontent.com/sggc/mpv-android-avs/${AV3A_COMMIT}/av3a-libs/${{ matrix.abi }}/libavs3a_decoder.so"
+              ;;
+          esac
+          if [ -f "$ART/libavs3a_decoder.so" ]; then
+            if [ "${{ matrix.abi }}" = "arm64-v8a" ]; then
+              echo "$AV3A_LIB_ARM64_SHA256  $ART/libavs3a_decoder.so" | sha256sum -c -
+            else
+              echo "$AV3A_LIB_ARMV7_SHA256  $ART/libavs3a_decoder.so" | sha256sum -c -
+            fi
+          fi
+
+          test -f "$ART/libmpv.so"
+          test -f "$ART/libavcodec.so"
+          ls -la "$ART"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-cavs-android-${{ matrix.abi }}
+          path: artifacts/${{ matrix.abi }}/
+          retention-days: 7
+
+  release:
+    name: Package and upload to release
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: libmpv-cavs-android-*
+          path: artifacts
+
+      - name: Package all ABIs
+        # 打包时按 RELEASE_ABIS 逐个校验：少任何一个 ABI 都会直接失败，
+        # 不会把残缺的 libmpv-cavs-android.tar.gz 发出去
+        run: |
+          set -euo pipefail
+          mkdir -p release/jniLibs release/assets
+          for abi in $RELEASE_ABIS; do
+            src="artifacts/libmpv-cavs-android-$abi"
+            [ -d "$src" ] || { echo "缺少 $abi 的构建产物"; exit 1; }
+            mkdir -p "release/jniLibs/$abi"
+            cp "$src"/*.so "release/jniLibs/$abi/"
+            for so in libmpv.so libavcodec.so libdavs2.so libuavs3d.so; do
+              test -f "release/jniLibs/$abi/$so" || { echo "$abi 缺少 $so"; exit 1; }
+            done
+            # AV3A 解码库上游只有 ARM 版
+            case "$abi" in
+              arm64-v8a|armeabi-v7a)
+                test -f "release/jniLibs/$abi/libavs3a_decoder.so" || {
+                  echo "$abi 缺少 libavs3a_decoder.so"; exit 1; }
+                ;;
+            esac
+          done
+
+          curl -fsSL -o /tmp/model.bin \
+            "https://raw.githubusercontent.com/sggc/mpv-android-avs/${AV3A_COMMIT}/av3a-libs/model.bin"
+          echo "$AV3A_MODEL_SHA256  /tmp/model.bin" | sha256sum -c -
+          cp /tmp/model.bin release/assets/model.bin
+
+          cd release
+          tar czf libmpv-cavs-android.tar.gz jniLibs assets
+          ls -la libmpv-cavs-android.tar.gz
+          echo "SHA256=$(sha256sum libmpv-cavs-android.tar.gz | cut -d' ' -f1)"
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag || 'libmpv-cavs-latest' }}
+          files: release/libmpv-cavs-android.tar.gz
+          fail_on_unmatched_files: true
+          overwrite_files: true
