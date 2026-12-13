@@ -371,6 +371,405 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  build-macos-x86_64:
+    name: Build libmpv for macOS x86_64 (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    env:
+      # 与 macOS ARM64 / Linux 作业同一套固定版本，各平台独立验证
+      MPV_VERSION: "v0.42.0"
+      FFMPEG_COMMIT: "e31778ac9ca14d76061f2bc23517a3e0824094e3"
+      UAVS3D_TAG: "1.2"
+      # 与 build.py 里 Info.plist 的 LSMinimumSystemVersion=11.0 对齐：
+      # 这里是 macOS 15 的 Intel runner，不显式钉目标版本会编出要求 macOS 15 的 dylib，
+      # 仍在 macOS 11~14 上的 Intel Mac 会直接加载失败
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # 与 build.yml 里用的是同一个 MacPorts 安装包
+      MACPORTS_PKG_SHA256: "87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MacPorts and build dependencies
+        # 不能用 Homebrew：Intel macOS 已没有任何预编译包，libass/libplacebo/luajit 会全部源码编译，
+        # libplacebo 还会牵出 vulkan/shaderc 依赖，时间与失败风险都不可控。
+        # MacPorts 仍为 darwin_24 x86_64 提供这些库的预编译包；
+        # 它们装在 /opt/local，打包步骤会把依赖收进产物并改写为 @rpath。
+        #
+        # libplacebo 必须带 +vulkan：MacPorts 默认关掉 Vulkan，而 mpv v0.42.0 的
+        # video/out/mac/view.swift 无条件引用只随 vulkan feature 一起编译的 MetalLayer，
+        # 关掉 Vulkan 会在 Swift 阶段直接编译失败（arm64 用 Homebrew 的 libplacebo 带 Vulkan，不会踩到）。
+        # +glslang 给 Vulkan 路径提供 SPIR-V 编译能力，避免装出一个不能用 Vulkan 的库。
+        timeout-minutes: 75
+        run: |
+          MP_PKG="MacPorts-2.12.7-15-Sequoia.pkg"
+          MP_URL="https://github.com/macports/macports-base/releases/download/v2.12.7/${MP_PKG}"
+          curl -fsSL "$MP_URL" -o /tmp/macports.pkg
+          echo "${MACPORTS_PKG_SHA256}  /tmp/macports.pkg" | shasum -a 256 -c -
+          sudo installer -pkg /tmp/macports.pkg -target /
+          export PATH="/opt/local/bin:/opt/local/sbin:${PATH}"
+          echo "/opt/local/bin" >> "$GITHUB_PATH"
+          echo "/opt/local/sbin" >> "$GITHUB_PATH"
+          sudo -E port -N -q selfupdate
+          # nasm/yasm 供 davs2/uavs3d/FFmpeg 的 x86_64 汇编使用；
+          # libass/libplacebo/luajit/jpeg 是 mpv 的依赖，用户机上都没有，后面要一起打包
+          sudo port -N install meson ninja pkgconfig cmake nasm yasm \
+            autoconf automake libtool libass luajit jpeg vulkan-loader
+          sudo port -N install libplacebo +vulkan +glslang
+          meson --version
+          ninja --version
+          cmake --version
+          # mpv 的 Vulkan 检测要求 vulkan pkg-config 版本 >= 1.4.309
+          pkg-config --modversion vulkan
+          # 必须为 1，否则 mpv 会关掉 Vulkan 并再次踩到 MetalLayer 编译失败
+          pkg-config --variable=pl_has_vulkan libplacebo
+          test "$(pkg-config --variable=pl_has_vulkan libplacebo)" = "1" || {
+            echo "ERROR: MacPorts 的 libplacebo 没有启用 Vulkan，mpv 会编译失败" >&2
+            exit 1
+          }
+
+      - name: Setup build directories
+        run: |
+          mkdir -p build/{ffmpeg,mpv,davs2,uavs3d}
+          mkdir -p release
+
+      - name: Build libdavs2 (AVS2 decoder)
+        # 与其它三个平台保持同一份源码与同一处崩溃修复（aec.cc 出错时置 b_bit_error），
+        # 区别只在构建机：Intel macOS 用 Xcode clang + MacPorts 的 config.guess 更新。
+        run: |
+          cd build/davs2
+          git clone --depth 1 https://github.com/saindriches/davs2.git .
+          # version.sh 用 `git rev-list --count origin/master` 取构建号，浅克隆缺这个引用，
+          # 会让 davs2.pc 的 Version 变成 "1.6."，FFmpeg 的 "davs2 >= 1.6.0" 检查失败
+          git fetch origin --depth 1 master:refs/remotes/origin/master
+
+          if grep -q "Error in intra_chroma_pred_mode" source/common/aec.cc && \
+             ! grep -q "p_aec->b_bit_error = 1" source/common/aec.cc; then
+            perl -i -pe 'if (/Error in intra_chroma_pred_mode/) { $fix_next = 1 } elsif ($fix_next) { s/return 4;/p_aec->b_bit_error = 1; return 4;/; $fix_next = 0 }' source/common/aec.cc
+            echo "=== davs2 crash fix applied to aec.cc ==="
+          else
+            echo "=== davs2 crash fix already applied or pattern not found, skipping ==="
+          fi
+
+          cd build/linux
+          # davs2 自带的 config.guess/config.sub 是 2017 年的，不认识较新的 Darwin 目标；
+          # 优先用 GCC 镜像（GitHub raw，稳定），备用 GNU Savannah
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/gcc-mirror/gcc/master/config.guess" -o config.guess || \
+            curl -fsSL --retry 3 "https://git.savannah.gnu.org/cgit/config.git/plain/config.guess" -o config.guess
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/gcc-mirror/gcc/master/config.sub" -o config.sub || \
+            curl -fsSL --retry 3 "https://git.savannah.gnu.org/cgit/config.git/plain/config.sub" -o config.sub
+          test -s config.guess && test -s config.sub || { echo "ERROR: Failed to download config.guess/config.sub"; exit 1; }
+          chmod +x config.guess config.sub
+          # --disable-asm 与 macOS ARM64 / Linux 两个作业一致：只走 C 路径，
+          # 四个平台的 davs2 行为相同，出问题时不会只在一个平台复现
+          ./configure \
+            --prefix="$HOME/davs2-install" \
+            --enable-shared \
+            --disable-static \
+            --disable-asm \
+            --enable-pic \
+            --bit-depth=10
+          make -j$(sysctl -n hw.ncpu)
+          make install
+          export PKG_CONFIG_PATH="$HOME/davs2-install/lib/pkgconfig:$PKG_CONFIG_PATH"
+          pkg-config --modversion davs2
+          echo "PKG_CONFIG_PATH=$HOME/davs2-install/lib/pkgconfig" >> "$GITHUB_ENV"
+
+      - name: Build libuavs3d (AVS3 decoder)
+        # AVS3-P2 用外部库 libuavs3d（FFmpeg --enable-libuavs3d，要求 >= 1.1.41）。
+        # 固定 tag，打开 10-bit 解码与动态库，供 libmpv 运行时加载。
+        run: |
+          cd build/uavs3d
+          git init -q .
+          git remote add origin https://github.com/uavs3/uavs3d.git
+          git fetch -q --depth 1 origin "refs/tags/${UAVS3D_TAG}"
+          git checkout -q FETCH_HEAD
+          cmake -S . -B build_dir \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$HOME/uavs3d-install" \
+            -DBUILD_SHARED_LIBS=ON \
+            -DCOMPILE_10BIT=ON \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build build_dir -j"$(sysctl -n hw.ncpu)"
+          cmake --install build_dir
+          export PKG_CONFIG_PATH="$HOME/uavs3d-install/lib/pkgconfig:$PKG_CONFIG_PATH"
+          pkg-config --modversion uavs3d
+          echo "PKG_CONFIG_PATH=$HOME/uavs3d-install/lib/pkgconfig" >> "$GITHUB_ENV"
+
+      - name: Download FFmpeg (pinned commit)
+        # 上游 FFmpeg 自 2026-08 起原生支持 AVS1-P16（广电 profile，libavcodec/cavs_aec.c），
+        # 不再维护 CAVS 补丁；固定 commit 保证可复现，并在配置前断言 P16 代码确实在树里。
+        run: |
+          cd build/ffmpeg
+          git init -q .
+          git remote add origin https://github.com/FFmpeg/FFmpeg.git
+          if git fetch -q --depth 1 origin "$FFMPEG_COMMIT"; then
+            git checkout -q FETCH_HEAD
+          else
+            echo "按 commit 浅拉失败，回退为浅拉 master 后 checkout" >&2
+            git fetch -q --depth 500 origin master
+            git checkout -q "$FFMPEG_COMMIT"
+          fi
+          test "$(git rev-parse HEAD)" = "$FFMPEG_COMMIT" || {
+            echo "ERROR: FFmpeg 没有 checkout 到固定 commit $FFMPEG_COMMIT" >&2
+            exit 1
+          }
+          test -f libavcodec/cavs_aec.c || {
+            echo "ERROR: 固定的 FFmpeg commit 不含 AVS1-P16 支持（缺 libavcodec/cavs_aec.c）" >&2
+            exit 1
+          }
+          grep -q 'cavs_aec.o' libavcodec/Makefile || {
+            echo "ERROR: libavcodec/Makefile 没有编译 cavs_aec.o，广电 profile 会缺失" >&2
+            exit 1
+          }
+          echo "FFmpeg commit: $(git rev-parse HEAD)"
+
+      - name: Build FFmpeg
+        # 打开 ffmpeg/ffprobe 只用于自检真实解码，不打包进发布产物
+        run: |
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          export PKG_CONFIG_PATH="$HOME/davs2-install/lib/pkgconfig:$HOME/uavs3d-install/lib/pkgconfig:$PKG_CONFIG_PATH"
+          cd build/ffmpeg
+          ./configure \
+            --prefix="$HOME/ffmpeg-cavs" \
+            --enable-shared \
+            --disable-static \
+            --enable-gpl \
+            --enable-libdavs2 \
+            --enable-libuavs3d \
+            --disable-doc \
+            --disable-ffplay \
+            --enable-network \
+            --disable-xlib \
+            --disable-libxcb \
+            --extra-cflags="-I$HOME/davs2-install/include -I$HOME/uavs3d-install/include" \
+            --extra-ldflags="-L$HOME/davs2-install/lib -L$HOME/uavs3d-install/lib -Wl,-rpath,$HOME/davs2-install/lib -Wl,-rpath,$HOME/uavs3d-install/lib"
+          make -j$(sysctl -n hw.ncpu)
+          make install
+          echo "PKG_CONFIG_PATH=$HOME/ffmpeg-cavs/lib/pkgconfig:$HOME/davs2-install/lib/pkgconfig:$HOME/uavs3d-install/lib/pkgconfig" >> "$GITHUB_ENV"
+
+      - name: Fetch AVS/CAVS test samples
+        # 样片不放进仓库，按固定 URL + SHA256 拉取（来源与许可见脚本头部注释）
+        run: |
+          bash scripts/ci/fetch-avs-test-samples.sh "$HOME/avs-samples"
+          ls -l "$HOME/avs-samples"
+
+      - name: Verify real AVS decoding (ffmpeg)
+        # 必须真的解出帧：ls/strings/`-decoders || true` 都不算验证
+        run: |
+          export DYLD_LIBRARY_PATH="$HOME/ffmpeg-cavs/lib:$HOME/davs2-install/lib:$HOME/uavs3d-install/lib:${DYLD_LIBRARY_PATH:-}"
+          bash scripts/ci/verify-avs-decode.sh "$HOME/ffmpeg-cavs/bin" "$HOME/avs-samples"
+
+      - name: Build mpv
+        # 构建 libmpv，链接自定义 FFmpeg；libass/libplacebo/luajit 来自 MacPorts
+        run: |
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          export PKG_CONFIG_PATH="$HOME/ffmpeg-cavs/lib/pkgconfig:$HOME/davs2-install/lib/pkgconfig:$HOME/uavs3d-install/lib/pkgconfig:/opt/local/lib/pkgconfig:$PKG_CONFIG_PATH"
+          cd build/mpv
+          git clone --depth 1 --branch "$MPV_VERSION" https://github.com/mpv-player/mpv.git .
+          test "$(git describe --tags)" = "$MPV_VERSION" || {
+            echo "ERROR: mpv 版本不是 $MPV_VERSION" >&2
+            exit 1
+          }
+          meson setup build_dir \
+            --prefix="$HOME/mpv-install" \
+            --buildtype=release \
+            -Dlibmpv=true \
+            -Dcplayer=false \
+            -Dgpl=true \
+            -Dlibavdevice=enabled
+          meson compile -C build_dir
+          meson install -C build_dir
+          echo "=== libmpv install tree ==="
+          find "$HOME/mpv-install" -name "libmpv*" -ls
+
+      - name: Verify libmpv decodes AVS/CAVS samples
+        # 用真实 libmpv 再解一遍（vo/ao=null，每片最多 30 帧），确认为玩家实际依赖的那条链路也能解
+        # 注意不能把 /opt/local/lib 放进 DYLD_LIBRARY_PATH：MacPorts 的 libiconv 会顶掉系统的
+        # /usr/lib/libiconv.2.dylib，dyld 报 symbol missing 后进程直接段错误
+        run: |
+          export PKG_CONFIG_PATH="$HOME/mpv-install/lib/pkgconfig:/opt/local/lib/pkgconfig:$PKG_CONFIG_PATH"
+          export DYLD_LIBRARY_PATH="$HOME/mpv-install/lib:$HOME/ffmpeg-cavs/lib:$HOME/davs2-install/lib:$HOME/uavs3d-install/lib:${DYLD_LIBRARY_PATH:-}"
+          cc -O2 -Wall -Wextra -o "$HOME/libmpv-decode-check" scripts/ci/libmpv-decode-check.c \
+            $(pkg-config --cflags --libs mpv)
+          bash scripts/ci/fetch-avs-test-samples.sh "$HOME/avs-samples" > /dev/null
+          "$HOME/libmpv-decode-check" "$HOME/avs-samples/cavs-avsplus-testcard.ts" cavs 30
+          "$HOME/libmpv-decode-check" "$HOME/avs-samples/avs2-854x480.mkv" avs2 30
+          "$HOME/libmpv-decode-check" "$HOME/avs-samples/avs3-city.ts" avs3 30
+
+      - name: Package libmpv
+        # 打包 libmpv 及其所有非系统依赖（FFmpeg libs、libdavs2、libuavs3d、MacPorts 的
+        # libass/libplacebo/luajit 等）。Intel 上依赖来自 /opt/local，用户机没有，
+        # 必须一起打包；用 otool -L 递归收集，再把依赖与 install_name 全部改成 @rpath，
+        # 并给每个 dylib 加 rpath @loader_path，让它们在包内同目录互相查找。
+        # 注意：避免使用 cd 切换目录（之前 cd 到子目录后 tar 打到了错误的嵌套路径）
+        run: |
+          STAGING="release/libmpv-cavs-macos-x86_64"
+          mkdir -p "$STAGING/lib"
+          # 复制 libmpv
+          cp -L "$HOME/mpv-install/lib/libmpv.2.dylib" "$STAGING/lib/" 2>/dev/null || \
+            cp -L "$HOME/mpv-install/lib/"libmpv.*.dylib "$STAGING/lib/"
+          # 复制 FFmpeg 动态库
+          cp -L "$HOME/ffmpeg-cavs/lib/"libav*.dylib "$STAGING/lib/" 2>/dev/null || true
+          cp -L "$HOME/ffmpeg-cavs/lib/"libsw*.dylib "$STAGING/lib/" 2>/dev/null || true
+          # 复制 libdavs2
+          cp -L "$HOME/davs2-install/lib/"libdavs2*.dylib "$STAGING/lib/" 2>/dev/null || true
+          # 复制 libuavs3d（AVS3 外部解码库，用户系统没有）
+          cp -L "$HOME/uavs3d-install/lib/"libuavs3d*.dylib "$STAGING/lib/" 2>/dev/null || true
+
+          # 递归收集所有非系统 dylib 依赖（MacPorts 的 libass/libplacebo/luajit/libfreetype 等）
+          echo "=== 递归收集 dylib 依赖 ==="
+          SEEN_FILE=$(mktemp)
+          collect_deps() {
+              local target="$1"
+              local dest_dir="$2"
+              local rpaths=()
+              while IFS= read -r rp; do
+                  rpaths+=("$rp")
+              done < <(otool -l "$target" 2>/dev/null | grep -A2 "LC_RPATH" | grep "path " | sed 's/.*path \(.*\) (offset.*/\1/')
+              otool -L "$target" 2>/dev/null | tail -n +2 | sed -n 's/^[[:space:]]*\([^ ]*\).*/\1/p' | while read -r dep; do
+                  case "$dep" in
+                      @rpath/*)
+                          dep_name="${dep#@rpath/}"
+                          found=""
+                          # Intel 上依赖都在 /opt/local/lib；/usr/local/lib 作为兜底
+                          for rp in "${rpaths[@]}" /opt/local/lib /usr/local/lib; do
+                              case "$rp" in
+                                  @loader_path/*) rp="$(dirname "$target")/${rp#@loader_path/}" ;;
+                                  @executable_path/*) continue ;;
+                              esac
+                              if [ -e "$rp/$dep_name" ]; then
+                                  found="$rp/$dep_name"
+                                  break
+                              fi
+                          done
+                          [ -n "$found" ] || continue
+                          dep="$found"
+                          ;;
+                      @executable_path/*|@loader_path/*) continue ;;
+                  esac
+                  case "$dep" in
+                      /usr/lib/*|/System/Library/*) continue ;;
+                  esac
+                  [ -e "$dep" ] || continue
+                  # 用兼容性名称（otool 引用的名字），rpath 修复循环也按这个名称找文件
+                  bname=$(basename "$dep")
+                  grep -qxF "$bname" "$SEEN_FILE" 2>/dev/null && continue
+                  echo "$bname" >> "$SEEN_FILE"
+                  if [ ! -f "$dest_dir/$bname" ]; then
+                      cp -L "$dep" "$dest_dir/$bname" 2>/dev/null || continue
+                      echo "  收集: $bname <- $dep"
+                  fi
+                  collect_deps "$dest_dir/$bname" "$dest_dir"
+              done
+          }
+          collect_deps "$STAGING/lib/libmpv.2.dylib" "$STAGING/lib"
+          rm -f "$SEEN_FILE"
+
+          echo "=== Files in $STAGING/lib ==="
+          ls -la "$STAGING/lib/"
+
+          # 修复 dylib 链接路径（使用 @rpath）
+          for f in "$STAGING/lib/"*.dylib; do
+              fname=$(basename "$f")
+              install_name_tool -id "@rpath/$fname" "$f" 2>/dev/null || true
+              install_name_tool -add_rpath @loader_path "$f" 2>/dev/null || true
+              otool -L "$f" 2>/dev/null | tail -n +2 | sed -n 's/^[[:space:]]*\([^ ]*\).*/\1/p' | while read -r dep; do
+                  case "$dep" in
+                      @rpath/*|@executable_path/*|@loader_path/*) continue ;;
+                  esac
+                  depname=$(basename "$dep")
+                  if [ -f "$STAGING/lib/$depname" ]; then
+                      install_name_tool -change "$dep" "@rpath/$depname" "$f" 2>/dev/null || true
+                  fi
+              done
+          done
+
+          # 复制头文件（供 Python ctypes 绑定使用）
+          mkdir -p "$STAGING/include/mpv"
+          cp -r "$HOME/mpv-install/include/mpv/"* "$STAGING/include/mpv/"
+          tar czf release/libmpv-cavs-macos-x86_64.tar.gz -C release libmpv-cavs-macos-x86_64
+          ls -la release/libmpv-cavs-macos-x86_64.tar.gz
+
+      - name: Verify packaged libmpv decodes samples
+        # 直接验证打包目录里的 .dylib（而不是构建树里的），确认用户拿到的产物真的能解码。
+        # DYLD_PRINT_LIBRARIES 用来确认加载的确实是打包目录里的 libmpv。
+        run: |
+          STAGING="$PWD/release/libmpv-cavs-macos-x86_64/lib"
+          # 故意不带 /opt/local/lib：只允许从打包目录解析依赖，
+          # 漏打包的库会在这里直接报错，而不是悄悄从构建机的 MacPorts 目录加载
+          export DYLD_LIBRARY_PATH="$STAGING:${DYLD_LIBRARY_PATH:-}"
+          LOG="$HOME/packaged-decode.log"
+          DYLD_PRINT_LIBRARIES=1 "$HOME/libmpv-decode-check" "$HOME/avs-samples/cavs-avsplus-testcard.ts" cavs 30 > "$LOG" 2>&1
+          cat "$LOG"
+          grep -q "$STAGING/libmpv" "$LOG" || {
+            echo "ERROR: 没有从打包目录加载 libmpv" >&2
+            exit 1
+          }
+          "$HOME/libmpv-decode-check" "$HOME/avs-samples/avs2-854x480.mkv" avs2 30
+          "$HOME/libmpv-decode-check" "$HOME/avs-samples/avs3-city.ts" avs3 30
+
+      - name: Verify packaged dylib dependencies and architecture
+        # 真实解码已在上一步验证，这里确认打包内依赖完整、没有指向构建机的绝对路径，
+        # 并确认所有 dylib 都是纯 x86_64（MacPorts 不会混入 arm64 切片）
+        run: |
+          STAGING="release/libmpv-cavs-macos-x86_64/lib"
+          for lib in libmpv.2.dylib libavcodec.dylib libavformat.dylib libavutil.dylib \
+                     libdavs2.dylib libuavs3d.dylib; do
+            ls "$STAGING"/$lib >/dev/null 2>&1 || {
+              echo "ERROR: 打包缺少 $lib" >&2
+              exit 1
+            }
+          done
+          ls "$STAGING"/libplacebo* >/dev/null 2>&1 || {
+            echo "ERROR: 打包缺少 libplacebo" >&2
+            exit 1
+          }
+          echo "=== otool output (libmpv dependencies) ==="
+          otool -L "$STAGING"/libmpv.*.dylib 2>/dev/null
+          echo "=== Verify all dylib deps use @rpath (no absolute /opt/local or /Users paths) ==="
+          BAD=0
+          for f in "$STAGING/"*.dylib; do
+              ARCHS="$(lipo -archs "$f")"
+              [ "$ARCHS" = "x86_64" ] || {
+                  echo "ERROR: $(basename "$f") 架构不是纯 x86_64: $ARCHS"
+                  BAD=1
+              }
+              while read -r dep; do
+                  case "$dep" in
+                      /opt/local/*|/opt/homebrew/*|/usr/local/*|/Users/*)
+                          echo "ERROR: $f still references absolute path: $dep"
+                          BAD=1
+                          ;;
+                  esac
+              done < <(otool -L "$f" 2>/dev/null | tail -n +2 | sed -n 's/^[[:space:]]*\([^ ]*\).*/\1/p')
+          done
+          if [ "$BAD" = "1" ]; then
+              echo "ERROR: 打包产物仍有绝对路径依赖或架构不符，用户机上会加载失败"
+              exit 1
+          fi
+          echo "OK: 所有 dylib 依赖使用 @rpath，且架构为纯 x86_64"
+          echo "=== rpath in libmpv ==="
+          otool -l "$STAGING"/libmpv.*.dylib 2>/dev/null | grep -A 2 LC_RPATH | head -20
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-cavs-macos-x86_64
+          path: release/libmpv-cavs-macos-x86_64.tar.gz
+          retention-days: 1
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          files: release/libmpv-cavs-macos-x86_64.tar.gz
+          fail_on_unmatched_files: true
+          overwrite_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   build-linux-x86_64:
     name: Build libmpv for Linux x86_64
     runs-on: ubuntu-latest

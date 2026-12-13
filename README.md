@@ -713,7 +713,7 @@ python main.py
 
 - 发布包按架构分开下载：Apple Silicon（ARM64）用 `GuangYu-macOS-ARM64.zip`，Intel Mac 用 `GuangYu-macOS-x86_64.zip`，两者都要求 macOS 11+
 
-- ARM64 包内置带 CAVS/AVS2 解码的 libmpv；Intel 包使用 MacPorts 预编译的 libmpv，**不含 CAVS/AVS2（含 AVS3）解码**，需要这些编码的 Intel 用户请自行构建带 CAVS 的 libmpv 后替换包内 `Contents/Resources/mpv/libmpv.2.dylib`
+- ARM64 与 Intel 包都内置带 CAVS/AVS2/AVS3 解码的 libmpv（mpv v0.42.0 + 原生 AVS1-P16 + libuavs3d）；Release 资产不可用时才回退系统 mpv，此时不含 CAVS/AVS2 解码
 
 ### Android 支持
 
