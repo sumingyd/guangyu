@@ -776,6 +776,15 @@ jobs:
     name: Build libmpv for Linux ARM64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
+    env:
+      # mpv 固定版本：不要改回跟踪 master，升级时同步重跑样片解码验证
+      MPV_VERSION: "v0.42.0"
+      # FFmpeg 固定 commit：上游自 2026-08 起原生支持 AVS1-P16（广电 profile），
+      # 不再使用 llawsxx/FFmpeg 的 CAVS 补丁。旧补丁在 2026-12 的 master 上 hunk 被拒，
+      # 构建仍然成功但 libcavsdec.o 不参与编译，会静默丢掉广电 profile。
+      FFMPEG_COMMIT: "e31778ac9ca14d76061f2bc23517a3e0824094e3"
+      # AVS3-P2 走 libuavs3d 外部库（FFmpeg 要求 uavs3d >= 1.1.41）
+      UAVS3D_TAG: "1.2"
 
     steps:
       - name: Checkout repository
@@ -787,7 +796,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential ninja-build pkg-config \
+            build-essential ninja-build pkg-config cmake \
             nasm yasm python3-pip git autoconf automake libtool \
             libass-dev zlib1g-dev libjpeg-dev \
             libgl-dev libx11-dev libxrandr-dev libxext-dev \
@@ -800,18 +809,8 @@ jobs:
 
       - name: Setup build directories
         run: |
-          mkdir -p build/{ffmpeg,mpv,davs2,patches}
+          mkdir -p build/{ffmpeg,mpv,davs2,uavs3d}
           mkdir -p release
-
-      - name: Download CAVS patches
-        run: |
-          CAVS_PATCHES="d208cf8 48ad875 e633613 fb9a3ec 0de8ee1 4cd3e6d"
-          for sha in $CAVS_PATCHES; do
-            echo "Downloading CAVS patch $sha..."
-            curl -fsSL "https://github.com/llawsxx/FFmpeg/commit/${sha}.patch" \
-              -o "build/patches/${sha}.patch" || { echo "Failed to download patch $sha"; exit 1; }
-          done
-          ls -la build/patches/
 
       - name: Build libdavs2 (AVS2 decoder)
         # 构建 AVS2 外部解码器库 (saindriches/davs2 fork)
@@ -875,36 +874,63 @@ jobs:
           pkg-config --modversion davs2
           echo "PKG_CONFIG_PATH=$HOME/davs2-install/lib/pkgconfig" >> "$GITHUB_ENV"
 
-      - name: Download and patch FFmpeg
+      - name: Build libuavs3d (AVS3 decoder)
+        # AVS3-P2 用外部库 libuavs3d（FFmpeg --enable-libuavs3d，要求 >= 1.1.41）。
+        # 固定 tag，打开 10-bit 解码与动态库，供 libmpv 运行时加载。
+        # uavs3d 的 CMakeLists 仍声明 cmake_minimum_required(3.1)，CMake 4 已移除 <3.5 兼容，
+        # 必须显式放宽策略版本，否则配置阶段直接失败。
+        run: |
+          cd build/uavs3d
+          git init -q .
+          git remote add origin https://github.com/uavs3/uavs3d.git
+          git fetch -q --depth 1 origin "refs/tags/${UAVS3D_TAG}"
+          git checkout -q FETCH_HEAD
+          cmake -S . -B build_dir \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$HOME/uavs3d-install" \
+            -DBUILD_SHARED_LIBS=ON \
+            -DCOMPILE_10BIT=ON \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build build_dir -j"$(nproc)"
+          cmake --install build_dir
+          sudo ldconfig
+          export PKG_CONFIG_PATH="$HOME/uavs3d-install/lib/pkgconfig:$PKG_CONFIG_PATH"
+          # 版本必须满足 FFmpeg 的 uavs3d >= 1.1.41，装错版本在这里就会暴露
+          pkg-config --modversion uavs3d
+          echo "PKG_CONFIG_PATH=$HOME/uavs3d-install/lib/pkgconfig" >> "$GITHUB_ENV"
+
+      - name: Download FFmpeg (pinned commit)
+        # 上游 FFmpeg 自 2026-08 起原生支持 AVS1-P16（广电 profile，libavcodec/cavs_aec.c），
+        # 不再维护 CAVS 补丁文件；固定 commit 保证可复现，并在配置前断言 P16 代码确实在树里。
         run: |
           cd build/ffmpeg
-          git clone --depth 1 https://github.com/FFmpeg/FFmpeg.git .
-          CAVS_PATCHES="d208cf8 48ad875 e633613 fb9a3ec 0de8ee1 4cd3e6d"
-          for sha in $CAVS_PATCHES; do
-            echo "=== Applying CAVS patch $sha ==="
-            patch -p1 --batch --forward -i ../patches/${sha}.patch || true
-          done
-          # 手动修复 codec_id.h：添加 AV_CODEC_ID_DRA（通用方案，兼容不同 FFmpeg 版本）
-          if ! grep -q AV_CODEC_ID_DRA libavcodec/codec_id.h; then
-            if grep -q 'AV_CODEC_ID_AHX,' libavcodec/codec_id.h; then
-              perl -i -pe 's/(AV_CODEC_ID_AHX,)/$1\n    AV_CODEC_ID_DRA,/' libavcodec/codec_id.h
-            elif grep -q 'AV_CODEC_ID_G728,' libavcodec/codec_id.h; then
-              perl -i -pe 's/(AV_CODEC_ID_G728,)/$1\n    AV_CODEC_ID_DRA,/' libavcodec/codec_id.h
-            else
-              echo "ERROR: Cannot find a suitable location to add AV_CODEC_ID_DRA to codec_id.h"
-              exit 1
-            fi
+          git init -q .
+          git remote add origin https://github.com/FFmpeg/FFmpeg.git
+          if git fetch -q --depth 1 origin "$FFMPEG_COMMIT"; then
+            git checkout -q FETCH_HEAD
+          else
+            echo "按 commit 浅拉失败，回退为浅拉 master 后 checkout" >&2
+            git fetch -q --depth 500 origin master
+            git checkout -q "$FFMPEG_COMMIT"
           fi
-          grep -q AV_CODEC_ID_DRA libavcodec/codec_id.h || \
-            { echo "ERROR: Failed to add AV_CODEC_ID_DRA to codec_id.h"; exit 1; }
-          echo "=== AV_CODEC_ID_DRA added to codec_id.h ==="
-          echo "=== Verify CAVS files exist ==="
-          ls -la libavcodec/libcavs* libavcodec/libcavsdec* libavcodec/dradec* 2>/dev/null || \
-            { echo "ERROR: CAVS patch did not apply correctly"; exit 1; }
+          test "$(git rev-parse HEAD)" = "$FFMPEG_COMMIT" || {
+            echo "ERROR: FFmpeg 没有 checkout 到固定 commit $FFMPEG_COMMIT" >&2
+            exit 1
+          }
+          test -f libavcodec/cavs_aec.c || {
+            echo "ERROR: 固定的 FFmpeg commit 不含 AVS1-P16 支持（缺 libavcodec/cavs_aec.c）" >&2
+            exit 1
+          }
+          grep -q 'cavs_aec.o' libavcodec/Makefile || {
+            echo "ERROR: libavcodec/Makefile 没有编译 cavs_aec.o，广电 profile 会缺失" >&2
+            exit 1
+          }
+          echo "FFmpeg commit: $(git rev-parse HEAD)"
 
       - name: Build FFmpeg
+        # 打开 ffmpeg/ffprobe 只用于自检真实解码，不打包进发布产物
         run: |
-          export PKG_CONFIG_PATH="$HOME/davs2-install/lib/pkgconfig:$PKG_CONFIG_PATH"
+          export PKG_CONFIG_PATH="$HOME/davs2-install/lib/pkgconfig:$HOME/uavs3d-install/lib/pkgconfig:$PKG_CONFIG_PATH"
           cd build/ffmpeg
           ./configure \
             --prefix="$HOME/ffmpeg-cavs" \
@@ -912,18 +938,29 @@ jobs:
             --disable-static \
             --enable-gpl \
             --enable-libdavs2 \
+            --enable-libuavs3d \
             --disable-doc \
             --disable-ffplay \
-            --disable-programs \
             --enable-network \
-            --extra-cflags="-I$HOME/davs2-install/include -fPIC" \
-            --extra-ldflags="-L$HOME/davs2-install/lib -Wl,-rpath,$HOME/davs2-install/lib"
+            --extra-cflags="-I$HOME/davs2-install/include -I$HOME/uavs3d-install/include -fPIC" \
+            --extra-ldflags="-L$HOME/davs2-install/lib -L$HOME/uavs3d-install/lib -Wl,-rpath,$HOME/davs2-install/lib -Wl,-rpath,$HOME/uavs3d-install/lib"
           make -j$(nproc)
           make install
           sudo ldconfig
-          echo "=== FFmpeg decoders (cavs/avs2) ==="
-          "$HOME/ffmpeg-cavs/bin/ffmpeg" -decoders 2>/dev/null | grep -E "cavs|avs2" || true
-          echo "PKG_CONFIG_PATH=$HOME/ffmpeg-cavs/lib/pkgconfig:$HOME/davs2-install/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$HOME/ffmpeg-cavs/lib/pkgconfig:$HOME/davs2-install/lib/pkgconfig:$HOME/uavs3d-install/lib/pkgconfig" >> "$GITHUB_ENV"
+
+      - name: Fetch AVS/CAVS test samples
+        # 样片不放进仓库，按固定 URL + SHA256 拉取（来源与许可见脚本头部注释）
+        run: |
+          bash scripts/ci/fetch-avs-test-samples.sh "$HOME/avs-samples"
+          ls -l "$HOME/avs-samples"
+
+      - name: Verify real AVS decoding (ffmpeg)
+        # 必须真的解出帧：之前的 ls/strings/`-decoders || true` 都是假绿
+        # ffmpeg 可执行文件本身依赖构建出的 libav*，运行时需要显式给库路径
+        run: |
+          export LD_LIBRARY_PATH="$HOME/ffmpeg-cavs/lib:$HOME/davs2-install/lib:$HOME/uavs3d-install/lib:${LD_LIBRARY_PATH:-}"
+          bash scripts/ci/verify-avs-decode.sh "$HOME/ffmpeg-cavs/bin" "$HOME/avs-samples"
 
       - name: Build libplacebo
         # mpv 要求 libplacebo >= 7.360.1，但 apt 安装的是 6.338.2，需从源码编译
@@ -947,11 +984,16 @@ jobs:
           echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
 
       - name: Build mpv
+        # 固定 mpv 版本，不再跟 master
         run: |
-          export PKG_CONFIG_PATH="$HOME/ffmpeg-cavs/lib/pkgconfig:$HOME/davs2-install/lib/pkgconfig:$HOME/libplacebo-install/lib/pkgconfig:$PKG_CONFIG_PATH"
+          export PKG_CONFIG_PATH="$HOME/ffmpeg-cavs/lib/pkgconfig:$HOME/davs2-install/lib/pkgconfig:$HOME/uavs3d-install/lib/pkgconfig:$HOME/libplacebo-install/lib/pkgconfig:$PKG_CONFIG_PATH"
           cd build/mpv
-          git clone --depth 1 https://github.com/mpv-player/mpv.git .
-          # --libdir=lib: 强制安装到 lib/ 而非多架构路径 lib/x86_64-linux-gnu/（同 libplacebo）
+          git clone --depth 1 --branch "$MPV_VERSION" https://github.com/mpv-player/mpv.git .
+          test "$(git describe --tags)" = "$MPV_VERSION" || {
+            echo "ERROR: mpv 版本不是 $MPV_VERSION" >&2
+            exit 1
+          }
+          # --libdir=lib: 强制安装到 lib/ 而非多架构路径（如 lib/aarch64-linux-gnu/）（同 libplacebo）
           meson setup build_dir \
             --prefix="$HOME/mpv-install" \
             --libdir=lib \
@@ -964,6 +1006,18 @@ jobs:
           meson install -C build_dir
           echo "=== libmpv install tree ==="
           find "$HOME/mpv-install" -name "libmpv*" -ls
+
+      - name: Verify libmpv decodes AVS/CAVS samples
+        # 用真实 libmpv 再解一遍（vo/ao=null，每片最多 30 帧），确认为玩家实际依赖的那条链路也能解
+        run: |
+          export PKG_CONFIG_PATH="$HOME/mpv-install/lib/pkgconfig:$PKG_CONFIG_PATH"
+          export LD_LIBRARY_PATH="$HOME/mpv-install/lib:$HOME/ffmpeg-cavs/lib:$HOME/davs2-install/lib:$HOME/uavs3d-install/lib:$HOME/libplacebo-install/lib:${LD_LIBRARY_PATH:-}"
+          cc -O2 -Wall -Wextra -o "$HOME/libmpv-decode-check" scripts/ci/libmpv-decode-check.c \
+            $(pkg-config --cflags --libs mpv)
+          bash scripts/ci/fetch-avs-test-samples.sh "$HOME/avs-samples" > /dev/null
+          "$HOME/libmpv-decode-check" "$HOME/avs-samples/cavs-avsplus-testcard.ts" cavs 30
+          "$HOME/libmpv-decode-check" "$HOME/avs-samples/avs2-854x480.mkv" avs2 30
+          "$HOME/libmpv-decode-check" "$HOME/avs-samples/avs3-city.ts" avs3 30
 
       - name: Package libmpv
         # 打包 libmpv 及其所有依赖
@@ -984,6 +1038,8 @@ jobs:
           cp -L "$HOME/ffmpeg-cavs/lib/"libsw*.so* "$STAGING/lib/" 2>/dev/null || true
           # 复制 libdavs2
           cp -L "$HOME/davs2-install/lib/"libdavs2.so* "$STAGING/lib/" 2>/dev/null || true
+          # 复制 libuavs3d（AVS3 外部解码库，用户系统没有）
+          cp -L "$HOME/uavs3d-install/lib/"libuavs3d.so* "$STAGING/lib/" 2>/dev/null || true
           # 复制 libplacebo（从源码编译，用户系统没有，必须打包）
           cp -L "$HOME/libplacebo-install/lib/"libplacebo.so* "$STAGING/lib/" 2>/dev/null || true
           # 复制头文件
@@ -997,10 +1053,13 @@ jobs:
             ln -sf libmpv.so.2.* "$STAGING/lib/libmpv.so.2"
           fi
           # 用 patchelf 设置 RPATH=$ORIGIN，让所有 .so 在同目录下查找依赖
+          # （构建机器的 RPATH 指向 $HOME/xxx-install/lib/，用户机器上不存在）
           sudo apt-get install -y patchelf
           for f in "$STAGING/lib/"*.so*; do
             if [ -f "$f" ] && [ ! -L "$f" ]; then
               # 注意：单引号中 $ 不需要转义，直接写 $ORIGIN
+              # 之前用 '\$ORIGIN' 是错误的——单引号中反斜杠是字面量，
+              # patchelf 会设置 RPATH=\$ORIGIN（含反斜杠），动态链接器无法识别
               patchelf --set-rpath '$ORIGIN' "$f" 2>/dev/null || true
             fi
           done
@@ -1012,11 +1071,26 @@ jobs:
           tar czf release/libmpv-cavs-linux-arm64.tar.gz -C release libmpv-cavs-linux-arm64
           ls -la release/libmpv-cavs-linux-arm64.tar.gz
 
-      - name: Verify CAVS support and dependencies
+      - name: Verify packaged libmpv decodes samples
+        # 直接验证打包目录里的 .so（而不是构建树里的），确认用户拿到的产物真的能解码
         run: |
-          echo "=== Checking cavs/avs2 strings in libmpv ==="
           STAGING="release/libmpv-cavs-linux-arm64/lib"
-          find "$STAGING" -name "libmpv*" -exec sh -c 'echo "--- {} ---"; strings "{}" | grep -iE "guangdian|jizhun|cavs|avs2|libdavs2" | head -20' \;
+          export LD_LIBRARY_PATH="$STAGING:${LD_LIBRARY_PATH:-}"
+          "$HOME/libmpv-decode-check" "$HOME/avs-samples/cavs-avsplus-testcard.ts" cavs 30
+          "$HOME/libmpv-decode-check" "$HOME/avs-samples/avs2-854x480.mkv" avs2 30
+          "$HOME/libmpv-decode-check" "$HOME/avs-samples/avs3-city.ts" avs3 30
+
+      - name: Verify packaged dependencies
+        # 真实解码已在前面的步骤用构建树验证过，这里只确认打包内依赖完整、可解析
+        run: |
+          STAGING="release/libmpv-cavs-linux-arm64/lib"
+          for lib in libmpv.so.2 libavcodec.so libavformat.so libavutil.so \
+                     libdavs2.so libuavs3d.so libplacebo.so; do
+            ls "$STAGING"/$lib* >/dev/null 2>&1 || {
+              echo "ERROR: 打包缺少 $lib" >&2
+              exit 1
+            }
+          done
           echo "=== ldd output (libmpv dependencies) ==="
           LD_LIBRARY_PATH="$STAGING" ldd "$STAGING"/libmpv.so.2 2>/dev/null | head -30
           echo "=== Checking for missing dependencies ==="
