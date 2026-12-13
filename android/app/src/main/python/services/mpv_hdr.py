@@ -35,6 +35,12 @@ HDR_MODE_DISABLE = 'disable'
 HDR_MODES = (HDR_MODE_PASSTHROUGH, HDR_MODE_TONEMAP, HDR_MODE_DISABLE)
 _LEGACY_HDR_MODE_MAP = {'auto': HDR_MODE_PASSTHROUGH, 'scrgb': HDR_MODE_PASSTHROUGH}
 
+# gpu-next 把 hdr-reference-white 当作 SDR 目标峰值，且优先级高于 target-peak
+# （vo_gpu_next.c 里 use_ref_luma 的赋值在 target-peak 之后）。mpv 0.42 起
+# auto 在 Windows 上改为跟随系统 SDR 白点，之前固定 203；这里显式钉住旧值，
+# 避免同一份配置在不同 mpv 版本/机器上 SDR 亮度不一致。
+SDR_REFERENCE_WHITE = '203'
+
 
 def normalize_hdr_mode(mode) -> str:
     """把历史配置值归一到当前三种模式，未知值回退到 disable。"""
@@ -54,6 +60,7 @@ class MpvHdr:
         ('target-colorspace-hint-mode', 'target'),
         ('target-prim', 'auto'),
         ('target-trc', 'auto'),
+        ('hdr-reference-white', 'auto'),
         ('target-peak', 'auto'),
         ('tone-mapping', 'auto'),
         ('hdr-compute-peak', 'auto'),
@@ -519,9 +526,11 @@ class MpvHdr:
         self._facade._set_mpv_string('target-prim', 'bt.709')
         self._facade._set_mpv_string('target-trc', sdr_trc)
         self._facade._set_mpv_string('target-peak', '100')
+        self._facade._set_mpv_string('hdr-reference-white', SDR_REFERENCE_WHITE)
         self._facade._set_mpv_string('gamut-mapping-mode', 'perceptual')
         self._facade.logger.info(
             f"HDR配置: 色调映射 → SDR (bt.709/{sdr_trc}, target-peak=100, "
+            f"ref-white={SDR_REFERENCE_WHITE}, "
             f"gamut=perceptual, hint={'no' if force_sdr else 'yes'})")
 
     def _apply_disable_config(self, system_hdr=None):
@@ -534,9 +543,11 @@ class MpvHdr:
         self._facade._set_mpv_string('target-prim', 'bt.709')
         self._facade._set_mpv_string('target-trc', sdr_trc)
         self._facade._set_mpv_string('target-peak', '100')
+        self._facade._set_mpv_string('hdr-reference-white', SDR_REFERENCE_WHITE)
         self._facade._set_mpv_string('gamut-mapping-mode', 'clip')
         self._facade.logger.info(
-            f"HDR配置: 强制SDR (bt.709/{sdr_trc}, target-peak=100, clip, hint=no)")
+            f"HDR配置: 强制SDR (bt.709/{sdr_trc}, target-peak=100, "
+            f"ref-white={SDR_REFERENCE_WHITE}, clip, hint=no)")
 
     def _apply_wcg_config(self, system_hdr=None):
         """WCG 视频：显式保留 BT.2020 广色域，SDR 亮度。
@@ -561,10 +572,16 @@ class MpvHdr:
         self._facade._set_mpv_string('target-prim', 'bt.2020')
         self._facade._set_mpv_string('target-trc', target_trc)
         self._facade._set_mpv_string('target-peak', '100')
+        # pq 容器里 SDR 片源的漫反射白点跟随系统（与桌面其他 SDR 内容一致）；
+        # SDR 输出容器下 ref-white 直接决定目标峰值，钉住旧默认避免亮度漂移。
+        self._facade._set_mpv_string(
+            'hdr-reference-white', 'auto' if system_hdr else SDR_REFERENCE_WHITE)
         self._facade._set_mpv_string('gamut-mapping-mode', 'relative')
         self._facade.logger.info(
             f"HDR配置: WCG → 保留bt.2020广色域 (bt.2020/{target_trc}, "
-            f"target-peak=100, gamut=relative, hint=no, csp={output_csp})")
+            f"target-peak=100, "
+            f"ref-white={'auto' if system_hdr else SDR_REFERENCE_WHITE}, "
+            f"gamut=relative, hint=no, csp={output_csp})")
 
     def _restore_mpv_defaults(self):
         """把之前改过的 HDR 相关属性恢复到 mpv 默认值。"""

@@ -98,6 +98,16 @@ def _capture_single(url: str, timeout: int = 8, wid: int = 0, force: bool = Fals
         _mpv_set_option_string(handle, 'config', 'no')
         _mpv_set_option_string(handle, 'force-window', 'no')
 
+        # 与播放侧同一口径：mpv 0.42 起 tls-verify 默认 yes，旧版默认 no，
+        # 不显式下发会让缩略图与播放对同一自签证书源得出相反结果。
+        try:
+            from core.config_manager import ConfigManager
+            tls_verify = bool(
+                ConfigManager().load_playback_settings().get('tls_verify', True))
+        except Exception:
+            tls_verify = True
+        _mpv_set_option_string(handle, 'tls-verify', 'yes' if tls_verify else 'no')
+
         u = url.lower()
         if u.startswith('rtsp://'):
             try:
