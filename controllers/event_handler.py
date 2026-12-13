@@ -926,13 +926,14 @@ class EventHandler:
                 app.processEvents()
 
             config = getattr(self.window, 'config', None)
+            playlist_base_w = getattr(self.window, '_PLAYLIST_PANEL_WIDTH', 280)
             if config:
                 defaults = {
                     'epg_visible': True,
                     'playlist_visible': True,
                     'floating_visible': True,
                     'epg_width': 280,
-                    'playlist_width': 280,
+                    'playlist_width': playlist_base_w,
                     # 是否用户亲手拖过频道列表面板的宽度；旧配置没有这一项，
                     # 按 False 处理，避免沿用旧版本被内容撑出来的宽度。
                     'playlist_width_user_set': False,
@@ -953,11 +954,11 @@ class EventHandler:
                 if hasattr(self.window, 'playlist_dock') and self.window.playlist_dock:
                     # 只认用户亲手拖过的宽度：旧版本存下来的是页签行内容撑出来的
                     # 宽度（Windows 约 322px、macOS 约 340px），照原样恢复会让
-                    # 右侧栏一直比左侧节目单宽一大截。没拖过就回到默认 280px。
+                    # 右侧栏一直比左侧节目单宽一大截。没拖过就回到基准宽度。
                     if settings.get('playlist_width_user_set'):
-                        pl_w = max(200, settings.get('playlist_width', 280))
+                        pl_w = max(200, settings.get('playlist_width', playlist_base_w))
                     else:
-                        pl_w = 280
+                        pl_w = playlist_base_w
                     self.window.playlist_dock.setMinimumWidth(pl_w)
                     self.window.playlist_dock.resize(pl_w, self.window.playlist_dock.height())
                 if hasattr(self.window, 'floating_dock') and self.window.floating_dock:

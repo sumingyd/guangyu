@@ -29,6 +29,8 @@ class PlaylistPanelMixin:
     _TAB_CHROME = _TAB_ICON_GAP + 3 * 2 + 2 * 2
     _TAB_ROW_GAP = 2
     _PLAYLIST_PANEL_MIN_W = 200
+    # 频道列表面板基准宽度：首次显示、没有用户设置时都用它，各平台一致。
+    _PLAYLIST_PANEL_WIDTH = 280
 
     def _playlist_tab_row_width(self, buttons):
         """页签行所需宽度：只按文字宽度与写死的内边距算，不经过 QStyle。
@@ -52,6 +54,25 @@ class PlaylistPanelMixin:
             except RuntimeError:
                 continue
         return total
+
+    def _playlist_panel_content_min_width(self):
+        """面板最小宽度：页签行放不下时靠省略文字，绝不超过基准宽度。
+
+        否则英文界面或放大字号下，四个页签的宽度又会让频道列表比节目单宽一倍。
+        """
+        row_min = getattr(self, '_playlist_tab_row_min', 0)
+        return min(self._PLAYLIST_PANEL_WIDTH,
+                   max(self._PLAYLIST_PANEL_MIN_W, row_min + 16))
+
+    def _apply_playlist_panel_base_width(self, dock):
+        """首次显示前按基准宽度定宽，返回最终宽度。
+
+        QDockWidget 第一次 show 会按容器 sizeHint 开窗。页签行、频道列表的
+        sizeHint 都比基准宽度大（干净安装也会），所以宽度不能等首次布局自己
+        算，必须在显示前显式定一次；之后用户拖拽仍以新宽度为准。
+        """
+        dock.resize(self._PLAYLIST_PANEL_WIDTH, dock.height())
+        return dock.width()
 
     def _create_epg_panel(self, show=True):
         """创建EPG面板（QDockWidget 停靠左侧）"""
@@ -207,10 +228,7 @@ class PlaylistPanelMixin:
         self.playlist_layout.addWidget(self.playlist_title)
 
         self._create_playlist_tab_buttons(tr)
-        playlist_container.setMinimumWidth(max(
-            self._PLAYLIST_PANEL_MIN_W,
-            getattr(self, '_playlist_tab_row_min', 0) + 16,
-        ))
+        playlist_container.setMinimumWidth(self._playlist_panel_content_min_width())
         self.playlist_tab = QTabWidget()
         self.playlist_tab.setStyleSheet(AppStyles.player_tab_style())
         self.playlist_tab.tabBar().hide()
@@ -253,13 +271,16 @@ class PlaylistPanelMixin:
         self.playlist_dock.setMinimumWidth(playlist_container.minimumWidth())
         self.playlist_dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable | QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
         self.playlist_dock.setObjectName("playlist_dock")
+        # 必须在 setFloating(True)（会触发首次 show）之前定宽：
+        # 否则 QDockWidget 按容器 sizeHint 开窗，干净安装下也会被页签行/列表撑宽。
+        self.playlist_dock.setMaximumWidth(600)
+        self._apply_playlist_panel_base_width(self.playlist_dock)
         if hasattr(self, 'playlist_panel'):
             self.playlist_panel = None
         self.playlist_panel = self.playlist_dock
 
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.playlist_dock)
         self.playlist_dock.setFloating(True)
-        self.playlist_dock.setMaximumWidth(600)
         if not show:
             self.playlist_dock.hide()
 
@@ -300,18 +321,22 @@ class PlaylistPanelMixin:
             btn.setText(tooltip)
             btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             btn.setFixedHeight(tab_btn_height)
-            btn.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+            # 横向 Ignored：按钮的 sizeHint 不参与页签行/容器的 sizeHint，
+            # 否则四个按钮会按平台样式的内边距把面板最小宽度撑到 320px 以上。
+            # 文字放不下时由 QToolButton 自己省略，而不是反过来撑宽面板。
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn.setStyleSheet(AppStyles.tab_button_style(tab_icon_color, AppStyles.get_color('accent')))
             btn.setToolTip(tooltip)
             btn.setCheckable(True)
             btn.setChecked(tab_idx == 0)
             btn.clicked.connect(lambda checked, idx=tab_idx: self._switch_playlist_tab(idx))
             btn._gy_base_label = tooltip
-            tab_switch_row.addWidget(btn)
+            # 等分页签行宽度：Ignored 策略下不会按 sizeHint 挤占，靠 stretch 分配
+            tab_switch_row.addWidget(btn, 1)
             self._playlist_tab_btns.append(btn)
         self.playlist_layout.addLayout(tab_switch_row)
-        # 页签按钮是自定义 ToolButton（文本+图标），字号放大后必须同步加宽
-        # 面板最小宽度，否则「订阅/本地/收藏/历史」会被裁掉。
+        # 页签行所需宽度（文字 + 图标 + 内边距），只用于确定面板下限与日志；
+        # 面板宽度以 _PLAYLIST_PANEL_WIDTH 为准，放不下的文字由按钮省略。
         self._playlist_tab_row_min = self._playlist_tab_row_width(self._playlist_tab_btns)
 
     def _update_playlist_tab_counts(self):
@@ -348,7 +373,7 @@ class PlaylistPanelMixin:
         container = dock.widget() if dock is not None else None
         if container is None:
             return
-        min_w = max(self._PLAYLIST_PANEL_MIN_W, row_min + 16)
+        min_w = self._playlist_panel_content_min_width()
         container.setMinimumWidth(min_w)
         dock.setMinimumWidth(min_w)
 
@@ -377,7 +402,8 @@ class PlaylistPanelMixin:
         container = dock.widget() if dock is not None else None
         if buttons and container is not None:
             row_min = self._playlist_tab_row_width(buttons)
-            min_w = max(int(round(self._PLAYLIST_PANEL_MIN_W * scale)), row_min + 16)
+            min_w = min(self._PLAYLIST_PANEL_WIDTH,
+                        max(int(round(self._PLAYLIST_PANEL_MIN_W * scale)), row_min + 16))
             container.setMinimumWidth(min_w)
             dock.setMinimumWidth(min_w)
             if dock.width() < min_w:
