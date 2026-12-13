@@ -717,9 +717,28 @@ jobs:
           echo "SHA256=$(sha256sum libmpv-cavs-android.tar.gz | cut -d' ' -f1)"
 
       - name: Upload to release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.release_tag || 'libmpv-cavs-latest' }}
-          files: release/libmpv-cavs-android.tar.gz
-          fail_on_unmatched_files: true
-          overwrite_files: true
+        # 只上传资产：libmpv 是预编译依赖，不是软件版本。
+        # 需要新建 release 时用固定文案 + prerelease + latest=false，绝不抓 HEAD 提交信息，
+        # 也不要 -dev/-staging 这类 per-run 临时发布。
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'libmpv-cavs-latest' }}
+        run: |
+          set -euo pipefail
+          case "$RELEASE_TAG" in
+            libmpv-*) ;;
+            *) echo "ERROR: release_tag 必须是 libmpv-*，当前为 $RELEASE_TAG"; exit 1 ;;
+          esac
+          case "$RELEASE_TAG" in
+            *-dev|*-staging|*-tmp*)
+              echo "ERROR: 不创建 $RELEASE_TAG 这类临时发布，产物请上传到 libmpv-cavs-latest"
+              exit 1 ;;
+          esac
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$RELEASE_TAG" \
+              --notes "预编译 libmpv 产物，非软件版本。" \
+              --prerelease --latest=false
+          fi
+          gh release upload "$RELEASE_TAG" release/libmpv-cavs-android.tar.gz \
+            --repo "$GITHUB_REPOSITORY" --clobber
