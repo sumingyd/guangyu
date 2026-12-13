@@ -933,6 +933,9 @@ class EventHandler:
                     'floating_visible': True,
                     'epg_width': 280,
                     'playlist_width': 280,
+                    # 是否用户亲手拖过频道列表面板的宽度；旧配置没有这一项，
+                    # 按 False 处理，避免沿用旧版本被内容撑出来的宽度。
+                    'playlist_width_user_set': False,
                     'floating_width': 1050,
                 }
                 settings = config.load_ui_settings(defaults)
@@ -948,11 +951,29 @@ class EventHandler:
                     self.window.epg_dock.setMinimumWidth(epg_w)
                     self.window.epg_dock.resize(epg_w, self.window.epg_dock.height())
                 if hasattr(self.window, 'playlist_dock') and self.window.playlist_dock:
-                    pl_w = max(200, settings.get('playlist_width', epg_w))
+                    # 只认用户亲手拖过的宽度：旧版本存下来的是页签行内容撑出来的
+                    # 宽度（Windows 约 322px、macOS 约 340px），照原样恢复会让
+                    # 右侧栏一直比左侧节目单宽一大截。没拖过就回到默认 280px。
+                    if settings.get('playlist_width_user_set'):
+                        pl_w = max(200, settings.get('playlist_width', 280))
+                    else:
+                        pl_w = 280
                     self.window.playlist_dock.setMinimumWidth(pl_w)
                     self.window.playlist_dock.resize(pl_w, self.window.playlist_dock.height())
                 if hasattr(self.window, 'floating_dock') and self.window.floating_dock:
                     self.window.floating_dock.setMinimumWidth(max(480, settings.get('floating_width', 1050)))
+
+                # 侧栏宽度只能靠日志定位：记录配置值、是否用户设置、页签行最小宽度与实际宽度。
+                try:
+                    logger.info(
+                        f"侧栏宽度: playlist 配置={settings.get('playlist_width')}"
+                        f"(用户设置={settings.get('playlist_width_user_set')}), "
+                        f"页签行最小={getattr(self.window, '_playlist_tab_row_min', 0)}, "
+                        f"实际={self.window.playlist_dock.width()}, "
+                        f"epg 配置={settings.get('epg_width')}, "
+                        f"epg 实际={self.window.epg_dock.width()}")
+                except Exception as log_err:
+                    logger.debug(f"记录侧栏宽度失败: {log_err}")
 
             self.window.update_floating_position()
         except Exception as e:

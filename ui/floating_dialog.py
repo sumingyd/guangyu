@@ -426,6 +426,9 @@ class FloatingDockWidget(_GlassSurfaceMixin, QDockWidget):
         self._resize_edge = None
         self._resize_start_geo = None
         self._resize_start_pos = None
+        # 用户是否亲手拖过尺寸：只有这种情况下宽度才值得记忆，
+        # 由布局/内容算出来的宽度不能被当成用户选择持久化。
+        self._user_resized = False
         self._init_glass_surface()
 
     def _card_alpha(self) -> int:
@@ -595,6 +598,7 @@ class FloatingDockWidget(_GlassSurfaceMixin, QDockWidget):
             self._resize_edge = None
             self._resize_start_geo = None
             self._resize_start_pos = None
+            self._user_resized = True
             return
         super().mouseReleaseEvent(event)
 

@@ -4131,6 +4131,10 @@ class SettingsFileOperations:
             floating_settings['epg_width'] = self.window.epg_dock.width()
         if self.window.playlist_dock:
             floating_settings['playlist_width'] = self.window.playlist_dock.width()
+            # 只有用户亲手拖过宽度才值得记下来：旧版本把「页签行内容撑出来的宽度」
+            # 当成用户选择存进配置，恢复后右侧栏一直偏宽（macOS 约 340px）。
+            floating_settings['playlist_width_user_set'] = bool(
+                getattr(self.window.playlist_dock, '_user_resized', False))
         if self.window.floating_dock:
             floating_settings['floating_width'] = self.window.floating_dock.width()
 

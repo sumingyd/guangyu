@@ -23,6 +23,36 @@ from utils.delay_constants import DelayMs
 class PlaylistPanelMixin:
     """从 IPTVPlayer 提取的播放列表面板和EPG面板UI构建职责"""
 
+    # 页签按钮除图标与文字外的固定开销，与 AppStyles.tab_button_style 一一对应：
+    # 图标与文字间距 4px、padding 1px 3px、边框 2px。
+    _TAB_ICON_GAP = 4
+    _TAB_CHROME = _TAB_ICON_GAP + 3 * 2 + 2 * 2
+    _TAB_ROW_GAP = 2
+    _PLAYLIST_PANEL_MIN_W = 200
+
+    def _playlist_tab_row_width(self, buttons):
+        """页签行所需宽度：只按文字宽度与写死的内边距算，不经过 QStyle。
+
+        QToolButton.sizeHint() 内含平台样式的内边距：同样四个两字页签，
+        Windows 上每个约 75px（文字本身只有 22px），macOS 的 QMacStyle 更宽。
+        拿它当面板最小宽度，会让「频道列表」被样式推着变宽（实测 Windows
+        322px、macOS 约 340px），与左侧节目单完全不成比例，还会被存进配置
+        一直沿用。这里改成「文字 + 图标 + QSS 里写死的 padding/边框」，
+        各平台同一套换算。
+
+        条目数只是辅助信息，不参与计算：面板窄了让按钮自己省略文字，
+        而不是反过来把面板撑宽。
+        """
+        total = 3 * self._TAB_ROW_GAP
+        for btn in buttons or []:
+            try:
+                text = getattr(btn, '_gy_base_label', '') or btn.text()
+                total += btn.fontMetrics().horizontalAdvance(text)
+                total += btn.iconSize().width() + self._TAB_CHROME
+            except RuntimeError:
+                continue
+        return total
+
     def _create_epg_panel(self, show=True):
         """创建EPG面板（QDockWidget 停靠左侧）"""
         logger.debug("_create_epg_panel: 开始")
@@ -168,7 +198,7 @@ class PlaylistPanelMixin:
         playlist_container = QWidget()
         playlist_container.setObjectName("panelContainer")
         playlist_container.setStyleSheet("background-color: transparent; border: none;")
-        playlist_container.setMinimumWidth(200)
+        playlist_container.setMinimumWidth(self._PLAYLIST_PANEL_MIN_W)
         self.playlist_layout = QVBoxLayout(playlist_container)
         self.playlist_layout.setContentsMargins(8, 8, 8, 8)
 
@@ -178,7 +208,7 @@ class PlaylistPanelMixin:
 
         self._create_playlist_tab_buttons(tr)
         playlist_container.setMinimumWidth(max(
-            playlist_container.minimumWidth(),
+            self._PLAYLIST_PANEL_MIN_W,
             getattr(self, '_playlist_tab_row_min', 0) + 16,
         ))
         self.playlist_tab = QTabWidget()
@@ -282,9 +312,7 @@ class PlaylistPanelMixin:
         self.playlist_layout.addLayout(tab_switch_row)
         # 页签按钮是自定义 ToolButton（文本+图标），字号放大后必须同步加宽
         # 面板最小宽度，否则「订阅/本地/收藏/历史」会被裁掉。
-        self._playlist_tab_row_min = sum(
-            btn.sizeHint().width() for btn in self._playlist_tab_btns
-        ) + 3 * tab_switch_row.spacing()
+        self._playlist_tab_row_min = self._playlist_tab_row_width(self._playlist_tab_btns)
 
     def _update_playlist_tab_counts(self):
         """在页签按钮上显示各自条目数，频道多时可一眼判断规模。"""
@@ -313,17 +341,14 @@ class PlaylistPanelMixin:
         self._resize_playlist_tab_row(buttons)
 
     def _resize_playlist_tab_row(self, buttons):
-        """条目数让按钮变宽后，同步抬高面板最小宽度，避免文字被裁。"""
-        try:
-            row_min = sum(btn.sizeHint().width() for btn in buttons) + 3 * 2
-        except Exception:
-            return
+        """条目数变化后重算页签行的最小宽度（条目数不参与计算）。"""
+        row_min = self._playlist_tab_row_width(buttons)
         self._playlist_tab_row_min = row_min
         dock = getattr(self, 'playlist_dock', None)
         container = dock.widget() if dock is not None else None
         if container is None:
             return
-        min_w = max(container.minimumWidth(), row_min + 16)
+        min_w = max(self._PLAYLIST_PANEL_MIN_W, row_min + 16)
         container.setMinimumWidth(min_w)
         dock.setMinimumWidth(min_w)
 
@@ -351,8 +376,8 @@ class PlaylistPanelMixin:
         dock = getattr(self, 'playlist_dock', None)
         container = dock.widget() if dock is not None else None
         if buttons and container is not None:
-            row_min = sum(btn.sizeHint().width() for btn in buttons) + 3 * 2
-            min_w = max(int(round(200 * scale)), row_min + 16)
+            row_min = self._playlist_tab_row_width(buttons)
+            min_w = max(int(round(self._PLAYLIST_PANEL_MIN_W * scale)), row_min + 16)
             container.setMinimumWidth(min_w)
             dock.setMinimumWidth(min_w)
             if dock.width() < min_w:
