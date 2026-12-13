@@ -46,7 +46,9 @@ env:
   ANDROID_MPV_ARM64_SHA256: "4400bcba6be9cec1128e24d1eba153d8727384926b0639fa7fe44d4e36b04f81"
   ANDROID_MPV_ARM32_SHA256: "95a863eddc407f95bb1e5917957d7a9b0e6e290109ee5709b7eb3bc90458a024"
   ANDROID_MPV_X86_64_SHA256: "af240afd26d7110f83ee14a6dbb6c2b451eb1849ea99bb8a27e1928a7df7d873"
-  ANDROID_MPV_AVS_SHA256: "03e50e78c934559b89cfbe694d7c53b82ea5032f3b9b1171dc06b1f22c55a459"
+  # Android 的 CAVS/AVS 版 libmpv 由本仓库的 build-libmpv-android.yml 构建并发布在
+  # libmpv-cavs-latest 上（三个 ABI 都有），重新构建后必须同步这里的哈希
+  CAVS_ANDROID_SHA256: "2eed94040834ad9870caa469b51471e5d64d6e70cf22f7c9ffbb202f973332e4"
   # macOS Intel 作业用 MacPorts 预编译包（Homebrew 已无 Intel macOS 包，装 mpv 会源码编译 ffmpeg）
   MACPORTS_PKG_SHA256: "87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63"
 
@@ -1035,9 +1037,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       APP_NAME: ${{ needs.validate-version.outputs.app_name }}
-      # AVS 支持版 libmpv 发布标签（sggc/mpv-android-avs，自动递增 tag，
-      # 升级时 bump 此值即可），提供 CAVS/AVS2/AVS3-P2/AV3A 解码支持
-      MPV_AVS_RELEASE: "libmpv-cavs-dynamic-v003"
+      # 本仓库发布的 CAVS/AVS 版 libmpv 标签（由 build-libmpv-android.yml 上传），
+      # 提供 CAVS/AVS2/AVS3-P2/AV3A 解码支持
+      MPV_AVS_RELEASE: "libmpv-cavs-latest"
 
     steps:
       - name: Checkout repository
@@ -1079,10 +1081,10 @@ jobs:
         # 1. 官方 mpv-android APK（基座）：提供 libplayer.so（mpv-android 的 JNI 层，
         #    MPVLib.kt 需同时加载 libmpv 与 libplayer）与 libc++_shared.so
         #    （davs2 为 C++ 编译，dlopen 时必需）
-        # 2. sggc/mpv-android-avs（覆盖）：带 CAVS/AVS2/AVS3-P2/AV3A 解码支持的
-        #    libmpv.so / libavcodec.so / libdavs2.so / libuavs3d.so /
-        #    libavs3a_decoder.so 等一套 .so，只覆盖 arm64-v8a / armeabi-v7a；
-        #    x86_64 仅用官方基座库（无 CAVS/AVS 解码，供模拟器测试）
+        # 2. 本仓库 libmpv-cavs-latest 的 libmpv-cavs-android.tar.gz（覆盖）：带
+        #    CAVS/AVS2/AVS3-P2/AV3A 解码支持的 libmpv.so / libavcodec.so /
+        #    libdavs2.so / libuavs3d.so / libavs3a_decoder.so，三个 ABI 齐全
+        #    （libavs3a_decoder.so 上游只提供 ARM 版）
         # 3. assets/model.bin：AV3A(Audio Vivid) 解码器运行时模型，
         #    由 IptvApplication 启动时拷贝到 filesDir 供 libavs3a_decoder 读取
         working-directory: android
@@ -1092,7 +1094,7 @@ jobs:
           ASSETS_DIR="app/src/main/assets"
           mkdir -p "$JNILIBS_DIR" "$ASSETS_DIR"
 
-          # --- 1) 官方基座（x86_64 只有这一层，供模拟器使用）---
+          # --- 1) 官方基座（三个 ABI 都要，提供 libplayer.so 与 libc++_shared.so）---
           BASE_URL="https://github.com/mpv-android/mpv-android/releases/download/2026-04-25"
           for arch in "arm64-v8a" "armeabi-v7a" "x86_64"; do
             case "$arch" in
@@ -1115,19 +1117,19 @@ jobs:
             rm -rf /tmp/mpv-extract "mpv-${arch}.apk"
           done
 
-          # --- 2) AVS 支持版覆盖（上游只发布 ARM 双架构）---
-          AVS_URL="https://github.com/sggc/mpv-android-avs/releases/download/${MPV_AVS_RELEASE}/libmpv-cavs-android-dynamic.tar.gz"
-          echo "Downloading AVS-enabled libmpv from: $AVS_URL"
+          # --- 2) CAVS/AVS 支持版覆盖（三个 ABI 都覆盖）---
+          AVS_URL="https://github.com/${{ github.repository }}/releases/download/${MPV_AVS_RELEASE}/libmpv-cavs-android.tar.gz"
+          echo "Downloading CAVS/AVS-enabled libmpv from: $AVS_URL"
           curl -fsSL -o /tmp/mpv-avs.tar.gz "$AVS_URL"
-          echo "$ANDROID_MPV_AVS_SHA256  /tmp/mpv-avs.tar.gz" | sha256sum -c -
+          echo "$CAVS_ANDROID_SHA256  /tmp/mpv-avs.tar.gz" | sha256sum -c -
           mkdir -p /tmp/mpv-avs-extract
-          for arch in "arm64-v8a" "armeabi-v7a"; do
-            tar xzf /tmp/mpv-avs.tar.gz -C /tmp/mpv-avs-extract "jniLibs/${arch}" 2>/dev/null || true
+          for arch in "arm64-v8a" "armeabi-v7a" "x86_64"; do
+            tar xzf /tmp/mpv-avs.tar.gz -C /tmp/mpv-avs-extract "jniLibs/${arch}"
             if ls /tmp/mpv-avs-extract/jniLibs/${arch}/*.so >/dev/null 2>&1; then
               cp /tmp/mpv-avs-extract/jniLibs/${arch}/*.so "$JNILIBS_DIR/$arch/"
-              echo "$arch AVS overlay done"
+              echo "$arch CAVS/AVS overlay done"
             else
-              echo "ERROR: No AVS .so files found for $arch"
+              echo "ERROR: No CAVS/AVS .so files found for $arch"
               exit 1
             fi
           done
