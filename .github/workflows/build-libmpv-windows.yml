@@ -25,8 +25,16 @@ jobs:
     name: Build libmpv with CAVS support
     runs-on: ubuntu-22.04
     timeout-minutes: 180
+    env:
+      # 与 macOS/Linux 作业保持同一套固定版本，各平台独立验证
+      MPV_VERSION: "v0.42.0"
+      FFMPEG_COMMIT: "e31778ac9ca14d76061f2bc23517a3e0824094e3"
 
     steps:
+      - name: Checkout repository
+        # 验证步骤要用仓库里的 scripts/ci 样片下载与解码校验脚本
+        uses: actions/checkout@v4
+
       - name: Setup git config
         run: |
           git config --global user.name "github-actions"
@@ -46,7 +54,11 @@ jobs:
             libgmp-dev libmpfr-dev libmpc-dev libgcrypt-dev \
             gperf ragel texinfo autopoint re2c asciidoc \
             python3-pip docbook2x unzip p7zip-full curl ccache
-          pip3 install rst2pdf meson mako jsonschema
+          pip3 install rst2pdf meson mako jsonschema glad2
+          /usr/bin/python3 -c "import glad; print('glad module:', glad.__file__, getattr(glad, '__version__', 'no-version'))"
+          # 注意：libplacebo 生成 OpenGL 头文件时并不用系统里的 glad，
+          # meson 会把自己的 PYTHONPATH 指到 3rdparty/glad（即 src_packages/glad），
+          # 所以真正要保证的是那份源码树的版本，见 Building 步骤里的重建与自检。
 
       - name: Clone mpv-winbuild-cmake
         run: |
@@ -55,19 +67,16 @@ jobs:
 
       - name: Patch sources for CAVS and shaderc support
         # 修补 mpv-winbuild-cmake 的源码配置：
-        # 1. FFmpeg：使用官方 FFmpeg，然后应用 llawsxx/FFmpeg 的 CAVS Guangdian profile 补丁
-        #    只添加 CAVS (AVS1-P16, Guangdian profile) 解码支持，保留所有其他解码器
-        #    (包括 AVS2/libdavs2、AVS3、H.264、H.265 等)
-        #    补丁来源：llawsxx/FFmpeg 的 6 个 CAVS 相关 commits
-        #    - 新增 6 个文件: libcavs.c libcavs.h libcavsdec.c dradec.c dradec.h libdradec.c
-        #    - 修改 6 个配置文件: configure Makefile allcodecs.c codec_desc.c codec_id.h mpegts.c
-        # 2. 禁用 NVENC：nvcodec-headers 中 NV_ENC_CLOCK_TIMESTAMP_SET.countingType 不存在
-        #    CAVS 不依赖 NVENC，禁用不影响 CAVS 支持
-        #    注意：仅将 ffmpeg_cuda 设为空字符串不够，FFmpeg configure 检测到
-        #    nvcodec-headers 后会自动启用 nvenc，必须显式 --disable-nvenc
+        # 1. FFmpeg / mpv 固定版本：mpv-winbuild 默认跟上游 master，构建不可复现，
+        #    这里给两个包补 GIT_TAG：FFmpeg 用与 macOS/Linux 完全相同的 commit
+        #    （上游自 2026-08 起原生支持 AVS1-P16 广电 profile，不再需要 CAVS 补丁），
+        #    mpv 固定到 v0.42.0。
+        # 2. 禁用 NVENC / CUVID：新版 nvcodec-headers 与固定 FFmpeg commit 的 NVENC
+        #    结构体字段不匹配（NV_ENC_CLOCK_TIMESTAMP_SET.countingType），保持启用会编译失败
+        #    注意：FFmpeg configure 检测到 nvcodec-headers 后会自动启用，必须显式传 --disable-*
         # 3. 禁用 libbluray：libbluray 和 libdvdread 都包含相同的 file_dir_win32.c
         #    和 file_file_win32.c 源文件，导致 dir_open_default 和 file_open_default
-        #    符号多重定义链接错误。蓝光播放对 IPTV 应用不需要，禁用不影响 CAVS 支持
+        #    符号多重定义链接错误。蓝光播放对 IPTV 应用不需要，禁用不影响 AVS 支持
         #    注意：必须同时禁用 FFmpeg 和 mpv 的 libbluray，因为两者都默认启用：
         #    - FFmpeg: --enable-libbluray (packages/ffmpeg.cmake)
         #    - mpv: -Dlibbluray=enabled (packages/mpv.cmake)
@@ -75,26 +84,93 @@ jobs:
         # 4. shaderc 依赖：固定 spirv-headers、spirv-tools、glslang 到兼容版本
         run: |
           cd mpv-winbuild-cmake
-          # 1. CAVS 补丁：修改 ffmpeg.cmake 添加 PATCH_COMMAND
-          #    真正的 patch 文件在 Building mpv 步骤中下载并放到 src_packages/cavs_patches
-          #    PATCH_COMMAND 在 SOURCE_DIR (src_packages/ffmpeg) 中执行
-          #    所以用 ../cavs_patches/ 引用 patch 文件
-          #    使用 --batch --forward 选项：忽略已应用的 patch，跳过失败的 hunk
-          #    失败的 hunk 由后续 sed 命令手动修复（例如 codec_id.h 在新 FFmpeg 中行号变化）
-          CAVS_PATCHES="d208cf8 48ad875 e633613 fb9a3ec 0de8ee1 4cd3e6d"
-          CAVS_PATCH_CMD=""
-          for sha in $CAVS_PATCHES; do
-            CAVS_PATCH_CMD="${CAVS_PATCH_CMD} && patch -p1 --batch --forward -i ../cavs_patches/${sha}.patch || true"
-          done
-          CAVS_PATCH_CMD="${CAVS_PATCH_CMD# && }"
-          # 手动修复 codec_id.h：在 AV_CODEC_ID_AHX 后添加 AV_CODEC_ID_DRA
-          # d208cf8 patch 中这个 hunk 因官方 FFmpeg 行号变化而失败
-          CAVS_PATCH_CMD="${CAVS_PATCH_CMD} && grep -q AV_CODEC_ID_DRA libavcodec/codec_id.h || sed -i '/AV_CODEC_ID_AHX,/a\\    AV_CODEC_ID_DRA,' libavcodec/codec_id.h"
-          sed -i "/UPDATE_COMMAND \"\"/a\\    PATCH_COMMAND bash -c \"${CAVS_PATCH_CMD}\"" packages/ffmpeg.cmake
-          echo "=== Patched ffmpeg.cmake (CAVS patches injection) ==="
-          grep -A2 "PATCH_COMMAND" packages/ffmpeg.cmake
-          # 2. 禁用 NVENC (NVIDIA 硬件编码器)
-          sed -i 's|set(ffmpeg_cuda "--enable-cuda-llvm --enable-cuvid --enable-nvdec --enable-nvenc")|set(ffmpeg_cuda "--disable-cuda-llvm --disable-cuvid --disable-nvdec --disable-nvenc")|' cmake/packages_check.cmake
+          # 1. 固定 FFmpeg commit 与 mpv tag：这两个包上游都不声明 GIT_TAG（默认跟 master）
+          sed -i "s|GIT_REPOSITORY https://github.com/FFmpeg/FFmpeg.git|&\n    GIT_TAG ${FFMPEG_COMMIT}|" packages/ffmpeg.cmake
+          sed -i "s|GIT_REPOSITORY https://github.com/mpv-player/mpv.git|&\n    GIT_TAG ${MPV_VERSION}|" packages/mpv.cmake
+          echo "=== Pinned ffmpeg.cmake ==="
+          grep -A1 "GIT_REPOSITORY" packages/ffmpeg.cmake
+          echo "=== Pinned mpv.cmake ==="
+          grep -A1 "GIT_REPOSITORY" packages/mpv.cmake
+          grep -q "GIT_TAG ${FFMPEG_COMMIT}" packages/ffmpeg.cmake || { echo "ERROR: 没有给 ffmpeg.cmake 钉上 GIT_TAG" >&2; exit 1; }
+          grep -q "GIT_TAG ${MPV_VERSION}" packages/mpv.cmake || { echo "ERROR: 没有给 mpv.cmake 钉上 GIT_TAG" >&2; exit 1; }
+          # openssl master（4.2.0-dev）移除了 ngtcp2 需要的 QUIC 兼容接口
+          # （SSL_provide_quic_data / SSL_set_quic_tls_cbs），ngtcp2 configure 会直接
+          # FATAL「Unable to build OpenSSL backend due to lack of QUIC support」，
+          # 与 AVS 无关却会中断构建。钉到仍保留这些接口的 4.1.1。
+          sed -i "s|GIT_REPOSITORY https://github.com/openssl/openssl.git|&\n    GIT_TAG openssl-4.1.1|" packages/openssl.cmake
+          grep -A1 "GIT_REPOSITORY" packages/openssl.cmake
+          grep -q "GIT_TAG openssl-4.1.1" packages/openssl.cmake || { echo "ERROR: openssl 没有钉到 4.1.1" >&2; exit 1; }
+          # 4.1.1 已自带该 MinGW workaround，上游补丁会冲突，改用空 PATCH_COMMAND
+          sed -i 's|PATCH_COMMAND ${EXEC} git am --3way ${CMAKE_CURRENT_SOURCE_DIR}/openssl-.*patch|PATCH_COMMAND ""|' packages/openssl.cmake
+          grep -q 'PATCH_COMMAND ""' packages/openssl.cmake || { echo "ERROR: openssl 补丁命令没有被置空" >&2; exit 1; }
+          # game-music-emu 上游在 bitbucket，CI 上经常连不上（clone 直接超时失败），
+          # 换成官方 GitHub 仓库（同一项目，libgme/game-music-emu）
+          sed -i 's|https://bitbucket.org/mpyne/game-music-emu.git|https://github.com/libgme/game-music-emu.git|' packages/game-music-emu.cmake
+          grep -q "github.com/libgme/game-music-emu" packages/game-music-emu.cmake || { echo "ERROR: game-music-emu 源没有替换成 GitHub" >&2; exit 1; }
+          # curl 跟着上游 master 走，默认打开了实验性的 USE_ECH，要求 TLS 库导出
+          # SSL_set1_ech_config_list；我们固定的 openssl 4.1.1 把 ECH 接口放在
+          # openssl/ech.h、符号名也不同，curl 的符号探测（静态链接）判定不支持后
+          # 直接 FATAL「ECH support missing」。ECH 与本项目无关，关掉即可，
+          # HTTPS/H2/HTTP3 均不受影响。
+          sed -i 's|-DUSE_ECH=ON|-DUSE_ECH=OFF|' packages/curl.cmake
+          grep -q -- "-DUSE_ECH=OFF" packages/curl.cmake || { echo "ERROR: curl 的 USE_ECH 没有关闭" >&2; exit 1; }
+          # curl master 打开 HTTP/3 后，会强制检查 QUIC API（curl_openssl_check_quic），
+          # 而静态链接的 openssl 4.1.1 在 MinGW 下的符号探测全部失败（连 SSL_set0_wbio
+          # 都查不到），于是直接 FATAL「QUICTLS API support is missing」。
+          # IPTV 播放用不到 HTTP/3，关掉 curl 的 ngtcp2/nghttp3 与 HTTP/3 代理支持，
+          # HTTPS/H2 行为不变。
+          sed -i 's|-DUSE_NGTCP2=ON|-DUSE_NGTCP2=OFF|; s|-DUSE_NGHTTP3=ON|-DUSE_NGHTTP3=OFF|; s|-DUSE_PROXY_HTTP3=ON|-DUSE_PROXY_HTTP3=OFF|' packages/curl.cmake
+          grep -q -- "-DUSE_NGTCP2=OFF" packages/curl.cmake || { echo "ERROR: curl 的 HTTP/3 没有关闭" >&2; exit 1; }
+          # 上游给 opus 加了一个 opus-dnn 模型数据包（从 media.xiph.org 下载 tar.gz），
+          # 这个地址在 CI 上总是下载失败；而 opus 的 meson.build 无条件引用 dnn/ 下的
+          # 模型头文件（fargan_data.h 等），这些文件不在 git 仓库里、git 源码无法编译。
+          # 改用官方 dist tar 包（GitHub release，包含全部 dnn 数据）固定到 v1.5.2，
+          # 并去掉 opus-dnn 依赖与拷贝命令、去掉 force_rebuild_git（tar 包没有 .git）。
+          python3 << 'PYEOF'
+          import re
+          path = 'packages/opus.cmake'
+          with open(path, 'r') as f:
+              content = f.read()
+          content = content.replace('get_property(src_opus_dnn TARGET opus-dnn PROPERTY _EP_SOURCE_DIR)\n', '')
+          content = content.replace('    DEPENDS\n        opus-dnn\n', '')
+          content = re.sub(r'\n *COMMAND bash -c "cp \$\{src_opus_dnn\}[^"]*"', '', content)
+          content = re.sub(r'\n *COMMAND bash -c "rm -rf \$\{src_opus_dnn\}[^"]*"', '', content)
+          git_block = '\n'.join([
+              '    GIT_REPOSITORY https://github.com/xiph/opus.git',
+              '    SOURCE_DIR ${SOURCE_LOCATION}',
+              '    GIT_CLONE_FLAGS "--filter=tree:0"',
+              '    GIT_REMOTE_NAME origin',
+              '    GIT_TAG main',
+              '',
+          ])
+          url_block = '\n'.join([
+              '    URL https://github.com/xiph/opus/releases/download/v1.5.2/opus-1.5.2.tar.gz',
+              '    URL_HASH SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1',
+              '    SOURCE_DIR ${SOURCE_LOCATION}',
+              '',
+          ])
+          if git_block not in content:
+              print("ERROR: opus.cmake 里找不到预期的 GIT 配置块，上游可能又变了")
+              import sys; sys.exit(1)
+          content = content.replace(git_block, url_block)
+          content = content.replace('force_rebuild_git(opus)\n', '')
+          with open(path, 'w') as f:
+              f.write(content)
+          PYEOF
+          if grep -q "opus-dnn" packages/opus.cmake; then
+            echo "ERROR: opus.cmake 里仍有 opus-dnn 引用" >&2; exit 1
+          fi
+          grep -q "opus-1.5.2.tar.gz" packages/opus.cmake || { echo "ERROR: opus 没有钉到 v1.5.2 dist 包" >&2; exit 1; }
+          grep -q "force_rebuild_git(opus)" packages/opus.cmake && { echo "ERROR: force_rebuild_git(opus) 没有删掉" >&2; exit 1; }
+          echo "=== Patched opus.cmake (v1.5.2 dist tarball, drop opus-dnn) ==="
+          grep -E "URL|SOURCE_DIR|DEPENDS|opus-dnn|force_rebuild" packages/opus.cmake || echo "(已清理干净)"
+          # 2. 禁用 NVENC / CUVID（NVIDIA 硬件编解码）
+          #    新版 nvcodec-headers 与固定 FFmpeg commit 的 NVENC 结构体字段不匹配
+          #    （NV_ENC_CLOCK_TIMESTAMP_SET.countingType），保留默认 enable 会编译失败；
+          #    IPTV 播放不依赖 NVENC，直接沿用上游显式关闭
+          sed -i 's|--enable-cuda-llvm|--disable-cuda-llvm|; s|--enable-cuvid|--disable-cuvid|; s|--enable-nvdec|--disable-nvdec|; s|--enable-nvenc|--disable-nvenc|' packages/ffmpeg.cmake
+          echo "=== Patched ffmpeg.cmake (cuda/nvenc) ==="
+          grep -E "cuda|nvdec|nvenc" packages/ffmpeg.cmake
           # 3. 禁用 libbluray 解决与 libdvdread 的符号冲突
           sed -i 's|--enable-libbluray|--disable-libbluray|' packages/ffmpeg.cmake
           sed -i 's|-Dlibbluray=enabled|-Dlibbluray=disabled|' packages/mpv.cmake
@@ -102,8 +178,6 @@ jobs:
           grep -E "libbluray" packages/ffmpeg.cmake
           echo "=== Patched mpv.cmake (libbluray) ==="
           grep -E "libbluray" packages/mpv.cmake
-          echo "=== Patched packages_check.cmake (ffmpeg_cuda) ==="
-          grep -E "ffmpeg_cuda" cmake/packages_check.cmake
           # 4. 固定 spirv-headers、spirv-tools、glslang 到 shaderc DEPS 文件声明的兼容版本
           sed -i 's|GIT_TAG main|GIT_TAG daa093dd29aab8cbb6562b808370562f56e399fb|' packages/spirv-headers.cmake
           sed -i '/force_rebuild_git(spirv-headers)/i set_property(TARGET spirv-headers PROPERTY _EP_GIT_RESET "daa093dd29aab8cbb6562b808370562f56e399fb")' packages/spirv-headers.cmake
@@ -147,7 +221,22 @@ jobs:
             echo "WARNING: Pattern 'Error in intra_chroma_pred_mode' not found in $AEC_FILE"
           fi
           SHEOF
-          chmod +x cavs_patches/davs2_crash_fix.sh
+          # ngtcp2：openssl 4.x 头文件已提供 SSL_set_quic_tls_cbs，但 ngtcp2 用
+          # libcrypto.a 做 check_symbol_exists，符号在 libssl.a 里，链接失败会误判
+          # “lack of QUIC support” 并 FATAL。这里直接给定检测结果，改用 ossl 后端。
+          cat > cavs_patches/ngtcp2_ossl_check.sh << 'SHEOF'
+          #!/bin/bash
+          set -e
+          f="$1/CMakeLists.txt"
+          if grep -q FORCE_OSS_BACKEND "$f"; then
+            echo "ngtcp2 quic check already patched"
+            exit 0
+          fi
+          sed -i '/check_symbol_exists(SSL_provide_quic_data/i\    # FORCE_OSS_BACKEND: 见 workflow 注释\n    set(HAVE_SSL_PROVIDE_QUIC_DATA FALSE)\n    set(HAVE_SSL_SET_QUIC_TLS_CBS TRUE)' "$f"
+          grep -q FORCE_OSS_BACKEND "$f"
+          echo "ngtcp2 quic check patched"
+          SHEOF
+          chmod +x cavs_patches/ngtcp2_ossl_check.sh
           python3 << 'PYEOF'
           with open('packages/davs2.cmake', 'r') as f:
               content = f.read()
@@ -160,6 +249,24 @@ jobs:
           PYEOF
           echo "=== Patched davs2.cmake (crash fix) ==="
           grep -A1 "PATCH_COMMAND" packages/davs2.cmake
+          python3 - << 'PYEOF'
+          with open('packages/ngtcp2.cmake', 'r') as f:
+              content = f.read()
+          patch_line = '    PATCH_COMMAND bash ../../cavs_patches/ngtcp2_ossl_check.sh <SOURCE_DIR>'
+          content = content.replace('UPDATE_COMMAND ""', 'UPDATE_COMMAND ""\n' + patch_line, 1)
+          with open('packages/ngtcp2.cmake', 'w') as f:
+              f.write(content)
+          PYEOF
+          echo "=== Patched ngtcp2.cmake (quic check) ==="
+          grep -A1 "PATCH_COMMAND" packages/ngtcp2.cmake
+          # davs2 的 x86 汇编码在 Windows/wine 下解第一帧就段错误（同一份代码在
+          # Linux 上正常），交叉编译出的 64 位汇编路径有问题。AVS2 走 C 实现即可，
+          # 在 Windows 上统一关掉汇编。
+          sed -i 's|        --bit-depth=10|        --bit-depth=10\n        --disable-asm|' packages/davs2.cmake
+          grep -q -- "--bit-depth=10" packages/davs2.cmake || { echo "ERROR: davs2 位深配置丢失" >&2; exit 1; }
+          grep -q -- "--disable-asm" packages/davs2.cmake || { echo "ERROR: davs2 没有关掉汇编" >&2; exit 1; }
+          echo "=== Patched davs2.cmake (disable asm) ==="
+          grep -E "bit-depth|disable-asm" packages/davs2.cmake
           echo "=== davs2 crash fix script ==="
           cat cavs_patches/davs2_crash_fix.sh
 
@@ -171,14 +278,6 @@ jobs:
           key: gcc-toolchain-x86_64-ubuntu-${{ github.run_id }}
           restore-keys: |
             gcc-toolchain-x86_64-ubuntu-
-
-      - name: Loading repository cache
-        uses: actions/cache/restore@v4
-        with:
-          path: mpv-winbuild-cmake/src_packages
-          key: repository-x86_64-ubuntu-${{ github.run_id }}
-          restore-keys: |
-            repository-x86_64-ubuntu-
 
       - name: Loading rustup cache
         uses: actions/cache/restore@v4
@@ -192,6 +291,18 @@ jobs:
         # MAKEJOBS=2 降低 GCC 并行编译度，避免 GitHub Actions runner 内存不足 (OOM)
         run: |
           cd mpv-winbuild-cmake
+          # 源码树不再走缓存：缓存里的各包检出可能停留在几个月前的提交，而补丁
+          # （git am --3way）是针对当前上游写的，index 里的 blob 对不上就会
+          # “sha1 information is lacking or useless”直接失败（luajit、mujs 都踩过）。
+          # 现在每次都按当前上游重新克隆：没装好的包本来就要重建；已经装好的包
+          # 保留 install stamp 不会重编，但源码目录也要在，否则被强制重跑的步骤
+          # （如 davs2 的 configure）会因为找不到源码树失败。
+          # ffmpeg / mpv / openssl / glad 是下面手工按固定 tag 克隆的，这里跳过。
+          for d in build_x86_64/packages/*-prefix/src/*-stamp; do
+            pkg="$(basename "$d" -stamp)"
+            case "$pkg" in ffmpeg|mpv|openssl|glad) continue ;; esac
+            if [ ! -d "src_packages/$pkg" ]; then rm -f "$d/$pkg-download"; fi
+          done
           cmake -DTARGET_ARCH=x86_64-w64-mingw32 \
                 -DMAKEJOBS=2 \
                 -DSINGLE_SOURCE_LOCATION=$PWD/src_packages \
@@ -234,13 +345,6 @@ jobs:
           path: mpv-winbuild-cmake/build_x86_64
           key: gcc-toolchain-x86_64-ubuntu-${{ github.run_id }}
 
-      - name: Saving repository cache
-        uses: actions/cache/save@v4
-        if: always()
-        with:
-          path: mpv-winbuild-cmake/src_packages
-          key: repository-x86_64-ubuntu-${{ github.run_id }}
-
       - name: Saving rustup cache
         uses: actions/cache/save@v4
         if: always()
@@ -275,28 +379,84 @@ jobs:
           rm -f build_x86_64/packages/davs2-prefix/src/davs2-stamp/davs2-patch
           rm -f build_x86_64/packages/davs2-prefix/src/davs2-stamp/davs2-configure
           rm -f build_x86_64/packages/davs2-prefix/src/davs2-stamp/davs2-build
-          ninja -C build_x86_64 update
-          # 在 ninja 构建前下载 CAVS patches 到 src_packages/cavs_patches
-          # PATCH_COMMAND 在 SOURCE_DIR (src_packages/ffmpeg) 中执行，用 ../cavs_patches/ 引用
-          CAVS_PATCHES="d208cf8 48ad875 e633613 fb9a3ec 0de8ee1 4cd3e6d"
-          mkdir -p src_packages/cavs_patches
-          # 复制 davs2 崩溃修复脚本到 src_packages/cavs_patches/（保障路径可用性）
-          cp cavs_patches/davs2_crash_fix.sh src_packages/cavs_patches/ 2>/dev/null || true
-          for sha in $CAVS_PATCHES; do
-            if [ ! -f "src_packages/cavs_patches/${sha}.patch" ]; then
-              echo "Downloading CAVS patch $sha..."
-              curl -fsSL "https://github.com/llawsxx/FFmpeg/commit/${sha}.patch" \
-                -o "src_packages/cavs_patches/${sha}.patch" || { echo "Failed to download patch $sha"; exit 1; }
+          # install 也要重跑，否则装进前缀的还是打补丁前的库
+          rm -f build_x86_64/packages/davs2-prefix/src/davs2-stamp/davs2-install
+          # 固定了 FFmpeg commit 与 mpv tag：缓存里的 src_packages 是旧的 master 检出，
+          # 必须删掉源码树和 download stamp，强制按 GIT_TAG 重新 clone/checkout
+          rm -rf src_packages/ffmpeg src_packages/mpv src_packages/openssl
+          # ngtcp2 上次失败的配置缓存里 QUIC 检测还是旧 openssl 的负结果，
+          # 换了 openssl 版本必须清掉 build 目录，才会重新检测 SSL_set_quic_tls_cbs
+          rm -f build_x86_64/packages/ngtcp2-prefix/src/ngtcp2-stamp/ngtcp2-patch
+          # libplacebo 的 glad 生成参数随检测到的 glad 版本变化，换 glad2 后必须重新 configure
+          mkdir -p build_x86_64/packages/libplacebo-prefix/src/libplacebo-build
+          rm -f build_x86_64/packages/libplacebo-prefix/src/libplacebo-stamp/libplacebo-configure \
+                build_x86_64/packages/libplacebo-prefix/src/libplacebo-stamp/libplacebo-build \
+                build_x86_64/packages/libplacebo-prefix/src/libplacebo-stamp/libplacebo-install
+          # libplacebo 生成 OpenGL 头文件时用的是 3rdparty/glad（软链到 src_packages/glad），
+          # 不是系统 pip 装的 glad。缓存里这份源码树是旧快照，`python -m glad` 只认
+          # 旧的 --api 写法，报 `Invalid api-string: "gl:core,gles2,egl"`。
+          # 重新按 glad2 分支克隆并现场自检参数解析，问题在构建开始前就暴露。
+          rm -rf src_packages/glad
+          git clone --depth 1 --branch glad2 https://github.com/Dav1dde/glad.git src_packages/glad
+          mkdir -p build_x86_64/packages/glad-prefix/src/glad-stamp
+          touch build_x86_64/packages/glad-prefix/src/glad-stamp/glad-download
+          echo "=== 3rdparty glad 自检 ==="
+          PYTHONPATH="$PWD/src_packages" /usr/bin/python3 -c \
+            "import glad; print('glad:', glad.__version__, glad.__file__); from glad.util import parse_apis; print(parse_apis('gl:core,gles2,egl'))" \
+            || { echo "ERROR: src_packages/glad 不是可用的 glad2（不支持 gl:core 写法）" >&2; exit 1; }
+          # 构建树与源码树是两份独立缓存，恢复时可能来自不同运行：build 树里的
+          # stamp 说“已打补丁/已 configure”，而源码树却是未打补丁、或带着另一套
+          # Makefile 的旧状态（libzvbi、lame、libzimg 报 `No rule to make target
+          # 'install'`，libbs2b 重新 configure 后又要求 libsndfile）。
+          # 对所有尚未 install 成功的包：丢掉 patch/configure/build/install stamp，
+          # 并把源码树 reset 到干净的 HEAD 再 clean，让补丁与配置完全按当前版本重来。
+          # 已经装好的包不受影响，下一轮不会重复编译。
+          for d in build_x86_64/packages/*-prefix/src/*-stamp; do
+            pkg="$(basename "$d" -stamp)"
+            [ -f "$d/$pkg-install" ] && continue
+            rm -f "$d/$pkg-patch" "$d/$pkg-configure" "$d/$pkg-build" "$d/$pkg-install"
+            if [ -d "src_packages/$pkg/.git" ]; then
+              git -C "src_packages/$pkg" reset --hard -q
+              git -C "src_packages/$pkg" clean -xdfq
             fi
           done
-          echo "=== CAVS patches ==="
-          ls -la src_packages/cavs_patches/
+          # 只删配置缓存文件；目录本身要保留，configure 步骤会先 cd 进去
+          rm -f build_x86_64/packages/ngtcp2-prefix/src/ngtcp2-build/CMakeCache.txt
+          rm -f build_x86_64/packages/ngtcp2-prefix/src/ngtcp2-stamp/ngtcp2-configure
+          # 三个固定版本的包直接手工 clone：ExternalProject 的 clone 步骤在删掉源码树后
+          # 会先克隆再自行删除目录，导致紧随其后的步骤 cd 失败，这里绕开它。
+          git clone --depth 1 https://github.com/FFmpeg/FFmpeg.git src_packages/ffmpeg
+          git -C src_packages/ffmpeg fetch --depth 1 origin "$FFMPEG_COMMIT"
+          git -C src_packages/ffmpeg checkout -q FETCH_HEAD
+          test "$(git -C src_packages/ffmpeg rev-parse HEAD)" = "$FFMPEG_COMMIT" || { echo "ERROR: FFmpeg 版本不对" >&2; exit 1; }
+          git clone --depth 1 --branch "$MPV_VERSION" https://github.com/mpv-player/mpv.git src_packages/mpv
+          git clone --depth 1 --branch openssl-4.1.1 https://github.com/openssl/openssl.git src_packages/openssl
+          for pkg in ffmpeg mpv openssl; do
+            mkdir -p "build_x86_64/packages/${pkg}-prefix/src/${pkg}-stamp"
+            rm -f "build_x86_64/packages/${pkg}-prefix/src/${pkg}-stamp/${pkg}-download" \
+                  "build_x86_64/packages/${pkg}-prefix/src/${pkg}-stamp/${pkg}-install"
+            touch "build_x86_64/packages/${pkg}-prefix/src/${pkg}-stamp/${pkg}-download"
+          done
+          # opus 改用 dist tar 包了：源码树和整个 prefix 从零重来（装在前缀里的旧库
+          # 还是 1.6 编出来的，必须一起重编重装）
+          rm -rf src_packages/opus build_x86_64/packages/opus-prefix
+          # 同一天重复构建时，上一次留下的 mpv-x86_64-<日期> / mpv-dev-x86_64-<日期>
+          # 目录还在，copy-package-dir 的 mv 会落进已存在的目录，后续重命名脚本随之
+          # 失败（Command failed: 1）。每次构建前先清掉这些按日期命名的产物目录。
+          rm -rf build_x86_64/mpv-x86_64-* build_x86_64/mpv-dev-x86_64-* build_x86_64/mpv-debug-x86_64-*
+          # 不跑 ninja update：force-update 会对所有依赖包做 git fetch/reset，
+          # 多个包钉的是旧提交，浅过滤克隆里按 SHA 懒加载会被服务端拒绝
+          # (upload-pack: not our ref)，与本次 AVS 改动无关却会中断构建。
           ninja -C build_x86_64 mpv || {
             echo "=== mpv build failed! Diagnostics below ==="
             echo "=== All package build logs (last 200 lines each) ==="
             find build_x86_64/packages -name "*-build-*.log" -exec sh -c 'echo "--- {} ---"; tail -200 {}' \;
             echo "=== All package configure logs (last 100 lines each) ==="
             find build_x86_64/packages -name "*-configure-*.log" -exec sh -c 'echo "--- {} ---"; tail -100 {}' \;
+            echo "=== All package install logs (last 100 lines each) ==="
+            find build_x86_64/packages -name "*-install-*.log" -exec sh -c 'echo "--- {} ---"; tail -100 {}' \;
+            echo "=== mpv copy/strip step logs ==="
+            find build_x86_64/packages/mpv-prefix -name "*-*.log" -path "*stamp*" -exec sh -c 'echo "--- {} ---"; tail -120 {}' \;
             echo "=== FFmpeg config.log ==="
             find build_x86_64/packages/ffmpeg-prefix -name "config.log" -exec sh -c 'echo "--- {} ---"; tail -200 {}' \;
             echo "=== Disk space ==="
@@ -316,22 +476,110 @@ jobs:
           ninja -C build_x86_64 mpv-packaging
           echo "=== Build artifacts ==="
           ls -la build_x86_64/mpv*.7z
-          # 复制 dev 包并重命名为固定名称，方便 build.yml 下载
-          cp build_x86_64/mpv-dev-x86_64-*.7z release_x86_64/mpv-dev-x86_64-cavs.7z
+          # 上游 dev 包内部带一层 mpv-dev-x86_64-<日期>-git-<hash>/ 目录，
+          # 而 build.yml 是 `7z x mpv.7z -ompv` 后直接用 mpv/libmpv-2.dll，
+          # 所以这里重打成扁平结构（include/ + libmpv-2.dll + libmpv.dll.a），
+          # 与之前发布的 mpv-dev-x86_64-cavs.7z 保持一致
+          DEV_ARCHIVE="$(ls build_x86_64/mpv-dev-x86_64-*.7z | head -1)"
+          [ -n "$DEV_ARCHIVE" ] || { echo "ERROR: 没有生成 mpv-dev 包" >&2; exit 1; }
+          rm -rf /tmp/devflat && mkdir -p /tmp/devflat
+          7z x "$DEV_ARCHIVE" -o/tmp/devflat -y > /dev/null
+          DEV_ROOT="/tmp/devflat"
+          if [ ! -d /tmp/devflat/include ]; then
+            DEV_ROOT="$(find /tmp/devflat -mindepth 1 -maxdepth 1 -type d | head -1)"
+          fi
+          echo "DEV_ROOT=$DEV_ROOT"
+          ls -la "$DEV_ROOT"
+          ( cd "$DEV_ROOT" && 7z a -m0=lzma2 -mx=9 -ms=on \
+              "$OLDPWD/release_x86_64/mpv-dev-x86_64-cavs.7z" \
+              include libmpv-2.dll libmpv.dll.a > /dev/null )
+          echo "=== 发布包内容（必须是扁平结构）==="
+          7z l release_x86_64/mpv-dev-x86_64-cavs.7z
           ls -la release_x86_64/
 
-      - name: Verify CAVS support in libmpv
-        # 验证构建产物中确实包含 CAVS Guangdian profile 支持
+      - name: Install wine and mingw-w64
+        # 只用于验证构建产物（在 Linux 上跑 Windows 可执行文件），不参与打包。
+        # wine 用 WineHQ 新版：ubuntu-22.04 自带的 wine 6.0 没有 bcryptprimitives.dll，
+        # 新 mingw 运行时编译出的 libmpv-2.dll 启动时要导入它的 ProcessPrng，
+        # 老 wine 下直接 c0000135 加载失败（ffmpeg.exe 不引用它，所以能跑）。
         run: |
-          cd mpv-winbuild-cmake
-          echo "=== Extracting libmpv-2.dll for verification ==="
-          7z x release_x86_64/mpv-dev-x86_64-cavs.7z -o/tmp/mpv-dev -y
-          echo "=== libmpv-2.dll info ==="
-          find /tmp/mpv-dev -name "libmpv-2.dll" -ls
-          echo "=== Checking cavs decoder description ==="
-          # libmpv-2.dll 中应包含 "Guangdian" 或 "guangdian" 字符串
-          strings /tmp/mpv-dev/libmpv-2.dll 2>/dev/null | grep -i "guangdian\|JiZhun\|cavs" | head -20 || \
-            echo "WARNING: Could not find CAVS strings in libmpv-2.dll"
+          sudo dpkg --add-architecture i386
+          sudo mkdir -pm755 /etc/apt/keyrings
+          sudo wget -qO /etc/apt/keyrings/winehq-archive.key https://dl.winehq.org/wine-builds/winehq.key
+          sudo wget -qNP /etc/apt/sources.list.d/ https://dl.winehq.org/wine-builds/ubuntu/dists/jammy/winehq-jammy.sources
+          sudo apt-get update
+          sudo apt-get install -y --install-recommends winehq-stable
+          sudo apt-get install -y mingw-w64
+          wine --version
+          x86_64-w64-mingw32-gcc --version | head -1
+
+      - name: Fetch AVS/CAVS test samples
+        # 样片不放进仓库，按固定 URL + SHA256 拉取（来源与许可见脚本头部注释）
+        run: |
+          bash scripts/ci/fetch-avs-test-samples.sh "$HOME/avs-samples"
+          ls -l "$HOME/avs-samples"
+
+      - name: Verify real AVS decoding (ffmpeg.exe under wine)
+        # 必须真的解出帧：strings / `-decoders || true` 都不算验证
+        # wine 里的 ffmpeg.exe 只认 Windows 路径，wrapper 把 Unix 绝对路径转成 Z:\ 形式
+        run: |
+          FFMPEG_EXE="$(find mpv-winbuild-cmake/build_x86_64/install -maxdepth 3 -name ffmpeg.exe | head -1)"
+          [ -n "$FFMPEG_EXE" ] || { echo "ERROR: 安装前缀里找不到 ffmpeg.exe" >&2; exit 1; }
+          FFMPEG_EXE="$PWD/$FFMPEG_EXE"
+          ls -la "$FFMPEG_EXE"
+          mkdir -p "$HOME/winbin"
+          cat > "$HOME/winbin/ffmpeg" <<'EOF'
+          #!/usr/bin/env bash
+          args=()
+          for a in "$@"; do
+            if [[ "$a" == /* ]]; then a="Z:${a//\//\\}"; fi
+            args+=("$a")
+          done
+          exec wine "$WIN_FFMPEG" "${args[@]}"
+          EOF
+          chmod +x "$HOME/winbin/ffmpeg"
+          export WIN_FFMPEG="Z:${FFMPEG_EXE//\//\\}"
+          export WINEDEBUG=-all
+          export WINEDLLOVERRIDES=mscoree,mshtml=
+          bash scripts/ci/verify-avs-decode.sh "$HOME/winbin" "$HOME/avs-samples"
+
+      - name: Verify libmpv-2.dll decodes samples
+        # 用玩家实际加载的 libmpv-2.dll 再解一遍（vo/ao=null，每片最多 30 帧）
+        run: |
+          DEV_ROOT="$HOME/mpv-dev"
+          rm -rf "$DEV_ROOT"
+          mkdir -p "$DEV_ROOT"
+          7z x mpv-winbuild-cmake/release_x86_64/mpv-dev-x86_64-cavs.7z -o"$DEV_ROOT" -y > /dev/null
+          # 7z 包里带一层 mpv-dev-x86_64-<日期>/ 目录，按 libmpv-2.dll 定位实际目录
+          DEV="$(find "$DEV_ROOT" -maxdepth 2 -name libmpv-2.dll -printf '%h\n' | head -1)"
+          [ -n "$DEV" ] || { echo "ERROR: 解包后找不到 libmpv-2.dll" >&2; exit 1; }
+          echo "DEV=$DEV"
+          ls -la "$DEV"
+          # -static：把 mingw 的运行时（libgcc_s_seh-1.dll / libwinpthread-1.dll）静态链进去，
+          # 否则 wine 启动时找不到它们会直接退出（表现为无输出、退出码 53）。
+          # 注意 -static 会忽略 libmpv.dll.a，因此直接给出导入库路径，不用 -lmpv。
+          x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -static -o "$DEV/libmpv-decode-check.exe" \
+            scripts/ci/libmpv-decode-check.c -I"$DEV/include" "$DEV/libmpv.dll.a"
+          export WINEDEBUG=-all
+          export WINEDLLOVERRIDES=mscoree,mshtml=
+          for item in "cavs-avsplus-testcard.ts:cavs" "avs2-854x480.mkv:avs2" "avs3-city.ts:avs3"; do
+            file="${item%%:*}"; codec="${item##*:}"
+            echo "--- libmpv 解码 $file (期望 $codec) ---"
+            if ! wine "$DEV/libmpv-decode-check.exe" "Z:${HOME//\//\\}\\avs-samples\\${file}" "$codec" 30; then
+              echo "错误: wine 运行 libmpv 检查程序失败" >&2
+              WINEDEBUG=warn+module wine "$DEV/libmpv-decode-check.exe" "Z:${HOME//\//\\}\\avs-samples\\${file}" "$codec" 30 || true
+              exit 1
+            fi
+          done
+
+      - name: Saving build tree
+        # 保存编译进度：这一轮失败时，下一轮可以从已完成的部分继续，
+        # 不用每次都从 GCC 工具链重编到出错位置
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: mpv-winbuild-cmake/build_x86_64
+          key: gcc-toolchain-x86_64-ubuntu-build-${{ github.run_id }}
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
