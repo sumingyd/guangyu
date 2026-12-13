@@ -11,7 +11,7 @@ from PySide6.QtCore import QTimer
 from PySide6 import QtWidgets
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QLabel, QListWidget, QMenu, QMenuBar, QSlider, QToolButton
+from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QLabel, QListWidget, QMenu, QMenuBar, QSizePolicy, QSlider, QToolButton
 from controllers.main_window_protocol import MainWindowProtocol
 from utils.general_utils import qt_object_alive
 from utils.platform_utils import is_macos
@@ -1363,11 +1363,21 @@ class UIController:
         if not qt_object_alive(menu_bar):
             menu_bar = QMenuBar()
             menu_bar.setObjectName("customMenuBar")
-            menu_bar.setNativeMenuBar(False)
+            # macOS 必须用窗口自己的（原生）菜单栏：QMenuBar 只插进窗口内部布局时，
+            # Qt 既不会把它画在窗口里，条目也不会出现在屏幕顶部菜单栏，
+            # 表现为整条菜单消失。其他平台保持窗口内自绘菜单栏。
+            menu_bar.setNativeMenuBar(is_macos())
+            # 高度不能只靠 sizeHint：部分样式下算出来是 0，布局会把整行压没。
+            menu_bar.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             self.window._custom_menu_bar = menu_bar
 
-        # 先挂进布局再建菜单：换父对象必须发生在菜单项创建之前
-        self._attach_menu_bar(menu_bar)
+        # 先挂好位置再建菜单：换父对象必须发生在菜单项创建之前
+        if is_macos():
+            if menu_bar.parent() is not self.window:
+                self.window.setMenuBar(menu_bar)
+            menu_bar.show()
+        else:
+            self._attach_menu_bar(menu_bar)
         self._clear_menu_bar(menu_bar)
         self.window.recent_menu = None
         menu_bar.setStyleSheet(AppStyles.player_menu_bar_style())
@@ -1833,6 +1843,27 @@ class UIController:
         if not skip_recent_files:
             self.window.update_recent_files_menu()
 
+        # 启动期定位"菜单不显示"只能靠日志判断：记录菜单栏实际的承载方式、尺寸与窗口形态。
+        # 下次在 macOS 上只要看这一行，就能知道走的是原生菜单栏还是窗口内自绘菜单栏、
+        # 菜单是不是空的、以及窗口当时是不是全屏/无边框形态。
+        try:
+            item_count = sum(
+                len(action.menu().actions())
+                for action in menu_bar.actions() if action.menu() is not None)
+            owner = menu_bar.parent()
+            logger.info(
+                f"菜单栏就绪: native={menu_bar.isNativeMenuBar()}, "
+                f"owner={type(owner).__name__ if owner is not None else 'None'}, "
+                f"visible={menu_bar.isVisible()}, "
+                f"size={menu_bar.width()}x{menu_bar.height()}, "
+                f"hint={menu_bar.sizeHint().width()}x{menu_bar.sizeHint().height()}, "
+                f"条目数={item_count}, "
+                f"窗口全屏={self.window.isFullScreen()}, "
+                f"无边框={bool(self.window.windowFlags() & Qt.WindowType.FramelessWindowHint)}, "
+                f"macOS={is_macos()}")
+        except Exception as e:
+            logger.debug(f"记录菜单栏状态失败: {e}")
+
     def _quit_from_menu(self):
         """菜单"退出"：任何平台都强制退出（不进入托盘）。"""
         quit_handler = getattr(self.window, '_tray_quit', None)
@@ -1875,8 +1906,9 @@ class UIController:
     def _register_macos_standard_shortcuts(self):
         """补齐 macOS 标准窗口快捷键（Cmd+W 关闭、Cmd+M 最小化）。
 
-        macOS 原生菜单栏已被关闭（setNativeMenuBar(False)），系统不再注入
-        这些条目；不显式注册的话，除 Cmd+Q 外的标准窗口快捷键全部缺失。
+        菜单栏现在走 macOS 原生实现，系统通常会注入这两项；但入口是否注入
+        取决于 Qt 版本/样式，这里保留兜底注册（幂等，只注册一次），避免某些
+        环境下除 Cmd+Q 外的标准窗口快捷键全部缺失。
         """
         if getattr(self.window, '_mac_standard_shortcuts', None) is not None:
             return

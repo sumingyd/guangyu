@@ -121,7 +121,11 @@ class WindowMixin:
         gap = 8
         # 全屏时标题栏已隐藏，不能再按 32px 预留，否则底栏整体上移出现空隙
         title_bar_h = 0 if is_fullscreen else 32
-        menu_bar_h = 28 if (hasattr(self, '_custom_menu_bar') and self._custom_menu_bar and self._custom_menu_bar.isVisible()) else 0
+        # macOS 用系统菜单栏，窗口内不占这一行
+        if is_macos():
+            menu_bar_h = 0
+        else:
+            menu_bar_h = 28 if (hasattr(self, '_custom_menu_bar') and self._custom_menu_bar and self._custom_menu_bar.isVisible()) else 0
         fallback_panel_h = int(round(170 * get_ui_scale()))
         floating_dock = self.floating_dock
         if floating_dock:
@@ -259,6 +263,9 @@ class WindowMixin:
             self._position_floating_docks()
 
     def _show_fullscreen_menu_button(self):
+        # macOS 全屏下系统菜单栏随鼠标移到顶部自动出现，不需要额外的悬浮菜单按钮
+        if is_macos():
+            return
         if hasattr(self, '_fs_menu_btn') and self._fs_menu_btn:
             self._position_fullscreen_menu_button()
             self._fs_menu_btn.show()
@@ -320,10 +327,14 @@ class WindowMixin:
             except Exception:
                 pass
             self._fs_menu_btn = None
-        if hasattr(self, '_custom_menu_bar') and self._custom_menu_bar:
+        if hasattr(self, '_custom_menu_bar') and self._custom_menu_bar and not is_macos():
+            # macOS 的菜单栏是系统菜单栏，隐藏它会让整条菜单消失
             self._custom_menu_bar.hide()
 
     def _toggle_fs_menu_bar(self):
+        # macOS 没有窗口内菜单栏，全屏菜单按钮也不会创建，这里保持空实现
+        if is_macos():
+            return
         if hasattr(self, '_custom_menu_bar') and self._custom_menu_bar:
             if self._custom_menu_bar.isVisible():
                 self._custom_menu_bar.hide()
@@ -350,7 +361,8 @@ class WindowMixin:
             self.panel_vis.save_context('fullscreen')
             if hasattr(self, '_title_bar') and self._title_bar:
                 self._title_bar.hide()
-            if hasattr(self, '_custom_menu_bar') and self._custom_menu_bar:
+            if hasattr(self, '_custom_menu_bar') and self._custom_menu_bar and not is_macos():
+                # macOS 的全屏仍由系统菜单栏提供菜单，隐藏它等于让菜单消失
                 self._custom_menu_bar.hide()
             self._show_fullscreen_menu_button()
             if self.status_bar:
