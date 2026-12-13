@@ -28,11 +28,23 @@ file_size() {
     wc -c < "$1" | tr -d ' '
 }
 
+# macOS 自带的是 shasum，没有 sha256sum；两种都支持，缺工具时直接失败
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | cut -d' ' -f1
+    else
+        echo "错误: 需要 sha256sum 或 shasum 才能校验样片" >&2
+        return 1
+    fi
+}
+
 verify_file() {
     local path="$1" size="$2" sha="$3"
     [ -f "$path" ] || return 1
     [ "$(file_size "$path")" = "$size" ] || return 1
-    [ "$(sha256sum "$path" | cut -d' ' -f1)" = "$sha" ] || return 1
+    [ "$(sha256_of "$path")" = "$sha" ] || return 1
 }
 
 fetch_one() {
@@ -55,7 +67,7 @@ fetch_one() {
 
     local actual_size actual_sha
     actual_size="$(file_size "$out.part")"
-    actual_sha="$(sha256sum "$out.part" | cut -d' ' -f1)"
+    actual_sha="$(sha256_of "$out.part")"
     if [ "$actual_size" != "$size" ] || [ "$actual_sha" != "$sha" ]; then
         rm -f "$out.part"
         echo "错误: $name 校验失败" >&2
