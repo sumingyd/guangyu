@@ -11,7 +11,7 @@ from PySide6.QtCore import QTimer
 from PySide6 import QtWidgets
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QLabel, QListWidget, QMenu, QMenuBar, QSlider, QToolButton
+from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QLabel, QListWidget, QMenu, QMenuBar, QSizePolicy, QSlider, QToolButton
 from controllers.main_window_protocol import MainWindowProtocol
 from utils.general_utils import qt_object_alive
 from utils.platform_utils import is_macos
@@ -1363,11 +1363,21 @@ class UIController:
         if not qt_object_alive(menu_bar):
             menu_bar = QMenuBar()
             menu_bar.setObjectName("customMenuBar")
-            menu_bar.setNativeMenuBar(False)
+            # macOS 必须用窗口自己的（原生）菜单栏：QMenuBar 只插进窗口内部布局时，
+            # Qt 既不会把它画在窗口里，条目也不会出现在屏幕顶部菜单栏，
+            # 表现为整条菜单消失。其他平台保持窗口内自绘菜单栏。
+            menu_bar.setNativeMenuBar(is_macos())
+            # 高度不能只靠 sizeHint：部分样式下算出来是 0，布局会把整行压没。
+            menu_bar.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             self.window._custom_menu_bar = menu_bar
 
-        # 先挂进布局再建菜单：换父对象必须发生在菜单项创建之前
-        self._attach_menu_bar(menu_bar)
+        # 先挂好位置再建菜单：换父对象必须发生在菜单项创建之前
+        if is_macos():
+            if menu_bar.parent() is not self.window:
+                self.window.setMenuBar(menu_bar)
+            menu_bar.show()
+        else:
+            self._attach_menu_bar(menu_bar)
         self._clear_menu_bar(menu_bar)
         self.window.recent_menu = None
         menu_bar.setStyleSheet(AppStyles.player_menu_bar_style())
@@ -1832,6 +1842,22 @@ class UIController:
         # 菜单全部重建并挂好后再填充最近打开，避免在重建过程中递归重建菜单栏
         if not skip_recent_files:
             self.window.update_recent_files_menu()
+
+        # 启动期定位"菜单不显示"只能靠日志判断：记录菜单栏实际的承载方式与尺寸。
+        try:
+            item_count = sum(
+                len(action.menu().actions())
+                for action in menu_bar.actions() if action.menu() is not None)
+            owner = menu_bar.parent()
+            logger.info(
+                f"菜单栏就绪: native={menu_bar.isNativeMenuBar()}, "
+                f"owner={type(owner).__name__ if owner is not None else 'None'}, "
+                f"visible={menu_bar.isVisible()}, "
+                f"size={menu_bar.width()}x{menu_bar.height()}, "
+                f"hint={menu_bar.sizeHint().width()}x{menu_bar.sizeHint().height()}, "
+                f"条目数={item_count}")
+        except Exception as e:
+            logger.debug(f"记录菜单栏状态失败: {e}")
 
     def _quit_from_menu(self):
         """菜单"退出"：任何平台都强制退出（不进入托盘）。"""
