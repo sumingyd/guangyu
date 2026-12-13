@@ -525,7 +525,9 @@ jobs:
       - name: Package .app as zip
         run: |
           cd dist
-          zip -r "${APP_NAME}-macOS-ARM64.zip" "${APP_NAME}.app"
+          # -y 保留符号链接：.app 内的 Framework 依赖符号链接，
+          # 不加 -y 会被展开成实体文件，解压后结构与签名时不一致，签名校验失败
+          zip -r -y "${APP_NAME}-macOS-ARM64.zip" "${APP_NAME}.app"
 
       - name: Generate checksum
         run: |
@@ -767,7 +769,9 @@ jobs:
       - name: Package .app as zip
         run: |
           cd dist
-          zip -r "${APP_NAME}-macOS-x86_64.zip" "${APP_NAME}.app"
+          # -y 保留符号链接：.app 内的 Framework 依赖符号链接，
+          # 不加 -y 会被展开成实体文件，解压后结构与签名时不一致，签名校验失败
+          zip -r -y "${APP_NAME}-macOS-x86_64.zip" "${APP_NAME}.app"
 
       - name: Generate checksum
         run: |
