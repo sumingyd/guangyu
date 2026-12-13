@@ -28,6 +28,7 @@ from services.mpv_common import (
     MPV_EVENT_FILE_LOADED,
     MPV_EVENT_PROPERTY_CHANGE,
     MPV_EVENT_LOG_MESSAGE,
+    MPV_EVENT_VIDEO_RECONFIG,
     MPV_FORMAT_STRING,
     MPV_FORMAT_FLAG,
     MPV_END_FILE_REASON_EOF,
@@ -527,8 +528,11 @@ class MpvPlayback:
             if ua:
                 _mpv_set_property_string(self._facade.mpv_handle, 'user-agent', ua)
 
-            if not self._facade._playback_settings.get('tls_verify', True):
-                _mpv_set_property_string(self._facade.mpv_handle, 'tls-verify', 'no')
+            # mpv 0.42 起 tls-verify 默认才是 yes，旧版默认 no。只写 "关闭" 分支会让
+            # 用户勾选的"校验证书"在旧版 libmpv 上静默失效，因此两个方向都显式下发。
+            tls_verify = bool(self._facade._playback_settings.get('tls_verify', True))
+            _mpv_set_property_string(
+                self._facade.mpv_handle, 'tls-verify', 'yes' if tls_verify else 'no')
 
             _mpv_set_property_string(self._facade.mpv_handle, 'mute', 'no')
             _mpv_set_property_string(self._facade.mpv_handle, 'audio', 'yes')
@@ -879,6 +883,11 @@ class MpvPlayback:
                     if self._facade.audio_visual:
                         self._facade.audio_visual.auto_enable_if_audio()
                     self._facade._safe_emit(self._facade.file_loaded)
+
+                elif event.event_id == MPV_EVENT_VIDEO_RECONFIG:
+                    # 首帧已配置到视频输出：mpv 0.42 起音频先起播时首帧按自身时间戳
+                    # 出画，用 time-pos>0 判定会把音频起播误记成首帧（纯音频更明显）。
+                    self._mark_first_frame()
 
                 elif event.event_id == MPV_EVENT_END_FILE:
                     if event.data:
@@ -1544,12 +1553,14 @@ class MpvPlayback:
         except Exception:
             return -1
 
+    def _mark_first_frame(self):
+        """首个 VIDEO_RECONFIG 视为本次 loadfile 的首帧已出，记录耗时（仅诊断用）。"""
+        if self._first_frame_ms or not self._load_started_at:
+            return
+        self._first_frame_ms = max(0, int((time.monotonic() - self._load_started_at) * 1000))
+
     def get_current_time(self):
-        pos_ms = self._read_position_ms()
-        # 首次拿到有效播放位置即视作首帧已出：记录从发起 loadfile 到出画的耗时
-        if pos_ms and pos_ms > 0 and not self._first_frame_ms and self._load_started_at:
-            self._first_frame_ms = max(0, int((time.monotonic() - self._load_started_at) * 1000))
-        return pos_ms
+        return self._read_position_ms()
 
     def _read_position_ms(self):
         try:
