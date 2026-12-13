@@ -58,6 +58,11 @@ HLG_INFER_FILTER = (
 )
 # “看着像 HLG 但功能没开”的提示只弹一次，标记落在配置里
 HLG_INFER_HINT_KEY = 'hlg_infer_hint_shown'
+# gpu-next 把 hdr-reference-white 当作 SDR 目标峰值，且优先级高于 target-peak
+# （vo_gpu_next.c 里 use_ref_luma 的赋值在 target-peak 之后）。mpv 0.42 起
+# auto 在 Windows 上改为跟随系统 SDR 白点，之前固定 203；这里显式钉住旧值，
+# 避免同一份配置在不同 mpv 版本/机器上 SDR 亮度不一致。
+SDR_REFERENCE_WHITE = '203'
 
 
 def normalize_hdr_mode(mode) -> str:
@@ -78,6 +83,7 @@ class MpvHdr:
         ('target-colorspace-hint-mode', 'target'),
         ('target-prim', 'auto'),
         ('target-trc', 'auto'),
+        ('hdr-reference-white', 'auto'),
         ('target-peak', 'auto'),
         ('tone-mapping', 'auto'),
         ('hdr-compute-peak', 'auto'),
@@ -748,10 +754,12 @@ class MpvHdr:
         self._set_hdr_prop('target-prim', 'bt.709')
         self._set_hdr_prop('target-trc', sdr_trc)
         self._set_hdr_prop('target-peak', str(IPTV_HLG_SDR_WHITE))
+        self._set_hdr_prop('hdr-reference-white', SDR_REFERENCE_WHITE)
         self._set_hdr_prop('gamut-mapping-mode', 'perceptual')
         self._facade.logger.info(
             f"HDR配置: 色调映射 → SDR (bt.709/{sdr_trc}, "
-            f"target-peak={IPTV_HLG_SDR_WHITE}, gamut=perceptual, "
+            f"target-peak={IPTV_HLG_SDR_WHITE}, "
+            f"ref-white={SDR_REFERENCE_WHITE}, gamut=perceptual, "
             f"hint={'no' if force_sdr else 'yes'})")
 
     def _apply_disable_config(self, system_hdr=None):
@@ -763,10 +771,11 @@ class MpvHdr:
         self._set_hdr_prop('target-prim', 'bt.709')
         self._set_hdr_prop('target-trc', sdr_trc)
         self._set_hdr_prop('target-peak', str(IPTV_HLG_SDR_WHITE))
+        self._set_hdr_prop('hdr-reference-white', SDR_REFERENCE_WHITE)
         self._set_hdr_prop('gamut-mapping-mode', 'clip')
         self._facade.logger.info(
             f"HDR配置: 强制SDR (bt.709/{sdr_trc}, target-peak={IPTV_HLG_SDR_WHITE}, "
-            "clip, hint=no)")
+            f"ref-white={SDR_REFERENCE_WHITE}, clip, hint=no)")
 
     def _apply_wcg_config(self):
         """WCG 视频：SDR 输出统一收敛到 bt.709 + perceptual。
@@ -781,10 +790,12 @@ class MpvHdr:
         self._set_hdr_prop('target-prim', 'bt.709')
         self._set_hdr_prop('target-trc', 'bt.1886')
         self._set_hdr_prop('target-peak', str(IPTV_HLG_SDR_WHITE))
+        self._set_hdr_prop('hdr-reference-white', SDR_REFERENCE_WHITE)
         self._set_hdr_prop('gamut-mapping-mode', 'perceptual')
         self._facade.logger.info(
             f"HDR配置: WCG → bt.709 收敛 (bt.709/bt.1886, "
-            f"target-peak={IPTV_HLG_SDR_WHITE}, gamut=perceptual, hint=no)")
+            f"target-peak={IPTV_HLG_SDR_WHITE}, "
+            f"ref-white={SDR_REFERENCE_WHITE}, gamut=perceptual, hint=no)")
 
     def _restore_mpv_defaults(self):
         """把之前改过的 HDR 相关属性恢复到 mpv 默认值（已经是默认值的不重复写）。"""
