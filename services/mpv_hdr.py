@@ -143,7 +143,6 @@ class MpvHdr:
             # “显示 HLG、却按 SDR 渲染”这种判定与渲染不一致。
             is_pq = verdict.base_transfer == 'pq'
             is_hlg = verdict.base_transfer == 'hlg'
-            is_iptv_hlg = hdr_type == IPTV_HLG
 
             system_hdr = self._check_system_hdr()
 
@@ -178,11 +177,9 @@ class MpvHdr:
                     self._facade.logger.warning("系统未启用HDR，直通回退到色调映射")
                     self._show_osd("系统 HDR 未开启，已回退色调映射")
                     self._facade._apply_tonemap_config(
-                        is_hlg=is_hlg, system_hdr=False, force_sdr=False,
-                        iptv_hlg=is_iptv_hlg)
+                        is_hlg=is_hlg, system_hdr=False, force_sdr=False)
                 else:
-                    self._facade._apply_passthrough_config(
-                        is_pq, iptv_hlg=is_iptv_hlg)
+                    self._facade._apply_passthrough_config(is_pq)
                 return
 
             if mode == HDR_MODE_DISABLE:
@@ -192,8 +189,7 @@ class MpvHdr:
                 return
 
             self._facade._apply_tonemap_config(
-                is_hlg=is_hlg, system_hdr=system_hdr, force_sdr=True,
-                iptv_hlg=is_iptv_hlg)
+                is_hlg=is_hlg, system_hdr=system_hdr, force_sdr=True)
 
         except Exception as e:
             self._facade.logger.error(f"应用HDR设置失败: {e}")
@@ -593,14 +589,15 @@ class MpvHdr:
             facade.logger.warning(
                 f"HDR参数回读不一致: {name} 期望={value}, 实际={actual}")
 
-    def _apply_passthrough_config(self, is_pq=True, iptv_hlg=False):
+    def _apply_passthrough_config(self, is_pq=True):
         """按片源元数据直出 HDR。
 
         PQ（HDR10/HDR10+）：不再 clip 直通，由应用侧压缩到面板峰值：
         hint-mode=target + target-peak=面板峰值 + tone-mapping=bt.2390。
         取不到面板峰值时回退 1000nit 并记警告日志。
-        HLG：Windows 只有 PQ 容器，mpv 负责 HLG→PQ 转换；目标峰值按面板/手动值。
-        IPTV 推断的 HLG 拿不到可靠 maxCLL，固定按 1000nit 源峰值输出，不跟面板走。
+        HLG（含 IPTV 推断）：Windows 只有 PQ 容器，mpv 负责 HLG→PQ 转换；
+        target-peak 是 HLG OOTF 的显示峰值，必须按面板/手动值下发，
+        固定成 1000 会让低亮度面板整体偏亮并把高光裁掉。
         """
         self._set_hdr_prop('d3d11-output-csp', 'pq')
         self._set_hdr_prop('target-colorspace-hint', 'yes')
@@ -626,25 +623,14 @@ class MpvHdr:
                 f"tone-mapping=bt.2390, 面板峰值={panel_peak or '未知'})")
         else:
             self._set_hdr_prop('target-colorspace-hint-mode', 'target')
-            if iptv_hlg:
-                # 推断档没有 maxCLL/maxFALL，按固定 1000nit 假设与 bt.2446a 输出，
-                # 同一路流在不同面板上亮度才一致
-                target_peak = str(IPTV_HLG_ASSUMED_PEAK)
-                self._set_hdr_prop('tone-mapping', 'bt.2446a')
-                self._set_hdr_prop('hdr-compute-peak', 'no')
-                self._set_hdr_prop('target-peak', target_peak)
-                self._facade.logger.info(
-                    f"HDR配置: 直通 → IPTV推断HLG转PQ (bt.2020/pq, "
-                    f"target-peak={target_peak}, tone-mapping=bt.2446a)")
-            else:
-                self._set_hdr_prop('tone-mapping', 'auto')
-                self._set_hdr_prop('hdr-compute-peak', 'no')
-                target, peak_source, panel = self._resolve_hlg_peak()
-                target_peak = str(target)
-                self._set_hdr_prop('target-peak', target_peak)
-                self._facade.logger.info(
-                    f"HDR配置: 直通 → HLG转PQ (bt.2020/pq, target-peak={target_peak}, "
-                    f"来源={peak_source}, 面板峰值={panel or '未知'})")
+            self._set_hdr_prop('tone-mapping', 'auto')
+            self._set_hdr_prop('hdr-compute-peak', 'no')
+            target, peak_source, panel = self._resolve_hlg_peak()
+            target_peak = str(target)
+            self._set_hdr_prop('target-peak', target_peak)
+            self._facade.logger.info(
+                f"HDR配置: 直通 → HLG转PQ (bt.2020/pq, target-peak={target_peak}, "
+                f"来源={peak_source}, 面板峰值={panel or '未知'})")
 
     def _resolve_hlg_peak(self):
         """返回 (target_peak, 来源, 面板峰值)：手动优先，否则自动取面板，最后回退 1000。"""
@@ -663,7 +649,7 @@ class MpvHdr:
         if panel and panel > 0:
             return int(round(panel)), '自动(面板)', panel
         # 面板峰值取不到时的安全回退，不猜具体面板值
-        return 1000, '回退', panel
+        return IPTV_HLG_ASSUMED_PEAK, '回退', panel
 
     def refresh_hlg_target_peak(self) -> bool:
         """当前正在按 HLG 直通输出时，按最新设置即时下发 target-peak。
@@ -679,11 +665,8 @@ class MpvHdr:
             gamma = (self._facade._get_mpv_property_string('video-params/gamma') or '').lower()
         except Exception:
             return False
-        # 推断档的源峰值是固定假设，不能跟着面板/手动设置改，否则同一路流
-        # 在不同设备上亮度不一致
-        if hdr_type == IPTV_HLG.upper():
-            return False
-        is_hlg = (hdr_type == 'HLG' or 'hlg' in gamma or 'arib-std-b67' in gamma)
+        is_hlg = (hdr_type in ('HLG', IPTV_HLG) or 'hlg' in gamma
+                  or 'arib-std-b67' in gamma)
         if not is_hlg:
             return False
         if self._current_mode() != HDR_MODE_PASSTHROUGH or not self._check_system_hdr():
@@ -710,26 +693,21 @@ class MpvHdr:
             self._facade.logger.debug(f"读取面板峰值失败: {e}")
             return None
 
-    def _apply_tonemap_config(self, is_hlg=False, system_hdr=None, force_sdr=True,
-                              iptv_hlg=False):
+    def _apply_tonemap_config(self, is_hlg=False, system_hdr=None, force_sdr=True):
         """HDR→SDR 色调映射。
 
         force_sdr=True 时关闭 colorspace hint，target-prim/trc/peak 才真正生效；
         passthrough 模式下因系统 HDR 关闭而回退时 force_sdr=False，沿用系统 SDR 目标。
-        iptv_hlg=True 时用固定假设（bt.2446a + 1000nit 源峰值 + 100nit 白点），
-        不启用动态峰值计算。
+        HLG（含 IPTV 推断）用 auto + 动态峰值：HLG 没有 maxCLL，必须按场景峰值
+        自适应，固定曲线会把中间调和暗部压死。
         """
         sdr_trc = self._sdr_target_trc(system_hdr)
         self._set_hdr_prop('d3d11-output-csp', 'srgb')
         self._set_hdr_prop(
             'target-colorspace-hint', 'no' if force_sdr else 'yes')
-        if iptv_hlg:
-            self._set_hdr_prop('tone-mapping', 'bt.2446a')
-            self._set_hdr_prop('hdr-compute-peak', 'no')
-        else:
-            self._set_hdr_prop('tone-mapping', 'auto')
-            self._set_hdr_prop(
-                'hdr-compute-peak', 'yes' if is_hlg else 'no')
+        self._set_hdr_prop('tone-mapping', 'auto')
+        self._set_hdr_prop(
+            'hdr-compute-peak', 'yes' if is_hlg else 'no')
         self._set_hdr_prop('target-prim', 'bt.709')
         self._set_hdr_prop('target-trc', sdr_trc)
         self._set_hdr_prop('target-peak', str(IPTV_HLG_SDR_WHITE))
@@ -737,8 +715,7 @@ class MpvHdr:
         self._facade.logger.info(
             f"HDR配置: 色调映射 → SDR (bt.709/{sdr_trc}, "
             f"target-peak={IPTV_HLG_SDR_WHITE}, gamut=perceptual, "
-            f"hint={'no' if force_sdr else 'yes'}"
-            + (", 来源=IPTV推断HLG(bt.2446a)" if iptv_hlg else "") + ")")
+            f"hint={'no' if force_sdr else 'yes'})")
 
     def _apply_disable_config(self, system_hdr=None):
         """强制 SDR：关闭 colorspace hint 并固定 bt.709/SDR 目标，用 clip 曲线。"""

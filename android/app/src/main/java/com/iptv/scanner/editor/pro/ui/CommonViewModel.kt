@@ -721,14 +721,14 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
                 Log.i(AppViewModel.TAG, "HDR 配置：disable → 强制 SDR 输出 (bt.709, clip)")
             }
             HdrMode.TONEMAP -> {
-                applyTonemapConfig(mpv, isPq, isHlg, iptvHlg)
+                applyTonemapConfig(mpv, isPq, isHlg)
                 Log.i(AppViewModel.TAG, "HDR 配置：tonemap → HDR 色调映射到 SDR (bt.709)")
             }
             HdrMode.PASSTHROUGH -> {
                 // gpu/gpu-next 没有 dataspace 交付通路，真正的 HDR 直通只有
                 // mediacodec_embed（上面已提前 return，由系统接管）。GPU 路径
                 // 选直通时如实回退到色调映射，不能假装已直通。
-                applyTonemapConfig(mpv, isPq, isHlg, iptvHlg)
+                applyTonemapConfig(mpv, isPq, isHlg)
                 showOsd("GPU 输出不支持真 HDR 直通，已按色调映射输出")
                 Log.i(AppViewModel.TAG,
                     "HDR 配置：passthrough → GPU 无 dataspace 交付，回退色调映射")
@@ -1238,20 +1238,14 @@ internal fun AppViewModel.applyTonemapConfig(
     mpv: Player,
     isPq: Boolean,
     isHlg: Boolean = false,
-    iptvHlg: Boolean = false,
 ) {
     // HDR→SDR 色调映射（与 PC 端 _apply_tonemap_config 对齐）
     // target-prim=bt.709：目标是真正的 SDR，广色域内容在此做色域压缩
     // target-trc=bt.1886 SDR 伽马，确保 SDR 显示正确
     // gamut-mapping-mode=perceptual 感知映射，减少色域裁剪损失
     // 注意：hint 必须关闭，否则 target-* 会被系统目标覆盖，等于没做色调映射
-    if (iptvHlg) {
-        // 推断档拿不到 maxCLL/maxFALL，固定用 bt.2446a + 不计算峰值，
-        // 同一路流在不同设备上亮度才一致
-        safeSetProperty(mpv, "tone-mapping", "bt.2446a")
-        safeSetProperty(mpv, "hdr-compute-peak", "no")
-    } else if (isHlg) {
-        // HLG tonemap: auto (gpu-next 选 spline, 感知均匀, 保留中间调亮度)
+    if (isHlg) {
+        // HLG（含 IPTV 推断）：auto (gpu-next 选 spline, 感知均匀, 保留中间调亮度)
         // hdr-compute-peak=yes: HLG 无嵌入 maxCLL, 需动态计算场景峰值
         // 避免用 bt.2390 (线性扩展段压缩中间调, 比 spline 更暗)
         safeSetProperty(mpv, "tone-mapping", "auto")

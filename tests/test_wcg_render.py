@@ -5,7 +5,6 @@ import types
 from services.mpv_hdr import HLG_INFER_FILTER, MpvHdr
 from utils.color_tags import (
     IPTV_HLG,
-    IPTV_HLG_ASSUMED_PEAK,
     IPTV_HLG_SDR_WHITE,
 )
 
@@ -75,11 +74,11 @@ class _Facade:
     def _apply_disable_config(self, system_hdr=None):
         return MpvHdr(self)._apply_disable_config(system_hdr)
 
-    def _apply_tonemap_config(self, *args, **kwargs):
-        return MpvHdr(self)._apply_tonemap_config(*args, **kwargs)
+    def _apply_tonemap_config(self, is_hlg=False, system_hdr=None, force_sdr=True):
+        return MpvHdr(self)._apply_tonemap_config(is_hlg, system_hdr, force_sdr)
 
-    def _apply_passthrough_config(self, *args, **kwargs):
-        return MpvHdr(self)._apply_passthrough_config(*args, **kwargs)
+    def _apply_passthrough_config(self, is_pq=True):
+        return MpvHdr(self)._apply_passthrough_config(is_pq)
 
     def _apply_wcg_config(self):
         return MpvHdr(self)._apply_wcg_config()
@@ -156,37 +155,39 @@ def test_hlg_peak_refresh_requires_hdr_and_passthrough():
     assert facade.props['target-peak'] == '358'
 
 
-def test_refresh_skips_iptv_hlg_fixed_peak():
-    """IPTV 推断档的峰值是固定假设，不能被面板峰值即时改写。"""
+def test_refresh_applies_panel_peak_to_iptv_hlg():
+    """IPTV 推断档与声明 HLG 同口径：峰值即时刷新也要按面板/手动值下发。"""
     facade = _Facade()
     hdr = MpvHdr(facade)
     hdr._panel_peak = lambda: 358.0
     hdr._current_mode = lambda: 'passthrough'
     hdr._check_system_hdr = lambda: True
     facade._last_color_verdict = types.SimpleNamespace(hdr_type=IPTV_HLG)
-    facade.video_gamma = 'hlg'
-    assert hdr.refresh_hlg_target_peak() is False
-    assert 'target-peak' not in facade.props
+    facade.video_gamma = 'bt.2020-10'
+    assert hdr.refresh_hlg_target_peak() is True
+    assert facade.props['target-peak'] == '358'
 
 
-def test_iptv_hlg_tonemap_uses_fixed_assumptions():
+def test_iptv_hlg_tonemap_matches_declared_hlg():
+    """映射档不再用固定 bt.2446a：HLG 没有 maxCLL，必须按场景峰值自适应。"""
     facade = _Facade()
     MpvHdr(facade)._apply_tonemap_config(
-        is_hlg=True, system_hdr=False, force_sdr=True, iptv_hlg=True)
-    assert facade.props['tone-mapping'] == 'bt.2446a'
-    assert facade.props['hdr-compute-peak'] == 'no'
+        is_hlg=True, system_hdr=False, force_sdr=True)
+    assert facade.props['tone-mapping'] == 'auto'
+    assert facade.props['hdr-compute-peak'] == 'yes'
     assert facade.props['target-peak'] == str(IPTV_HLG_SDR_WHITE)
     assert facade.props['target-prim'] == 'bt.709'
     assert facade.props['gamut-mapping-mode'] == 'perceptual'
 
 
-def test_iptv_hlg_passthrough_ignores_panel_peak():
+def test_iptv_hlg_passthrough_uses_panel_peak():
+    """直通档的 target-peak 是 HLG OOTF 的显示峰值，不能写死 1000。"""
     facade = _Facade()
     hdr = MpvHdr(facade)
     hdr._panel_peak = lambda: 358.0
-    hdr._apply_passthrough_config(is_pq=False, iptv_hlg=True)
-    assert facade.props['target-peak'] == str(IPTV_HLG_ASSUMED_PEAK)
-    assert facade.props['tone-mapping'] == 'bt.2446a'
+    hdr._apply_passthrough_config(is_pq=False)
+    assert facade.props['target-peak'] == '358'
+    assert facade.props['tone-mapping'] == 'auto'
     assert facade.props['hdr-compute-peak'] == 'no'
 
 
@@ -250,4 +251,5 @@ def test_compat_mode_infers_8bit_streams():
     verdict = facade._last_color_verdict
     assert verdict is not None and verdict.hdr_type == IPTV_HLG
     assert HLG_INFER_FILTER in facade._shader.filters
-    assert facade.props['tone-mapping'] == 'bt.2446a'
+    assert facade.props['tone-mapping'] == 'auto'
+    assert facade.props['hdr-compute-peak'] == 'yes'
