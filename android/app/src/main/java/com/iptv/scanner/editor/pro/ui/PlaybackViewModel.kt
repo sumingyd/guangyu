@@ -726,12 +726,13 @@ internal fun AppViewModel.playChannel(
         _showHome.value = false
         return
     }
-    // 用户主动换台重置换台内的失败链；自动换线/重连保留已试线路，避免在线路之间来回打转
-    if (origin == SwitchOrigin.USER) {
+    // 用户主动换台或切到另一个频道号时，重连预算属于上一条流，必须清空；
+    // 同一频道的换线与原地重连保留预算，避免在线路之间无限循环。
+    val channelChanged = idx != _currentIdx.value
+    if (origin == SwitchOrigin.USER || channelChanged) {
         attemptedUrlsThisSwitch.clear()
         autoFailoverCount = 0
         lastAutoFailoverAtMs = 0L
-        // 用户主动换台：清空缓冲闸门/重连预算/健康统计；重连自身不能清，否则预算永远不耗尽
         StreamGuardBridge.reset()
     }
     attemptedUrlsThisSwitch.add(channel.url)
