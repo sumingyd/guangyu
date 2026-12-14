@@ -141,6 +141,7 @@ _PLAYBACK_DEFAULT_WIDGETS = {
     'skip_outro_seconds': ('spin', 'skip_outro_seconds_spin'),
     'auto_resume_last_channel': ('check', 'auto_resume_on_start_check'),
     'auto_open_last_playlist': ('check', 'auto_open_last_playlist_check'),
+    'packet_loss_skip_nonkey': ('check', 'packet_loss_skip_nonkey_check'),
     'vo': ('combo', 'vo_combo'),
     'video_sync': ('combo', 'video_sync_combo'),
     'framedrop': ('combo', 'framedrop_combo'),
@@ -2326,6 +2327,21 @@ class SettingsFileOperations:
         ))
         layout.addRow('', auto_open_check)
 
+        # 坏包后只解关键帧（默认关闭）：只有“真解码失败”才触发，且带 5 秒兜底。
+        # 该选项带 UPDATE_VD，切换一次就重建一次解码器，所以默认不开。
+        packet_loss_check = QCheckBox(
+            tr("packet_loss_skip_nonkey", "坏包后只解关键帧（默认关闭）"))
+        packet_loss_check.setObjectName("packet_loss_skip_nonkey_check")
+        packet_loss_check.setChecked(
+            bool(playback_settings.get('packet_loss_skip_nonkey', False)))
+        packet_loss_check.setToolTip(tr(
+            "packet_loss_skip_nonkey_hint",
+            "开启后，只有视频解码出现宏块级真失败时才临时只解关键帧等恢复；"
+            "5 秒等不到干净关键帧会自动继续解码，避免永久黑屏。"
+            "该选项会让 mpv 重建解码器，可能带来一次短暂卡顿，故默认关闭。"
+        ))
+        layout.addRow('', packet_loss_check)
+
         # ---- 视频图像调整（核心参数） ----
         eq_cfg = self.window.config.load_video_eq() if self.window.config else {}
         video_box = self._settings_card(tr("video_eq_group_image", "图像参数"))
@@ -3422,6 +3438,9 @@ class SettingsFileOperations:
         check = dialog.findChild(QCheckBox, "auto_open_last_playlist_check")
         if check is not None:
             settings['auto_open_last_playlist'] = check.isChecked()
+        check = dialog.findChild(QCheckBox, "packet_loss_skip_nonkey_check")
+        if check is not None:
+            settings['packet_loss_skip_nonkey'] = check.isChecked()
 
         def _parse_positive_int(edit_name):
             edit = dialog.findChild(QLineEdit, edit_name)

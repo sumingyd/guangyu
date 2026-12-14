@@ -1665,6 +1665,15 @@ internal fun markAudioPlayback() {
     )
     val hlgInferMode: StateFlow<String> = _hlgInferMode.asStateFlow()
 
+    /**
+     * 坏包后只解关键帧（默认关闭）。
+     *
+     * 开关只决定“要不要真的下发 vd-lavc-skipframe=nonkey”；该选项带 UPDATE_VD，
+     * 切换一次就重建一次解码器，误触发本身就是卡顿，所以默认关闭、关着只统计。
+     */
+    internal val _packetLossSkipNonkey = MutableStateFlow(userPrefs.getPacketLossSkipNonkey())
+    val packetLossSkipNonkey: StateFlow<Boolean> = _packetLossSkipNonkey.asStateFlow()
+
     /** 单频道 HLG 推断覆盖（null/inherit=跟随全局），由频道级设置带入 */
     internal var currentHlgInferOverride: String? = null
     /** HLG 推断滤镜当前是否已下发；换台/重新加载后必须复位 */

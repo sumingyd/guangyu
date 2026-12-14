@@ -46,9 +46,11 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.iptv.scanner.editor.pro.R
 import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusLayoutScale
@@ -430,6 +432,7 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
     val actualVo by viewModel.actualVo.collectAsState()
     val colorCompatMode by viewModel.colorCompatMode.collectAsState()
     val hlgInferMode by viewModel.hlgInferMode.collectAsState()
+    val packetLossSkipNonkey by viewModel.packetLossSkipNonkey.collectAsState()
     val visualizerStyle by viewModel.visualizerStyle.collectAsState()
     val epgTz by viewModel.epgTimezoneOffset.collectAsState()
     val epgCache by viewModel.epgCacheSchedule.collectAsState()
@@ -567,6 +570,29 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
             else "已关闭（按 HDR 模式自动选择）",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 12.sp
+        )
+    }
+    Spacer(modifier = Modifier.height(6.dp))
+
+    // 坏包后只解关键帧（默认关闭）：切换会重建解码器，误触发本身就是卡顿
+    SectionTitle("网络容错")
+    Spacer(modifier = Modifier.height(4.dp))
+    SectionDesc("开启后只有视频解码出现宏块级真失败时才临时只解关键帧等恢复，" +
+        "5 秒等不到干净关键帧会自动继续解码，避免永久黑屏。" +
+        "该选项会让 mpv 重建解码器，可能带来一次短暂卡顿，故默认关闭")
+    Spacer(modifier = Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = packetLossSkipNonkey,
+            onClick = { viewModel.setPacketLossSkipNonkey(true) },
+            label = { Text(stringResource(R.string.player_packet_loss_skip_nonkey_on)) },
+            modifier = Modifier.rowStartFocus().tvFocusBorder()
+        )
+        FilterChip(
+            selected = !packetLossSkipNonkey,
+            onClick = { viewModel.setPacketLossSkipNonkey(false) },
+            label = { Text(stringResource(R.string.player_packet_loss_skip_nonkey_off)) },
+            modifier = Modifier.rowEndFocus().tvFocusBorder()
         )
     }
     Spacer(modifier = Modifier.height(6.dp))

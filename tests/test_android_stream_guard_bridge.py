@@ -116,7 +116,7 @@ def test_bridge_hlg_infer_decide_uses_shared_rules():
 
 
 def test_bridge_keyframe_wait_has_five_second_fallback():
-    """坏包后等关键帧的 5 秒兜底必须在共享状态机里，Android 只按结论下发。"""
+    """坏包等关键帧：起播豁免 + 命中门槛 + 5 秒兜底都在共享状态机里。"""
     _call('stream_guard_reset', 'kf-test')
     base = {
         'video_buffer_sec': 4.0,
@@ -124,17 +124,35 @@ def test_bridge_keyframe_wait_has_five_second_fallback():
         'frame_advancing': False,
         'buffer_known': True,
     }
-    first = _call('stream_guard_update', 'kf-test', json.dumps(dict(base, damage=True)), 10_000)
-    assert first['keyframe_wait']['waiting'] is True
-    assert first['keyframe_wait']['skip_nonkey'] is True
 
-    # 一直等不到干净关键帧：5 秒后必须释放，交给 Kotlin 把 skipframe 置回 default
-    late = _call('stream_guard_update', 'kf-test', json.dumps(base), 15_200)
+    # 起播豁免期内（会话前 8 秒）即使连续坏包也不进入
+    early = _call('stream_guard_update', 'kf-test',
+                  json.dumps(dict(base, damage=True, enabled=True)), 1_000)
+    assert early['keyframe_wait']['skip_nonkey'] is False
+    assert early['keyframe_wait']['ignored_in_grace'] >= 1
+
+    # 豁免结束、首帧已到达后，凑够 3 条命中才进入
+    entered = None
+    for ts in (10_000, 10_100, 10_200):
+        entered = _call('stream_guard_update', 'kf-test', json.dumps(
+            dict(base, frame_advancing=True, damage=True, enabled=True)), ts)
+    assert entered['keyframe_wait']['waiting'] is True
+    assert entered['keyframe_wait']['skip_nonkey'] is True
+
+    # 开关关闭时即使状态机仍在等待也绝不下发
+    off = _call('stream_guard_update', 'kf-test',
+                json.dumps(dict(base, enabled=False)), 11_000)
+    assert off['keyframe_wait']['skip_nonkey'] is False
+    assert off['keyframe_wait']['enabled'] is False
+
+    # 一直等不到干净关键帧：5 秒后必须释放，交给 Kotlin 还原 skipframe
+    late = _call('stream_guard_update', 'kf-test',
+                 json.dumps(dict(base, enabled=True)), 15_400)
     assert late['keyframe_wait']['skip_nonkey'] is False
     assert late['keyframe_wait']['just_released'] is True
     assert late['keyframe_wait']['reason'] == 'fallback_deadline'
 
-    snapshot = _call('stream_guard_snapshot', 'kf-test', 15_300)
+    snapshot = _call('stream_guard_snapshot', 'kf-test', 15_500)
     assert snapshot['keyframe_wait']['state'] == 'idle'
     assert snapshot['keyframe_wait']['fallbacks'] == 1
     _call('stream_guard_reset', 'kf-test')

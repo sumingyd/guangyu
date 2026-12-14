@@ -177,4 +177,6 @@
     <string name="aptv_epg_url_hint">输入EPG地址</string>
     <string name="aptv_epg_name_hint">EPG名称（可选）</string>
     <string name="aptv_group_channel_tools">频道工具</string>
+    <string name="player_packet_loss_skip_nonkey_on">坏包后只解关键帧</string>
+    <string name="player_packet_loss_skip_nonkey_off">关闭（默认）</string>
 </resources>

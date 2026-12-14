@@ -390,6 +390,19 @@ internal fun AppViewModel.setColorCompatMode(enabled: Boolean) {
 }
 
 /**
+ * 切换“坏包后只解关键帧”（默认关闭）。
+ *
+ * 关掉后由播放循环在下一个采样点把 vd-lavc-skipframe 还原成进入前的值，
+ * 这里不直接写属性，避免在不知道原值（软解档位是 nonref）时写错。
+ */
+internal fun AppViewModel.setPacketLossSkipNonkey(enabled: Boolean) {
+    if (_packetLossSkipNonkey.value == enabled) return
+    userPrefs.setPacketLossSkipNonkey(enabled)
+    _packetLossSkipNonkey.value = enabled
+    Log.i(AppViewModel.TAG, "坏包等关键帧开关：$enabled")
+}
+
+/**
  * 切换全局 HLG 推断档位（auto / compat / never）。
  *
  * 立即对当前已加载的片源重新判定：命中就加 setparams 滤镜，取消就移除。

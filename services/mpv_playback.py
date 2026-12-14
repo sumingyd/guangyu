@@ -1045,13 +1045,20 @@ class MpvPlayback:
                             text = log_msg.text.decode('utf-8', errors='ignore').rstrip() if log_msg.text else ''
                             if not text:
                                 continue
-                            # 坏包日志直接由限频闸门统一输出，避免丢包时每秒刷屏；
-                            # 同时通知状态机准备“只解关键帧等恢复”。
-                            if is_packet_damage_log(text):
-                                self._facade.note_stream_damage(text)
-                                continue
+                            # 坏包判定只看视频解码模块的“宏块/切片解不动”，
+                            # 起播从 GOP 中间加入的噪声不算；error/fatal 一律原样
+                            # 转发，不能被关键词降级成一条 warn。
+                            damage = is_packet_damage_log(text, prefix)
                             if level in ('error', 'fatal'):
                                 logger.error(f"[mpv:{prefix}] {text}")
+                                if damage:
+                                    # 已经按 error 原样记过，这里只喂状态机
+                                    self._facade.note_stream_damage(
+                                        text, prefix, log=False)
+                            elif damage:
+                                # 坏包日志交给限频闸门统一输出，避免丢包时刷屏
+                                self._facade.note_stream_damage(text, prefix)
+                                continue
                             elif level == 'warn':
                                 logger.warning(f"[mpv:{prefix}] {text}")
                             elif level == 'info' and self._render_diag_enabled():
@@ -2136,9 +2143,10 @@ class MpvPlayback:
             self._facade._eof_notified_url = None
             # 换台后 HLG 推断需要按新片源重新判定，先清掉上一条滤镜的状态标记
             self._facade._hlg_infer_active = False
-            # 新一次加载：坏包等待状态与限频计数都归零，解码器会重建
+            # 新一次加载：坏包等待状态与限频计数都归零，并开始起播豁免计时
+            # （换台从 GOP 中间加入时的解码噪声不能当坏包）
             try:
-                self._facade.reset_keyframe_wait()
+                self._facade.mark_stream_start()
             except Exception as _e:
                 self._facade.logger.debug(f"重置坏包等待状态失败: {_e}")
             # 用户主动换台/重试才清除重连预算；重连自身发起的 play 必须保留计数，

@@ -556,15 +556,31 @@ class PlaybackController:
             self._degrade_on_buffering(channel)
 
     def _tick_keyframe_wait(self, pc, now, frame_advancing):
-        """坏包后等关键帧：先只解关键帧，恢复或超时后回到默认解码。
+        """坏包后等关键帧：只在设置开启时下发 vd-lavc-skipframe。
 
-        兜底判决必须放在我们自己的状态机里（core.stream_health.KeyframeWaitGate）：
-        弱网下无限等关键帧会变成永久黑屏。
+        兜底判决放在我们自己的状态机里（core.stream_health.KeyframeWaitGate）：
+        弱网下无限等关键帧会变成永久黑屏。但该选项带 UPDATE_VD，每次切换都会
+        重建解码器，误触发本身就是一次可见卡顿，所以默认关闭；关着时只统计。
         """
         gate = getattr(pc, 'keyframe_wait_gate', None)
         setter = getattr(pc, 'set_keyframe_skip', None)
         if gate is None or not callable(setter):
             return
+        enabled = False
+        checker = getattr(pc, 'keyframe_wait_enabled', None)
+        if callable(checker):
+            try:
+                enabled = bool(checker())
+            except Exception:
+                enabled = False
+        if frame_advancing:
+            # 已经出帧说明拿到了可用帧，起播豁免到此结束
+            note_frame = getattr(pc, 'note_first_keyframe', None)
+            if callable(note_frame):
+                try:
+                    note_frame()
+                except Exception:
+                    pass
         try:
             decision = gate.update(now, frame_advancing=frame_advancing)
         except Exception as e:
@@ -572,6 +588,11 @@ class PlaybackController:
             return
         active = bool(getattr(pc, '_keyframe_skip_active', False))
         try:
+            if not enabled:
+                # 关着时一次都不要下发，避免无谓的解码器重建
+                if active:
+                    setter(False)
+                return
             if decision.skip_nonkey and not active:
                 setter(True)
             elif decision.just_released and active:

@@ -522,30 +522,56 @@ class StreamHealthTracker:
 DEFAULT_KEYFRAME_WAIT_SEC = 5.0
 DEFAULT_DAMAGE_LOG_INTERVAL_SEC = 5.0
 
-# 解码器/解复用器报坏包时的日志特征（mpv 把 FFmpeg 的 warn 日志原样转发出来）。
-# 命中这些特征说明码流已经损坏，通常是丢包导致的。
+# 坏包判定的两条硬约束：
+#
+# 1. 只认“解码器真的解不出宏块/切片”的日志。``non-existing PPS 0 referenced``、
+#    ``decode_slice_header error``、``no frame!`` 在换台从 GOP 中间加入时是正常
+#    噪声——实测把一个 H.264 流从非 IDR 帧开始喂给解码器，会连续刷出上百条这类
+#    日志直到下一个 IDR 才停，而真正的丢包会出现宏块级错误。把起播噪声当坏包会
+#    让每次换台都误进“只解关键帧”，反而制造卡顿。
+# 2. 只认视频解码模块的日志。音频/解复用模块的告警不代表视频解码失败，用它去改
+#    ``vd-lavc-skipframe`` 只会误伤视频解码器。
 _PACKET_DAMAGE_MARKERS = (
-    'invalid nal unit',
-    'error splitting the input',
+    # 宏块/切片级解码失败（实测的真实丢包签名）
     'error while decoding mb',
-    'decode_slice_header error',
-    'corrupted',
-    'corrupt',
-    'concealing',
-    'missing reference picture',
-    'could not find ref',
-    'non-existing pps',
-    'no frame!',
-    'cabac',
-    'invalid data found',
-    'packet corrupt',
+    'corrupted macroblock',
+    'corrupt decoded frame',
+    'negative number of zero coeffs',
+    'cbp too large',
     'error in the mb_type',
-    'decoding error',
+    # 码流结构本身坏了
+    'invalid nal unit size',
+)
+
+# mpv 日志模块前缀里属于视频解码链路的那些
+_VIDEO_LOG_MODULE_PREFIXES = (
+    'vd',
+    'ffmpeg/video',
+    'ffmpeg/h264',
+    'ffmpeg/hevc',
+    'ffmpeg/vvc',
+    'ffmpeg/av1',
+    'ffmpeg/vp9',
+    'ffmpeg/mpeg',
 )
 
 
-def is_packet_damage_log(text) -> bool:
-    """判断一条 mpv/FFmpeg 日志是不是“码流坏了”而不是参数/环境问题。"""
+def is_video_log_module(prefix) -> bool:
+    """日志模块前缀是否属于视频解码链路（拿不到前缀时不做否定判断）。"""
+    text = str(prefix or '').strip().lower()
+    if not text:
+        return True
+    return any(text.startswith(item) for item in _VIDEO_LOG_MODULE_PREFIXES)
+
+
+def is_packet_damage_log(text, prefix=None) -> bool:
+    """判断一条 mpv/FFmpeg 日志是不是“视频解码真的解不动了”。
+
+    ``prefix`` 是 mpv 日志的模块前缀（``vd`` / ``ffmpeg/video`` 等）；传入时
+    必须是视频解码模块，避免用音频或解复用模块的告警去操作视频解码器。
+    """
+    if not is_video_log_module(prefix):
+        return False
     lowered = str(text or '').lower()
     if not lowered:
         return False
@@ -556,43 +582,69 @@ class RateLimitedLogger:
     """按 key 限频的日志闸门。
 
     弱网下解码器每丢一个包就刷一条日志，直接转发会淹没有效信息并拖慢 UI
-    线程；这里按窗口放行，并统计窗口内被抑制的条数，放行时一并输出。
+    线程。这里按窗口放行：同一窗口内最多输出 ``max_distinct`` 种不同文本
+    （同种文本只出一次），其余只计数；下个窗口第一次放行时把上个窗口被抑制
+    的条数一并报出来——既不刷屏，也不丢“一共出了多少条”这个信息。
     """
 
-    def __init__(self, interval_sec: float = DEFAULT_DAMAGE_LOG_INTERVAL_SEC):
+    def __init__(self, interval_sec: float = DEFAULT_DAMAGE_LOG_INTERVAL_SEC,
+                 max_distinct: int = 3):
         try:
             self.interval_sec = max(0.0, float(interval_sec))
         except (TypeError, ValueError):
             self.interval_sec = DEFAULT_DAMAGE_LOG_INTERVAL_SEC
-        self._last_emit: Dict[str, float] = {}
+        try:
+            self.max_distinct = max(1, int(max_distinct))
+        except (TypeError, ValueError):
+            self.max_distinct = 3
+        self._window_start: Dict[str, float] = {}
+        self._window_texts: Dict[str, List[str]] = {}
         self._suppressed: Dict[str, int] = {}
 
-    def allow(self, key: str, now: float):
-        """返回 (是否放行, 本次放行前被抑制的条数)。"""
-        last = self._last_emit.get(str(key))
-        if last is None or now - last >= self.interval_sec:
-            self._last_emit[str(key)] = now
-            suppressed = self._suppressed.pop(str(key), 0)
-            return True, suppressed
-        self._suppressed[str(key)] = self._suppressed.get(str(key), 0) + 1
-        return False, 0
+    def allow(self, key: str, now: float, text: str = ''):
+        """返回 (是否放行, 本次文本, 上个窗口被抑制的条数)。"""
+        key = str(key)
+        signature = str(text or '').strip()[:200]
+        start = self._window_start.get(key)
+        if start is None or now - start >= self.interval_sec:
+            carry = self._suppressed.pop(key, 0)
+            self._window_start[key] = now
+            self._window_texts[key] = [signature] if signature else []
+            return True, signature, carry
+        seen = self._window_texts.setdefault(key, [])
+        if signature and signature not in seen and len(seen) < self.max_distinct:
+            seen.append(signature)
+            return True, signature, 0
+        self._suppressed[key] = self._suppressed.get(key, 0) + 1
+        return False, '', 0
 
     def reset(self) -> None:
-        self._last_emit.clear()
+        self._window_start.clear()
+        self._window_texts.clear()
         self._suppressed.clear()
 
 
 @dataclass(frozen=True)
 class KeyframeWaitConfig:
-    """等关键帧的时间预算。
+    """等关键帧的时间预算与进入门槛。
 
     ``max_wait_sec`` 是硬兜底：到点还没等到干净关键帧就恢复默认解码，
     宁可短暂花屏也不能永久黑屏。
+
+    ``startup_grace_sec`` / 首个关键帧 是起播豁免：换台从 GOP 中间加入时
+    解码器必然刷一片“解不出帧”的噪声，这段时间内的坏包信号一律不参与判决。
+
+    ``min_hits`` / ``hit_window_sec`` / ``consecutive_hit_ticks`` 是进入门槛：
+    只有短时间内多条命中、或连续两次巡检都有新增命中，才值得重建解码器。
     """
 
     max_wait_sec: float = DEFAULT_KEYFRAME_WAIT_SEC
     quiet_recover_sec: float = 2.0
     rearm_cooldown_sec: float = 5.0
+    startup_grace_sec: float = 8.0
+    hit_window_sec: float = 2.0
+    min_hits: int = 3
+    consecutive_hit_ticks: int = 2
 
 
 @dataclass(frozen=True)
@@ -609,8 +661,11 @@ class KeyframeWaitGate:
     """坏包 → 只解码关键帧 → 拿到干净帧/超时后恢复 的状态机。
 
     决策放在这里而不是 mpv 侧，是为了让桌面端与安卓端共用同一套阈值：
-    调用方只负责把 ``note_damage`` / 帧是否前进喂进来，并按 ``skip_nonkey``
-    决定是否下发 ``vd-lavc-skipframe=nonkey``。
+    调用方只负责把 ``note_damage`` / 帧是否前进 / 是否已出首帧喂进来，并按
+    ``skip_nonkey`` 决定是否下发 ``vd-lavc-skipframe=nonkey``。
+
+    进入条件被刻意收窄（起播豁免 + 命中门槛），因为下发这个属性会让 mpv
+    重建视频解码器（选项带 UPDATE_VD），误触发本身就是一次可见的卡顿。
     """
 
     IDLE = 'idle'
@@ -619,10 +674,16 @@ class KeyframeWaitGate:
     def __init__(self, config: Optional[KeyframeWaitConfig] = None):
         self.config = config or KeyframeWaitConfig()
         self._waiting = False
-        self._started_at = 0.0
+        self._wait_started_at = 0.0
+        self._stream_started_at: Optional[float] = None
+        self._first_keyframe_at: Optional[float] = None
+        self._hits: Deque[float] = deque()
+        self._hit_ticks = 0
+        self._tick_had_hit = False
         self._last_damage_at = 0.0
         self._cooldown_until = 0.0
         self._damage_events = 0
+        self._ignored_in_grace = 0
         self._fallbacks = 0
         self._suppressed = 0
 
@@ -634,35 +695,94 @@ class KeyframeWaitGate:
     def damage_events(self) -> int:
         return self._damage_events
 
+    @property
+    def waiting(self) -> bool:
+        return self._waiting
+
     def reset(self, now: Optional[float] = None) -> None:
         self._waiting = False
-        self._started_at = 0.0
+        self._wait_started_at = 0.0
+        self._stream_started_at = None
+        self._first_keyframe_at = None
+        self._hits.clear()
+        self._hit_ticks = 0
+        self._tick_had_hit = False
         self._last_damage_at = 0.0
         self._cooldown_until = 0.0
         self._damage_events = 0
+        self._ignored_in_grace = 0
         self._fallbacks = 0
         self._suppressed = 0
 
+    def note_stream_start(self, now: float) -> None:
+        """新一次加载（换台/重连）：开始计算起播豁免，并清掉上一条流的状态。"""
+        self.reset(now)
+        self._stream_started_at = float(now)
+
+    def note_first_keyframe(self, now: float) -> None:
+        """记录首个解码出的帧；在此之前所有坏包信号都视为起播噪声。"""
+        if self._first_keyframe_at is None:
+            self._first_keyframe_at = float(now)
+
+    def in_startup_grace(self, now: float) -> bool:
+        """是否处于起播豁免期：加载后 N 秒内，或首个关键帧尚未到达。"""
+        if self._stream_started_at is None:
+            return False
+        if self._first_keyframe_at is None:
+            return True
+        return (float(now) - self._stream_started_at) < self.config.startup_grace_sec
+
     def note_damage(self, now: float, detail: str = '') -> bool:
-        """记录一次坏包；返回 True 表示本次新进入等待状态。"""
-        # 刚放弃过就不要立刻重新进入，否则会在“等/放弃”之间来回抖
+        """记录一次坏包命中；返回当前是否已处于等待状态。
+
+        真正“是否进入等待”由 ``update`` 按命中门槛统一判决，这里只累积证据。
+        """
+        now = float(now)
+        cfg = self.config
+        if self.in_startup_grace(now):
+            # 起播/换台从 GOP 中间加入的正常噪声，不能当坏包
+            self._ignored_in_grace += 1
+            return False
         if now < self._cooldown_until:
             self._suppressed += 1
             return False
         self._last_damage_at = now
-        if self._waiting:
-            return False
-        self._waiting = True
-        self._started_at = now
-        self._damage_events += 1
-        return True
+        self._hits.append(now)
+        while self._hits and now - self._hits[0] > cfg.hit_window_sec:
+            self._hits.popleft()
+        self._tick_had_hit = True
+        return self._waiting
 
     def update(self, now: float, *, frame_advancing: bool) -> KeyframeWaitDecision:
-        """推进状态机：超时兜底或干净恢复都会释放，回到默认解码。"""
+        """推进状态机：满足门槛才进入等待，超时兜底或干净恢复都会释放。"""
+        now = float(now)
         cfg = self.config
         if not self._waiting:
+            if self._tick_had_hit:
+                self._hit_ticks += 1
+            else:
+                self._hit_ticks = 0
+            self._tick_had_hit = False
+            while self._hits and now - self._hits[0] > cfg.hit_window_sec:
+                self._hits.popleft()
+            armed = (len(self._hits) >= cfg.min_hits
+                     or self._hit_ticks >= cfg.consecutive_hit_ticks)
+            if armed and now >= self._cooldown_until:
+                self._waiting = True
+                self._wait_started_at = now
+                self._damage_events += 1
+                self._hits.clear()
+                self._hit_ticks = 0
+                return KeyframeWaitDecision(
+                    waiting=True,
+                    skip_nonkey=True,
+                    waited_sec=0.0,
+                    reason='entering',
+                    damage_events=self._damage_events,
+                )
             return KeyframeWaitDecision(damage_events=self._damage_events)
-        waited = max(0.0, float(now) - self._started_at)
+
+        waited = max(0.0, now - self._wait_started_at)
 
         if waited >= cfg.max_wait_sec:
             # 5 秒还等不到干净关键帧：放弃“只解关键帧”，回到正常解码，
@@ -696,12 +816,15 @@ class KeyframeWaitGate:
     def _release(self, now: float) -> None:
         self._waiting = False
         self._cooldown_until = now + self.config.rearm_cooldown_sec
-        self._started_at = 0.0
+        self._wait_started_at = 0.0
+        self._hits.clear()
+        self._hit_ticks = 0
+        self._tick_had_hit = False
 
     def snapshot(self, now: Optional[float] = None) -> Dict[str, Any]:
         waited = 0.0
         if self._waiting and now is not None:
-            waited = max(0.0, float(now) - self._started_at)
+            waited = max(0.0, float(now) - self._wait_started_at)
         return {
             'state': self.state,
             'skip_nonkey': self._waiting,
@@ -709,4 +832,8 @@ class KeyframeWaitGate:
             'damage_events': self._damage_events,
             'fallbacks': self._fallbacks,
             'suppressed': self._suppressed,
+            'hits': len(self._hits),
+            'ignored_in_grace': self._ignored_in_grace,
+            'in_startup_grace': (self.in_startup_grace(now)
+                                 if now is not None else False),
         }

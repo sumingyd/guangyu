@@ -1770,6 +1770,8 @@
   "auto_resume_on_start_hint": "Play the channel that was active when the app last closed",
   "auto_open_last_playlist": "Open last playlist on startup",
   "auto_open_last_playlist_hint": "Load the last opened local m3u on startup without auto playing",
+  "packet_loss_skip_nonkey": "Skip non-key frames after packet loss (off by default)",
+  "packet_loss_skip_nonkey_hint": "When enabled, only a real macroblock-level decode failure temporarily switches to key frames only; if no clean key frame arrives within 5 seconds normal decoding resumes so the screen never stays black. Switching this option makes mpv reinit the decoder, which may cause a brief hiccup, so it is off by default.",
   "last_playlist_missing": "The last opened playlist no longer exists: {path}",
   "video_eq_flip_none": "None",
   "video_eq_flip_horizontal": "Horizontal",

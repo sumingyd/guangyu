@@ -330,6 +330,18 @@ class PlayerSettingsStore(
     }
 
     // -----------------------------------------------------------------
+    // 坏包后只解关键帧（默认关闭，与桌面端 packet_loss_skip_nonkey 对齐）
+    // 该选项带 UPDATE_VD，切换一次就重建一次解码器，所以默认只统计不下发。
+    // -----------------------------------------------------------------
+
+    fun getPacketLossSkipNonkey(): Boolean =
+        prefs.getBoolean(KEY_PACKET_LOSS_SKIP_NONKEY, false)
+
+    fun setPacketLossSkipNonkey(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PACKET_LOSS_SKIP_NONKEY, enabled).apply()
+    }
+
+    // -----------------------------------------------------------------
     // 视频增强（运动补偿 / 分辨率提升 / 着色器）
     // 与 PC 端 VideoEQ 配置一致：面板重开、切台、重启后仍需保持
     // -----------------------------------------------------------------
@@ -649,6 +661,7 @@ class PlayerSettingsStore(
         private const val DEFAULT_HLG_INFER_MODE = "auto"
         private const val KEY_HLG_INFER_MIGRATED = "hlg_infer_mode_migrated"
         private const val KEY_HLG_INFER_HINT_SHOWN = "hlg_infer_hint_shown"
+        private const val KEY_PACKET_LOSS_SKIP_NONKEY = "packet_loss_skip_nonkey"
 
         // 视频增强持久化（与 PC 端 VideoEQ 键语义对齐）
         private const val KEY_VIDEO_MC_STRENGTH = "video_mc_strength"

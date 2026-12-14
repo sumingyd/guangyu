@@ -815,17 +815,54 @@ class MpvPlayerController(QObject):
                          else "坏包处理：恢复默认解码")
         return True
 
-    def note_stream_damage(self, text: str = '') -> bool:
-        """记录一次解码坏包并限频输出日志；返回 True 表示新进入等关键帧。"""
+    def keyframe_wait_enabled(self) -> bool:
+        """坏包后是否允许真正下发 vd-lavc-skipframe（设置项，默认关闭）。
+
+        关闭时坏包只做统计与限频日志，不动 mpv 参数：该选项带 UPDATE_VD，
+        每次切换都会重建解码器，误触发本身就是一次可见卡顿。
+        """
+        try:
+            return bool(self._playback_settings.get('packet_loss_skip_nonkey', False))
+        except Exception:
+            return False
+
+    def mark_stream_start(self):
+        """新一次加载（换台/重连）：清状态并开始起播豁免计时。"""
+        from time import monotonic
+        self.reset_keyframe_wait()
+        self.keyframe_wait_gate.note_stream_start(monotonic())
+
+    def note_first_keyframe(self):
+        """记录首个解码出的帧；在此之前只有起播噪声，不当作坏包。"""
+        from time import monotonic
+        try:
+            self.keyframe_wait_gate.note_first_keyframe(monotonic())
+        except Exception:
+            pass
+
+    def note_stream_damage(self, text: str = '', prefix: str = '',
+                          log: bool = True) -> bool:
+        """记录一次视频解码坏包：限频日志 + 喂给等关键帧状态机。
+
+        返回 True 表示当前确实处于“只解关键帧”的等待状态（且设置已开启）。
+        ``log=False`` 用于调用方已经按 error 原样记过日志的场景。
+        """
         from time import monotonic
         now = monotonic()
-        started = self.keyframe_wait_gate.note_damage(now)
-        allow, suppressed = self._damage_log_limiter.allow('decode_damage', now)
-        if allow:
-            suffix = f"（{suppressed} 条同类日志已省略）" if suppressed else ''
-            self.logger.warning(
-                f"解码坏包，等待干净关键帧{suffix}: {str(text)[:160]}")
-        return started
+        waiting = self.keyframe_wait_gate.note_damage(now)
+        enabled = self.keyframe_wait_enabled()
+        if log:
+            allow, message, suppressed = self._damage_log_limiter.allow(
+                'decode_damage', now, text)
+            if allow and message:
+                if suppressed:
+                    suffix = f"（上个 5 秒窗口另有 {suppressed} 条同类日志已省略）"
+                else:
+                    suffix = ''
+                tail = '' if enabled else '（未开启“坏包等关键帧”，仅记录）'
+                self.logger.warning(
+                    f"视频解码坏包{tail}{suffix}: {str(message)[:160]}")
+        return bool(waiting) and enabled
 
     def reset_keyframe_wait(self):
         """换台/停止/重连：清空坏包状态并恢复到默认解码。"""

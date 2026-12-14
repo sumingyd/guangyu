@@ -177,4 +177,6 @@
     <string name="aptv_epg_url_hint">Enter EPG URL</string>
     <string name="aptv_epg_name_hint">EPG name (optional)</string>
     <string name="aptv_group_channel_tools">Channel Tools</string>
+    <string name="player_packet_loss_skip_nonkey_on">Skip non-key frames after packet loss</string>
+    <string name="player_packet_loss_skip_nonkey_off">Off (default)</string>
 </resources>

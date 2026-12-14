@@ -194,19 +194,66 @@ from core.stream_health import (  # noqa: E402
 )
 
 
+def test_keyframe_wait_requires_hit_threshold():
+    """单条命中不足以重建解码器：必须凑够门槛（3 条 / 2 秒）。"""
+    gate = KeyframeWaitGate()
+    gate.note_damage(10.0)
+    assert gate.update(10.0, frame_advancing=False).waiting is False
+
+    # 同一窗口内累计到 3 条即进入（不依赖跨巡检）
+    gate = KeyframeWaitGate()
+    for t in (10.0, 10.1, 10.2):
+        gate.note_damage(t)
+    decision = gate.update(10.2, frame_advancing=False)
+    assert decision.waiting is True
+    assert decision.skip_nonkey is True
+    assert decision.reason == 'entering'
+
+
+def test_keyframe_wait_enters_after_consecutive_hit_ticks():
+    """跨巡检的持续坏包也算数：连续两次巡检都有新增即可进入。"""
+    gate = KeyframeWaitGate()
+    gate.note_damage(10.0)
+    assert gate.update(10.0, frame_advancing=False).waiting is False
+    gate.note_damage(11.0)
+    assert gate.update(11.0, frame_advancing=False).waiting is True
+
+
+def test_keyframe_wait_ignored_during_startup_grace():
+    """换台从 GOP 中间加入的噪声：8 秒内或首帧未到一律忽略。"""
+    gate = KeyframeWaitGate()
+    gate.note_stream_start(100.0)
+    for t in (100.2, 100.4, 100.6, 101.0):
+        gate.note_damage(t)
+    assert gate.update(101.0, frame_advancing=False).waiting is False
+
+    # 首帧到了，但仍在 8 秒豁免内，依旧不进入
+    gate.note_first_keyframe(101.2)
+    for t in (102.0, 102.1, 102.2):
+        gate.note_damage(t)
+    assert gate.update(102.2, frame_advancing=False).waiting is False
+    assert gate.snapshot(102.3)['ignored_in_grace'] >= 7
+
+    # 豁免结束后才正常判定
+    for t in (109.0, 109.1, 109.2):
+        gate.note_damage(t)
+    assert gate.update(109.2, frame_advancing=False).waiting is True
+
+
 def test_keyframe_wait_waits_then_recovers():
     gate = KeyframeWaitGate()
     assert gate.state == KeyframeWaitGate.IDLE
+    for t in (10.0, 10.1, 10.2):
+        gate.note_damage(t)
 
-    assert gate.note_damage(10.0) is True
-    first = gate.update(10.0, frame_advancing=False)
+    first = gate.update(10.2, frame_advancing=False)
     assert first.waiting is True
     assert first.skip_nonkey is True
-    assert first.reason == 'waiting'
+    assert first.reason == 'entering'
 
     # 刚坏包就前进也不算恢复：必须安静够 quiet_recover_sec
     assert gate.update(11.0, frame_advancing=True).waiting is True
-    recovered = gate.update(12.2, frame_advancing=True)
+    recovered = gate.update(12.3, frame_advancing=True)
     assert recovered.just_released is True
     assert recovered.reason == 'recovered'
     assert recovered.skip_nonkey is False
@@ -216,53 +263,84 @@ def test_keyframe_wait_waits_then_recovers():
 def test_keyframe_wait_falls_back_after_five_seconds():
     """5 秒等不到干净关键帧必须继续解码，否则就是永久黑屏。"""
     gate = KeyframeWaitGate(KeyframeWaitConfig(max_wait_sec=5.0))
-    gate.note_damage(0.0)
+    for t in (0.0, 0.1, 0.2):
+        gate.note_damage(t)
+    gate.update(0.2, frame_advancing=False)
     # 帧一直不前进（典型“等关键帧”卡住），到点必须释放
     for t in (1.0, 3.0, 4.9):
         assert gate.update(t, frame_advancing=False).waiting is True
-    released = gate.update(5.0, frame_advancing=False)
+    released = gate.update(5.2, frame_advancing=False)
     assert released.just_released is True
     assert released.reason == 'fallback_deadline'
     assert released.skip_nonkey is False
-    assert gate.snapshot(5.0)['fallbacks'] == 1
+    assert gate.snapshot(5.2)['fallbacks'] == 1
 
 
 def test_keyframe_wait_cooldown_prevents_flapping():
     gate = KeyframeWaitGate(KeyframeWaitConfig(max_wait_sec=5.0, rearm_cooldown_sec=5.0))
-    gate.note_damage(0.0)
-    gate.update(5.0, frame_advancing=False)
+    for t in (0.0, 0.1, 0.2):
+        gate.note_damage(t)
+    gate.update(0.2, frame_advancing=False)
+    gate.update(5.2, frame_advancing=False)
+
     # 释放后的冷却期内不再反复进入等待
-    assert gate.note_damage(6.0) is False
-    assert gate.update(6.0, frame_advancing=False).waiting is False
-    # 冷却结束后可以再次进入
-    assert gate.note_damage(11.0) is True
-    assert gate.update(11.0, frame_advancing=False).waiting is True
+    for t in (6.0, 6.1, 6.2):
+        gate.note_damage(t)
+    assert gate.update(6.2, frame_advancing=False).waiting is False
+
+    # 冷却结束后重新累计到门槛才再次进入
+    for t in (11.0, 11.1, 11.2):
+        gate.note_damage(t)
+    assert gate.update(11.2, frame_advancing=False).waiting is True
 
 
 def test_keyframe_wait_repeated_damage_does_not_extend_deadline():
     gate = KeyframeWaitGate(KeyframeWaitConfig(max_wait_sec=5.0))
-    gate.note_damage(0.0)
+    for t in (0.0, 0.1, 0.2):
+        gate.note_damage(t)
+    gate.update(0.2, frame_advancing=False)
     gate.note_damage(3.0)
     gate.note_damage(4.0)
-    # 起点仍是第一次坏包，5 秒到点就兜底
-    assert gate.update(5.0, frame_advancing=False).reason == 'fallback_deadline'
+    # 起点仍是进入等待的时刻，5 秒到点就兜底
+    assert gate.update(5.2, frame_advancing=False).reason == 'fallback_deadline'
 
 
 def test_keyframe_gate_reset():
     gate = KeyframeWaitGate()
-    gate.note_damage(0.0)
+    gate.note_stream_start(0.0)
+    gate.note_damage(9.0)
     gate.reset()
-    snap = gate.snapshot(1.0)
+    snap = gate.snapshot(9.1)
     assert snap['state'] == KeyframeWaitGate.IDLE
     assert snap['damage_events'] == 0
 
 
 def test_is_packet_damage_log_classification():
-    assert is_packet_damage_log('Invalid NAL unit size')
+    # 真丢包的宏块级失败（实测签名）
     assert is_packet_damage_log('error while decoding MB 12 34')
-    assert is_packet_damage_log('Packet corrupt (stream = 0, dts = 1)')
-    assert is_packet_damage_log('Could not find ref with POC 8')
-    assert is_packet_damage_log('non-existing PPS 0 referenced')
+    assert is_packet_damage_log('corrupted macroblock 26 15 (total_coeff=16)')
+    assert is_packet_damage_log('corrupt decoded frame')
+    assert is_packet_damage_log('negative number of zero coeffs at 32 16')
+    assert is_packet_damage_log('cbp too large (51) at 4 1')
+    assert is_packet_damage_log('Invalid NAL unit size')
+
+    # 换台从 GOP 中间加入的起播噪声：绝不能算坏包
+    assert not is_packet_damage_log('non-existing PPS 0 referenced')
+    assert not is_packet_damage_log('decode_slice_header error')
+    assert not is_packet_damage_log('no frame!')
+
+    # 过宽词已移除，避免误伤
+    assert not is_packet_damage_log('Packet corrupt (stream = 0, dts = 1)')
+    assert not is_packet_damage_log('Could not find ref with POC 8')
+    assert not is_packet_damage_log('cabac init failed')
+    assert not is_packet_damage_log('Invalid data found when processing input')
+
+    # 只认视频解码模块：音频/解复用模块的同类告警不算
+    assert is_packet_damage_log('error while decoding MB 1 2', 'vd')
+    assert is_packet_damage_log('error while decoding MB 1 2', 'ffmpeg/video')
+    assert not is_packet_damage_log('error while decoding MB 1 2', 'ad')
+    assert not is_packet_damage_log('corrupt decoded frame', 'demux')
+
     # 正常日志/环境问题不能被当成坏包
     assert not is_packet_damage_log('VO: [gpu] 3840x2160 yuv420p')
     assert not is_packet_damage_log('Failed to create D3D11 device')
@@ -271,12 +349,22 @@ def test_is_packet_damage_log_classification():
 
 def test_rate_limited_logger_limits_and_reports_suppressed():
     limiter = RateLimitedLogger(interval_sec=5.0)
-    assert limiter.allow('decode', 0.0) == (True, 0)
-    for t in (0.5, 1.0, 2.0):
-        assert limiter.allow('decode', t) == (False, 0)
-    # 窗口到点放行，并带上被抑制的条数，日志里能看出丢了多少
-    assert limiter.allow('decode', 5.0) == (True, 3)
+    # 同一窗口内最多输出三种不同文本
+    assert limiter.allow('decode', 0.0, 'error while decoding MB 1 2')[:2] == (
+        True, 'error while decoding MB 1 2')
+    assert limiter.allow('decode', 0.1, 'corrupted macroblock 3 4')[0] is True
+    assert limiter.allow('decode', 0.2, 'invalid nal unit size')[0] is True
+    # 第四种文本与重复文本都只计数
+    assert limiter.allow('decode', 0.3, 'cbp too large (51) at 4 1')[0] is False
+    assert limiter.allow('decode', 0.4, 'error while decoding MB 1 2')[0] is False
+
+    # 下个窗口第一次放行时带上上个窗口被抑制的条数
+    allow, text, suppressed = limiter.allow('decode', 5.0, 'negative number of zero coeffs')
+    assert allow is True
+    assert text == 'negative number of zero coeffs'
+    assert suppressed == 2
+
     # 不同 key 互不影响
-    assert limiter.allow('other', 5.1)[0] is True
+    assert limiter.allow('other', 5.1, 'x')[0] is True
     limiter.reset()
-    assert limiter.allow('decode', 5.2) == (True, 0)
+    assert limiter.allow('decode', 5.2, 'y')[:3] == (True, 'y', 0)

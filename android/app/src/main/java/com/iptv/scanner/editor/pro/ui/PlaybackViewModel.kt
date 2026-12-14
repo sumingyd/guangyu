@@ -1714,6 +1714,8 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
         var lastPos = -1.0
         var lastDecoderDrops = 0.0
         var keyframeSkipActive = false
+        // 进入“只解关键帧”前的 vd-lavc-skipframe 原值，恢复时按它还原
+        var keyframeSkipPrev: String? = null
         while (isActive) {
             delay(AppViewModel.BUFFER_POLL_MS)
             if (generation != playAttemptGeneration) return@launch
@@ -1748,9 +1750,13 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
                     // 0-100 缓存填充百分比；0=当前无缓存，1~99 才算未填满
                     val fill = player.getPropertyDouble("cache-buffering-state") ?: 100.0
                     if (fill > 0 && fill < 100) buffering = true
+                    // 坏包近似信号：Android 侧拿不到解码日志，用“解码器丢帧计数增长
+                    // 且画面没有前进”做代理——单纯掉帧不代表解码失败，只有连画面都
+                    // 推不动时才值得只解关键帧。真实判定（含门槛/5 秒兜底）在共享的
+                    // core/stream_health.py 里。
                     val drops = (player.getPropertyDouble("decoder-frame-drop-count") ?: 0.0) +
                         (player.getPropertyDouble("mistimed-frame-count") ?: 0.0)
-                    if (drops > lastDecoderDrops + 0.5) damage = true
+                    if (drops > lastDecoderDrops + 0.5 && !paused && !advancing) damage = true
                     lastDecoderDrops = drops
                 }
                 is ExoPlayerWrapper -> {
@@ -1767,6 +1773,7 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
                 }
             }
 
+            val skipNonkeyEnabled = packetLossSkipNonkey.value
             val decision = withContext(Dispatchers.IO) {
                 StreamGuardBridge.update(
                     videoBufferSec = bufferSec,
@@ -1777,17 +1784,25 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
                     arrivalBps = arrivalBps,
                     bitrateBps = bitrateBps,
                     damage = damage,
+                    enabled = skipNonkeyEnabled,
                 )
             } ?: continue
 
-            // 坏包等关键帧：只解关键帧，5 秒等不到干净关键帧就恢复默认解码（避免永久黑屏）
+            // 坏包等关键帧：只在开关开启且确实解不动时才下发；5 秒等不到干净关键帧
+            // 就恢复默认解码（避免永久黑屏）。bridge 在关着时始终返回 skip_nonkey=false。
             val kf = decision.keyframeWait
-            if (kf.skipNonkey && !keyframeSkipActive) {
+            if (skipNonkeyEnabled && kf.skipNonkey && !keyframeSkipActive) {
+                // 记住进入前的值：软解档位本来可能就是 nonref，恢复时要还原而不是写死 default
+                keyframeSkipPrev = runCatching {
+                    player.getPropertyString("vd-lavc-skipframe")
+                }.getOrNull()
                 player.setPropertyString("vd-lavc-skipframe", "nonkey")
                 keyframeSkipActive = true
                 Log.i(AppViewModel.TAG, "坏包处理：只解码关键帧等待恢复")
-            } else if (!kf.skipNonkey && keyframeSkipActive) {
-                player.setPropertyString("vd-lavc-skipframe", "default")
+            } else if ((!skipNonkeyEnabled || !kf.skipNonkey) && keyframeSkipActive) {
+                val restore = keyframeSkipPrev?.takeIf { it.isNotBlank() } ?: "default"
+                player.setPropertyString("vd-lavc-skipframe", restore)
+                keyframeSkipPrev = null
                 keyframeSkipActive = false
                 if (kf.justReleased && kf.reason == "fallback_deadline") {
                     Log.w(

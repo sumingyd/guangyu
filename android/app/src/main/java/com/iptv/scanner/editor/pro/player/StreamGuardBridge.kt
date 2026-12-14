@@ -106,6 +106,7 @@ object StreamGuardBridge {
         arrivalBps: Double,
         bitrateBps: Double,
         damage: Boolean = false,
+        enabled: Boolean = false,
     ): GateDecision? {
         return try {
             val sample = JSONObject()
@@ -117,6 +118,7 @@ object StreamGuardBridge {
                 .put("arrival_bps", arrivalBps)
                 .put("bitrate_bps", bitrateBps)
                 .put("damage", damage)
+                .put("enabled", enabled)
                 .toString()
             val raw = module?.callAttr(
                 "stream_guard_update", SESSION, sample, nowMs()

@@ -2958,7 +2958,7 @@ _stream_guard_sessions = {}
 _stream_guard_lock = _threading.RLock()
 
 
-def _stream_guard_session(session_id='default'):
+def _stream_guard_session(session_id='default', now=None):
     """按会话取共享状态；Kotlin 每次换台用 reset 开新会话。"""
     from core.stream_health import (
         BufferGate, BufferGateConfig, KeyframeWaitGate, ReconnectBudget,
@@ -2968,6 +2968,10 @@ def _stream_guard_session(session_id='default'):
     with _stream_guard_lock:
         session = _stream_guard_sessions.get(key)
         if session is None:
+            # 坏包等关键帧：与桌面端同一套状态机（起播豁免 + 命中门槛 + 5 秒兜底）
+            keyframe_gate = KeyframeWaitGate()
+            if now is not None:
+                keyframe_gate.note_stream_start(now)
             session = {
                 'gate': BufferGate(BufferGateConfig(
                     startup_grace_sec=8.0,
@@ -2983,8 +2987,7 @@ def _stream_guard_session(session_id='default'):
                 )),
                 'budget': ReconnectBudget(),
                 'health': StreamHealthTracker(),
-                # 坏包等关键帧：与桌面端同一套 5 秒兜底状态机
-                'keyframe': KeyframeWaitGate(),
+                'keyframe': keyframe_gate,
             }
             _stream_guard_sessions[key] = session
         return session
@@ -3006,8 +3009,8 @@ def stream_guard_update(session_id='default', sample_json='{}', now_ms=0):
     try:
         import json
         sample = json.loads(sample_json) if sample_json else {}
-        session = _stream_guard_session(session_id)
         now = float(now_ms) / 1000.0 if float(now_ms or 0) > 0 else time.monotonic()
+        session = _stream_guard_session(session_id, now)
 
         from core.stream_health import BufferSample
         video_buffer = float(sample.get('video_buffer_sec', 0) or 0)
@@ -3024,13 +3027,17 @@ def stream_guard_update(session_id='default', sample_json='{}', now_ms=0):
         if decision.just_stalled:
             session['health'].note_stall()
 
-        # 坏包等关键帧：Kotlin 侧把“解出了坏包/丢帧”的采样打进来，
-        # 兜底判决（5 秒）留在共享状态机里，Kotlin 只按结论下发 skipframe。
+        # 坏包等关键帧：Kotlin 侧把“解不动/丢帧”的采样打进来，门槛与 5 秒兜底
+        # 判决都留在共享状态机里；Kotlin 只按结论下发 skipframe，且开关关闭时
+        # 这里直接返回 False（关着只统计不动解码器）。
         keyframe = session['keyframe']
+        if sample_obj.frame_advancing and not sample_obj.is_paused:
+            keyframe.note_first_keyframe(now)
         if sample.get('damage'):
             keyframe.note_damage(now)
         kf_decision = keyframe.update(
             now, frame_advancing=sample_obj.frame_advancing)
+        skip_enabled = bool(sample.get('enabled'))
 
         session['health'].update(
             now,
@@ -3057,10 +3064,15 @@ def stream_guard_update(session_id='default', sample_json='{}', now_ms=0):
             'reconnect': session['budget'].snapshot(),
             'keyframe_wait': {
                 'waiting': kf_decision.waiting,
-                'skip_nonkey': kf_decision.skip_nonkey,
+                # 开关关闭时永远不下发，避免无谓的解码器重建
+                'skip_nonkey': bool(kf_decision.skip_nonkey and skip_enabled),
                 'just_released': kf_decision.just_released,
                 'waited_sec': kf_decision.waited_sec,
                 'reason': kf_decision.reason,
+                'enabled': skip_enabled,
+                'hits': keyframe.snapshot(now).get('hits', 0),
+                'ignored_in_grace': keyframe.snapshot(now).get(
+                    'ignored_in_grace', 0),
             },
         })
     except Exception as e:

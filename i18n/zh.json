@@ -1770,6 +1770,8 @@
   "auto_resume_on_start_hint": "开启后，启动程序时自动播放上次关闭前的频道",
   "auto_open_last_playlist": "启动自动打开上次频道列表",
   "auto_open_last_playlist_hint": "开启后，启动程序时自动载入上次打开的本地 m3u，但不自动播放",
+  "packet_loss_skip_nonkey": "坏包后只解关键帧（默认关闭）",
+  "packet_loss_skip_nonkey_hint": "开启后，只有视频解码出现宏块级真失败时才临时只解关键帧等恢复；5 秒等不到干净关键帧会自动继续解码，避免永久黑屏。该选项会让 mpv 重建解码器，可能带来一次短暂卡顿，故默认关闭。",
   "last_playlist_missing": "上次打开的频道列表不存在: {path}",
   "video_eq_flip_none": "无",
   "video_eq_flip_horizontal": "水平翻转",

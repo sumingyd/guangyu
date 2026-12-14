@@ -48,6 +48,10 @@ PLAYBACK_SETTINGS_DEFAULTS = {
     'hlg_infer_mode': 'auto',
     # 老配置的一次性迁移标记：旧版 off/strict 一律改成 auto，只执行一次
     'hlg_infer_auto_migrated': False,
+    # 坏包后只解关键帧等恢复（默认关闭）：命中真解码失败时下发
+    # vd-lavc-skipframe=nonkey，恢复或 5 秒兜底后回到默认解码。
+    # 该选项带 UPDATE_VD，每次切换都会重建解码器，所以默认不开、只做统计。
+    'packet_loss_skip_nonkey': False,
     'queue_mode': 'none',
     'http_referer': '',
     'http_proxy': '',
