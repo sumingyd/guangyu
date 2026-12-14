@@ -543,8 +543,8 @@ class MpvHdr:
             logger.debug(f"记录 HLG 推断提示失败: {_e}")
         self._facade.logger.info(
             f"该流像是 HLG（位深 {result.bit_depth}bit，无传递函数声明），"
-            "可在设置或频道右键菜单里开启“HLG 推断”")
-        self._show_osd("该流可能缺少 HLG 色彩标识，可在设置里开启 HLG 推断")
+            "可在设置或频道右键菜单里把“HLG 推断”改为自动")
+        self._show_osd("该流可能缺少 HLG 色彩标识，可在设置里把 HLG 推断改为自动")
 
     def _schedule_hdr_recheck(self) -> bool:
         """video-params 未就绪时延时复查；返回 True 表示已排队（本次不处理）。"""
