@@ -46,6 +46,21 @@ object StreamGuardBridge {
         val degradeReason: String = "",
         val health: HealthSnapshot = HealthSnapshot(),
         val reconnect: ReconnectSnapshot = ReconnectSnapshot(),
+        val keyframeWait: KeyframeWait = KeyframeWait(),
+    )
+
+    /**
+     * 坏包后等关键帧的状态。
+     *
+     * skipNonkey=true 时调用方应把 vd-lavc-skipframe 设成 nonkey；
+     * 5 秒兜底（reason=fallback_deadline）或恢复（reason=recovered）时置回 default。
+     */
+    data class KeyframeWait(
+        val waiting: Boolean = false,
+        val skipNonkey: Boolean = false,
+        val justReleased: Boolean = false,
+        val waitedSec: Double = 0.0,
+        val reason: String = "",
     )
 
     data class ReconnectDecision(
@@ -90,6 +105,7 @@ object StreamGuardBridge {
         bufferKnown: Boolean,
         arrivalBps: Double,
         bitrateBps: Double,
+        damage: Boolean = false,
     ): GateDecision? {
         return try {
             val sample = JSONObject()
@@ -100,6 +116,7 @@ object StreamGuardBridge {
                 .put("buffer_known", bufferKnown)
                 .put("arrival_bps", arrivalBps)
                 .put("bitrate_bps", bitrateBps)
+                .put("damage", damage)
                 .toString()
             val raw = module?.callAttr(
                 "stream_guard_update", SESSION, sample, nowMs()
@@ -217,6 +234,18 @@ object StreamGuardBridge {
             degradeReason = obj.optString("degrade_reason", ""),
             health = parseHealth(obj.optJSONObject("health")),
             reconnect = parseReconnect(obj.optJSONObject("reconnect")),
+            keyframeWait = parseKeyframeWait(obj.optJSONObject("keyframe_wait")),
+        )
+    }
+
+    private fun parseKeyframeWait(obj: JSONObject?): KeyframeWait {
+        if (obj == null) return KeyframeWait()
+        return KeyframeWait(
+            waiting = obj.optBoolean("waiting", false),
+            skipNonkey = obj.optBoolean("skip_nonkey", false),
+            justReleased = obj.optBoolean("just_released", false),
+            waitedSec = obj.optDouble("waited_sec", 0.0),
+            reason = obj.optString("reason", ""),
         )
     }
 

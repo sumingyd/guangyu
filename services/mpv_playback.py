@@ -7,7 +7,7 @@ import time
 
 from PySide6.QtCore import QTimer
 from core.log_manager import global_logger as logger
-from core.stream_health import resolve_timeout_profile
+from core.stream_health import is_packet_damage_log, resolve_timeout_profile
 from services.fcc_service import is_fcc_url
 from services.stream_protocols import (
     classify_stream_url,
@@ -500,6 +500,11 @@ class MpvPlayback:
                     "运动补偿/细节增强已开启，硬解自动使用 copy-back(auto-copy) 以支持滤镜"
                 )
             _mpv_set_option_string(self._facade.mpv_handle, 'hwdec', hwdec)
+            # 坏包处理默认用 mpv 默认值：如果上一次实例留下了 nonkey，这里必须复位，
+            # 否则新实例会一直只解关键帧
+            _mpv_set_property_string(
+                self._facade.mpv_handle, 'vd-lavc-skipframe', 'default')
+            self._facade._keyframe_skip_active = False
             _mpv_set_option_string(self._facade.mpv_handle, 'osc', 'no')
             _mpv_set_option_string(self._facade.mpv_handle, 'osd-bar', 'no')
 
@@ -525,9 +530,12 @@ class MpvPlayback:
                 )
                 _log_request_level = b'debug'
             else:
-                # 保留 vo/gpu 的 error 日志：用于识别 D3D11 上下文初始化失败并自动降级
+                # 保留 vo/gpu 的 error 日志：用于识别 D3D11 上下文初始化失败并自动降级。
+                # vd/ffmpeg 的 warn：只有坏包/丢包时解码器才会输出，量很小，但是判断
+                # “该只解关键帧等恢复”的唯一依据，转发时由上层做限频。
                 _mpv_set_property_string(
-                    self._facade.mpv_handle, 'msg-level', 'all=fatal,vo=error,gpu=error')
+                    self._facade.mpv_handle, 'msg-level',
+                    'all=fatal,vd=warn,ffmpeg=warn,vo=error,gpu=error')
                 _log_request_level = b'warn'
             try:
                 # 必须通过 _mpv_mod.libmpv 访问，不能用模块级导入的 libmpv
@@ -1018,6 +1026,11 @@ class MpvPlayback:
                             level = log_msg.level.decode('utf-8', errors='ignore') if log_msg.level else ''
                             text = log_msg.text.decode('utf-8', errors='ignore').rstrip() if log_msg.text else ''
                             if not text:
+                                continue
+                            # 坏包日志直接由限频闸门统一输出，避免丢包时每秒刷屏；
+                            # 同时通知状态机准备“只解关键帧等恢复”。
+                            if is_packet_damage_log(text):
+                                self._facade.note_stream_damage(text)
                                 continue
                             if level in ('error', 'fatal'):
                                 logger.error(f"[mpv:{prefix}] {text}")
@@ -2003,6 +2016,11 @@ class MpvPlayback:
             self._facade._eof_notified_url = None
             # 换台后 HLG 推断需要按新片源重新判定，先清掉上一条滤镜的状态标记
             self._facade._hlg_infer_active = False
+            # 新一次加载：坏包等待状态与限频计数都归零，解码器会重建
+            try:
+                self._facade.reset_keyframe_wait()
+            except Exception as _e:
+                self._facade.logger.debug(f"重置坏包等待状态失败: {_e}")
             # 用户主动换台/重试才清除重连预算；重连自身发起的 play 必须保留计数，
             # 否则耗尽后会被重置成 0 再次进入无限循环
             if not self._facade._reconnect_in_progress:

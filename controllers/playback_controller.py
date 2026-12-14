@@ -453,6 +453,14 @@ class PlaybackController:
         self._buffer_gate.reset(now)
         self._buf_watch_started_at = now
         self._last_frame_pos = None
+        # 非直播/已停止时“等关键帧”没有意义，一并释放，避免下次起播沿用旧状态
+        pc = getattr(self.window, 'player_controller', None)
+        reset = getattr(pc, 'reset_keyframe_wait', None)
+        if callable(reset):
+            try:
+                reset()
+            except Exception as e:
+                logger.debug(f"重置坏包等待状态失败: {e}")
 
     def _stream_health(self) -> StreamHealthTracker:
         pc = getattr(self.window, 'player_controller', None)
@@ -511,6 +519,9 @@ class PlaybackController:
         )
         decision = self._buffer_gate.update(now, sample)
 
+        # 坏包等关键帧：坏包后先只解关键帧，等到干净帧或 5 秒兜底再恢复
+        self._tick_keyframe_wait(pc, now, advancing)
+
         # 滚动统计：cache-speed 是字节/秒，码率是 bit/s，统一换算成 bit/s
         try:
             self._stream_health().update(
@@ -543,6 +554,35 @@ class PlaybackController:
         if reason:
             logger.info(f"缓冲闸门触发降级：{reason}")
             self._degrade_on_buffering(channel)
+
+    def _tick_keyframe_wait(self, pc, now, frame_advancing):
+        """坏包后等关键帧：先只解关键帧，恢复或超时后回到默认解码。
+
+        兜底判决必须放在我们自己的状态机里（core.stream_health.KeyframeWaitGate）：
+        弱网下无限等关键帧会变成永久黑屏。
+        """
+        gate = getattr(pc, 'keyframe_wait_gate', None)
+        setter = getattr(pc, 'set_keyframe_skip', None)
+        if gate is None or not callable(setter):
+            return
+        try:
+            decision = gate.update(now, frame_advancing=frame_advancing)
+        except Exception as e:
+            logger.debug(f"更新坏包等待状态失败: {e}")
+            return
+        active = bool(getattr(pc, '_keyframe_skip_active', False))
+        try:
+            if decision.skip_nonkey and not active:
+                setter(True)
+            elif decision.just_released and active:
+                setter(False)
+                if decision.reason == 'fallback_deadline':
+                    # 如实告知：等不到干净关键帧，宁可短暂花屏也不黑屏
+                    logger.warning(
+                        f"坏包后 {decision.waited_sec:.1f}s 仍无干净关键帧，"
+                        "恢复默认解码以免永久黑屏")
+        except Exception as e:
+            logger.debug(f"应用坏包等待状态失败: {e}")
 
     def _degrade_on_buffering(self, channel: Dict[str, Any]):
         """持续缓冲才降级：切到同名更低分辨率线路，每个地址最多一次。"""

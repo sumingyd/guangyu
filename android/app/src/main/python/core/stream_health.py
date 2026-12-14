@@ -515,3 +515,198 @@ class StreamHealthTracker:
             'frame_advancing': bool(latest.get('frame_advancing', True)),
             'updated_at': self._last_update_at,
         }
+
+
+# ==================== 坏包 / 等关键帧 ====================
+
+DEFAULT_KEYFRAME_WAIT_SEC = 5.0
+DEFAULT_DAMAGE_LOG_INTERVAL_SEC = 5.0
+
+# 解码器/解复用器报坏包时的日志特征（mpv 把 FFmpeg 的 warn 日志原样转发出来）。
+# 命中这些特征说明码流已经损坏，通常是丢包导致的。
+_PACKET_DAMAGE_MARKERS = (
+    'invalid nal unit',
+    'error splitting the input',
+    'error while decoding mb',
+    'decode_slice_header error',
+    'corrupted',
+    'corrupt',
+    'concealing',
+    'missing reference picture',
+    'could not find ref',
+    'non-existing pps',
+    'no frame!',
+    'cabac',
+    'invalid data found',
+    'packet corrupt',
+    'error in the mb_type',
+    'decoding error',
+)
+
+
+def is_packet_damage_log(text) -> bool:
+    """判断一条 mpv/FFmpeg 日志是不是“码流坏了”而不是参数/环境问题。"""
+    lowered = str(text or '').lower()
+    if not lowered:
+        return False
+    return any(marker in lowered for marker in _PACKET_DAMAGE_MARKERS)
+
+
+class RateLimitedLogger:
+    """按 key 限频的日志闸门。
+
+    弱网下解码器每丢一个包就刷一条日志，直接转发会淹没有效信息并拖慢 UI
+    线程；这里按窗口放行，并统计窗口内被抑制的条数，放行时一并输出。
+    """
+
+    def __init__(self, interval_sec: float = DEFAULT_DAMAGE_LOG_INTERVAL_SEC):
+        try:
+            self.interval_sec = max(0.0, float(interval_sec))
+        except (TypeError, ValueError):
+            self.interval_sec = DEFAULT_DAMAGE_LOG_INTERVAL_SEC
+        self._last_emit: Dict[str, float] = {}
+        self._suppressed: Dict[str, int] = {}
+
+    def allow(self, key: str, now: float):
+        """返回 (是否放行, 本次放行前被抑制的条数)。"""
+        last = self._last_emit.get(str(key))
+        if last is None or now - last >= self.interval_sec:
+            self._last_emit[str(key)] = now
+            suppressed = self._suppressed.pop(str(key), 0)
+            return True, suppressed
+        self._suppressed[str(key)] = self._suppressed.get(str(key), 0) + 1
+        return False, 0
+
+    def reset(self) -> None:
+        self._last_emit.clear()
+        self._suppressed.clear()
+
+
+@dataclass(frozen=True)
+class KeyframeWaitConfig:
+    """等关键帧的时间预算。
+
+    ``max_wait_sec`` 是硬兜底：到点还没等到干净关键帧就恢复默认解码，
+    宁可短暂花屏也不能永久黑屏。
+    """
+
+    max_wait_sec: float = DEFAULT_KEYFRAME_WAIT_SEC
+    quiet_recover_sec: float = 2.0
+    rearm_cooldown_sec: float = 5.0
+
+
+@dataclass(frozen=True)
+class KeyframeWaitDecision:
+    waiting: bool = False
+    skip_nonkey: bool = False
+    just_released: bool = False
+    waited_sec: float = 0.0
+    reason: str = ''
+    damage_events: int = 0
+
+
+class KeyframeWaitGate:
+    """坏包 → 只解码关键帧 → 拿到干净帧/超时后恢复 的状态机。
+
+    决策放在这里而不是 mpv 侧，是为了让桌面端与安卓端共用同一套阈值：
+    调用方只负责把 ``note_damage`` / 帧是否前进喂进来，并按 ``skip_nonkey``
+    决定是否下发 ``vd-lavc-skipframe=nonkey``。
+    """
+
+    IDLE = 'idle'
+    WAITING = 'waiting'
+
+    def __init__(self, config: Optional[KeyframeWaitConfig] = None):
+        self.config = config or KeyframeWaitConfig()
+        self._waiting = False
+        self._started_at = 0.0
+        self._last_damage_at = 0.0
+        self._cooldown_until = 0.0
+        self._damage_events = 0
+        self._fallbacks = 0
+        self._suppressed = 0
+
+    @property
+    def state(self) -> str:
+        return self.WAITING if self._waiting else self.IDLE
+
+    @property
+    def damage_events(self) -> int:
+        return self._damage_events
+
+    def reset(self, now: Optional[float] = None) -> None:
+        self._waiting = False
+        self._started_at = 0.0
+        self._last_damage_at = 0.0
+        self._cooldown_until = 0.0
+        self._damage_events = 0
+        self._fallbacks = 0
+        self._suppressed = 0
+
+    def note_damage(self, now: float, detail: str = '') -> bool:
+        """记录一次坏包；返回 True 表示本次新进入等待状态。"""
+        # 刚放弃过就不要立刻重新进入，否则会在“等/放弃”之间来回抖
+        if now < self._cooldown_until:
+            self._suppressed += 1
+            return False
+        self._last_damage_at = now
+        if self._waiting:
+            return False
+        self._waiting = True
+        self._started_at = now
+        self._damage_events += 1
+        return True
+
+    def update(self, now: float, *, frame_advancing: bool) -> KeyframeWaitDecision:
+        """推进状态机：超时兜底或干净恢复都会释放，回到默认解码。"""
+        cfg = self.config
+        if not self._waiting:
+            return KeyframeWaitDecision(damage_events=self._damage_events)
+        waited = max(0.0, float(now) - self._started_at)
+
+        if waited >= cfg.max_wait_sec:
+            # 5 秒还等不到干净关键帧：放弃“只解关键帧”，回到正常解码，
+            # 宁可短暂花屏也不要永久黑屏。
+            self._release(now)
+            self._fallbacks += 1
+            return KeyframeWaitDecision(
+                just_released=True,
+                waited_sec=waited,
+                reason='fallback_deadline',
+                damage_events=self._damage_events,
+            )
+
+        if frame_advancing and (now - self._last_damage_at) >= cfg.quiet_recover_sec:
+            self._release(now)
+            return KeyframeWaitDecision(
+                just_released=True,
+                waited_sec=waited,
+                reason='recovered',
+                damage_events=self._damage_events,
+            )
+
+        return KeyframeWaitDecision(
+            waiting=True,
+            skip_nonkey=True,
+            waited_sec=waited,
+            reason='waiting',
+            damage_events=self._damage_events,
+        )
+
+    def _release(self, now: float) -> None:
+        self._waiting = False
+        self._cooldown_until = now + self.config.rearm_cooldown_sec
+        self._started_at = 0.0
+
+    def snapshot(self, now: Optional[float] = None) -> Dict[str, Any]:
+        waited = 0.0
+        if self._waiting and now is not None:
+            waited = max(0.0, float(now) - self._started_at)
+        return {
+            'state': self.state,
+            'skip_nonkey': self._waiting,
+            'waited_sec': round(waited, 3),
+            'damage_events': self._damage_events,
+            'fallbacks': self._fallbacks,
+            'suppressed': self._suppressed,
+        }

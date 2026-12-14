@@ -4,7 +4,12 @@ import ctypes
 import threading
 from PySide6.QtCore import QObject, Signal, QTimer
 from core.log_manager import global_logger
-from core.stream_health import ReconnectBudget, StreamHealthTracker
+from core.stream_health import (
+    KeyframeWaitGate,
+    RateLimitedLogger,
+    ReconnectBudget,
+    StreamHealthTracker,
+)
 from utils.platform_utils import is_windows, is_macos, is_linux, is_android, get_android_data_dir
 from services.mpv_common import (
     mpv_event,
@@ -186,6 +191,11 @@ class MpvPlayerController(QObject):
         self.reconnect_budget = ReconnectBudget()
         # 流健康统计：供流质量面板展示，按频道重置换算
         self.stream_health = StreamHealthTracker()
+        # 坏包等关键帧：状态机（含 5 秒兜底）与坏包日志限频都在 core.stream_health，
+        # 桌面端与安卓端共用同一套阈值
+        self.keyframe_wait_gate = KeyframeWaitGate()
+        self._damage_log_limiter = RateLimitedLogger()
+        self._keyframe_skip_active = False
         # 本次断流要等待的退避时长（毫秒），由 reconnect_budget 计算后写入
         self._next_reconnect_delay_ms = 0
         # 重连次数耗尽后置位：必须落到终态，等待用户重试/换台，不能自动重置再循环
@@ -782,6 +792,49 @@ class MpvPlayerController(QObject):
 
     def show_osd(self, text: str, duration: int = 3000):
         return self._playback.show_osd(text, duration)
+
+    # ==================== 坏包 / 等关键帧 ====================
+
+    def set_keyframe_skip(self, enabled: bool) -> bool:
+        """坏包后只解码关键帧（vd-lavc-skipframe=nonkey），恢复/超时后回到默认。
+
+        该选项带 UPDATE_VD 标记，运行时改值会让 mpv 重建解码器，所以只在状态
+        真的切换时下发一次，避免反复重建造成画面抖动。
+        """
+        enabled = bool(enabled)
+        if enabled == self._keyframe_skip_active:
+            return False
+        ret = self._set_mpv_string(
+            'vd-lavc-skipframe', 'nonkey' if enabled else 'default')
+        if ret is None or ret < 0:
+            self.logger.debug(
+                f"设置 vd-lavc-skipframe 失败: enabled={enabled}, ret={ret}")
+            return False
+        self._keyframe_skip_active = enabled
+        self.logger.info("坏包处理：只解码关键帧等待恢复" if enabled
+                         else "坏包处理：恢复默认解码")
+        return True
+
+    def note_stream_damage(self, text: str = '') -> bool:
+        """记录一次解码坏包并限频输出日志；返回 True 表示新进入等关键帧。"""
+        from time import monotonic
+        now = monotonic()
+        started = self.keyframe_wait_gate.note_damage(now)
+        allow, suppressed = self._damage_log_limiter.allow('decode_damage', now)
+        if allow:
+            suffix = f"（{suppressed} 条同类日志已省略）" if suppressed else ''
+            self.logger.warning(
+                f"解码坏包，等待干净关键帧{suffix}: {str(text)[:160]}")
+        return started
+
+    def reset_keyframe_wait(self):
+        """换台/停止/重连：清空坏包状态并恢复到默认解码。"""
+        try:
+            self.set_keyframe_skip(False)
+        except Exception:
+            pass
+        self.keyframe_wait_gate.reset()
+        self._damage_log_limiter.reset()
 
     def _apply_osd_colors(self):
         return self._playback._apply_osd_colors()

@@ -2961,7 +2961,8 @@ _stream_guard_lock = _threading.RLock()
 def _stream_guard_session(session_id='default'):
     """按会话取共享状态；Kotlin 每次换台用 reset 开新会话。"""
     from core.stream_health import (
-        BufferGate, BufferGateConfig, ReconnectBudget, StreamHealthTracker,
+        BufferGate, BufferGateConfig, KeyframeWaitGate, ReconnectBudget,
+        StreamHealthTracker,
     )
     key = str(session_id or 'default')
     with _stream_guard_lock:
@@ -2982,6 +2983,8 @@ def _stream_guard_session(session_id='default'):
                 )),
                 'budget': ReconnectBudget(),
                 'health': StreamHealthTracker(),
+                # 坏包等关键帧：与桌面端同一套 5 秒兜底状态机
+                'keyframe': KeyframeWaitGate(),
             }
             _stream_guard_sessions[key] = session
         return session
@@ -3021,6 +3024,14 @@ def stream_guard_update(session_id='default', sample_json='{}', now_ms=0):
         if decision.just_stalled:
             session['health'].note_stall()
 
+        # 坏包等关键帧：Kotlin 侧把“解出了坏包/丢帧”的采样打进来，
+        # 兜底判决（5 秒）留在共享状态机里，Kotlin 只按结论下发 skipframe。
+        keyframe = session['keyframe']
+        if sample.get('damage'):
+            keyframe.note_damage(now)
+        kf_decision = keyframe.update(
+            now, frame_advancing=sample_obj.frame_advancing)
+
         session['health'].update(
             now,
             buffer_sec=video_buffer,
@@ -3044,6 +3055,13 @@ def stream_guard_update(session_id='default', sample_json='{}', now_ms=0):
             'degrade_reason': degrade_reason or '',
             'health': session['health'].snapshot(now),
             'reconnect': session['budget'].snapshot(),
+            'keyframe_wait': {
+                'waiting': kf_decision.waiting,
+                'skip_nonkey': kf_decision.skip_nonkey,
+                'just_released': kf_decision.just_released,
+                'waited_sec': kf_decision.waited_sec,
+                'reason': kf_decision.reason,
+            },
         })
     except Exception as e:
         _ab_logger.exception('stream_guard_update failed')
@@ -3084,6 +3102,21 @@ def stream_guard_note_success(session_id='default', now_ms=0):
         return _err(str(e))
 
 
+def stream_guard_note_damage(session_id='default', now_ms=0):
+    """单独记录一次坏包（不推进状态机），返回当前等待状态。"""
+    try:
+        session = _stream_guard_session(session_id)
+        now = float(now_ms) / 1000.0 if float(now_ms or 0) > 0 else time.monotonic()
+        started = session['keyframe'].note_damage(now)
+        return _ok({
+            'started': started,
+            'keyframe_wait': session['keyframe'].snapshot(now),
+        })
+    except Exception as e:
+        _ab_logger.exception('stream_guard_note_damage failed')
+        return _err(str(e))
+
+
 def stream_guard_snapshot(session_id='default', now_ms=0):
     """供流质量面板读取的健康统计与重连预算快照。"""
     try:
@@ -3093,6 +3126,7 @@ def stream_guard_snapshot(session_id='default', now_ms=0):
             'health': session['health'].snapshot(now),
             'reconnect': session['budget'].snapshot(),
             'gate_state': session['gate'].state,
+            'keyframe_wait': session['keyframe'].snapshot(now),
         })
     except Exception as e:
         _ab_logger.exception('stream_guard_snapshot failed')

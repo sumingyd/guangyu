@@ -182,3 +182,101 @@ def test_stream_health_tracker_reports_stats():
     empty = tracker.snapshot()
     assert empty['reconnect_count'] == 0
     assert empty['buffer_sec'] == 0
+
+
+# ==================== 坏包等关键帧 + 日志限频 ====================
+
+from core.stream_health import (  # noqa: E402
+    KeyframeWaitConfig,
+    KeyframeWaitGate,
+    RateLimitedLogger,
+    is_packet_damage_log,
+)
+
+
+def test_keyframe_wait_waits_then_recovers():
+    gate = KeyframeWaitGate()
+    assert gate.state == KeyframeWaitGate.IDLE
+
+    assert gate.note_damage(10.0) is True
+    first = gate.update(10.0, frame_advancing=False)
+    assert first.waiting is True
+    assert first.skip_nonkey is True
+    assert first.reason == 'waiting'
+
+    # 刚坏包就前进也不算恢复：必须安静够 quiet_recover_sec
+    assert gate.update(11.0, frame_advancing=True).waiting is True
+    recovered = gate.update(12.2, frame_advancing=True)
+    assert recovered.just_released is True
+    assert recovered.reason == 'recovered'
+    assert recovered.skip_nonkey is False
+    assert gate.state == KeyframeWaitGate.IDLE
+
+
+def test_keyframe_wait_falls_back_after_five_seconds():
+    """5 秒等不到干净关键帧必须继续解码，否则就是永久黑屏。"""
+    gate = KeyframeWaitGate(KeyframeWaitConfig(max_wait_sec=5.0))
+    gate.note_damage(0.0)
+    # 帧一直不前进（典型“等关键帧”卡住），到点必须释放
+    for t in (1.0, 3.0, 4.9):
+        assert gate.update(t, frame_advancing=False).waiting is True
+    released = gate.update(5.0, frame_advancing=False)
+    assert released.just_released is True
+    assert released.reason == 'fallback_deadline'
+    assert released.skip_nonkey is False
+    assert gate.snapshot(5.0)['fallbacks'] == 1
+
+
+def test_keyframe_wait_cooldown_prevents_flapping():
+    gate = KeyframeWaitGate(KeyframeWaitConfig(max_wait_sec=5.0, rearm_cooldown_sec=5.0))
+    gate.note_damage(0.0)
+    gate.update(5.0, frame_advancing=False)
+    # 释放后的冷却期内不再反复进入等待
+    assert gate.note_damage(6.0) is False
+    assert gate.update(6.0, frame_advancing=False).waiting is False
+    # 冷却结束后可以再次进入
+    assert gate.note_damage(11.0) is True
+    assert gate.update(11.0, frame_advancing=False).waiting is True
+
+
+def test_keyframe_wait_repeated_damage_does_not_extend_deadline():
+    gate = KeyframeWaitGate(KeyframeWaitConfig(max_wait_sec=5.0))
+    gate.note_damage(0.0)
+    gate.note_damage(3.0)
+    gate.note_damage(4.0)
+    # 起点仍是第一次坏包，5 秒到点就兜底
+    assert gate.update(5.0, frame_advancing=False).reason == 'fallback_deadline'
+
+
+def test_keyframe_gate_reset():
+    gate = KeyframeWaitGate()
+    gate.note_damage(0.0)
+    gate.reset()
+    snap = gate.snapshot(1.0)
+    assert snap['state'] == KeyframeWaitGate.IDLE
+    assert snap['damage_events'] == 0
+
+
+def test_is_packet_damage_log_classification():
+    assert is_packet_damage_log('Invalid NAL unit size')
+    assert is_packet_damage_log('error while decoding MB 12 34')
+    assert is_packet_damage_log('Packet corrupt (stream = 0, dts = 1)')
+    assert is_packet_damage_log('Could not find ref with POC 8')
+    assert is_packet_damage_log('non-existing PPS 0 referenced')
+    # 正常日志/环境问题不能被当成坏包
+    assert not is_packet_damage_log('VO: [gpu] 3840x2160 yuv420p')
+    assert not is_packet_damage_log('Failed to create D3D11 device')
+    assert not is_packet_damage_log('')
+
+
+def test_rate_limited_logger_limits_and_reports_suppressed():
+    limiter = RateLimitedLogger(interval_sec=5.0)
+    assert limiter.allow('decode', 0.0) == (True, 0)
+    for t in (0.5, 1.0, 2.0):
+        assert limiter.allow('decode', t) == (False, 0)
+    # 窗口到点放行，并带上被抑制的条数，日志里能看出丢了多少
+    assert limiter.allow('decode', 5.0) == (True, 3)
+    # 不同 key 互不影响
+    assert limiter.allow('other', 5.1)[0] is True
+    limiter.reset()
+    assert limiter.allow('decode', 5.2) == (True, 0)

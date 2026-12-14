@@ -1711,6 +1711,8 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
     if (currentIsLocalFile) return
     bufferWatchJob = viewModelScope.launch {
         var lastPos = -1.0
+        var lastDecoderDrops = 0.0
+        var keyframeSkipActive = false
         while (isActive) {
             delay(AppViewModel.BUFFER_POLL_MS)
             if (generation != playAttemptGeneration) return@launch
@@ -1731,6 +1733,9 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
             val bufferKnown: Boolean
             val arrivalBps: Double
             val bitrateBps: Double
+            // 坏包近似信号：Android 侧拿不到 mpv 日志，用解码器丢帧计数增长做代理，
+            // 真实判定（含 5 秒兜底）在共享的 core/stream_health.py 里
+            var damage = false
             when (player) {
                 is MpvController -> {
                     bufferSec = player.getPropertyDouble("demuxer-cache-duration") ?: 0.0
@@ -1742,6 +1747,10 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
                     // 0-100 缓存填充百分比；0=当前无缓存，1~99 才算未填满
                     val fill = player.getPropertyDouble("cache-buffering-state") ?: 100.0
                     if (fill > 0 && fill < 100) buffering = true
+                    val drops = (player.getPropertyDouble("decoder-frame-drop-count") ?: 0.0) +
+                        (player.getPropertyDouble("mistimed-frame-count") ?: 0.0)
+                    if (drops > lastDecoderDrops + 0.5) damage = true
+                    lastDecoderDrops = drops
                 }
                 is ExoPlayerWrapper -> {
                     bufferSec = player.bufferedSeconds()
@@ -1766,8 +1775,26 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
                     bufferKnown = bufferKnown,
                     arrivalBps = arrivalBps,
                     bitrateBps = bitrateBps,
+                    damage = damage,
                 )
             } ?: continue
+
+            // 坏包等关键帧：只解关键帧，5 秒等不到干净关键帧就恢复默认解码（避免永久黑屏）
+            val kf = decision.keyframeWait
+            if (kf.skipNonkey && !keyframeSkipActive) {
+                player.setPropertyString("vd-lavc-skipframe", "nonkey")
+                keyframeSkipActive = true
+                Log.i(AppViewModel.TAG, "坏包处理：只解码关键帧等待恢复")
+            } else if (!kf.skipNonkey && keyframeSkipActive) {
+                player.setPropertyString("vd-lavc-skipframe", "default")
+                keyframeSkipActive = false
+                if (kf.justReleased && kf.reason == "fallback_deadline") {
+                    Log.w(
+                        AppViewModel.TAG,
+                        "坏包后 ${kf.waitedSec}s 仍无干净关键帧，恢复默认解码以免永久黑屏"
+                    )
+                }
+            }
 
             if (decision.justStalled) {
                 Log.w(AppViewModel.TAG, "Buffer gate: stalled >5s, try failover")

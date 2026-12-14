@@ -97,3 +97,28 @@ def test_bridge_hlg_infer_decide_uses_shared_rules():
     # 显式声明过 PQ 的流不推断
     pq = _call('hlg_infer_decide', 'bt2020', 'bt2020nc', 'pq', 'yuv420p10', 'compat', '', 0)
     assert pq['hit'] is False
+
+
+def test_bridge_keyframe_wait_has_five_second_fallback():
+    """坏包后等关键帧的 5 秒兜底必须在共享状态机里，Android 只按结论下发。"""
+    _call('stream_guard_reset', 'kf-test')
+    base = {
+        'video_buffer_sec': 4.0,
+        'is_buffering': False,
+        'frame_advancing': False,
+        'buffer_known': True,
+    }
+    first = _call('stream_guard_update', 'kf-test', json.dumps(dict(base, damage=True)), 10_000)
+    assert first['keyframe_wait']['waiting'] is True
+    assert first['keyframe_wait']['skip_nonkey'] is True
+
+    # 一直等不到干净关键帧：5 秒后必须释放，交给 Kotlin 把 skipframe 置回 default
+    late = _call('stream_guard_update', 'kf-test', json.dumps(base), 15_200)
+    assert late['keyframe_wait']['skip_nonkey'] is False
+    assert late['keyframe_wait']['just_released'] is True
+    assert late['keyframe_wait']['reason'] == 'fallback_deadline'
+
+    snapshot = _call('stream_guard_snapshot', 'kf-test', 15_300)
+    assert snapshot['keyframe_wait']['state'] == 'idle'
+    assert snapshot['keyframe_wait']['fallbacks'] == 1
+    _call('stream_guard_reset', 'kf-test')
