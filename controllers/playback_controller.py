@@ -511,12 +511,12 @@ class PlaybackController:
         )
         decision = self._buffer_gate.update(now, sample)
 
-        # 滚动统计：到达速率取 cache-speed，码率取音视频之和
+        # 滚动统计：cache-speed 是字节/秒，码率是 bit/s，统一换算成 bit/s
         try:
             self._stream_health().update(
                 now,
                 buffer_sec=cache_duration,
-                arrival_bps=float(state.get('cache_speed') or 0.0),
+                arrival_bps=float(state.get('cache_speed') or 0.0) * 8,
                 bitrate_bps=(float(state.get('video_bitrate') or 0.0) +
                              float(state.get('audio_bitrate') or 0.0)),
                 buffering=buffering,

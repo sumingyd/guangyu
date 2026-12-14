@@ -1726,7 +1726,8 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
                 is MpvController -> {
                     bufferSec = player.getPropertyDouble("demuxer-cache-duration") ?: 0.0
                     bufferKnown = bufferSec > 0.0 || buffering
-                    arrivalBps = player.getPropertyDouble("cache-speed") ?: 0.0
+                    // cache-speed 是字节/秒，健康统计统一用 bit/s
+                    arrivalBps = (player.getPropertyDouble("cache-speed") ?: 0.0) * 8
                     bitrateBps = (player.getPropertyDouble("video-bitrate") ?: 0.0) +
                         (player.getPropertyDouble("audio-bitrate") ?: 0.0)
                     // 0-100 缓存填充百分比；0=当前无缓存，1~99 才算未填满

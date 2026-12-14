@@ -218,7 +218,7 @@ fontSize = 13.sp
                         InfoRow(
                             "到达速率",
                             health?.arrivalBps?.takeIf { it > 0 }
-                                ?.let { formatBytesPerSecond(it.toLong()) } ?: "N/A",
+                                ?.let { formatBps(it) } ?: "N/A",
                             isTv = isTv
                         )
                         InfoRow(

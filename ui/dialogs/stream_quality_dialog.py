@@ -363,7 +363,7 @@ class StreamQualityDialog(FloatingDialog):
                 self._set('health_buffer', f"{hbuf:.2f} s" if hbuf > 0 else 'N/A')
                 arrival = health.get('arrival_bps', 0) or 0
                 self._set('health_arrival',
-                          UIController.format_bytes_per_second(arrival) if arrival > 0 else 'N/A')
+                          UIController.format_bitrate(int(arrival)) if arrival > 0 else 'N/A')
                 hbr = health.get('bitrate_bps', 0) or 0
                 self._set('health_bitrate',
                           UIController.format_bitrate(hbr) if hbr > 0 else 'N/A')
