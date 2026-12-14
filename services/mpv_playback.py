@@ -1535,9 +1535,17 @@ class MpvPlayback:
             paused_for_cache = self._facade._get_mpv_property_string('paused-for-cache')
             if paused_for_cache == 'yes':
                 buffering = True
+            # cache-buffering-state 是 0-100 的缓存填充百分比；只在 1~99 时
+            # 视为未填满，0 表示当前没有缓存（例如本地文件）不能误判。
+            cache_fill = self._facade._get_mpv_property_double('cache-buffering-state')
+            if cache_fill is None:
+                cache_fill = 100
+            if 0 < cache_fill < 100:
+                buffering = True
             # 流健康统计需要到达速率与码率；缓存时长拿不到时由上层按未知处理。
             return {
                 'cache_duration': cache_duration,
+                'cache_buffering_state': cache_fill,
                 'buffering': buffering,
                 'cache_speed': self._facade._get_mpv_property_double('cache-speed') or 0,
                 'video_bitrate': self._facade._get_mpv_property_double('video-bitrate') or 0,

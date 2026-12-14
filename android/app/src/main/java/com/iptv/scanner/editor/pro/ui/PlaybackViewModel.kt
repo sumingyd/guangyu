@@ -1708,7 +1708,8 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
 
             val player = _player.value
             if (player == null) continue
-            val buffering = isBufferingNow()
+            val bufferingNow = isBufferingNow()
+            var buffering = bufferingNow
             val paused = player.paused.value
             val pos = when (player) {
                 is MpvController -> player.getPropertyDouble("time-pos") ?: player.timePos.value
@@ -1728,6 +1729,9 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
                     arrivalBps = player.getPropertyDouble("cache-speed") ?: 0.0
                     bitrateBps = (player.getPropertyDouble("video-bitrate") ?: 0.0) +
                         (player.getPropertyDouble("audio-bitrate") ?: 0.0)
+                    // 0-100 缓存填充百分比；0=当前无缓存，1~99 才算未填满
+                    val fill = player.getPropertyDouble("cache-buffering-state") ?: 100.0
+                    if (fill > 0 && fill < 100) buffering = true
                 }
                 is ExoPlayerWrapper -> {
                     bufferSec = player.bufferedSeconds()
