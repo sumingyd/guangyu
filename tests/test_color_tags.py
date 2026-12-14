@@ -105,15 +105,21 @@ def test_h264_extradata_returns_none():
 # ==================== HLG 自动推断 ====================
 
 from utils.color_tags import (  # noqa: E402
+    HLG_INFER_AUTO,
     HLG_INFER_COMPAT,
-    HLG_INFER_OFF,
-    HLG_INFER_STRICT,
+    HLG_INFER_NEVER,
+    IPTV_HLG,
+    IPTV_HLG_ASSUMED_PEAK,
+    IPTV_HLG_SDR_WHITE,
+    analyze_color_tags,
     bit_depth_from_pixfmt,
     hlg_infer_applies,
     infer_hlg,
+    mark_iptv_hlg,
     normalize_hlg_infer_mode,
     normalize_matrix,
     resolve_hlg_infer_mode,
+    transfer_declared,
 )
 
 
@@ -138,7 +144,7 @@ def test_normalize_matrix_split_ncl_and_cl():
 def test_infer_hlg_hits_when_all_four_conditions_hold():
     result = infer_hlg('bt2020', 'bt.2020nc', 'unknown', 10)
     assert result.hit is True
-    assert result.tier == HLG_INFER_STRICT
+    assert result.tier == HLG_INFER_AUTO
     assert result.bit_depth == 10
     assert result.reason_key == 'color_tag_hlg_inferred_10bit'
 
@@ -149,19 +155,27 @@ def test_infer_hlg_requires_each_condition():
     # 矩阵不是 BT.2020 NCL
     assert infer_hlg('bt2020', 'bt709', 'unknown', 10).hit is False
     assert infer_hlg('bt2020', 'bt.2020c', 'unknown', 10).hit is False
-    # 传递函数已声明（PQ/HLG/bt2020-10）不再是“缺失”
+    # 传递函数已声明（PQ/HLG）不再是“缺失”
     assert infer_hlg('bt2020', 'bt2020nc', 'pq', 10).hit is False
     assert infer_hlg('bt2020', 'bt2020nc', 'hlg', 10).hit is False
-    assert infer_hlg('bt2020', 'bt2020nc', 'bt2020-10', 10).hit is False
     # 位深不足 8 位不推断
     assert infer_hlg('bt2020', 'bt2020nc', 'unknown', 0).hit is False
+
+
+def test_infer_hlg_treats_bt2020_sdr_transfer_as_missing():
+    # 运营商流常见的 bt2020-10/12 只是容器默认值，不能当成真实声明
+    for transfer in ('bt2020-10', 'bt2020-12', 'bt.2020-10', 'bt2100-12'):
+        result = infer_hlg('bt2020', 'bt2020nc', transfer, 10)
+        assert result.hit is True, transfer
+        assert result.tier == HLG_INFER_AUTO
+    assert infer_hlg('bt2020', 'bt2020nc', 'bt2020-10', 10, declared=True).hit is False
 
 
 def test_infer_hlg_sdr_fallback_transfer_counts_as_missing():
     # VUI 缺失时播放器会落到 bt.1886，这种回退值要算“缺失”
     result = infer_hlg('bt2020', 'bt2020nc', 'bt1886', 10)
     assert result.hit is True
-    assert result.tier == HLG_INFER_STRICT
+    assert result.tier == HLG_INFER_AUTO
 
 
 def test_infer_hlg_8bit_goes_to_compat_tier():
@@ -173,26 +187,64 @@ def test_infer_hlg_8bit_goes_to_compat_tier():
 
 
 def test_infer_hlg_respects_declared_transfer():
-    # SPS 明确写过传递函数（含 SDR）时不允许推断
+    # SPS 明确写过传递函数时不允许推断
     assert infer_hlg('bt2020', 'bt2020nc', 'bt1886', 10, declared=True).hit is False
 
 
+def test_transfer_declared_only_accepts_pq_hlg_and_explicit_bt709():
+    assert transfer_declared('pq') is True
+    assert transfer_declared('smpte2084') is True
+    assert transfer_declared('hlg') is True
+    assert transfer_declared('arib-std-b67') is True
+    assert transfer_declared('bt709') is True
+    assert transfer_declared('bt.709') is True
+    # 回退值与容器默认值都不算声明
+    assert transfer_declared('') is False
+    assert transfer_declared('unknown') is False
+    assert transfer_declared('bt1886') is False
+    assert transfer_declared('bt2020-10') is False
+    assert transfer_declared('bt2020-12') is False
+
+
+def test_mark_iptv_hlg_rewrites_verdict_as_separate_category():
+    base = analyze_color_tags('bt2020nc', 'bt2020-10', 0, 'bt2020')
+    assert base.hdr_type == 'WCG'
+    result = infer_hlg(base.primaries, 'bt2020nc', base.transfer, 10)
+    verdict = mark_iptv_hlg(base, result)
+    assert verdict.hdr_type == IPTV_HLG
+    assert verdict.display_type == 'HLG'
+    assert verdict.base_transfer == 'hlg'
+    assert verdict.source == 'inferred'
+    assert verdict.inferred is True
+    assert verdict.suspicious is False
+    assert verdict.reason_key == 'color_tag_hlg_inferred_10bit'
+    # 固定假设不能被改动，渲染侧直接引用这两个常量
+    assert IPTV_HLG_ASSUMED_PEAK == 1000
+    assert IPTV_HLG_SDR_WHITE == 100
+
+
 def test_hlg_infer_mode_gating():
-    strict = infer_hlg('bt2020', 'bt2020nc', 'unknown', 10)
+    auto_tier = infer_hlg('bt2020', 'bt2020nc', 'unknown', 10)
     compat = infer_hlg('bt2020', 'bt2020nc', 'unknown', 8)
-    assert hlg_infer_applies(HLG_INFER_OFF, strict) is False
-    assert hlg_infer_applies(HLG_INFER_STRICT, strict) is True
-    assert hlg_infer_applies(HLG_INFER_COMPAT, strict) is True
+    assert hlg_infer_applies(HLG_INFER_NEVER, auto_tier) is False
+    assert hlg_infer_applies(HLG_INFER_AUTO, auto_tier) is True
+    assert hlg_infer_applies(HLG_INFER_COMPAT, auto_tier) is True
     # 8 位近似只在兼容档生效
-    assert hlg_infer_applies(HLG_INFER_STRICT, compat) is False
+    assert hlg_infer_applies(HLG_INFER_AUTO, compat) is False
     assert hlg_infer_applies(HLG_INFER_COMPAT, compat) is True
+    assert hlg_infer_applies(HLG_INFER_NEVER, compat) is False
 
 
 def test_hlg_infer_mode_resolution_and_normalization():
-    assert normalize_hlg_infer_mode('') == HLG_INFER_OFF
-    assert normalize_hlg_infer_mode('On') == HLG_INFER_STRICT
+    # 默认“自动”；旧值 off/strict/on 一律归到自动，不给用户留失效的旧档位
+    assert normalize_hlg_infer_mode('') == HLG_INFER_AUTO
+    assert normalize_hlg_infer_mode('off') == HLG_INFER_AUTO
+    assert normalize_hlg_infer_mode('strict') == HLG_INFER_AUTO
+    assert normalize_hlg_infer_mode('On') == HLG_INFER_AUTO
     assert normalize_hlg_infer_mode('compat') == HLG_INFER_COMPAT
-    assert resolve_hlg_infer_mode('off') == HLG_INFER_OFF
-    assert resolve_hlg_infer_mode('off', 'compat') == HLG_INFER_COMPAT
-    assert resolve_hlg_infer_mode('strict', 'inherit') == HLG_INFER_STRICT
-    assert resolve_hlg_infer_mode('strict', '') == HLG_INFER_STRICT
+    assert normalize_hlg_infer_mode('8bit') == HLG_INFER_COMPAT
+    assert normalize_hlg_infer_mode('never') == HLG_INFER_NEVER
+    assert resolve_hlg_infer_mode('auto') == HLG_INFER_AUTO
+    assert resolve_hlg_infer_mode('auto', 'compat') == HLG_INFER_COMPAT
+    assert resolve_hlg_infer_mode('never', 'inherit') == HLG_INFER_NEVER
+    assert resolve_hlg_infer_mode('auto', '') == HLG_INFER_AUTO

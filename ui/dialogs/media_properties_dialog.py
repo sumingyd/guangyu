@@ -573,7 +573,9 @@ class MediaPropertiesDialog(FloatingDialog):
             notes.append(tr('properties_hdr_verdict', '判定 {type}').format(type=hdr_type))
         if info.get('color_inferred'):
             # 推断结果要标出来，避免用户把它当作片源自带的 HDR 元数据
-            notes.append(tr('properties_hdr_inferred', '推断'))
+            notes.append(tr('properties_hdr_inferred_iptv', 'IPTV 推断')
+                         if info.get('color_iptv_hlg')
+                         else tr('properties_hdr_inferred', '推断'))
         if info.get('color_suspicious'):
             note = info.get('color_note', '') or ''
             note_key = info.get('color_note_key', '') or ''

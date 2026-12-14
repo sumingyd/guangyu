@@ -1,77 +1,119 @@
-"""WCG 渲染参数回归测试：必须显式保留 BT.2020，而不是恢复 mpv 默认。"""
+"""WCG / IPTV 推断 HLG 渲染参数回归测试。"""
+
+import types
+
+from services.mpv_hdr import HLG_INFER_FILTER, MpvHdr
+from utils.color_tags import (
+    IPTV_HLG,
+    IPTV_HLG_ASSUMED_PEAK,
+    IPTV_HLG_SDR_WHITE,
+)
 
 
-def test_wcg_config_is_explicit():
-    from services.mpv_hdr import MpvHdr
+class _Logger:
+    def info(self, *_args, **_kwargs):
+        pass
 
-    class _Logger:
-        def info(self, *_args, **_kwargs):
-            pass
+    def warning(self, *_args, **_kwargs):
+        pass
 
-    class _Facade:
-        def __init__(self):
-            self.props = {}
-            self.logger = _Logger()
+    def debug(self, *_args, **_kwargs):
+        pass
 
-        def _set_mpv_string(self, name, value):
-            self.props[name] = value
 
-    from utils.platform_utils import is_windows
+class _Shader:
+    def __init__(self):
+        self.filters = []
 
+    def _add_lavfi_filter(self, definition):
+        self.filters.append(definition)
+        return 0
+
+
+class _Facade:
+    """最小的播放器门面：记录下发属性，读回时返回已下发的值。"""
+
+    def __init__(self):
+        self.props = {}
+        self.commands = []
+        self.logger = _Logger()
+        self._shader = _Shader()
+        self._playback_settings = {'hlg_target_peak': 0}
+        self._last_color_verdict = None
+        self._terminated = False
+        self.mpv_handle = object()
+        self.current_url = ''
+        self.video_primaries = 'bt2020'
+        self.video_gamma = 'bt.1886'
+        self.video_colormatrix = 'bt2020nc'
+        self.video_format = 'yuv420p10'
+
+    def _set_mpv_string(self, name, value):
+        self.props[name] = str(value)
+        return 0
+
+    def _get_mpv_property_string(self, name):
+        if name == 'video-params/primaries':
+            return self.video_primaries
+        if name == 'video-params/gamma':
+            return self.video_gamma
+        if name == 'video-params/colormatrix':
+            return self.video_colormatrix
+        if name == 'video-format':
+            return self.video_format
+        if name == 'path':
+            return ''
+        return self.props.get(name, '')
+
+    def _get_mpv_property_double(self, name):
+        return 0.0
+
+    def send_command(self, command):
+        self.commands.append(list(command))
+        return 0
+
+    def _apply_disable_config(self, system_hdr=None):
+        return MpvHdr(self)._apply_disable_config(system_hdr)
+
+    def _apply_tonemap_config(self, *args, **kwargs):
+        return MpvHdr(self)._apply_tonemap_config(*args, **kwargs)
+
+    def _apply_passthrough_config(self, *args, **kwargs):
+        return MpvHdr(self)._apply_passthrough_config(*args, **kwargs)
+
+    def _apply_wcg_config(self):
+        return MpvHdr(self)._apply_wcg_config()
+
+
+def _hdr_without_probe(facade):
+    """文件加载路径的测试不跑真实的 SPS/ffprobe 探测。"""
+    hdr = MpvHdr(facade)
+    hdr._resolve_recovered_color_tags = lambda *args, **kwargs: None
+    return hdr
+
+
+def test_wcg_config_converges_to_bt709():
+    """SDR 输出统一收敛到 bt.709 + perceptual，不再向 sRGB Surface 塞 bt.2020。"""
     facade = _Facade()
-    MpvHdr(facade)._apply_wcg_config(system_hdr=False)
-    assert facade.props['target-prim'] == 'bt.2020'
+    MpvHdr(facade)._apply_wcg_config()
+    assert facade.props['target-prim'] == 'bt.709'
     assert facade.props['target-trc'] == 'bt.1886'
-    assert facade.props['target-peak'] == '100'
-    assert facade.props['gamut-mapping-mode'] == 'relative'
+    assert facade.props['target-peak'] == str(IPTV_HLG_SDR_WHITE)
+    assert facade.props['gamut-mapping-mode'] == 'perceptual'
     assert facade.props['target-colorspace-hint'] == 'no'
-    if is_windows():
-        assert facade.props['d3d11-output-csp'] == 'srgb'
-
-
-def test_wcg_config_on_hdr_desktop_uses_pq_container():
-    from services.mpv_hdr import MpvHdr
-
-    class _Logger:
-        def info(self, *_args, **_kwargs):
-            pass
-
-    class _Facade:
-        def __init__(self):
-            self.props = {}
-            self.logger = _Logger()
-
-        def _set_mpv_string(self, name, value):
-            self.props[name] = value
-
-    from utils.platform_utils import is_windows
-
-    facade = _Facade()
-    MpvHdr(facade)._apply_wcg_config(system_hdr=True)
-    assert facade.props['target-prim'] == 'bt.2020'
-    assert facade.props['target-trc'] == 'pq'
-    assert facade.props['target-colorspace-hint'] == 'no'
-    if is_windows():
-        assert facade.props['d3d11-output-csp'] == 'pq'
+    assert 'd3d11-output-csp' not in facade.props or \
+        facade.props['d3d11-output-csp'] == 'srgb'
 
 
 def test_hlg_manual_peak_is_clamped_to_panel():
     """手选峰值高于面板时按面板上限下发，避免显示端再压一次导致偏重。"""
-    from services.mpv_hdr import MpvHdr
 
-    class _Logger:
-        def info(self, *_args, **_kwargs):
-            pass
-
-        def debug(self, *_args, **_kwargs):
-            pass
-
-    class _Facade:
+    class _PeakFacade:
         def __init__(self):
             self.logger = _Logger()
             self._playback_settings = {'hlg_target_peak': 1000}
 
-    hdr = MpvHdr(_Facade())
+    hdr = MpvHdr(_PeakFacade())
     hdr._panel_peak = lambda: 358.0
 
     target, source, panel = hdr._resolve_hlg_peak()
@@ -87,33 +129,10 @@ def test_hlg_manual_peak_is_clamped_to_panel():
 
 def test_hlg_peak_refresh_requires_hdr_and_passthrough():
     """系统 HDR 关闭或非直通时，HLG 峰值不能改动 SDR 色调映射的 target-peak。"""
-    import types
-
-    from services.mpv_hdr import MpvHdr
-
-    class _Logger:
-        def info(self, *_args, **_kwargs):
-            pass
-
-        def debug(self, *_args, **_kwargs):
-            pass
-
-    class _Facade:
-        def __init__(self):
-            self.logger = _Logger()
-            self.props = {}
-            self._playback_settings = {'hlg_target_peak': 1000}
-            self._last_color_verdict = None
-
-        def _get_mpv_property_string(self, name):
-            return 'hlg' if name == 'video-params/gamma' else ''
-
-        def _set_mpv_string(self, name, value):
-            self.props[name] = value
-
     facade = _Facade()
     hdr = MpvHdr(facade)
     hdr._panel_peak = lambda: 358.0
+    facade.video_gamma = 'hlg'
 
     hdr._current_mode = lambda: 'passthrough'
     hdr._check_system_hdr = lambda: False
@@ -131,9 +150,104 @@ def test_hlg_peak_refresh_requires_hdr_and_passthrough():
 
     # SPS 已纠偏但 mpv 仍报 bt.1886 的流，也应能按统一判定识别为 HLG
     facade.props.clear()
-    facade._get_mpv_property_string = lambda name: (
-        'bt.1886' if name == 'video-params/gamma' else '')
+    facade.video_gamma = 'bt.1886'
     facade._last_color_verdict = types.SimpleNamespace(hdr_type='HLG')
     assert hdr.refresh_hlg_target_peak() is True
     assert facade.props['target-peak'] == '358'
 
+
+def test_refresh_skips_iptv_hlg_fixed_peak():
+    """IPTV 推断档的峰值是固定假设，不能被面板峰值即时改写。"""
+    facade = _Facade()
+    hdr = MpvHdr(facade)
+    hdr._panel_peak = lambda: 358.0
+    hdr._current_mode = lambda: 'passthrough'
+    hdr._check_system_hdr = lambda: True
+    facade._last_color_verdict = types.SimpleNamespace(hdr_type=IPTV_HLG)
+    facade.video_gamma = 'hlg'
+    assert hdr.refresh_hlg_target_peak() is False
+    assert 'target-peak' not in facade.props
+
+
+def test_iptv_hlg_tonemap_uses_fixed_assumptions():
+    facade = _Facade()
+    MpvHdr(facade)._apply_tonemap_config(
+        is_hlg=True, system_hdr=False, force_sdr=True, iptv_hlg=True)
+    assert facade.props['tone-mapping'] == 'bt.2446a'
+    assert facade.props['hdr-compute-peak'] == 'no'
+    assert facade.props['target-peak'] == str(IPTV_HLG_SDR_WHITE)
+    assert facade.props['target-prim'] == 'bt.709'
+    assert facade.props['gamut-mapping-mode'] == 'perceptual'
+
+
+def test_iptv_hlg_passthrough_ignores_panel_peak():
+    facade = _Facade()
+    hdr = MpvHdr(facade)
+    hdr._panel_peak = lambda: 358.0
+    hdr._apply_passthrough_config(is_pq=False, iptv_hlg=True)
+    assert facade.props['target-peak'] == str(IPTV_HLG_ASSUMED_PEAK)
+    assert facade.props['tone-mapping'] == 'bt.2446a'
+    assert facade.props['hdr-compute-peak'] == 'no'
+
+
+def test_iptv_hlg_keeps_filter_when_forced_sdr():
+    """强制 SDR 仍要保留 setparams 滤镜：滤镜只负责让 mpv 按 HLG 解码。"""
+    facade = _Facade()
+    hdr = _hdr_without_probe(facade)
+    hdr._current_mode = lambda: 'disable'
+    hdr._check_system_hdr = lambda: True
+
+    hdr._apply_hdr_on_file_loaded()
+
+    verdict = facade._last_color_verdict
+    assert verdict is not None and verdict.hdr_type == IPTV_HLG
+    assert HLG_INFER_FILTER in facade._shader.filters
+    assert not any(cmd[:2] == ['vf', 'remove'] for cmd in facade.commands)
+    assert facade.props['tone-mapping'] == 'clip'
+    assert facade.props['target-prim'] == 'bt.709'
+
+
+def test_iptv_hlg_inference_off_by_never_mode():
+    """“不推断”档不挂滤镜，也不改判定。"""
+    facade = _Facade()
+    facade._playback_settings = {'hlg_infer_mode': 'never'}
+    hdr = _hdr_without_probe(facade)
+    hdr._current_mode = lambda: 'tonemap'
+    hdr._check_system_hdr = lambda: False
+
+    hdr._apply_hdr_on_file_loaded()
+
+    verdict = facade._last_color_verdict
+    assert verdict is not None and verdict.hdr_type == 'WCG'
+    assert HLG_INFER_FILTER not in facade._shader.filters
+    assert facade.props['target-prim'] == 'bt.709'
+
+
+def test_auto_mode_does_not_infer_8bit_streams():
+    facade = _Facade()
+    facade.video_format = 'nv12'
+    hdr = _hdr_without_probe(facade)
+    hdr._current_mode = lambda: 'tonemap'
+    hdr._check_system_hdr = lambda: False
+
+    hdr._apply_hdr_on_file_loaded()
+
+    verdict = facade._last_color_verdict
+    assert verdict is not None and verdict.hdr_type == 'WCG'
+    assert HLG_INFER_FILTER not in facade._shader.filters
+
+
+def test_compat_mode_infers_8bit_streams():
+    facade = _Facade()
+    facade.video_format = 'nv12'
+    facade._playback_settings = {'hlg_infer_mode': 'compat'}
+    hdr = _hdr_without_probe(facade)
+    hdr._current_mode = lambda: 'tonemap'
+    hdr._check_system_hdr = lambda: False
+
+    hdr._apply_hdr_on_file_loaded()
+
+    verdict = facade._last_color_verdict
+    assert verdict is not None and verdict.hdr_type == IPTV_HLG
+    assert HLG_INFER_FILTER in facade._shader.filters
+    assert facade.props['tone-mapping'] == 'bt.2446a'

@@ -246,8 +246,8 @@ class MpvPlayerController(QObject):
     def _apply_disable_config(self, system_hdr=None):
         return self._hdr._apply_disable_config(system_hdr)
 
-    def _apply_wcg_config(self, system_hdr=None):
-        return self._hdr._apply_wcg_config(system_hdr)
+    def _apply_wcg_config(self):
+        return self._hdr._apply_wcg_config()
 
     def _reset_hdr_params(self):
         return self._hdr._reset_hdr_params()

@@ -300,16 +300,25 @@ class StreamQualityDialog(FloatingDialog):
                 info.get('video_format', '') or '',
                 info.get('color_primaries', '') or ''
             )
-            inferred_suffix = ('（推断）' if info.get('color_inferred') else '')
+            if info.get('color_inferred'):
+                inferred_label = (tr('properties_hdr_inferred_iptv', 'IPTV 推断')
+                                  if info.get('color_iptv_hlg')
+                                  else tr('properties_hdr_inferred', '推断'))
+                inferred_suffix = f'（{inferred_label}）'
+            else:
+                inferred_suffix = ''
             self._set('hdr_type', (hdr_type or 'SDR') + inferred_suffix)
             if info.get('color_suspicious') or info.get('color_inferred'):
                 note = info.get('color_note', '') or ''
                 note_key = info.get('color_note_key', '') or ''
                 if note_key:
                     note = tr(note_key, note)
-                label = (tr('stream_quality_color_suspect', '可疑')
-                         if info.get('color_suspicious')
-                         else tr('properties_hdr_inferred', '推断'))
+                if info.get('color_suspicious'):
+                    label = tr('stream_quality_color_suspect', '可疑')
+                elif info.get('color_iptv_hlg'):
+                    label = tr('properties_hdr_inferred_iptv', 'IPTV 推断')
+                else:
+                    label = tr('properties_hdr_inferred', '推断')
                 self._set('color_note', label + (f': {note}' if note else ''))
             else:
                 self._set('color_note', tr('stream_quality_color_ok', '正常'))

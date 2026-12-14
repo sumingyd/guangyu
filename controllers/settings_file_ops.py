@@ -1919,18 +1919,18 @@ class SettingsFileOperations:
         hdr_combo.setCurrentIndex(selected_hdr_idx)
         layout.addRow(self._form_label(tr("hdr_output_mode_colon", "HDR Output:")), hdr_combo)
 
-        # HLG 自动推断：默认关闭，只有“传递函数缺失 + BT.2020 原色/矩阵”的流才生效。
-        # 8 位兼容档只是近似，必须在界面上把代价说清楚。
+        # HLG 自动推断：默认“自动”，只有“传递函数缺失 + BT.2020 原色/矩阵”的流才生效。
+        # 8 位近似档只是估算，必须在界面上把代价说清楚；“不推断”留给排障。
         hlg_infer_combo = QComboBox()
         hlg_infer_combo.setObjectName("hlg_infer_mode_combo")
         hlg_infer_items = [
-            ('off', tr("hlg_infer_off", "Off (default)")),
-            ('strict', tr("hlg_infer_strict", "Only >8bit sources")),
-            ('compat', tr("hlg_infer_compat", "8bit sources too (approximate)")),
+            ('auto', tr("hlg_infer_auto", "Automatic (default)")),
+            ('compat', tr("hlg_infer_compat", "8-bit approximate")),
+            ('never', tr("hlg_infer_never", "Never (troubleshooting)")),
         ]
         from utils.color_tags import normalize_hlg_infer_mode
         current_infer = normalize_hlg_infer_mode(
-            playback_settings.get('hlg_infer_mode', 'off'))
+            playback_settings.get('hlg_infer_mode', 'auto'))
         selected_infer_idx = 0
         for i, (val, label) in enumerate(hlg_infer_items):
             hlg_infer_combo.addItem(label, val)
@@ -1942,10 +1942,10 @@ class SettingsFileOperations:
         hlg_infer_hint = QLabel(tr(
             "hlg_infer_hint",
             "部分 IPTV 4K 组播流没有声明传递函数，会被当成 SDR 解码导致整片发白。"
-            "开启后仅在“传递函数缺失 + BT.2020 原色 + BT.2020 NCL 矩阵 + 位深大于 8”"
-            "同时成立时才按 HLG 处理，并在画面上标注“HLG（推断）”。"
-            "8 位档接受运营商转码成 NV12/YUV420P 的流（只是近似，暗部可能有轻微色带）。"
-            "也可以只对单个频道开启。"
+            "默认仅在“传递函数缺失 + BT.2020 原色 + BT.2020 NCL 矩阵 + 位深大于 8”"
+            "同时成立时才按 HLG 处理，并标注为“HLG（IPTV 推断）”。"
+            "“8 位近似”也接受运营商转成 NV12/YUV420P 的流（只是近似，暗部可能有轻微色带）；"
+            "“不推断”只用于排障，选它不会改变任何画面。也可以只对单个频道设置。"
         ))
         hlg_infer_hint.setWordWrap(True)
         hlg_infer_hint.setObjectName("settingsHint")
@@ -3364,7 +3364,7 @@ class SettingsFileOperations:
             settings['hdr_output_mode'] = combo.currentData() if combo.currentData() is not None else 'disable'
         combo = dialog.findChild(QComboBox, "hlg_infer_mode_combo")
         if combo is not None:
-            settings['hlg_infer_mode'] = combo.currentData() or 'off'
+            settings['hlg_infer_mode'] = combo.currentData() or 'auto'
         combo = dialog.findChild(QComboBox, "hlg_peak_mode_combo")
         spin = dialog.findChild(QSpinBox, "hlg_peak_spin")
         if combo is not None:

@@ -41,10 +41,13 @@ PLAYBACK_SETTINGS_DEFAULTS = {
     'hdr_output_mode': 'disable',
     # HLG 目标峰值：0=自动（面板峰值），>0=手动指定 nit
     'hlg_target_peak': 0,
-    # HLG 自动推断（默认关闭）：片源没声明传递函数、但原色/矩阵都是 BT.2020
-    # 且位深足够时按 HLG 处理。off=关闭，strict=仅 >8bit，compat=8bit 也接受
-    # （近似，暗部可能有轻微色带）。单频道可在右键菜单里单独覆盖。
-    'hlg_infer_mode': 'off',
+    # HLG 自动推断（默认开启）：片源没声明传递函数、但原色/矩阵都是 BT.2020
+    # 且位深足够时按 HLG 处理，判定为独立的 IPTV_HLG 分类。
+    # auto=自动（默认，只接受 >8bit），compat=8 位近似，never=不推断（排障）。
+    # 单频道可在右键菜单里单独覆盖。
+    'hlg_infer_mode': 'auto',
+    # 老配置的一次性迁移标记：旧版 off/strict 一律改成 auto，只执行一次
+    'hlg_infer_auto_migrated': False,
     'queue_mode': 'none',
     'http_referer': '',
     'http_proxy': '',
@@ -754,6 +757,17 @@ class ConfigManager(Singleton):
                     result[key] = default
             else:
                 result[key] = raw
+        # HLG 推断档位的一次性迁移：旧版默认是 off / strict，新口径默认“自动”。
+        # 只覆盖旧值，compat 与用户明确选的 never 保持不动；标记只置位一次，
+        # 重复执行不会反复改写用户的选择。
+        if not self._parse_bool(self.get_value('Playback', 'hlg_infer_auto_migrated')):
+            legacy = str(result.get('hlg_infer_mode', '') or '').strip().lower()
+            if legacy in ('', 'off', 'strict', 'on', '1', 'true', 'yes'):
+                result['hlg_infer_mode'] = 'auto'
+                missing_keys['hlg_infer_mode'] = 'auto'
+            result['hlg_infer_auto_migrated'] = True
+            missing_keys['hlg_infer_auto_migrated'] = 'True'
+            need_save = True
         # 批量写入缺失的键，避免逐个 set_value 时的重复锁争用
         if missing_keys:
             with self._lock:

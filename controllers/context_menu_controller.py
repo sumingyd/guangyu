@@ -1174,7 +1174,7 @@ class ContextMenuController:
         infer_menu.setStyleSheet(AppStyles.player_menu_bar_style())
         from utils.color_tags import normalize_hlg_infer_mode, HLG_INFER_INHERIT
         global_mode = normalize_hlg_infer_mode(
-            pc._playback_settings.get('hlg_infer_mode', 'off') if pc else 'off')
+            pc._playback_settings.get('hlg_infer_mode', 'auto') if pc else 'auto')
         current_infer = HLG_INFER_INHERIT
         infer_url = getattr(pc, 'current_url', '') if pc else ''
         settings_ctrl = getattr(self._facade.window, 'playback_settings_ctrl', None)
@@ -1188,9 +1188,9 @@ class ContextMenuController:
             (HLG_INFER_INHERIT,
              tr("ctx_hlg_infer_inherit", "Follow global ({mode})").format(
                  mode=tr(f"hlg_infer_{global_mode}", global_mode))),
-            ('off', tr("ctx_hlg_infer_off", "Off")),
-            ('strict', tr("ctx_hlg_infer_strict", "Only >8bit sources")),
-            ('compat', tr("ctx_hlg_infer_compat", "8bit sources too (approximate)")),
+            ('auto', tr("ctx_hlg_infer_auto", "Automatic")),
+            ('compat', tr("ctx_hlg_infer_compat", "8-bit approximate")),
+            ('never', tr("ctx_hlg_infer_never", "Never (troubleshooting)")),
         ]
         infer_group = QActionGroup(infer_menu)
         infer_group.setExclusive(True)

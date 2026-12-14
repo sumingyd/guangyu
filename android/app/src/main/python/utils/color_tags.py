@@ -11,7 +11,7 @@ HEVC SPS 的原始 VUI 值纠偏——真实片源里 SPS 往往仍保留正确�
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # 归一化后的传递函数
 TRANSFER_PQ = 'pq'
@@ -25,13 +25,26 @@ REASON_BT2020_SDR_PEAK0 = 'color_tag_bt2020_sdr_peak0'
 REASON_BT2020_UNKNOWN_PEAK = 'color_tag_bt2020_unknown_peak'
 REASON_BT2020_MATRIX_MISMATCH = 'color_tag_bt2020_matrix_mismatch'
 
-# HLG 自动推断（默认关闭）：传递函数没声明时，只有“原色/矩阵都是 BT.2020 且
+# HLG 自动推断（默认“自动”）：传递函数没声明时，只有“原色/矩阵都是 BT.2020 且
 # 位深足够”这一组标签才敢按 HLG 处理，其余一律不动。
-HLG_INFER_OFF = 'off'
-HLG_INFER_STRICT = 'strict'
+# auto=自动（默认，只接受 >8bit）；compat=8 位近似；never=不推断（排障用）。
+HLG_INFER_AUTO = 'auto'
 HLG_INFER_COMPAT = 'compat'
-HLG_INFER_MODES = (HLG_INFER_OFF, HLG_INFER_STRICT, HLG_INFER_COMPAT)
+HLG_INFER_NEVER = 'never'
+HLG_INFER_MODES = (HLG_INFER_AUTO, HLG_INFER_COMPAT, HLG_INFER_NEVER)
 HLG_INFER_INHERIT = 'inherit'
+
+# 推断出来的 HLG 是独立分类：片源没有声明传递函数，按 BT.2020 + 位深推测得来，
+# 不是片源元数据。展示层按“HLG（IPTV 推断）”呈现，内部值 iptv-hlg。
+IPTV_HLG = 'IPTV_HLG'
+IPTV_HLG_KEY = 'iptv-hlg'
+SOURCE_INFERRED = 'inferred'
+
+# 推断档的两个固定假设：源峰值按 1000nit 处理，SDR 输出白点固定 100nit。
+# 推断出来的流拿不到可靠的 maxCLL，不能跟面板峰值走，否则同一路流在不同
+# 设备上亮度不一致。
+IPTV_HLG_ASSUMED_PEAK = 1000
+IPTV_HLG_SDR_WHITE = 100
 
 REASON_HLG_INFER_10BIT = 'color_tag_hlg_inferred_10bit'
 REASON_HLG_INFER_8BIT = 'color_tag_hlg_inferred_8bit'
@@ -50,13 +63,13 @@ _REASON_TEXT = {
 class ColorVerdict:
     """一次色彩判定的结果。"""
 
-    hdr_type: str            # DV / HDR10 / HLG / WCG / SDR
+    hdr_type: str            # DV / HDR10 / HLG / IPTV_HLG / WCG / SDR
     base_transfer: str       # pq / hlg / sdr，渲染分支直接用它，避免再按 gamma 猜
     suspicious: bool
     reason_key: str
     transfer: str            # 归一化后的传递函数
     primaries: str           # 归一化后的原色
-    source: str              # tags / sps
+    source: str              # tags / sps / inferred
     raw_transfer: str        # 原始标签，便于日志排查
     # 该判定是否来自“HLG 自动推断”（片源没有声明传递函数时的推测，不是片源元数据）
     inferred: bool = False
@@ -64,6 +77,11 @@ class ColorVerdict:
     @property
     def reason_text(self) -> str:
         return _REASON_TEXT.get(self.reason_key, '')
+
+    @property
+    def display_type(self) -> str:
+        """展示层类型：推断出来的 HLG 仍显示 HLG，再单独标注“IPTV 推断”。"""
+        return 'HLG' if self.hdr_type == IPTV_HLG else self.hdr_type
 
 
 def normalize_primaries(value: str) -> str:
@@ -238,7 +256,7 @@ class HlgInferResult:
     """HLG 推断结果：hit 为 False 时其余字段无意义。"""
 
     hit: bool
-    tier: str        # '' / strict（>8bit）/ compat（8bit 近似）
+    tier: str        # '' / auto（>8bit）/ compat（8bit 近似）
     bit_depth: int
     reason_key: str
 
@@ -249,13 +267,31 @@ class HlgInferResult:
 
 _MISS = HlgInferResult(False, '', 0, '')
 
+# 片源“已声明”的传递函数只有 PQ、HLG 和明确的 BT.709。BT.2020-10/12 在很多
+# 运营商流里只是矩阵/容器默认值，并不代表真实传递函数，按“未声明”处理。
+_DECLARED_TRANSFERS = (TRANSFER_PQ, TRANSFER_HLG)
+
+
+def transfer_declared(raw_transfer) -> bool:
+    """片源是否明确声明了传递函数（只认 PQ / HLG / 明确 BT.709）。"""
+    text = str(raw_transfer or '').strip().lower()
+    if not text:
+        return False
+    bucket = normalize_transfer(text)
+    if bucket in _DECLARED_TRANSFERS:
+        return True
+    if bucket == TRANSFER_SDR:
+        return ('bt709' in text or 'bt.709' in text or text == '1')
+    return False
+
 
 def infer_hlg(primaries, colormatrix, transfer, bit_depth,
               *, declared: bool = False) -> HlgInferResult:
     """按四个条件推断 HLG：传递函数缺失 + BT.2020 原色 + BT.2020 NCL + 位深。
 
     四个条件同时成立才返回 hit；``declared`` 为 True 表示片源明确声明过传递
-    函数（例如 SPS 里写了 bt.1886），此时不再推断，避免把正常 SDR 片源改成 HDR。
+    函数（PQ / HLG / 明确 BT.709），此时不再推断，避免把正常 SDR 片源改成 HDR。
+    ``bt2020-10/12`` 不算声明，按缺失处理。
 
     位深 8 位（运营商转成 NV12/YUV420P 的流）单独给 ``compat`` 档：只是近似，
     暗部可能有轻微色带，必须由调用方在提示里说明。
@@ -270,25 +306,42 @@ def infer_hlg(primaries, colormatrix, transfer, bit_depth,
         return HlgInferResult(False, '', depth, '')
     if normalize_matrix(colormatrix) != 'bt2020nc':
         return HlgInferResult(False, '', depth, '')
-    # 传递函数“缺失”有两种表现：完全没给（unknown/空），或直接落到了 SDR 回退值
-    # （bt.1886 / gamma2.2）。显式声明成 bt2020-10/12 的 SDR 不算缺失。
-    if normalize_transfer(transfer) not in (TRANSFER_UNKNOWN, TRANSFER_SDR):
+    # 传递函数“缺失”有三种表现：完全没给（unknown/空）、落到了 SDR 回退值
+    # （bt.1886 / gamma2.2），或只写了 BT.2020-10/12 这个容器默认值。
+    if normalize_transfer(transfer) not in (
+            TRANSFER_UNKNOWN, TRANSFER_SDR, TRANSFER_BT2020_SDR):
         return HlgInferResult(False, '', depth, '')
     if depth > 8:
-        return HlgInferResult(True, HLG_INFER_STRICT, depth, REASON_HLG_INFER_10BIT)
+        return HlgInferResult(True, HLG_INFER_AUTO, depth, REASON_HLG_INFER_10BIT)
     if depth == 8:
         return HlgInferResult(True, HLG_INFER_COMPAT, depth, REASON_HLG_INFER_8BIT)
     return HlgInferResult(False, '', depth, '')
+
+
+def mark_iptv_hlg(verdict: ColorVerdict, result: HlgInferResult) -> ColorVerdict:
+    """把推断命中的判定改写成独立的 IPTV_HLG 分类。"""
+    return replace(
+        verdict,
+        hdr_type=IPTV_HLG,
+        base_transfer=TRANSFER_HLG,
+        suspicious=False,
+        reason_key=result.reason_key,
+        source=SOURCE_INFERRED,
+        inferred=True,
+    )
 
 
 def normalize_hlg_infer_mode(mode) -> str:
     value = str(mode or '').strip().lower()
     if value in HLG_INFER_MODES:
         return value
-    # 兼容布尔写法（老配置/命令行只写 on/off 时按严格档处理）
-    if value in ('on', '1', 'true', 'yes'):
-        return HLG_INFER_STRICT
-    return HLG_INFER_OFF
+    if value in ('8bit', '8-bit', 'approximate'):
+        return HLG_INFER_COMPAT
+    if value in ('never', 'disable', 'disabled', 'stop'):
+        return HLG_INFER_NEVER
+    # 旧版的 off / strict / on 以及空值、未知值：一律按默认“自动”处理。
+    # 老配置的一次性迁移也会写入 auto，这里是兜底，避免残留旧值让推断失效。
+    return HLG_INFER_AUTO
 
 
 def resolve_hlg_infer_mode(global_mode, per_url_mode=None) -> str:
@@ -304,11 +357,12 @@ def hlg_infer_applies(mode, result: HlgInferResult) -> bool:
     if not result.hit:
         return False
     mode = normalize_hlg_infer_mode(mode)
+    if mode == HLG_INFER_NEVER:
+        return False
     if mode == HLG_INFER_COMPAT:
         return True
-    if mode == HLG_INFER_STRICT:
-        return result.tier == HLG_INFER_STRICT
-    return False
+    return result.tier == HLG_INFER_AUTO
+
 
 
 # ==================== HEVC SPS 解析 ====================
