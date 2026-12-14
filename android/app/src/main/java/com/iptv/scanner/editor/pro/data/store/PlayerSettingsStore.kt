@@ -288,6 +288,26 @@ class PlayerSettingsStore(
     }
 
     // -----------------------------------------------------------------
+    // HLG 自动推断（默认关闭）
+    // 部分 IPTV 4K 组播流不声明传递函数，会被当成 SDR 解码导致整片发白；
+    // 开启后只在“传递函数缺失 + BT.2020 原色/矩阵 + 位深足够”时按 HLG 处理。
+    // -----------------------------------------------------------------
+
+    fun getHlgInferMode(): String =
+        prefs.getString(KEY_HLG_INFER_MODE, DEFAULT_HLG_INFER_MODE) ?: DEFAULT_HLG_INFER_MODE
+
+    fun setHlgInferMode(mode: String) {
+        prefs.edit().putString(KEY_HLG_INFER_MODE, mode).apply()
+    }
+
+    /** “看着像 HLG 但没开”只提示一次，标记持久化避免每次换台都弹 */
+    fun isHlgInferHintShown(): Boolean = prefs.getBoolean(KEY_HLG_INFER_HINT_SHOWN, false)
+
+    fun setHlgInferHintShown(shown: Boolean) {
+        prefs.edit().putBoolean(KEY_HLG_INFER_HINT_SHOWN, shown).apply()
+    }
+
+    // -----------------------------------------------------------------
     // 视频增强（运动补偿 / 分辨率提升 / 着色器）
     // 与 PC 端 VideoEQ 配置一致：面板重开、切台、重启后仍需保持
     // -----------------------------------------------------------------
@@ -521,7 +541,8 @@ class PlayerSettingsStore(
                 playerType = obj.optString("player_type").takeIf { it.isNotEmpty() },
                 vo = obj.optString("vo").takeIf { it.isNotEmpty() },
                 hwdec = obj.optString("hwdec").takeIf { it.isNotEmpty() },
-                hdrMode = obj.optString("hdr_mode").takeIf { it.isNotEmpty() }
+                hdrMode = obj.optString("hdr_mode").takeIf { it.isNotEmpty() },
+                hlgInferMode = obj.optString("hlg_infer_mode").takeIf { it.isNotEmpty() }
             )
         } catch (e: Exception) { null }
     }
@@ -532,6 +553,7 @@ class PlayerSettingsStore(
             settings.vo?.let { put("vo", it) }
             settings.hwdec?.let { put("hwdec", it) }
             settings.hdrMode?.let { put("hdr_mode", it) }
+            settings.hlgInferMode?.let { put("hlg_infer_mode", it) }
         }
         prefs.edit().putString("$KEY_CHANNEL_SETTINGS_PREFIX$idx", obj.toString()).apply()
     }
@@ -556,6 +578,7 @@ class PlayerSettingsStore(
             .remove(KEY_RENDER_USER_CHOSEN)
             .remove(KEY_PLAYER_TYPE)
             .remove(KEY_HDR_MODE)
+            .remove(KEY_HLG_INFER_MODE)
             .remove(KEY_VIDEO_MC_STRENGTH)
             .remove(KEY_VIDEO_MC_FPS)
             .remove(KEY_VIDEO_SR_SCALE)
@@ -597,6 +620,11 @@ class PlayerSettingsStore(
         private const val DEFAULT_PLAYER_TYPE = "MPV"
         private const val KEY_HDR_MODE = "hdr_output_mode"
         private const val DEFAULT_HDR_MODE = "disable"
+
+        // HLG 自动推断：off / strict（>8bit）/ compat（8bit 近似）
+        private const val KEY_HLG_INFER_MODE = "hlg_infer_mode"
+        private const val DEFAULT_HLG_INFER_MODE = "off"
+        private const val KEY_HLG_INFER_HINT_SHOWN = "hlg_infer_hint_shown"
 
         // 视频增强持久化（与 PC 端 VideoEQ 键语义对齐）
         private const val KEY_VIDEO_MC_STRENGTH = "video_mc_strength"

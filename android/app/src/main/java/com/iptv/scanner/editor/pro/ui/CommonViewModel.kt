@@ -378,6 +378,94 @@ internal fun AppViewModel.setColorCompatMode(enabled: Boolean) {
     Log.i(AppViewModel.TAG, "色彩兼容模式切换：$enabled")
 }
 
+/**
+ * 切换全局 HLG 推断档位（off / strict / compat）。
+ *
+ * 立即对当前已加载的片源重新判定：命中就加 setparams 滤镜，取消就移除。
+ */
+internal fun AppViewModel.setHlgInferMode(mode: String) {
+    val normalized = mode.lowercase().let { if (it == "strict" || it == "compat") it else "off" }
+    if (_hlgInferMode.value == normalized) return
+    userPrefs.setHlgInferMode(normalized)
+    _hlgInferMode.value = normalized
+    if (mpv.fileLoaded.value) {
+        applyHdrOnFileLoaded(recheck = true)
+    }
+    showOsd("HLG 推断", when (normalized) {
+        "strict" -> "仅位深大于 8 的片源"
+        "compat" -> "8 位片源也接受（近似，暗部可能轻微色带）"
+        else -> "关闭"
+    })
+    Log.i(AppViewModel.TAG, "HLG 推断档位切换：$normalized")
+}
+
+/**
+ * HLG 自动推断：规则在共享 Python（utils/color_tags.py），Kotlin 只拿结论。
+ *
+ * 返回 true 表示已按 HLG 接管渲染（调用方跳过 WCG/SDR 分支）。
+ * applies=false 时绝不修改播放参数；命中但没开启时只提示一次。
+ */
+internal fun AppViewModel.applyHlgInferenceIfNeeded(
+    mpv: Player,
+    gamma: String,
+    prim: String,
+    cm: String,
+): Boolean {
+    val pixelFormat = runCatching { mpv.getPropertyString("video-format") ?: "" }.getOrDefault("")
+    val obj = runCatching {
+        val raw = com.chaquo.python.Python.getInstance()
+            .getModule("android_bridge")
+            .callAttr(
+                "hlg_infer_decide", prim, cm, gamma, pixelFormat,
+                _hlgInferMode.value, currentHlgInferOverride ?: "", 0
+            ).toString()
+        org.json.JSONObject(raw)
+    }.getOrNull()
+    if (obj == null || obj.has("error")) {
+        return false
+    }
+    val applies = obj.optBoolean("applies", false)
+    // 没命中就清掉上一条流留下的滤镜，避免跨频道串味
+    if (!applies) {
+        if (hlgInferFilterActive) {
+            runCatching { mpv.command(arrayOf("vf", "remove", HLG_INFER_FILTER_LABEL)) }
+            hlgInferFilterActive = false
+            Log.i(AppViewModel.TAG, "HLG 推断：取消滤镜（本片源不再命中）")
+        }
+        if (obj.optBoolean("hit", false) && _hlgInferMode.value == "off"
+            && currentHlgInferOverride.isNullOrEmpty()
+            && !runCatching { userPrefs.isHlgInferHintShown() }.getOrDefault(true)
+        ) {
+            // 只提示一次，且不修改任何播放参数
+            runCatching { userPrefs.setHlgInferHintShown(true) }
+            showOsd("该流可能缺少 HLG 色彩标识", "可在播放器设置里开启 HLG 推断")
+            Log.i(AppViewModel.TAG, "HLG 推断：检测到疑似 HLG 流，但功能未开启（仅提示一次）")
+        }
+        return false
+    }
+
+    if (!hlgInferFilterActive) {
+        // lavfi 滤镜需要 copy-back，原生硬解(auto)拿不到帧数据
+        val hwdec = runCatching { mpv.getPropertyString("hwdec") ?: "" }.getOrDefault("")
+        if (hwdec == "auto") {
+            runCatching { mpv.setPropertyString("hwdec", "auto-copy") }
+            Log.i(AppViewModel.TAG, "HLG 推断需要视频滤镜，硬解 auto → auto-copy")
+        }
+        runCatching { mpv.command(arrayOf("vf", "add", HLG_INFER_FILTER)) }
+        hlgInferFilterActive = true
+    }
+    val tier = obj.optString("tier", "")
+    if (tier == "compat") {
+        showOsd("HLG（推断·8bit 近似）", "暗部可能有轻微色带")
+        Log.w(AppViewModel.TAG, "HLG 推断命中 8 位兼容档：${obj.optString("reason_text", "")}")
+    } else {
+        showOsd("HLG（推断）")
+        Log.i(AppViewModel.TAG, "HLG 推断命中 ${obj.optInt("bit_depth", 0)}bit：" +
+            obj.optString("reason_text", ""))
+    }
+    return true
+}
+
 internal fun AppViewModel.setVisualizerStyle(style: Int) {
     val value = style.coerceIn(0, 3)
     if (_visualizerStyle.value == value) return
@@ -409,6 +497,12 @@ private val HDR_RECHECK_DELAYS_MS = longArrayOf(700, 1600, 3200)
 internal const val DV_SUPPORTED = "supported"
 internal const val DV_UNSUPPORTED = "unsupported"
 internal const val DV_UNKNOWN = "unknown"
+
+/** HLG 推断滤镜：让 mpv 按 HLG 解释没有声明传递函数的 BT.2020 片源 */
+internal const val HLG_INFER_FILTER_LABEL = "@iptv_hlg"
+internal const val HLG_INFER_FILTER =
+    "$HLG_INFER_FILTER_LABEL:lavfi=[setparams=color_primaries=bt2020:" +
+        "colorspace=bt2020nc:color_trc=arib-std-b67]"
 
 /**
  * 屏幕链路能否把杜比视界原样送出去。
@@ -561,11 +655,14 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
         // 与 PC 端 utils/color_tags.py 同一套规则：峰值 0 的 BT.2020+SDR 视为可疑
         // 标签，不再判 WCG；峰值 >1 的 BT.2020 按 HLG 兜底且渲染也走 HLG。
         val verdict = detectColorVerdict(cm, gamma, peak, prim)
-        val isPq = verdict.baseTransfer == "pq"
-        val isHlg = verdict.baseTransfer == "hlg"
-        val isHdr = verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" ||
+        // HLG 推断：规则本体在 utils/color_tags.py（通过桥接调用），命中也只加滤镜，
+        // 不改模式设置；未开启时最多提示一次。
+        val hlgInferred = applyHlgInferenceIfNeeded(mpv, gamma, prim, cm)
+        val isPq = !hlgInferred && verdict.baseTransfer == "pq"
+        val isHlg = hlgInferred || verdict.baseTransfer == "hlg"
+        val isHdr = hlgInferred || verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" ||
             verdict.hdrType == "HLG" || verdict.hdrType == "DV"
-        val isWcg = verdict.hdrType == "WCG"
+        val isWcg = !hlgInferred && verdict.hdrType == "WCG"
         // 杜比视界：mpv 把 DV 片源的 colormatrix 报成 dolbyvision；有些通路读不到这个
         // 标记，此时以扫描阶段登记的 profile 为准（仅在确认是 HDR 基础层时采信，
         // 避免同一地址内容变化后旧 profile 把 SDR 误判成杜比）
@@ -574,7 +671,8 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
 
         Log.i(AppViewModel.TAG, "HDR 检测：gamma=$gamma, primaries=$prim, sig_peak=$peak, " +
             "type=${verdict.hdrType}, isHdr=$isHdr, isWcg=$isWcg, isPq=$isPq, " +
-            "isHlg=$isHlg, isDv=$isDv, suspicious=${verdict.suspicious}")
+            "isHlg=$isHlg, isDv=$isDv, suspicious=${verdict.suspicious}, " +
+            "hlgInferred=$hlgInferred")
         if (verdict.suspicious) {
             Log.w(AppViewModel.TAG, "色彩标签可疑：${verdict.reason}")
             showOsd("色彩标签可疑，已保留 BT.2020")

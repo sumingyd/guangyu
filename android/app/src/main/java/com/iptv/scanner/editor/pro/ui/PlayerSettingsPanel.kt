@@ -426,6 +426,7 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
     val currentVo by viewModel.currentVo.collectAsState()
     val actualVo by viewModel.actualVo.collectAsState()
     val colorCompatMode by viewModel.colorCompatMode.collectAsState()
+    val hlgInferMode by viewModel.hlgInferMode.collectAsState()
     val visualizerStyle by viewModel.visualizerStyle.collectAsState()
     val epgTz by viewModel.epgTimezoneOffset.collectAsState()
     val epgCache by viewModel.epgCacheSchedule.collectAsState()
@@ -566,6 +567,36 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
         )
     }
     Spacer(modifier = Modifier.height(6.dp))
+
+    // HLG 自动推断（默认关闭）：只在“传递函数缺失 + BT.2020 原色/矩阵 + 位深足够”时生效
+    SectionTitle("HLG 推断")
+    Spacer(modifier = Modifier.height(4.dp))
+    SectionDesc("部分 IPTV 4K 组播流没有声明传递函数，会被当成 SDR 解码导致整片发白。" +
+        "开启后仅在“传递函数缺失 + BT.2020 原色 + BT.2020 NCL 矩阵 + 位深大于 8”同时成立时按 HLG 处理，" +
+        "并在画面上标注“HLG（推断）”。8 位档接受运营商转成 NV12/YUV420P 的流，只是近似、暗部可能有轻微色带")
+    Spacer(modifier = Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = hlgInferMode == "off",
+            onClick = { viewModel.setHlgInferMode("off") },
+            label = { Text("关闭") },
+            modifier = Modifier.rowStartFocus().tvFocusBorder()
+        )
+        FilterChip(
+            selected = hlgInferMode == "strict",
+            onClick = { viewModel.setHlgInferMode("strict") },
+            label = { Text("仅 >8bit") },
+            modifier = Modifier.tvFocusBorder()
+        )
+        FilterChip(
+            selected = hlgInferMode == "compat",
+            onClick = { viewModel.setHlgInferMode("compat") },
+            label = { Text("8bit 也接受") },
+            modifier = Modifier.rowEndFocus().tvFocusBorder()
+        )
+    }
+    Spacer(modifier = Modifier.height(6.dp))
+
     // 颜色管线诊断：用户反馈过曝/发灰时直接看这行对号（不依赖信息弹窗里新增字段）
     val colorDiag = remember(colorCompatMode, actualVo) {
         runCatching {

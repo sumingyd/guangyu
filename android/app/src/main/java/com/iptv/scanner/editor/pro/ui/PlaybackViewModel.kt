@@ -1139,6 +1139,10 @@ internal fun AppViewModel.extractHost(url: String): String? {
 internal fun AppViewModel.applyChannelSettingsIfNeeded(idx: Int) {
     if (!userPrefs.isPerChannelPlayerSettings()) return
     val settings = userPrefs.getChannelSettings(idx) ?: return
+    // 频道级 HLG 推断覆盖：null 表示跟随全局
+    currentHlgInferOverride = settings.hlgInferMode?.lowercase()?.takeIf {
+        it == "off" || it == "strict" || it == "compat"
+    }
 
     // 1. 应用 vo/hwdec（会触发 mpv 重新加载，随后 playFile 加载新频道）
     settings.vo?.let { vo ->
@@ -1178,7 +1182,8 @@ internal fun AppViewModel.autoSaveCurrentSettingsToChannel(idx: Int) {
         playerType = PlayerType.MPV.name,
         vo = _currentVo.value,
         hwdec = _currentHwdec.value,
-        hdrMode = _hdrMode.value.name.lowercase()
+        hdrMode = _hdrMode.value.name.lowercase(),
+        hlgInferMode = currentHlgInferOverride
     )
     userPrefs.setChannelSettings(idx, settings)
     Log.i(AppViewModel.TAG, "autoSaveCurrentSettingsToChannel: idx=$idx, settings=$settings")

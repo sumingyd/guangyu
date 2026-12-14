@@ -361,7 +361,9 @@ val playerType: String? = null,
     /** 硬件解码模式（auto-copy / auto / no / mediacodec），null=全局默认 */
     val hwdec: String? = null,
     /** HDR 输出模式（disable / auto / tonemap / passthrough），null=全局默认 */
-    val hdrMode: String? = null
+    val hdrMode: String? = null,
+    /** HLG 自动推断档位（off / strict / compat / inherit），null=跟随全局 */
+    val hlgInferMode: String? = null
 )
 
 // -----------------------------------------------------------------

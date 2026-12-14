@@ -18,14 +18,22 @@ from PySide6.QtCore import QTimer
 
 import os
 import threading
+from dataclasses import replace
 
 from core.log_manager import global_logger as logger
 from utils.color_tags import (
+    HLG_INFER_COMPAT,
+    HLG_INFER_OFF,
+    TRANSFER_HLG,
     TRANSFER_SDR,
     TRANSFER_UNKNOWN,
     analyze_color_tags,
+    bit_depth_from_pixfmt,
+    hlg_infer_applies,
+    infer_hlg,
     normalize_primaries,
     normalize_transfer,
+    resolve_hlg_infer_mode,
 )
 from utils.platform_utils import is_windows, is_macos, is_android, is_linux
 
@@ -34,6 +42,16 @@ HDR_MODE_TONEMAP = 'tonemap'
 HDR_MODE_DISABLE = 'disable'
 HDR_MODES = (HDR_MODE_PASSTHROUGH, HDR_MODE_TONEMAP, HDR_MODE_DISABLE)
 _LEGACY_HDR_MODE_MAP = {'auto': HDR_MODE_PASSTHROUGH, 'scrgb': HDR_MODE_PASSTHROUGH}
+
+# HLG 推断命中后下发给 mpv 的滤镜标签与命令：setparams 让 mpv 按 HLG 解码/渲染，
+# 原来的 VUI 缺失不影响后续色彩管理。
+HLG_INFER_FILTER_LABEL = '@iptv_hlg'
+HLG_INFER_FILTER = (
+    f'{HLG_INFER_FILTER_LABEL}:lavfi=[setparams=color_primaries=bt2020:'
+    'colorspace=bt2020nc:color_trc=arib-std-b67]'
+)
+# “看着像 HLG 但功能没开”的提示只弹一次，标记落在配置里
+HLG_INFER_HINT_KEY = 'hlg_infer_hint_shown'
 
 
 def normalize_hdr_mode(mode) -> str:
@@ -100,6 +118,9 @@ class MpvHdr:
 
             verdict = analyze_color_tags(
                 vp_cm, vp_gamma, vp_peak, vp_prim, recovered=recovered)
+            # 传递函数缺失的 4K 组播流（BT.2020 原色 + BT.2020 NCL + >8bit）会被
+            # 当成 SDR/WCG 解码，整片发白；开启推断后补一条 setparams 让 mpv 按 HLG 处理。
+            verdict = self._apply_hlg_inference(verdict, vp_cm, vp_format)
             self._facade._last_color_verdict = verdict
             self._facade.logger.info(
                 f"HDR类型判定: {verdict.hdr_type} "
@@ -371,6 +392,144 @@ class MpvHdr:
                 show(text, 3000)
         except Exception as _e:
             logger.debug(f"显示HDR提示失败: {_e}")
+
+    # ==================== HLG 自动推断 ====================
+
+    def _apply_hlg_inference(self, verdict, colormatrix, video_format):
+        """片源没声明传递函数时，按四个条件推断 HLG 并接管渲染。
+
+        默认关闭；全局设置可被单频道覆盖。只在命中时下发 setparams 滤镜，
+        未开启时最多提示一次，绝不静默改变画面。
+        """
+        try:
+            result = infer_hlg(
+                verdict.primaries, colormatrix, verdict.transfer,
+                self._resolve_bit_depth(video_format),
+                # SPS 明确写过传递函数时不再推断，避免把正常 SDR 片源改成 HDR
+                declared=(verdict.source == 'sps'))
+            mode = resolve_hlg_infer_mode(
+                self._facade._playback_settings.get('hlg_infer_mode', HLG_INFER_OFF),
+                self._per_url_setting('hlg_infer_mode'))
+
+            if not hlg_infer_applies(mode, result):
+                self._disable_hlg_inference()
+                if not result.hit:
+                    return verdict
+                if mode == HLG_INFER_OFF:
+                    self._hint_hlg_infer_once(result)
+                else:
+                    # 严格档遇到 8 位兼容流：不猜，只留日志说明为什么不生效
+                    self._facade.logger.info(
+                        f"HLG 推断未生效：位深 {result.bit_depth}bit，当前档位 {mode}；"
+                        "8 位流的近似处理需要显式选兼容档")
+                return verdict
+
+            if not self._enable_hlg_inference():
+                return verdict
+            self._show_osd('HLG（推断）' if result.tier != HLG_INFER_COMPAT
+                           else 'HLG（推断·8bit 近似）')
+            self._facade.logger.info(
+                f"HLG 推断命中（{result.tier}, {result.bit_depth}bit）：{result.reason_text}")
+            return replace(
+                verdict,
+                hdr_type='HLG',
+                base_transfer=TRANSFER_HLG,
+                suspicious=False,
+                reason_key=result.reason_key,
+                inferred=True,
+            )
+        except Exception as e:
+            logger.debug(f"HLG 推断失败: {e}")
+            return verdict
+
+    def _resolve_bit_depth(self, video_format) -> int:
+        """位深优先按解码后的像素格式判断，取不到再问 mpv 的 bits-per-component。"""
+        depth = bit_depth_from_pixfmt(video_format)
+        if depth:
+            return depth
+        try:
+            return int(self._facade._get_mpv_property_int(
+                'video-params/bits-per-component') or 0)
+        except Exception:
+            return 0
+
+    def _per_url_setting(self, key, default=None):
+        """读取当前频道的单频道覆盖值；没有配置时返回默认值。"""
+        loader = getattr(self._facade, '_per_url_load', None)
+        if not callable(loader):
+            return default
+        try:
+            data = loader(self._facade.current_url or '') or {}
+        except Exception as _e:
+            logger.debug(f"读取频道级播放设置失败: {_e}")
+            return default
+        return data.get(key, default)
+
+    def _ensure_copyback_hwdec(self) -> bool:
+        """HLG 推断靠 lavfi 滤镜生效，原生硬解(auto)拿不到帧数据，需要 copy-back。"""
+        facade = self._facade
+        configured = str(facade._playback_settings.get('hwdec', 'auto-copy') or '')
+        if configured.strip().lower() != 'auto':
+            # 用户已经选了 copy-back / 软解，滤镜可以直接接入
+            return True
+        try:
+            current = (facade._get_mpv_property_string('hwdec') or '').strip().lower()
+        except Exception:
+            current = ''
+        if current == 'auto-copy':
+            return True
+        if facade._set_mpv_string('hwdec', 'auto-copy') < 0:
+            return False
+        facade.logger.info(
+            "HLG 推断需要视频滤镜，硬解已由 auto 切换为 copy-back(auto-copy)")
+        return True
+
+    def _enable_hlg_inference(self) -> bool:
+        facade = self._facade
+        if getattr(facade, '_hlg_infer_active', False):
+            return True
+        if not self._ensure_copyback_hwdec():
+            facade.logger.warning(
+                "HLG 推断需要 copy-back 硬解，当前无法接入滤镜，已按原标签渲染")
+            return False
+        try:
+            ret = facade._shader._add_lavfi_filter(HLG_INFER_FILTER)
+        except Exception as _e:
+            logger.debug(f"添加 HLG 推断滤镜失败: {_e}")
+            ret = -1
+        if ret != 0:
+            facade.logger.warning(f"HLG 推断滤镜添加失败(ret={ret})，按原标签渲染")
+            return False
+        facade._hlg_infer_active = True
+        return True
+
+    def _disable_hlg_inference(self):
+        """没命中/没开启时清掉残留滤镜，避免上一个频道的推断影响本频道。"""
+        facade = self._facade
+        if not getattr(facade, '_hlg_infer_active', False):
+            return
+        try:
+            facade.send_command(['vf', 'remove', HLG_INFER_FILTER_LABEL])
+        except Exception as _e:
+            logger.debug(f"移除 HLG 推断滤镜失败: {_e}")
+        facade._hlg_infer_active = False
+
+    def _hint_hlg_infer_once(self, result):
+        """检测到像 HLG 但功能没开：只提示一次，且不修改任何播放参数。"""
+        try:
+            from core.config_manager import ConfigManager
+            config = ConfigManager()
+            shown = str(config.get_value('Playback', HLG_INFER_HINT_KEY, '') or '')
+            if shown.strip().lower() in ('1', 'true', 'yes'):
+                return
+            config.set_value('Playback', HLG_INFER_HINT_KEY, 'True')
+            config.save_config()
+        except Exception as _e:
+            logger.debug(f"记录 HLG 推断提示失败: {_e}")
+        self._facade.logger.info(
+            f"该流像是 HLG（位深 {result.bit_depth}bit，无传递函数声明），"
+            "可在设置或频道右键菜单里开启“HLG 推断”")
+        self._show_osd("该流可能缺少 HLG 色彩标识，可在设置里开启 HLG 推断")
 
     def _schedule_hdr_recheck(self) -> bool:
         """video-params 未就绪时延时复查；返回 True 表示已排队（本次不处理）。"""

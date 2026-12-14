@@ -193,6 +193,9 @@ class UIController:
             except Exception:
                 hdr_type = ''
         if hdr_type:
+            if info.get('color_inferred'):
+                # 推断出来的 HLG 不是片源元数据，必须让用户看出这是推测结果
+                hdr_type = f'{hdr_type}（{tr("properties_hdr_inferred", "推断")}）'
             vline.append(f'{tr("osd_dynamic", "Dynamic")}: {hdr_type}')
         if info.get('color_suspicious'):
             note = info.get('color_note', '') or ''

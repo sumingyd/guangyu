@@ -1654,6 +1654,24 @@ internal fun markAudioPlayback() {
     val hdrMode: StateFlow<HdrMode> = _hdrMode.asStateFlow()
 
     /**
+     * HLG 自动推断档位（off / strict / compat，默认 off）。
+     *
+     * 只在“传递函数缺失 + BT.2020 原色 + BT.2020 NCL 矩阵 + 位深足够”同时成立时
+     * 才按 HLG 处理；单频道可以在频道级设置里覆盖。
+     */
+    internal val _hlgInferMode = MutableStateFlow(
+        userPrefs.getHlgInferMode().lowercase().let {
+            if (it == "strict" || it == "compat") it else "off"
+        }
+    )
+    val hlgInferMode: StateFlow<String> = _hlgInferMode.asStateFlow()
+
+    /** 单频道 HLG 推断覆盖（null/inherit=跟随全局），由频道级设置带入 */
+    internal var currentHlgInferOverride: String? = null
+    /** HLG 推断滤镜当前是否已下发；换台/重新加载后必须复位 */
+    internal var hlgInferFilterActive: Boolean = false
+
+    /**
      * 片源参数延时复查（与 PC 端 _RECHECK_DELAYS_MS 对齐）。
      *
      * FILE_LOADED 时 video-params/gamma 可能还没就绪，空值直接判“非 HDR”会把

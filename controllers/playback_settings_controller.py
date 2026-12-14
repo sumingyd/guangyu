@@ -32,6 +32,12 @@ class PlaybackSettingsController(QObject):
 
         pc = main_window.player_controller
         if pc:
+            # HDR 判定需要读当前频道的单频道开关（例如 HLG 推断），
+            # 这里把 store 的读取入口挂到播放器上，避免服务层再建一份缓存。
+            try:
+                pc._per_url_load = self._store.load_settings
+            except Exception as e:
+                logger.debug(f"挂载频道级设置读取入口失败: {e}")
             if hasattr(pc, 'file_loaded'):
                 pc.file_loaded.connect(self._on_file_loaded)
             if hasattr(pc, 'local_file_position_to_save'):
@@ -113,6 +119,33 @@ class PlaybackSettingsController(QObject):
                 pc.set_track(track_type, int(track_id))
         except Exception as e:
             logger.debug(f"设置{track_type}轨失败: {e}")
+
+    # ---------- 频道级单键设置 ----------
+    def get_url_option(self, url: str, key: str, default=None):
+        """读取某个 URL 的单频道设置项，没有配置时返回默认值。"""
+        if not url or not key:
+            return default
+        try:
+            return self._store.load_settings(url).get(key, default)
+        except Exception as e:
+            logger.debug(f"读取频道级设置失败: {e}")
+            return default
+
+    def set_url_option(self, url: str, key: str, value) -> bool:
+        """写入单个频道级设置项。
+
+        store 的写入是增量的，这里只提交一个键，不会影响该 URL 已有的
+        音量/音轨/字幕轨等偏好。
+        """
+        if not url or not key:
+            return False
+        try:
+            self._store.save_settings(url, {key: value}, self._get_name_for_url(url))
+            logger.debug(f"已保存频道级设置: {key}={value} @ {url[:60]}")
+            return True
+        except Exception as e:
+            logger.debug(f"保存频道级设置失败: {e}")
+            return False
 
     # ---------- 保存当前设置 ----------
     def save_current_settings(self):

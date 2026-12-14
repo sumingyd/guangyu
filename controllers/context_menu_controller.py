@@ -1168,6 +1168,42 @@ class ContextMenuController:
         custom.setActionGroup(peak_group)
         custom.setChecked(current_peak not in known)
 
+        # ---- HLG 推断：单频道覆盖全局设置（默认跟随全局） ----
+        hdr_menu.addSeparator()
+        infer_menu = hdr_menu.addMenu(tr("ctx_hlg_infer", "HLG Inference"))
+        infer_menu.setStyleSheet(AppStyles.player_menu_bar_style())
+        from utils.color_tags import normalize_hlg_infer_mode, HLG_INFER_INHERIT
+        global_mode = normalize_hlg_infer_mode(
+            pc._playback_settings.get('hlg_infer_mode', 'off') if pc else 'off')
+        current_infer = HLG_INFER_INHERIT
+        infer_url = getattr(pc, 'current_url', '') if pc else ''
+        settings_ctrl = getattr(self._facade.window, 'playback_settings_ctrl', None)
+        if infer_url and settings_ctrl is not None:
+            try:
+                current_infer = str(settings_ctrl.get_url_option(
+                    infer_url, 'hlg_infer_mode', HLG_INFER_INHERIT) or HLG_INFER_INHERIT).lower()
+            except Exception:
+                current_infer = HLG_INFER_INHERIT
+        infer_options = [
+            (HLG_INFER_INHERIT,
+             tr("ctx_hlg_infer_inherit", "Follow global ({mode})").format(
+                 mode=tr(f"hlg_infer_{global_mode}", global_mode))),
+            ('off', tr("ctx_hlg_infer_off", "Off")),
+            ('strict', tr("ctx_hlg_infer_strict", "Only >8bit sources")),
+            ('compat', tr("ctx_hlg_infer_compat", "8bit sources too (approximate)")),
+        ]
+        infer_group = QActionGroup(infer_menu)
+        infer_group.setExclusive(True)
+        for value, label in infer_options:
+            act = infer_menu.addAction(
+                label, lambda checked=False, v=value: self._set_hlg_infer(v))
+            act.setCheckable(True)
+            act.setActionGroup(infer_group)
+            act.setChecked(current_infer == value)
+        if pc and getattr(getattr(pc, '_last_color_verdict', None), 'inferred', False):
+            note = infer_menu.addAction(tr("ctx_hlg_infer_active", "Now: HLG (inferred)"))
+            note.setEnabled(False)
+
     def _set_hdr_mode(self, mode: str):
         """切换 HDR 输出模式（需要重新初始化 mpv）"""
         try:
@@ -1190,6 +1226,29 @@ class ContextMenuController:
                     f"{tr('osd_hdr_mode', 'HDR Mode')}: {tr(f'hdr_{mode}', mode)}")
         except Exception as e:
             logger.error(f"切换 HDR 模式失败: {e}")
+
+    def _set_hlg_infer(self, value: str):
+        """设置单频道的 HLG 推断档位（inherit=跟随全局），立即生效并持久化。"""
+        try:
+            pc = self._facade.window.player_controller
+            if not pc:
+                return
+            url = getattr(pc, 'current_url', '') or ''
+            ctrl = getattr(self._facade.window, 'playback_settings_ctrl', None)
+            if not url or ctrl is None:
+                return
+            if not ctrl.set_url_option(url, 'hlg_infer_mode', value):
+                return
+            # 档位变化后按新规则重新判定当前片源：命中加滤镜，取消则移除
+            if hasattr(pc, '_hdr'):
+                pc._hdr._apply_hdr_on_file_loaded()
+            tr = self._facade.window.language_manager.tr
+            label = tr(f"ctx_hlg_infer_{value}", value)
+            if hasattr(self._facade.window, '_show_osd_feedback'):
+                self._facade.window._show_osd_feedback(
+                    f"{tr('osd_hlg_infer', 'HLG Inference')}: {label}")
+        except Exception as e:
+            logger.error(f"设置 HLG 推断失败: {e}")
 
     def _set_hlg_peak(self, peak: int):
         """右键菜单设置 HLG 峰值：立即下发到当前播放并持久化。"""

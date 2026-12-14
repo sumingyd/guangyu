@@ -100,3 +100,99 @@ def test_h264_extradata_returns_none():
     # H.264 SPS（NAL type 7）不是 HEVC，解析器应安全返回 None
     h264 = bytes.fromhex('000000016742001e95a8280f0044fcb80000030008')
     assert parse_extradata_bytes(h264) is None
+
+
+# ==================== HLG 自动推断 ====================
+
+from utils.color_tags import (  # noqa: E402
+    HLG_INFER_COMPAT,
+    HLG_INFER_OFF,
+    HLG_INFER_STRICT,
+    bit_depth_from_pixfmt,
+    hlg_infer_applies,
+    infer_hlg,
+    normalize_hlg_infer_mode,
+    normalize_matrix,
+    resolve_hlg_infer_mode,
+)
+
+
+def test_bit_depth_from_pixfmt():
+    assert bit_depth_from_pixfmt('yuv420p10') == 10
+    assert bit_depth_from_pixfmt('p010') == 10
+    assert bit_depth_from_pixfmt('yuv420p10le') == 10
+    assert bit_depth_from_pixfmt('nv12') == 8
+    assert bit_depth_from_pixfmt('yuv420p') == 8
+    assert bit_depth_from_pixfmt('') == 0
+    # 认不出的格式不猜位深
+    assert bit_depth_from_pixfmt('unknown-fmt') == 0
+
+
+def test_normalize_matrix_split_ncl_and_cl():
+    assert normalize_matrix('bt.2020nc') == 'bt2020nc'
+    assert normalize_matrix('bt.2020ncl') == 'bt2020nc'
+    assert normalize_matrix('bt.2020c') == 'bt2020c'
+    assert normalize_matrix('bt.709') == 'bt709'
+
+
+def test_infer_hlg_hits_when_all_four_conditions_hold():
+    result = infer_hlg('bt2020', 'bt.2020nc', 'unknown', 10)
+    assert result.hit is True
+    assert result.tier == HLG_INFER_STRICT
+    assert result.bit_depth == 10
+    assert result.reason_key == 'color_tag_hlg_inferred_10bit'
+
+
+def test_infer_hlg_requires_each_condition():
+    # 原色不是 BT.2020
+    assert infer_hlg('bt709', 'bt.2020nc', 'unknown', 10).hit is False
+    # 矩阵不是 BT.2020 NCL
+    assert infer_hlg('bt2020', 'bt709', 'unknown', 10).hit is False
+    assert infer_hlg('bt2020', 'bt.2020c', 'unknown', 10).hit is False
+    # 传递函数已声明（PQ/HLG/bt2020-10）不再是“缺失”
+    assert infer_hlg('bt2020', 'bt2020nc', 'pq', 10).hit is False
+    assert infer_hlg('bt2020', 'bt2020nc', 'hlg', 10).hit is False
+    assert infer_hlg('bt2020', 'bt2020nc', 'bt2020-10', 10).hit is False
+    # 位深不足 8 位不推断
+    assert infer_hlg('bt2020', 'bt2020nc', 'unknown', 0).hit is False
+
+
+def test_infer_hlg_sdr_fallback_transfer_counts_as_missing():
+    # VUI 缺失时播放器会落到 bt.1886，这种回退值要算“缺失”
+    result = infer_hlg('bt2020', 'bt2020nc', 'bt1886', 10)
+    assert result.hit is True
+    assert result.tier == HLG_INFER_STRICT
+
+
+def test_infer_hlg_8bit_goes_to_compat_tier():
+    result = infer_hlg('bt2020', 'bt2020nc', 'unknown', 8)
+    assert result.hit is True
+    assert result.tier == HLG_INFER_COMPAT
+    assert result.reason_key == 'color_tag_hlg_inferred_8bit'
+    assert '色带' in result.reason_text
+
+
+def test_infer_hlg_respects_declared_transfer():
+    # SPS 明确写过传递函数（含 SDR）时不允许推断
+    assert infer_hlg('bt2020', 'bt2020nc', 'bt1886', 10, declared=True).hit is False
+
+
+def test_hlg_infer_mode_gating():
+    strict = infer_hlg('bt2020', 'bt2020nc', 'unknown', 10)
+    compat = infer_hlg('bt2020', 'bt2020nc', 'unknown', 8)
+    assert hlg_infer_applies(HLG_INFER_OFF, strict) is False
+    assert hlg_infer_applies(HLG_INFER_STRICT, strict) is True
+    assert hlg_infer_applies(HLG_INFER_COMPAT, strict) is True
+    # 8 位近似只在兼容档生效
+    assert hlg_infer_applies(HLG_INFER_STRICT, compat) is False
+    assert hlg_infer_applies(HLG_INFER_COMPAT, compat) is True
+
+
+def test_hlg_infer_mode_resolution_and_normalization():
+    assert normalize_hlg_infer_mode('') == HLG_INFER_OFF
+    assert normalize_hlg_infer_mode('On') == HLG_INFER_STRICT
+    assert normalize_hlg_infer_mode('compat') == HLG_INFER_COMPAT
+    assert resolve_hlg_infer_mode('off') == HLG_INFER_OFF
+    assert resolve_hlg_infer_mode('off', 'compat') == HLG_INFER_COMPAT
+    assert resolve_hlg_infer_mode('strict', 'inherit') == HLG_INFER_STRICT
+    assert resolve_hlg_infer_mode('strict', '') == HLG_INFER_STRICT

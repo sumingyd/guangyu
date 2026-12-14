@@ -3099,6 +3099,35 @@ def stream_guard_snapshot(session_id='default', now_ms=0):
         return _err(str(e))
 
 
+def hlg_infer_decide(primaries='', colormatrix='', gamma='', pixel_format='',
+                     global_mode='off', per_url_mode='', bit_depth=0):
+    """共享 HLG 推断：Android 侧只做展示与下发，规则本体在 utils/color_tags.py。
+
+    applies=True 时才允许调用方加 setparams 滤镜；applies=False 时必须保持
+    原有播放参数不动（最多按“仅提示一次”的约定告知用户）。
+    """
+    try:
+        from utils.color_tags import (
+            bit_depth_from_pixfmt, hlg_infer_applies, infer_hlg,
+            resolve_hlg_infer_mode,
+        )
+        depth = int(bit_depth or 0) or bit_depth_from_pixfmt(pixel_format)
+        result = infer_hlg(primaries, colormatrix, gamma, depth)
+        mode = resolve_hlg_infer_mode(global_mode, per_url_mode)
+        return _ok({
+            'hit': result.hit,
+            'applies': hlg_infer_applies(mode, result),
+            'tier': result.tier,
+            'bit_depth': result.bit_depth,
+            'mode': mode,
+            'reason_key': result.reason_key,
+            'reason_text': result.reason_text,
+        })
+    except Exception as e:
+        _ab_logger.exception('hlg_infer_decide failed')
+        return _err(str(e))
+
+
 def resolve_timeout_profile_json(open_sec=0, probe_sec=0, read_sec=0, legacy_sec=0):
     """把打开/探测/读三类超时统一交给共享解析逻辑。"""
     try:

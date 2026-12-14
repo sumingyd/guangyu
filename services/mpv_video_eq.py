@@ -92,11 +92,14 @@ class MpvVideoEq:
         """清除所有由本程序添加的视频滤镜"""
         if not self._facade.mpv_handle or self._facade._terminated:
             return False
-        for label in ('@iptv_flip', '@iptv_crop', '@iptv_360', '@iptv_mc', '@iptv_sr'):
+        for label in ('@iptv_flip', '@iptv_crop', '@iptv_360', '@iptv_mc', '@iptv_sr',
+                      '@iptv_hlg'):
             try:
                 self._facade.send_command(['vf', 'remove', label])
             except Exception as _e:
                 logger.debug(f"unexpected error: {_e}")
+        # 滤镜整条链已清空，HLG 推断的“已生效”标记必须一起复位，否则新频道不会再加滤镜
+        self._facade._hlg_infer_active = False
         return True
 
     def clear_video_crop(self) -> bool:

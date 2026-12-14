@@ -41,6 +41,10 @@ PLAYBACK_SETTINGS_DEFAULTS = {
     'hdr_output_mode': 'disable',
     # HLG 目标峰值：0=自动（面板峰值），>0=手动指定 nit
     'hlg_target_peak': 0,
+    # HLG 自动推断（默认关闭）：片源没声明传递函数、但原色/矩阵都是 BT.2020
+    # 且位深足够时按 HLG 处理。off=关闭，strict=仅 >8bit，compat=8bit 也接受
+    # （近似，暗部可能有轻微色带）。单频道可在右键菜单里单独覆盖。
+    'hlg_infer_mode': 'off',
     'queue_mode': 'none',
     'http_referer': '',
     'http_proxy': '',

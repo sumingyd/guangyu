@@ -300,14 +300,17 @@ class StreamQualityDialog(FloatingDialog):
                 info.get('video_format', '') or '',
                 info.get('color_primaries', '') or ''
             )
-            self._set('hdr_type', hdr_type or 'SDR')
-            if info.get('color_suspicious'):
+            inferred_suffix = ('（推断）' if info.get('color_inferred') else '')
+            self._set('hdr_type', (hdr_type or 'SDR') + inferred_suffix)
+            if info.get('color_suspicious') or info.get('color_inferred'):
                 note = info.get('color_note', '') or ''
                 note_key = info.get('color_note_key', '') or ''
                 if note_key:
                     note = tr(note_key, note)
-                self._set('color_note',
-                          tr('stream_quality_color_suspect', '可疑') + (f': {note}' if note else ''))
+                label = (tr('stream_quality_color_suspect', '可疑')
+                         if info.get('color_suspicious')
+                         else tr('properties_hdr_inferred', '推断'))
+                self._set('color_note', label + (f': {note}' if note else ''))
             else:
                 self._set('color_note', tr('stream_quality_color_ok', '正常'))
             v_depth = info.get('video_depth', 0) or 0

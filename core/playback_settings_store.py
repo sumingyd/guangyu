@@ -57,14 +57,22 @@ class PlaybackSettingsStore:
             return dict(entry.get('settings', {}))
 
     def save_settings(self, url: str, settings: dict, name: str = ''):
-        """保存指定 URL 的播放设置"""
+        """保存指定 URL 的播放设置。
+
+        写入是增量的：只覆盖本次传进来的键，其余键保留。播放控制器每次换台
+        都只回写音量/轨道等自己捕获得到的项，如果整体替换，会把频道级开关
+        （例如 HLG 推断）一起冲掉。
+        """
         if not url or not settings:
             return
         with self._lock:
+            previous = self._cache.get(url) or {}
+            merged = dict(previous.get('settings') or {})
+            merged.update(settings)
             entry = {
                 'url': url,
-                'name': name or '',
-                'settings': settings,
+                'name': name or previous.get('name', ''),
+                'settings': merged,
                 'updated_at': int(time.time()),
             }
             self._cache[url] = entry

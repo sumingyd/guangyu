@@ -1807,6 +1807,7 @@ class MpvPlayback:
                 'sig_avg': sig_avg,
                 'hdr_type': color_verdict.hdr_type,
                 'color_suspicious': color_verdict.suspicious,
+                'color_inferred': getattr(color_verdict, 'inferred', False),
                 'color_note': color_verdict.reason_text,
                 'color_note_key': color_verdict.reason_key,
                 'color_source': color_verdict.source,
@@ -2000,6 +2001,8 @@ class MpvPlayback:
             self._facade._user_stopped = False
             self._facade._switching_channel = True
             self._facade._eof_notified_url = None
+            # 换台后 HLG 推断需要按新片源重新判定，先清掉上一条滤镜的状态标记
+            self._facade._hlg_infer_active = False
             # 用户主动换台/重试才清除重连预算；重连自身发起的 play 必须保留计数，
             # 否则耗尽后会被重置成 0 再次进入无限循环
             if not self._facade._reconnect_in_progress:

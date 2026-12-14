@@ -201,6 +201,8 @@ class MpvPlayerController(QObject):
         self._mpv_initialized = False
         self._use_render_api = False
         self._terminated = False
+        # HLG 推断是否正在生效（由 MpvHdr 维护）；换台/重载后需要重新判定
+        self._hlg_infer_active = False
         from services.audio_visual_service import AudioVisualService
         self.audio_visual = AudioVisualService(self)
         self._playback = MpvPlayback(self)

@@ -25,10 +25,24 @@ REASON_BT2020_SDR_PEAK0 = 'color_tag_bt2020_sdr_peak0'
 REASON_BT2020_UNKNOWN_PEAK = 'color_tag_bt2020_unknown_peak'
 REASON_BT2020_MATRIX_MISMATCH = 'color_tag_bt2020_matrix_mismatch'
 
+# HLG 自动推断（默认关闭）：传递函数没声明时，只有“原色/矩阵都是 BT.2020 且
+# 位深足够”这一组标签才敢按 HLG 处理，其余一律不动。
+HLG_INFER_OFF = 'off'
+HLG_INFER_STRICT = 'strict'
+HLG_INFER_COMPAT = 'compat'
+HLG_INFER_MODES = (HLG_INFER_OFF, HLG_INFER_STRICT, HLG_INFER_COMPAT)
+HLG_INFER_INHERIT = 'inherit'
+
+REASON_HLG_INFER_10BIT = 'color_tag_hlg_inferred_10bit'
+REASON_HLG_INFER_8BIT = 'color_tag_hlg_inferred_8bit'
+
 _REASON_TEXT = {
     REASON_BT2020_SDR_PEAK0: 'BT.2020 原色配 SDR 传递函数且峰值为 0，标签可疑，按 WCG 保留 BT.2020',
     REASON_BT2020_UNKNOWN_PEAK: 'BT.2020 原色缺少有效传递函数但峰值大于 1，按 HLG 兜底',
     REASON_BT2020_MATRIX_MISMATCH: 'BT.2020 矩阵与原色不一致，标签可疑',
+    REASON_HLG_INFER_10BIT: '传递函数缺失但原色/矩阵为 BT.2020 且位深大于 8，已按 HLG 推断处理',
+    REASON_HLG_INFER_8BIT: ('传递函数缺失，原色/矩阵为 BT.2020 但已被转成 8 位；'
+                            '按 HLG 近似处理，暗部可能有轻微色带'),
 }
 
 
@@ -44,6 +58,8 @@ class ColorVerdict:
     primaries: str           # 归一化后的原色
     source: str              # tags / sps
     raw_transfer: str        # 原始标签，便于日志排查
+    # 该判定是否来自“HLG 自动推断”（片源没有声明传递函数时的推测，不是片源元数据）
+    inferred: bool = False
 
     @property
     def reason_text(self) -> str:
@@ -167,6 +183,132 @@ def analyze_color_tags(
 
     return ColorVerdict('SDR', TRANSFER_SDR, False, '', transfer, prim, source,
                         raw_transfer)
+
+
+# ==================== HLG 自动推断 ====================
+
+# 像素格式 → 位深。mpv 的 video-format 常用 mpv 自己的命名（yuv420p10 / p010），
+# 这里只做保守映射：认不出来的格式返回 0，交给调用方按“未知位深”处理。
+_PIXFMT_DEPTH = {
+    'nv12': 8, 'nv21': 8, 'yuv420p': 8, 'yuv422p': 8, 'yuv444p': 8,
+    'yuvj420p': 8, 'yuvj422p': 8, 'yuvj444p': 8,
+    'p010': 10, 'p016': 16, 'p210': 10, 'p410': 10,
+    'gray': 8, 'gray8': 8, 'gray10': 10,
+}
+
+_DEPTH_SUFFIX_RE = re.compile(r'(?:p|yuv|gbr|rgb|bgr)?(9|10|12|14|16)(?:le|be)?$')
+
+
+def bit_depth_from_pixfmt(pixel_format) -> int:
+    """从解码后的像素格式推断位深；认不出返回 0（不猜）。"""
+    text = str(pixel_format or '').strip().lower()
+    if not text:
+        return 0
+    if text in _PIXFMT_DEPTH:
+        return _PIXFMT_DEPTH[text]
+    match = _DEPTH_SUFFIX_RE.search(text)
+    if match:
+        return int(match.group(1))
+    # 常见 8 位平面/打包格式没有位深后缀，明确按 8 位返回
+    if re.match(r'^(yuv|nv|uyvy|yuyv|yvyu|rgb|bgr|gray)', text):
+        return 8
+    return 0
+
+
+def normalize_matrix(value) -> str:
+    """矩阵归一化：BT.2020 NCL / CL 与 BT.709 分开判断。"""
+    text = (str(value or '').strip().lower()
+            .replace('.', '').replace('-', '').replace('_', ''))
+    if not text:
+        return TRANSFER_UNKNOWN
+    if 'bt2020nc' in text or 'bt2020ncl' in text:
+        return 'bt2020nc'
+    if 'bt2020c' in text or 'bt2020cl' in text:
+        return 'bt2020c'
+    if 'bt2100' in text or 'bt2020' in text:
+        # mpv 只写 bt.2020 时按非恒定亮度（NCL）理解，这也是 VUI 里最常用的值
+        return 'bt2020nc'
+    if 'bt709' in text:
+        return 'bt709'
+    return text
+
+
+@dataclass(frozen=True)
+class HlgInferResult:
+    """HLG 推断结果：hit 为 False 时其余字段无意义。"""
+
+    hit: bool
+    tier: str        # '' / strict（>8bit）/ compat（8bit 近似）
+    bit_depth: int
+    reason_key: str
+
+    @property
+    def reason_text(self) -> str:
+        return _REASON_TEXT.get(self.reason_key, '')
+
+
+_MISS = HlgInferResult(False, '', 0, '')
+
+
+def infer_hlg(primaries, colormatrix, transfer, bit_depth,
+              *, declared: bool = False) -> HlgInferResult:
+    """按四个条件推断 HLG：传递函数缺失 + BT.2020 原色 + BT.2020 NCL + 位深。
+
+    四个条件同时成立才返回 hit；``declared`` 为 True 表示片源明确声明过传递
+    函数（例如 SPS 里写了 bt.1886），此时不再推断，避免把正常 SDR 片源改成 HDR。
+
+    位深 8 位（运营商转成 NV12/YUV420P 的流）单独给 ``compat`` 档：只是近似，
+    暗部可能有轻微色带，必须由调用方在提示里说明。
+    """
+    if declared:
+        return _MISS
+    try:
+        depth = int(bit_depth or 0)
+    except (TypeError, ValueError):
+        depth = 0
+    if normalize_primaries(primaries) != 'bt2020':
+        return HlgInferResult(False, '', depth, '')
+    if normalize_matrix(colormatrix) != 'bt2020nc':
+        return HlgInferResult(False, '', depth, '')
+    # 传递函数“缺失”有两种表现：完全没给（unknown/空），或直接落到了 SDR 回退值
+    # （bt.1886 / gamma2.2）。显式声明成 bt2020-10/12 的 SDR 不算缺失。
+    if normalize_transfer(transfer) not in (TRANSFER_UNKNOWN, TRANSFER_SDR):
+        return HlgInferResult(False, '', depth, '')
+    if depth > 8:
+        return HlgInferResult(True, HLG_INFER_STRICT, depth, REASON_HLG_INFER_10BIT)
+    if depth == 8:
+        return HlgInferResult(True, HLG_INFER_COMPAT, depth, REASON_HLG_INFER_8BIT)
+    return HlgInferResult(False, '', depth, '')
+
+
+def normalize_hlg_infer_mode(mode) -> str:
+    value = str(mode or '').strip().lower()
+    if value in HLG_INFER_MODES:
+        return value
+    # 兼容布尔写法（老配置/命令行只写 on/off 时按严格档处理）
+    if value in ('on', '1', 'true', 'yes'):
+        return HLG_INFER_STRICT
+    return HLG_INFER_OFF
+
+
+def resolve_hlg_infer_mode(global_mode, per_url_mode=None) -> str:
+    """全局默认 + 单频道覆盖；单频道 ``inherit``/空表示跟随全局。"""
+    per_url = str(per_url_mode or '').strip().lower()
+    if per_url and per_url != HLG_INFER_INHERIT:
+        return normalize_hlg_infer_mode(per_url)
+    return normalize_hlg_infer_mode(global_mode)
+
+
+def hlg_infer_applies(mode, result: HlgInferResult) -> bool:
+    """当前档位是否应该对这次推断结果生效。"""
+    if not result.hit:
+        return False
+    mode = normalize_hlg_infer_mode(mode)
+    if mode == HLG_INFER_COMPAT:
+        return True
+    if mode == HLG_INFER_STRICT:
+        return result.tier == HLG_INFER_STRICT
+    return False
 
 
 # ==================== HEVC SPS 解析 ====================

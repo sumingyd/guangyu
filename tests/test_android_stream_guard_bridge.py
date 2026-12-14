@@ -62,3 +62,38 @@ def test_bridge_reconnect_budget_sequence_and_exhaustion():
     assert exhausted['accepted'] is False
     assert exhausted['exhausted'] is True
     assert exhausted['reason'] == 'budget_exhausted'
+
+
+def test_bridge_hlg_infer_decide_uses_shared_rules():
+    """Android 侧的 HLG 推断必须走共享规则，不能各写一份。"""
+    strict = _call('hlg_infer_decide', 'bt2020', 'bt.2020nc', 'unknown',
+                   'yuv420p10', 'strict', '', 0)
+    assert strict['hit'] is True
+    assert strict['applies'] is True
+    assert strict['tier'] == 'strict'
+    assert strict['bit_depth'] == 10
+
+    # 8 位流只有兼容档才生效
+    compat = _call('hlg_infer_decide', 'bt2020', 'bt2020nc', 'unknown',
+                   'nv12', 'strict', '', 0)
+    assert compat['hit'] is True
+    assert compat['applies'] is False
+    assert compat['tier'] == 'compat'
+    compat_on = _call('hlg_infer_decide', 'bt2020', 'bt2020nc', 'unknown',
+                      'nv12', 'compat', '', 0)
+    assert compat_on['applies'] is True
+
+    # 关闭档一律不下发
+    off = _call('hlg_infer_decide', 'bt2020', 'bt.2020nc', 'unknown',
+                'yuv420p10', 'off', '', 0)
+    assert off['hit'] is True
+    assert off['applies'] is False
+
+    # 单频道覆盖优先于全局
+    override = _call('hlg_infer_decide', 'bt2020', 'bt2020nc', 'unknown',
+                     'yuv420p10', 'off', 'strict', 0)
+    assert override['applies'] is True
+
+    # 显式声明过 PQ 的流不推断
+    pq = _call('hlg_infer_decide', 'bt2020', 'bt2020nc', 'pq', 'yuv420p10', 'compat', '', 0)
+    assert pq['hit'] is False

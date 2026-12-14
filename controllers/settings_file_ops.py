@@ -131,6 +131,7 @@ _PLAYBACK_DEFAULT_WIDGETS = {
     'read_timeout_sec': ('combo', 'read_timeout_combo'),
     'audio_passthrough': ('combo', 'audio_passthrough_combo'),
     'hdr_output_mode': ('combo', 'hdr_output_mode_combo'),
+    'hlg_infer_mode': ('combo', 'hlg_infer_mode_combo'),
     'queue_mode': ('combo', 'queue_mode_combo'),
     'http_referer': ('line', 'http_referer_edit'),
     'http_proxy': ('line', 'http_proxy_edit'),
@@ -1918,6 +1919,39 @@ class SettingsFileOperations:
         hdr_combo.setCurrentIndex(selected_hdr_idx)
         layout.addRow(self._form_label(tr("hdr_output_mode_colon", "HDR Output:")), hdr_combo)
 
+        # HLG 自动推断：默认关闭，只有“传递函数缺失 + BT.2020 原色/矩阵”的流才生效。
+        # 8 位兼容档只是近似，必须在界面上把代价说清楚。
+        hlg_infer_combo = QComboBox()
+        hlg_infer_combo.setObjectName("hlg_infer_mode_combo")
+        hlg_infer_items = [
+            ('off', tr("hlg_infer_off", "Off (default)")),
+            ('strict', tr("hlg_infer_strict", "Only >8bit sources")),
+            ('compat', tr("hlg_infer_compat", "8bit sources too (approximate)")),
+        ]
+        from utils.color_tags import normalize_hlg_infer_mode
+        current_infer = normalize_hlg_infer_mode(
+            playback_settings.get('hlg_infer_mode', 'off'))
+        selected_infer_idx = 0
+        for i, (val, label) in enumerate(hlg_infer_items):
+            hlg_infer_combo.addItem(label, val)
+            if val == current_infer:
+                selected_infer_idx = i
+        hlg_infer_combo.setCurrentIndex(selected_infer_idx)
+        layout.addRow(self._form_label(tr("hlg_infer_colon", "HLG Inference:")),
+                      hlg_infer_combo)
+        hlg_infer_hint = QLabel(tr(
+            "hlg_infer_hint",
+            "部分 IPTV 4K 组播流没有声明传递函数，会被当成 SDR 解码导致整片发白。"
+            "开启后仅在“传递函数缺失 + BT.2020 原色 + BT.2020 NCL 矩阵 + 位深大于 8”"
+            "同时成立时才按 HLG 处理，并在画面上标注“HLG（推断）”。"
+            "8 位档接受运营商转码成 NV12/YUV420P 的流（只是近似，暗部可能有轻微色带）。"
+            "也可以只对单个频道开启。"
+        ))
+        hlg_infer_hint.setWordWrap(True)
+        hlg_infer_hint.setObjectName("settingsHint")
+        hlg_infer_hint.setStyleSheet(AppStyles.settings_hint_style())
+        layout.addRow(hlg_infer_hint)
+
         # HLG 目标峰值：紧挨 HDR 输出，自动取面板峰值，也可手动指定
         # 面板峰值探测会走 DXGI/注册表，延后到页签显示后再做，
         # 避免构建播放设置页时卡住首屏。
@@ -1982,7 +2016,7 @@ class SettingsFileOperations:
         hlg_row.addStretch()
         layout.addRow(self._form_label(tr("hlg_peak_mode_colon", "HLG峰值亮度:")), hlg_row)
         for combo in (rtsp_transport_combo, hwdec_combo, passthrough_combo, hdr_combo,
-                      hlg_peak_combo):
+                      hlg_peak_combo, hlg_infer_combo):
             self._shrink_combo(combo)
         # 模式下拉与数字框给足固定宽度，避免被同一行的说明文字挤成一条缝
         hlg_peak_combo.setProperty('settingsMinWidth', 110)
@@ -3328,6 +3362,9 @@ class SettingsFileOperations:
         combo = dialog.findChild(QComboBox, "hdr_output_mode_combo")
         if combo:
             settings['hdr_output_mode'] = combo.currentData() if combo.currentData() is not None else 'disable'
+        combo = dialog.findChild(QComboBox, "hlg_infer_mode_combo")
+        if combo is not None:
+            settings['hlg_infer_mode'] = combo.currentData() or 'off'
         combo = dialog.findChild(QComboBox, "hlg_peak_mode_combo")
         spin = dialog.findChild(QSpinBox, "hlg_peak_spin")
         if combo is not None:
@@ -3704,6 +3741,16 @@ class SettingsFileOperations:
                             pc._hdr.refresh_hlg_target_peak()
                         except Exception as e:
                             logger.debug(f"即时应用 HLG 峰值失败: {e}")
+
+                    # HLG 推断档位变化：按新档位重新判定当前片源（命中加滤镜/取消去滤镜）
+                    if ('hlg_infer_mode' in new_playback
+                            and old_playback.get('hlg_infer_mode')
+                            != new_playback.get('hlg_infer_mode')
+                            and hasattr(pc, '_hdr')):
+                        try:
+                            pc._hdr._apply_hdr_on_file_loaded()
+                        except Exception as e:
+                            logger.debug(f"即时应用 HLG 推断失败: {e}")
 
                     # 即时应用可运行时修改的参数（无需重启 mpv）
                     self._apply_runtime_playback_params(pc, old_playback, new_playback)

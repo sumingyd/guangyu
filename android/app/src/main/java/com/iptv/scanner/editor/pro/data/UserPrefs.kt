@@ -176,6 +176,12 @@ class UserPrefs private constructor() {
     fun getHdrMode(): String = playerSettingsStore.getHdrMode()
     fun setHdrMode(mode: String) = playerSettingsStore.setHdrMode(mode)
 
+    // HLG 自动推断（默认关闭，单频道可覆盖）
+    fun getHlgInferMode(): String = playerSettingsStore.getHlgInferMode()
+    fun setHlgInferMode(mode: String) = playerSettingsStore.setHlgInferMode(mode)
+    fun isHlgInferHintShown(): Boolean = playerSettingsStore.isHlgInferHintShown()
+    fun setHlgInferHintShown(shown: Boolean) = playerSettingsStore.setHlgInferHintShown(shown)
+
     // 视频增强（运动补偿 / 分辨率提升 / 着色器）：与 PC 端 VideoEQ 一样持久化
     fun getVideoMcStrength(): String = playerSettingsStore.getVideoMcStrength()
     fun setVideoMcStrength(value: String) = playerSettingsStore.setVideoMcStrength(value)
