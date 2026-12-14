@@ -1,0 +1,263 @@
+name: Build macOS Debug (artifact only)
+
+# 仅用于把 main 上的调试改动打成一个 macOS 包交给用户实测：
+# 不校验版本、不读取发布说明、不创建/更新任何 Release，产物只留在本次 run 的 artifacts。
+# 正式发版仍走 build.yml（Build and Publish App）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "要构建的分支或提交（默认 main）"
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+  # 与 build.yml 保持同一组锁定的输入哈希，避免调试包和正式包用的 libmpv 不同
+  CAVS_MACOS_X86_64_SHA256: "239801c6f250684a209cfe209240d9ca2c9b4f8f605cb316649a1f2dfc08a733"
+  MACPORTS_PKG_SHA256: "87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63"
+
+jobs:
+  build-macos-x86_64-debug:
+    name: Build macOS x86_64 (debug artifact)
+    runs-on: macos-15-intel
+    env:
+      # 与 build.py 里 Info.plist 的 LSMinimumSystemVersion=11.0 对齐
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Resolve app name
+        run: |
+          set -euo pipefail
+          APP_NAME="$(python3 - <<'PY'
+          import pathlib
+          import re
+          text = pathlib.Path("core/version.py").read_text(encoding="utf-8")
+          match = re.search(r"^APP_NAME\s*(?::\s*str\s*)?=\s*[\"']([^\"']+)[\"']", text, re.MULTILINE)
+          print(match.group(1) if match else "GuangYu")
+          PY
+          )"
+          echo "APP_NAME=${APP_NAME}" >> "$GITHUB_ENV"
+          echo "构建 ${APP_NAME}"
+
+      - name: Install MacPorts, ffprobe and libmpv (macOS x86_64)
+        # 与 build.yml 的 build-macos-x86_64 完全一致：Homebrew 已不再为 Intel macOS
+        # 提供 ffmpeg/mpv 预编译包，这里用 MacPorts 预编译包，分钟级完成。
+        timeout-minutes: 90
+        run: |
+          set -euo pipefail
+          MP_PKG="MacPorts-2.12.7-15-Sequoia.pkg"
+          MP_URL="https://github.com/macports/macports-base/releases/download/v2.12.7/${MP_PKG}"
+          curl -fsSL "$MP_URL" -o /tmp/macports.pkg
+          echo "${MACPORTS_PKG_SHA256}  /tmp/macports.pkg" | shasum -a 256 -c -
+          sudo installer -pkg /tmp/macports.pkg -target /
+          export PATH="/opt/local/bin:/opt/local/sbin:${PATH}"
+          echo "/opt/local/bin" >> "$GITHUB_PATH"
+          echo "/opt/local/sbin" >> "$GITHUB_PATH"
+          sudo -E port -N -q selfupdate
+          sudo port -N install ffmpeg
+          mkdir -p mpv ffmpeg
+          CAVS_URL="https://github.com/${{ github.repository }}/releases/download/libmpv-cavs-latest/libmpv-cavs-macos-x86_64.tar.gz"
+          if curl -fsSL "$CAVS_URL" -o /tmp/cavs-libmpv.tar.gz; then
+            echo "$CAVS_MACOS_X86_64_SHA256  /tmp/cavs-libmpv.tar.gz" | shasum -a 256 -c -
+            mkdir -p /tmp/cavs-libmpv
+            tar xzf /tmp/cavs-libmpv.tar.gz -C /tmp/cavs-libmpv
+            cp /tmp/cavs-libmpv/libmpv-cavs-macos-x86_64/lib/*.dylib mpv/
+            echo "LIBMPV_SOURCE=CAVS" >> "$GITHUB_ENV"
+            echo "Using CAVS-enabled libmpv"
+          else
+            echo "::warning title=libmpv::CAVS 资产不可用，本次使用 MacPorts libmpv（无 CAVS/AVS2）"
+            sudo port -N install mpv +libmpv
+            echo "LIBMPV_SOURCE=MACPORTS" >> "$GITHUB_ENV"
+          fi
+          ls -la mpv/
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+          import sys
+
+          PREFIX = "/opt/local/"
+          SYSTEM_PREFIXES = ("/usr/lib/", "/System/", "@loader_path/", "@executable_path/", "@rpath/")
+
+          def otool_deps(path):
+              out = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True)
+              if out.returncode != 0:
+                  sys.exit(f"otool -L 失败: {path}: {out.stderr.strip()}")
+              deps = []
+              for line in out.stdout.splitlines()[1:]:
+                  line = line.strip()
+                  if not line:
+                      continue
+                  deps.append(line.split(" (")[0].strip())
+              return deps
+
+          def bundle(entry, dest_dir):
+              dest_dir = pathlib.Path(dest_dir)
+              dest_dir.mkdir(parents=True, exist_ok=True)
+              copied = {}
+
+              def place(src, name):
+                  if name in copied:
+                      return copied[name]
+                  dst = dest_dir / name
+                  if dst.exists() and src.resolve() == dst.resolve():
+                      copied[name] = dst
+                      return dst
+                  shutil.copy2(src, dst)
+                  os.chmod(dst, 0o755)
+                  copied[name] = dst
+                  subprocess.run(["install_name_tool", "-id", f"@loader_path/{name}", dst],
+                                 check=False, capture_output=True)
+                  for dep in otool_deps(src):
+                      if dep.startswith(SYSTEM_PREFIXES):
+                          continue
+                      if not dep.startswith(PREFIX):
+                          sys.exit(f"未处理的依赖前缀: {dep} (来自 {src.name})")
+                      dep_name = os.path.basename(dep)
+                      dep_src = pathlib.Path(dep)
+                      if not dep_src.is_file():
+                          sys.exit(f"依赖文件不存在: {dep}")
+                      subprocess.run(["install_name_tool", "-change", dep,
+                                      f"@loader_path/{dep_name}", dst], check=True)
+                      place(dep_src, dep_name)
+                  return dst
+
+              root = place(pathlib.Path(entry), pathlib.Path(entry).name)
+              return root, copied
+
+          entries = [("/opt/local/bin/ffprobe", "ffmpeg")]
+          if os.environ.get("LIBMPV_SOURCE") == "MACPORTS":
+              entries.append(("/opt/local/lib/libmpv.2.dylib", "mpv"))
+
+          for entry, dest in entries:
+              if not pathlib.Path(entry).is_file():
+                  sys.exit(f"缺少预编译产物: {entry}")
+              _, copied = bundle(entry, dest)
+              print(f"{entry}: 收进 {len(copied)} 个文件")
+
+          problems = []
+          for dest in ("mpv", "ffmpeg"):
+              files = sorted(pathlib.Path(dest).glob("*"))
+              for f in files:
+                  if not f.is_file():
+                      continue
+                  subprocess.run(["codesign", "--force", "--sign", "-", str(f)],
+                                 check=False, capture_output=True)
+                  for dep in otool_deps(f):
+                      if dep.startswith("@rpath/"):
+                          rpath_target = pathlib.Path(dest) / os.path.basename(dep)
+                          if not rpath_target.is_file():
+                              problems.append(f"{f}: 缺少依赖 {dep}（应为 {rpath_target}）")
+                          continue
+                      if dep.startswith(SYSTEM_PREFIXES):
+                          continue
+                      if not dep.startswith("@loader_path/"):
+                          problems.append(f"{f}: 依赖未改写 {dep}")
+                          continue
+                      target = pathlib.Path(dest) / os.path.basename(dep)
+                      if not target.is_file():
+                          problems.append(f"{f}: 缺少依赖 {target}")
+          if problems:
+              for problem in problems:
+                  print(f"::error::{problem}")
+              sys.exit(1)
+          print("依赖收拢校验通过")
+          PY
+          ls -la mpv/ ffmpeg/
+
+      - name: Verify libmpv architecture is x86_64 only
+        run: |
+          set -euo pipefail
+          ARCHS="$(lipo -archs mpv/libmpv.2.dylib)"
+          echo "mpv/libmpv.2.dylib 架构: ${ARCHS}"
+          if ! echo " ${ARCHS} " | grep -q " x86_64 "; then
+            echo "::error::mpv/libmpv.2.dylib 不含 x86_64 架构: ${ARCHS}"
+            exit 1
+          fi
+          if echo " ${ARCHS} " | grep -q " arm64 "; then
+            echo "::error::mpv/libmpv.2.dylib 混入 arm64 架构: ${ARCHS}"
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Import code signing certificate
+        # 仓库未配置证书时跳过，产物为未签名 .app（用户需手动移除 quarantine）
+        if: ${{ env.MACOS_CERT_P12 != '' }}
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          echo "$MACOS_CERT_P12" | base64 --decode > /tmp/macos_cert.p12
+          security create-keychain -p actions build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p actions build.keychain
+          security import /tmp/macos_cert.p12 -k build.keychain \
+            -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k build.keychain
+          rm -f /tmp/macos_cert.p12
+
+      - name: Build .app
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: python build.py
+
+      - name: Verify dylib isolation inside macOS bundle
+        run: python build.py --verify-macos-app "dist/${APP_NAME}.app"
+
+      - name: Smoke test macOS app
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          BIN="dist/${APP_NAME}.app/Contents/MacOS/${APP_NAME}"
+          if [ ! -x "$BIN" ]; then
+            echo "::error::未找到可执行文件: $BIN"
+            exit 1
+          fi
+          "$BIN" --smoke-test
+
+      - name: Package .app as zip
+        run: |
+          cd dist
+          zip -r "${APP_NAME}-macOS-x86_64-debug.zip" "${APP_NAME}.app"
+
+      - name: Generate checksum
+        run: |
+          cd dist
+          shasum -a 256 "${APP_NAME}-macOS-x86_64-debug.zip" | awk -v name="${APP_NAME}-macOS-x86_64-debug.zip" '{print $1"  "name}' > "${APP_NAME}-macOS-x86_64-debug.zip.sha256"
+
+      - name: Upload debug artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-x86_64-debug
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/*-macOS-x86_64-debug.zip
+            dist/*-macOS-x86_64-debug.zip.sha256

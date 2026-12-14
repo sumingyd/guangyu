@@ -92,6 +92,15 @@ class MpvPlayback:
         self._load_started_at = 0.0
         self._first_frame_ms = 0
 
+    @staticmethod
+    def _render_diag_enabled():
+        """macOS 渲染诊断开关（见 services.mpv_gl_widget.render_diag_enabled）。"""
+        try:
+            from services.mpv_gl_widget import render_diag_enabled
+            return render_diag_enabled()
+        except Exception:
+            return False
+
     def _adjust_buffer_for_content(self):
         try:
             if not self._facade.mpv_handle:
@@ -529,6 +538,14 @@ class MpvPlayback:
                     'all=fatal,demuxer=debug,vd=debug,ad=debug,hwdec=debug,vo=error,gpu=error'
                 )
                 _log_request_level = b'debug'
+            elif self._render_diag_enabled():
+                # macOS 渲染诊断：把 vo/gpu 的 info 级日志放出来，用于确认
+                # VO: [libmpv] 的真实初始化结果和 gpu-api/gpu-context 取值。
+                # 只在本诊断版本开启，下个版本随诊断代码一起移除。
+                _mpv_set_property_string(
+                    self._facade.mpv_handle, 'msg-level',
+                    'all=fatal,vd=warn,ffmpeg=warn,vo=info,gpu=info')
+                _log_request_level = b'info'
             else:
                 # 保留 vo/gpu 的 error 日志：用于识别 D3D11 上下文初始化失败并自动降级。
                 # vd/ffmpeg 的 warn：只有坏包/丢包时解码器才会输出，量很小，但是判断

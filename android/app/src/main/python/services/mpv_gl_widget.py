@@ -17,6 +17,7 @@ vo=libmpv + render API，由宿主程序提供 OpenGL 上下文并把帧渲染�
 """
 
 import sys
+import os
 import ctypes
 
 from PySide6.QtCore import Qt, Signal
@@ -31,6 +32,26 @@ _GL_VENDOR = 0x1F00
 _GL_RENDERER = 0x1F01
 _GL_VERSION = 0x1F02
 _GL_COLOR_BUFFER_BIT = 0x00004000
+_GL_FRAMEBUFFER = 0x8D40
+_GL_RGBA = 0x1908
+_GL_UNSIGNED_BYTE = 0x1401
+
+# 渲染诊断开关：只在 macOS 生效，用 GUANGYU_RENDER_DIAG=0 关闭。
+# 加诊断的目的是判断"mpv 没画"还是"画了但没上屏"，属于一次性排查手段，
+# 下个版本随问题定位一起整体删除。
+RENDER_DIAG_ENV = 'GUANGYU_RENDER_DIAG'
+RENDER_DIAG_DISABLED_VALUES = ('0', 'false', 'no', 'off')
+# 诊断日志节流：前 5 帧逐帧打，之后每 60 帧一条，避免长期刷屏
+RENDER_DIAG_FIRST_FRAMES = 5
+RENDER_DIAG_FRAME_INTERVAL = 60
+
+
+def render_diag_enabled():
+    """渲染诊断是否开启（仅 macOS，默认开，可用环境变量关闭）。"""
+    if sys.platform != 'darwin':
+        return False
+    value = os.environ.get(RENDER_DIAG_ENV, '1').strip().lower()
+    return value not in RENDER_DIAG_DISABLED_VALUES
 
 
 class MpvGLWidget(QOpenGLWidget):
@@ -52,6 +73,13 @@ class MpvGLWidget(QOpenGLWidget):
         self._proc_address_cb = None
         self._proc_address_ctx = None
         self._gl_info_logged = False
+
+        # 渲染诊断计数（仅 macOS，开关见 render_diag_enabled）
+        self._diag = render_diag_enabled()
+        self._diag_paint_count = 0
+        self._diag_update_cb_count = 0
+        self._diag_update_main_count = 0
+        self._diag_idle_logged = False
 
         # macOS OpenGL 3.2+ 只支持 Core Profile；
         # CompatibilityProfile + version(3,2) 是无效组合，会导致上下文创建失败。
@@ -307,6 +335,13 @@ class MpvGLWidget(QOpenGLWidget):
         """
         self._connect_gl_context_signals()
         self._log_gl_info()
+        if self._diag:
+            logger.info(
+                f"[render-diag] 渲染诊断已启用（{RENDER_DIAG_ENV}，仅 macOS，"
+                f"下个版本移除）控件={self.width()}x{self.height()} "
+                f"dpr={self.devicePixelRatioF():.2f} visible={self.isVisible()} "
+                f"handle={bool(self._mpv_handle)}"
+            )
         self._create_render_context_impl()
 
     def _connect_gl_context_signals(self):
@@ -336,6 +371,8 @@ class MpvGLWidget(QOpenGLWidget):
             logger.warning(f"GL 上下文销毁时释放 render context 失败: {e}")
 
     def paintGL(self):
+        if self._diag:
+            self._diag_paint_count += 1
         # 兜底：若 initializeGL() 被过早调用导致 render context 未创建，
         # 在 paintGL() 中补创建（此时 GL 上下文已 current）
         if self._mpv_handle and not self._render_ctx and not self._gl_ready:
@@ -344,6 +381,14 @@ class MpvGLWidget(QOpenGLWidget):
             # 没有可渲染的 render context 时也要清黑，避免这块原生 GL 表面
             # 保留未定义内容（软件合成下会显示成其他缓冲区的倒影）。
             self._clear_to_black()
+            if self._diag and not self._diag_idle_logged:
+                # paintGL 在跑但没有 render context：证明绘制链路通、缺的是 mpv 侧
+                self._diag_idle_logged = True
+                logger.info(
+                    f"[render-diag] paintGL 已执行但无 render context "
+                    f"(paint#{self._diag_paint_count}, handle={bool(self._mpv_handle)}, "
+                    f"gl_ready={self._gl_ready}, visible={self.isVisible()})"
+                )
             return
         try:
             fbo = self.defaultFramebufferObject()
@@ -366,6 +411,8 @@ class MpvGLWidget(QOpenGLWidget):
             if ret < 0:
                 # 错误码改为 warning 级别，便于排查渲染问题
                 logger.warning(f"mpv_render_context_render 错误码: {ret}")
+            if self._diag:
+                self._log_render_diag(ret, fbo, w, h, dpr)
             render_context_report_swap(self._render_ctx)
         except Exception as e:
             logger.warning(f"paintGL 异常: {e}")
@@ -373,6 +420,44 @@ class MpvGLWidget(QOpenGLWidget):
     def resizeGL(self, w, h):
         if self._gl_ready:
             self.update()
+
+    # ------------------------------------------------------------------
+    # 渲染诊断（仅 macOS，开关见 render_diag_enabled）
+    # ------------------------------------------------------------------
+    def _log_render_diag(self, ret, fbo, w, h, dpr):
+        """记录一次渲染结果：返回码、尺寸、可见性与读回像素。
+
+        节流：前 RENDER_DIAG_FIRST_FRAMES 帧逐帧打，之后每
+        RENDER_DIAG_FRAME_INTERVAL 帧一条，避免长期刷屏。
+        读回像素用来区分"mpv 没画（纯黑）"和"画了但没上屏（有颜色）"。
+        """
+        count = self._diag_paint_count
+        if count > RENDER_DIAG_FIRST_FRAMES and count % RENDER_DIAG_FRAME_INTERVAL != 0:
+            return
+        center = self._read_pixel(w // 2, h // 2, fbo)
+        top_left = self._read_pixel(1, max(0, h - 2), fbo)
+        parent = self.parentWidget()
+        parent_size = f"{parent.width()}x{parent.height()}" if parent else "无"
+        logger.info(
+            f"[render-diag] paint#{count} ret={ret} fbo={fbo} "
+            f"渲染={w}x{h} 控件={self.width()}x{self.height()} 父控件={parent_size} "
+            f"dpr={dpr:.2f} visible={self.isVisible()} "
+            f"中心像素={center} 左上像素={top_left} "
+            f"update_cb={self._diag_update_cb_count} update_main={self._diag_update_main_count}"
+        )
+
+    def _read_pixel(self, x, y, fbo):
+        """读回指定像素的 RGBA，失败返回原因字符串。"""
+        try:
+            funcs = self.context().functions()
+            buf = (ctypes.c_ubyte * 4)()
+            funcs.glBindFramebuffer(_GL_FRAMEBUFFER, fbo)
+            funcs.glReadPixels(
+                int(x), int(y), 1, 1, _GL_RGBA, _GL_UNSIGNED_BYTE, ctypes.addressof(buf)
+            )
+            return f"({buf[0]},{buf[1]},{buf[2]},{buf[3]})"
+        except Exception as e:
+            return f"读取失败({e})"
 
     def _on_app_state_changed(self, state):
         """休眠唤醒/切换用户回到前台时核对 GL 上下文是否还是同一个。"""
@@ -398,6 +483,11 @@ class MpvGLWidget(QOpenGLWidget):
         不能在此直接调用 self.update()（跨线程访问 GUI），
         通过 signal 触发 GUI 线程响应。
         """
+        if self._diag:
+            self._diag_update_cb_count += 1
+            count = self._diag_update_cb_count
+            if count <= RENDER_DIAG_FIRST_FRAMES or count % RENDER_DIAG_FRAME_INTERVAL == 0:
+                logger.info(f"[render-diag] mpv update callback #{count}")
         try:
             self._render_update_signal.emit()
         except Exception:
@@ -406,5 +496,13 @@ class MpvGLWidget(QOpenGLWidget):
 
     def _on_render_update_main(self):
         """GUI 线程响应 mpv 重绘请求。"""
+        if self._diag:
+            self._diag_update_main_count += 1
+            count = self._diag_update_main_count
+            if count <= RENDER_DIAG_FIRST_FRAMES or count % RENDER_DIAG_FRAME_INTERVAL == 0:
+                logger.info(
+                    f"[render-diag] GUI 线程收到重绘 #{count} "
+                    f"(gl_ready={self._gl_ready}, visible={self.isVisible()})"
+                )
         if self._gl_ready:
             self.update()
