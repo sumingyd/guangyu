@@ -928,6 +928,7 @@ class MpvPlayback:
                     self._facade._pos_log_count = 0
                     self._facade._schedule_media_info_start()
                     self._facade._adjust_buffer_for_content()
+                    self._schedule_render_diag_capture()
                     # 新文件：重置 HDR 延时复查计数
                     self._facade._hdr_recheck_attempts = 0
                     self._facade._hdr_recheck_pending = False
@@ -1053,6 +1054,11 @@ class MpvPlayback:
                                 logger.error(f"[mpv:{prefix}] {text}")
                             elif level == 'warn':
                                 logger.warning(f"[mpv:{prefix}] {text}")
+                            elif level == 'info' and self._render_diag_enabled():
+                                # 诊断开启时才把 info 级落到文件：否则 vo/gpu 的初始化
+                                # 行（VO: [libmpv]、gpu-api 等）会被降级成 debug 丢弃，
+                                # 等于白放开 msg-level
+                                logger.info(f"[mpv:{prefix}] {text}")
                             else:
                                 logger.debug(f"[mpv:{prefix}] {text}")
                             self._maybe_trigger_gpu_fallback(text)
@@ -1166,6 +1172,102 @@ class MpvPlayback:
         self._facade._media_info_timer.start(1000)
 
         QTimer.singleShot(3000, self._facade._capture_thumbnail)
+
+    def _schedule_render_diag_capture(self):
+        """诊断：播放稳定后让 mpv 自己抓一帧，判断到底有没有画出画面。
+
+        只受 GUANGYU_RENDER_DIAG 控制（仅 macOS），每个会话只抓一次。
+        这里用 screenshot-to-file 而不是 screenshot-raw：raw 会把整帧展开成
+        node 数组返回（2560x1442 约 3.5 亿字节、千万级 ctypes 遍历），代价远超收益；
+        两者都是让 mpv 自己渲染抓帧，判据等价。
+        """
+        if not self._render_diag_enabled():
+            return
+        if getattr(self._facade, '_render_diag_capture_done', False):
+            return
+        self._facade._render_diag_capture_done = True
+        QTimer.singleShot(6000, self._run_render_diag_capture)
+
+    def _run_render_diag_capture(self):
+        """把抓帧放到后台线程，避免阻塞 GUI/mpv 渲染管线。"""
+        if not self._render_diag_enabled():
+            return
+        handle = getattr(self._facade, 'mpv_handle', None)
+        if not handle or getattr(self._facade, '_terminated', False):
+            return
+        try:
+            threading.Thread(
+                target=self._render_diag_capture_worker, args=(handle,), daemon=True
+            ).start()
+        except Exception as e:
+            logger.debug(f"[render-diag] 启动抓帧线程失败: {e}")
+
+    def _render_diag_capture_worker(self, handle):
+        """后台线程：读 vo 状态 + 让 mpv 截图，再分析是否纯黑。"""
+        import tempfile
+        facade = self._facade
+        path = ''
+        try:
+            vo_conf = facade._get_mpv_property_string('vo-configured')
+            current_vo = facade._get_mpv_property_string('current-vo')
+            vw = facade._get_mpv_property_int('video-params/w')
+            vh = facade._get_mpv_property_int('video-params/h')
+            hw = facade._get_mpv_property_string('hwdec-current')
+            logger.info(
+                f"[render-diag] vo 状态: vo-configured={vo_conf} current-vo={current_vo} "
+                f"video-params={vw}x{vh} hwdec-current={hw or '无'}"
+            )
+            path = os.path.join(
+                tempfile.gettempdir(),
+                f'guangyu-render-diag-{int(time.time() * 1000)}.png',
+            )
+            from services.mpv_common import send_command
+            send_command(handle, ['screenshot-to-file', path, 'video'])
+            # 等 mpv 把文件写出来（最多 3 秒）
+            for _ in range(30):
+                time.sleep(0.1)
+                if os.path.exists(path) and os.path.getsize(path) > 0:
+                    break
+            if not (os.path.exists(path) and os.path.getsize(path) > 0):
+                logger.info("[render-diag] 抓帧失败：mpv 没有输出画面（问题在 vo 侧）")
+                return
+            self._analyse_render_diag_capture(path)
+        except Exception as e:
+            logger.info(f"[render-diag] 抓帧异常: {e}")
+        finally:
+            if path:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+    def _analyse_render_diag_capture(self, path):
+        """分析 mpv 截下来的那一帧：尺寸 + 采样亮度，判断是否纯黑。"""
+        from PySide6.QtGui import QImage
+        img = QImage(path)
+        if img.isNull():
+            logger.info(f"[render-diag] 抓帧成功但图片无法解析: {path}")
+            return
+        small = img.scaled(24, 24)
+        total = small.width() * small.height()
+        non_black = 0
+        max_luma = 0
+        for y in range(small.height()):
+            for x in range(small.width()):
+                color = small.pixelColor(x, y)
+                luma = (color.red() + color.green() + color.blue()) // 3
+                if luma > 8:
+                    non_black += 1
+                if luma > max_luma:
+                    max_luma = luma
+        verdict = (
+            '帧有内容 → 黑屏发生在上屏（GL 合成）环节'
+            if non_black else '整帧纯黑 → 问题在 vo/解码侧'
+        )
+        logger.info(
+            f"[render-diag] 抓帧成功 {img.width()}x{img.height()}，"
+            f"采样 {total} 点非黑 {non_black}，最大亮度 {max_luma}，{verdict}"
+        )
 
     def _setup_bluray_options(self):
         try:

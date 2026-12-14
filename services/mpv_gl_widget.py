@@ -54,6 +54,32 @@ def render_diag_enabled():
     return value not in RENDER_DIAG_DISABLED_VALUES
 
 
+_OPENGL_FRAMEWORK_PATH = '/System/Library/Frameworks/OpenGL.framework/OpenGL'
+_gl_framework = None
+
+
+def _get_gl_framework():
+    """懒加载系统 OpenGL 框架并声明所需函数签名（仅诊断用）。
+
+    QOpenGLFunctions.glReadPixels 的末位指针参数在 PySide6 里声明成 32 位整数，
+    64 位地址会被判成非法实参（wrong argument values），只能直接调系统框架。
+    """
+    global _gl_framework
+    if _gl_framework is None:
+        lib = ctypes.CDLL(_OPENGL_FRAMEWORK_PATH)
+        lib.glBindFramebuffer.argtypes = [ctypes.c_uint, ctypes.c_uint]
+        lib.glBindFramebuffer.restype = None
+        lib.glReadPixels.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p,
+        ]
+        lib.glReadPixels.restype = None
+        lib.glGetError.argtypes = []
+        lib.glGetError.restype = ctypes.c_uint
+        _gl_framework = lib
+    return _gl_framework
+
+
 class MpvGLWidget(QOpenGLWidget):
     """使用 mpv render API 渲染视频的 QOpenGLWidget（macOS 专用）。"""
 
@@ -447,15 +473,16 @@ class MpvGLWidget(QOpenGLWidget):
         )
 
     def _read_pixel(self, x, y, fbo):
-        """读回指定像素的 RGBA，失败返回原因字符串。"""
+        """用系统 OpenGL 框架读回指定像素的 RGBA 与 glGetError，失败返回原因。"""
         try:
-            funcs = self.context().functions()
+            gl = _get_gl_framework()
             buf = (ctypes.c_ubyte * 4)()
-            funcs.glBindFramebuffer(_GL_FRAMEBUFFER, fbo)
-            funcs.glReadPixels(
-                int(x), int(y), 1, 1, _GL_RGBA, _GL_UNSIGNED_BYTE, ctypes.addressof(buf)
+            gl.glBindFramebuffer(_GL_FRAMEBUFFER, int(fbo))
+            gl.glReadPixels(
+                int(x), int(y), 1, 1, _GL_RGBA, _GL_UNSIGNED_BYTE, ctypes.byref(buf)
             )
-            return f"({buf[0]},{buf[1]},{buf[2]},{buf[3]})"
+            gl_err = int(gl.glGetError()) & 0xFFFFFFFF
+            return f"({buf[0]},{buf[1]},{buf[2]},{buf[3]}) gl_err={gl_err}"
         except Exception as e:
             return f"读取失败({e})"
 
