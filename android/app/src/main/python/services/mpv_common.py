@@ -748,14 +748,33 @@ def set_wakeup_callback(handle, callback, data):
         logger.debug(f"set_wakeup_callback 失败: {e}")
 
 
+# 取值必须与 mpv 的 include/mpv/render.h 中 mpv_render_param_type 完全一致。
+# 历史实现漏掉了 OPENGL_INIT_PARAMS，并且 OPENGL_FBO 之后的编号整体少了 1，
+# 结果 macOS 上既创建不出 render context（-4 INVALID_PARAMETER），
+# 渲染时的 FBO/FLIP_Y 也被 mpv 按错误的类型解析。
 MPV_RENDER_API_TYPE_OPENGL = b'opengl'
 MPV_RENDER_PARAM_INVALID = 0
 MPV_RENDER_PARAM_API_TYPE = 1
-MPV_RENDER_PARAM_OPENGL_FBO = 2
-MPV_RENDER_PARAM_FLIP_Y = 3
-MPV_RENDER_PARAM_DEPTH = 4
-MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 11
-MPV_RENDER_PARAM_SKIP_RENDERING = 12
+MPV_RENDER_PARAM_OPENGL_INIT_PARAMS = 2
+MPV_RENDER_PARAM_OPENGL_FBO = 3
+MPV_RENDER_PARAM_FLIP_Y = 4
+MPV_RENDER_PARAM_DEPTH = 5
+MPV_RENDER_PARAM_ADVANCED_CONTROL = 10
+MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 12
+MPV_RENDER_PARAM_SKIP_RENDERING = 13
+
+
+class mpv_opengl_init_params(ctypes.Structure):
+    """OpenGL 后端创建 render context 时的必需参数。
+
+    get_proc_address 不能为空，否则 mpv_render_context_create 直接返回
+    MPV_ERROR_INVALID_PARAMETER(-4)，vo=libmpv 随后报 "No render context set."。
+    """
+    _fields_ = [
+        ('get_proc_address', ctypes.c_void_p),
+        ('get_proc_address_ctx', ctypes.c_void_p),
+        ('extra_exts', ctypes.c_char_p),
+    ]
 
 
 class mpv_opengl_fbo(ctypes.Structure):
@@ -810,8 +829,17 @@ def init_render_api():
         return False
 
 
-def render_context_create(mpv_handle):
+def render_context_create(mpv_handle, get_proc_address=None):
+    """创建 mpv render context。
+
+    get_proc_address 是 mpv 需要回调的 GL 函数解析器（CFUNCTYPE，签名
+    void *(void *ctx, const char *name)）。OpenGL 后端把它作为必需参数：
+    缺失时 mpv_render_context_create 返回 -4（MPV_ERROR_INVALID_PARAMETER）。
+    """
     if not libmpv or not mpv_handle:
+        return None
+    if get_proc_address is None:
+        logger.error("缺少 get_proc_address，mpv OpenGL 后端无法创建 render context")
         return None
     try:
         # 注意：必须显式构造 ctypes 数组，不能直接传 Python list。
@@ -819,9 +847,15 @@ def render_context_create(mpv_handle):
         # 但 macOS Python 严格检查类型，传 list 会抛
         # "expected LP_mpv_render_param instance instead of list"，
         # 导致 render context 创建失败、画面黑屏（仅有声）。
-        params = (mpv_render_param * 2)(
+        init_params = mpv_opengl_init_params()
+        init_params.get_proc_address = ctypes.cast(get_proc_address, ctypes.c_void_p)
+        init_params.get_proc_address_ctx = ctypes.c_void_p(0)
+        init_params.extra_exts = None
+        params = (mpv_render_param * 3)(
             mpv_render_param(MPV_RENDER_PARAM_API_TYPE,
                              ctypes.cast(ctypes.c_char_p(MPV_RENDER_API_TYPE_OPENGL), ctypes.c_void_p)),
+            mpv_render_param(MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+                             ctypes.cast(ctypes.byref(init_params), ctypes.c_void_p)),
             mpv_render_param(MPV_RENDER_PARAM_INVALID, ctypes.c_void_p(0)),
         )
         ctx = ctypes.c_void_p()
