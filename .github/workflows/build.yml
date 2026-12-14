@@ -601,11 +601,18 @@ jobs:
             mkdir -p /tmp/cavs-libmpv
             tar xzf /tmp/cavs-libmpv.tar.gz -C /tmp/cavs-libmpv
             cp /tmp/cavs-libmpv/libmpv-cavs-macos-x86_64/lib/*.dylib mpv/
+            export LIBMPV_SOURCE=CAVS
             echo "LIBMPV_SOURCE=CAVS" >> "$GITHUB_ENV"
             echo "Using CAVS-enabled libmpv"
           else
             echo "::warning title=libmpv::CAVS 资产不可用，本次使用 MacPorts libmpv（无 CAVS/AVS2）"
             sudo port -N install mpv +libmpv
+            if [ ! -f /opt/local/lib/libmpv.2.dylib ]; then
+              echo "::error::MacPorts 回退失败：找不到 /opt/local/lib/libmpv.2.dylib"
+              exit 1
+            fi
+            # export 让当前 shell 里的收拢脚本也能读到；$GITHUB_ENV 只对后续 step 生效
+            export LIBMPV_SOURCE=MACPORTS
             echo "LIBMPV_SOURCE=MACPORTS" >> "$GITHUB_ENV"
           fi
           ls -la mpv/
@@ -718,6 +725,11 @@ jobs:
         # 防止把 arm64 的 CAVS .dylib 误拷进 x86_64 包：架构不符直接失败
         run: |
           set -euo pipefail
+          if [ ! -f mpv/libmpv.2.dylib ]; then
+            echo "::error::收拢产物里缺少 mpv/libmpv.2.dylib（libmpv 来源: ${LIBMPV_SOURCE:-未知}）"
+            ls -la mpv/ || true
+            exit 1
+          fi
           ARCHS="$(lipo -archs mpv/libmpv.2.dylib)"
           echo "mpv/libmpv.2.dylib 架构: ${ARCHS}"
           if ! echo " ${ARCHS} " | grep -q " x86_64 "; then
