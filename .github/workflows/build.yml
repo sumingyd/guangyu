@@ -1090,13 +1090,14 @@ jobs:
 
       - name: Download mpv-android .so files (official base + AVS overlay)
         # 安卓端 libmpv 来源：
-        # 1. 官方 mpv-android APK（基座）：提供 libplayer.so（mpv-android 的 JNI 层，
-        #    MPVLib.kt 需同时加载 libmpv 与 libplayer）与 libc++_shared.so
-        #    （davs2 为 C++ 编译，dlopen 时必需）
+        # 1. 官方 mpv-android APK（基座）：提供 libc++_shared.so（davs2 为 C++ 编译，
+        #    dlopen 时必需）与 x86 用的基础库；其中的 libplayer.so 是按 FFmpeg 8
+        #    编译的，用 FFmpeg 9 的库加载会 UnsatisfiedLinkError，必须被下面覆盖掉
         # 2. 本仓库 libmpv-cavs-latest 的 libmpv-cavs-android.tar.gz（覆盖）：带
-        #    CAVS/AVS2/AVS3-P2/AV3A 解码支持的 libmpv.so / libavcodec.so /
-        #    libdavs2.so / libuavs3d.so / libavs3a_decoder.so，三个 ABI 齐全
-        #    （libavs3a_decoder.so 上游只提供 ARM 版）
+        #    CAVS/AVS2/AVS3-P2/AV3A 解码支持的 libmpv.so / libplayer.so /
+        #    libavcodec.so / libdavs2.so / libuavs3d.so / libavs3a_decoder.so，
+        #    三个 ABI 齐全（libavs3a_decoder.so 上游只提供 ARM 版）。
+        #    libplayer.so 与 libmpv / FFmpeg 在同一个工作流里同批构建，符号版本一致
         # 3. assets/model.bin：AV3A(Audio Vivid) 解码器运行时模型，
         #    由 IptvApplication 启动时拷贝到 filesDir 供 libavs3a_decoder 读取
         working-directory: android
@@ -1142,6 +1143,13 @@ jobs:
               echo "$arch CAVS/AVS overlay done"
             else
               echo "ERROR: No CAVS/AVS .so files found for $arch"
+              exit 1
+            fi
+            # libplayer.so 必须由 AVS 包覆盖：官方 APK 那份需要 av_jni_set_java_vm
+            # @LIBAVCODEC_62，而包内 FFmpeg 只提供 _63，混用会让播放器在设备上
+            # System.loadLibrary("player") 直接失败（黑屏无声）
+            if [ ! -f "/tmp/mpv-avs-extract/jniLibs/${arch}/libplayer.so" ]; then
+              echo "ERROR: AVS 包缺少 $arch 的 libplayer.so，会退回官方旧版导致播放器加载失败"
               exit 1
             fi
           done

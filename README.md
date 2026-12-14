@@ -642,7 +642,7 @@ adb install -g app/build/outputs/apk/release/GuangYu-Android-<版本号>-arm64.a
 ./gradlew.bat assembleRelease -PtargetAbi=arm64-v8a     # 64位 ARM（手机）
 ```
 
-> **MPV 原生库来源**：`android/extract_mpv_native.py` 从官方 mpv-android 四个架构的 APK（缓存为 `android/mpv-<arch>.apk`）提取 `libplayer.so` 等基础库，再用 sggc/mpv-android-avs 的 AVS 版 `libmpv.so` 及配套解码库覆盖 arm64-v8a / armeabi-v7a。提取结果写入 `app/src/main/jniLibs/`，构建前 `jniLibs` 为空会直接报错。
+> **MPV 原生库来源**：`android/extract_mpv_native.py` 从官方 mpv-android 四个架构的 APK（缓存为 `android/mpv-<arch>.apk`）提取 `libc++_shared.so` 等基础库，再用本仓库 `libmpv-cavs-latest` 的 `libmpv-cavs-android.tar.gz`（AVS 版 `libmpv.so`、`libplayer.so` 及配套解码库）覆盖 arm64-v8a / armeabi-v7a / x86_64。`libplayer.so` 只取这个包里的版本：官方 APK 那份按旧 FFmpeg 编译，符号版本与包内 FFmpeg 对不上，混用会让播放器在设备上加载失败。提取结果写入 `app/src/main/jniLibs/`，构建前 `jniLibs` 为空会直接报错。
 
 > **各 ABI MPV 可用性**：
 >

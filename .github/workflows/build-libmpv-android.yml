@@ -15,6 +15,8 @@ name: Build libmpv with AVS support (Android)
 #
 # 产物：libmpv-cavs-android.tar.gz（jniLibs/<abi>/*.so + assets/model.bin），
 # 由 release 作业合并三个 ABI 后上传到指定 release tag。
+# 每个 ABI 的 libplayer.so（mpv-android 的 JNI 层）也在这里用同一套 prefix 现编，
+# 与 libmpv / FFmpeg 同批产出版本一致的符号，不能沿用官方 APK 的预编译产物。
 
 on:
   workflow_dispatch:
@@ -602,6 +604,30 @@ jobs:
           ./buildall.sh --arch ${{ matrix.arch }} mpv
           ls -la "prefix/${{ matrix.arch }}/lib/"
 
+      - name: Build libplayer (mpv-android JNI 层) for ${{ matrix.abi }}
+        # MPVLib.kt 里 System.loadLibrary("player") 加载的就是这一层，它同时链接
+        # libmpv / libavcodec / libswscale。官方 APK 里那份是按 FFmpeg 8 编的，
+        # 记录的符号版本是 av_jni_set_java_vm@LIBAVCODEC_62、LIBSWSCALE_9，
+        # 而本工作流产出的 FFmpeg 9 只提供 LIBAVCODEC_63 / LIBSWSCALE_10，
+        # 两者对不上时设备上 dlopen 直接失败（50.0.7.25 安卓端播不出画面的根因）。
+        # 因此 libplayer 必须与 libmpv 用同一套 prefix 现编，不能沿用官方预编译产物。
+        run: |
+          set -euo pipefail
+          cd mpv-android
+          case "${{ matrix.abi }}" in
+            arm64-v8a)   prefix_var=PREFIX64 ;;
+            armeabi-v7a) prefix_var=PREFIX32 ;;
+            x86_64)      prefix_var=PREFIX_X64 ;;
+            *) echo "不支持的 ABI: ${{ matrix.abi }}"; exit 1 ;;
+          esac
+          PREFIX_DIR="$PWD/buildscripts/prefix/${{ matrix.arch }}"
+          test -f "$PREFIX_DIR/lib/libmpv.so" || { echo "$PREFIX_DIR 缺少 libmpv.so"; exit 1; }
+          # Application.mk 按 PREFIX* 是否为空决定 APP_ABI，只传一个即为单 ABI 构建
+          env "$prefix_var=$PREFIX_DIR" "$NDK_ROOT/ndk-build" -C app/src/main -j"$(nproc)"
+          PLAYER=$(find app/src/main/libs -name libplayer.so | head -1)
+          test -n "$PLAYER" || { echo "ndk-build 没有产出 libplayer.so"; exit 1; }
+          ls -la "$PLAYER"
+
       - name: Verify packaged FFmpeg found the AVS decoders
         # 这不是解码验证，只是防止打包这套库时漏掉 --enable-libuavs3d/--enable-libdavs2 或
         # 漏掉外部库依赖；真实解帧验证在上面的静态 ffmpeg 步骤里已经做过。
@@ -642,6 +668,11 @@ jobs:
             [ -e "$f" ] || continue
             cp -L "$f" "$ART/"
           done
+          # libplayer 与 libmpv/FFmpeg 同批构建，必须一起进包，
+          # 否则装到设备上还会用到官方那份按旧 FFmpeg 编的 JNI 层
+          PLAYER=$(find "$GITHUB_WORKSPACE/mpv-android/app/src/main/libs" -name libplayer.so | head -1)
+          test -n "$PLAYER" || { echo "找不到构建出来的 libplayer.so"; exit 1; }
+          cp -L "$PLAYER" "$ART/libplayer.so"
           for f in "$ART"/*.so; do
             llvm-strip --strip-debug "$f"
           done
@@ -663,7 +694,64 @@ jobs:
 
           test -f "$ART/libmpv.so"
           test -f "$ART/libavcodec.so"
+          test -f "$ART/libplayer.so"
           ls -la "$ART"
+
+      - name: Verify libplayer / libmpv / FFmpeg 的符号版本互相匹配
+        # 50.0.7.25 播不出画面的根因就是这一层没核对：libplayer.so 记录的
+        # av_jni_set_java_vm@LIBAVCODEC_62、sws_scale@LIBSWSCALE_9 在 FFmpeg 9 的
+        # libavcodec.so / libswscale.so 里不存在，设备上 System.loadLibrary("player")
+        # 抛 UnsatisfiedLinkError，播放器初始化即失败（黑屏无声）。
+        # 这里对成品包逐个 .so 校验：凡是依赖同目录里某个库的符号版本，该版本必须被
+        # 那个库真实定义，否则直接失败，不把不匹配的包发出去。
+        run: |
+          set -euo pipefail
+          ART="$GITHUB_WORKSPACE/artifacts/${{ matrix.abi }}"
+          export PATH="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          python3 - "$ART" <<'PY'
+          import os
+          import subprocess
+          import sys
+
+          art = sys.argv[1]
+          libs = sorted(f for f in os.listdir(art) if f.endswith(".so"))
+
+          def verneed(path):
+              out = subprocess.run(["llvm-readelf", "--version-info", path],
+                                   capture_output=True, text=True, check=True).stdout
+              need, cur = {}, None
+              for line in out.splitlines():
+                  s = line.strip()
+                  if "File: " in s:
+                      cur = s.split("File: ")[1].split()[0]
+                      need.setdefault(cur, set())
+                  elif "Name: " in s and cur:
+                      need[cur].add(s.split("Name: ")[1].split()[0])
+              return need
+
+          def verdef(path):
+              out = subprocess.run(["llvm-readelf", "--version-info", path],
+                                   capture_output=True, text=True, check=True).stdout
+              return {l.strip().split("Name: ")[1].split()[0]
+                      for l in out.splitlines() if "Rev: " in l and "Name: " in l}
+
+          provided = {lib: verdef(os.path.join(art, lib)) for lib in libs}
+          bad = []
+          for lib in libs:
+              for dep, versions in verneed(os.path.join(art, lib)).items():
+                  if dep not in provided:
+                      continue  # 系统库（libc/liblog/libandroid 等）由设备提供
+                  missing = versions - provided[dep]
+                  if missing:
+                      bad.append((lib, dep, sorted(missing), sorted(provided[dep])))
+
+          if bad:
+              for lib, dep, missing, have in bad:
+                  print("符号版本不匹配: %s 需要 %s 的 %s，但只提供 %s"
+                        % (lib, dep, ",".join(missing), ",".join(have)))
+              sys.exit("libplayer / libmpv / FFmpeg 不是同批构建，设备上会 dlopen 失败")
+          print("符号版本检查通过：%d 个 .so 互相匹配" % len(libs))
+          PY
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -694,7 +782,7 @@ jobs:
             [ -d "$src" ] || { echo "缺少 $abi 的构建产物"; exit 1; }
             mkdir -p "release/jniLibs/$abi"
             cp "$src"/*.so "release/jniLibs/$abi/"
-            for so in libmpv.so libavcodec.so libdavs2.so libuavs3d.so; do
+            for so in libmpv.so libplayer.so libavcodec.so libdavs2.so libuavs3d.so; do
               test -f "release/jniLibs/$abi/$so" || { echo "$abi 缺少 $so"; exit 1; }
             done
             # AV3A 解码库上游只有 ARM 版

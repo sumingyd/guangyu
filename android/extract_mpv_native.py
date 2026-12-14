@@ -3,13 +3,16 @@
 提取 mpv-android 的 native 库到 jniLibs 目录。
 
 libmpv 来源（2026-10 起，安卓端切换到 AVS 支持版）：
-  1. 官方 mpv-android APK（基座）：提供 libplayer.so（mpv-android 的 JNI 层，
-     MPVLib.kt 需同时加载 libmpv 与 libplayer）与 libc++_shared.so
-     （davs2 为 C++ 编译，dlopen 时必需，见 mpv-android-avs README 已知坑）
+  1. 官方 mpv-android APK（基座）：提供 libc++_shared.so（davs2 为 C++ 编译，
+     dlopen 时必需，见 mpv-android-avs README 已知坑）与旧版 libmpv 等基础库；
+     x86（仅模拟器用）整套沿用官方库
   2. 本仓库 libmpv-cavs-latest 的 libmpv-cavs-android.tar.gz（覆盖）：带
-     CAVS/AVS2/AVS3-P2/AV3A 解码支持的 libmpv.so / libavcodec.so /
+     CAVS/AVS2/AVS3-P2/AV3A 解码支持的 libmpv.so / libplayer.so / libavcodec.so /
      libdavs2.so / libuavs3d.so / libavs3a_decoder.so 等一套 .so，覆盖
-     arm64-v8a / armeabi-v7a / x86_64。x86（仅模拟器用）沿用官方库
+     arm64-v8a / armeabi-v7a / x86_64。
+     libplayer.so（MPVLib 的 JNI 层）必须来自这里：官方 APK 那份是按 FFmpeg 8
+     编的，需要 av_jni_set_java_vm@LIBAVCODEC_62 / sws_scale@LIBSWSCALE_9，
+     用 FFmpeg 9 的库加载会报 UnsatisfiedLinkError，播放器初始化直接失败
   3. assets/model.bin：AV3A(Audio Vivid) 解码器运行时模型。
      libavs3a_decoder 内部会 fopen("model.bin")，找不到会初始化失败；
      由 IptvApplication 启动时从 APK assets 拷贝到 filesDir 供其读取
@@ -154,6 +157,11 @@ def extract_avs_libs():
                 ]
                 if not arch_members:
                     print(f"[{arch}] AVS 包中未找到 {prefix}*.so")
+                    return False
+                # libplayer.so 必须由 AVS 包提供：官方 APK 那份按旧 FFmpeg 编译，
+                # 与包内 FFmpeg 的符号版本对不上，混用会让播放器在设备上直接加载失败
+                if not any(os.path.basename(m.name) == "libplayer.so" for m in arch_members):
+                    print(f"[{arch}] AVS 包中缺少 libplayer.so：请先重跑 build-libmpv-android.yml 生成新版 assets")
                     return False
                 arch_staging = os.path.join(staging, arch)
                 os.makedirs(arch_staging, exist_ok=True)
