@@ -1954,18 +1954,18 @@ class SettingsFileOperations:
         # 自定义。'auto' 保留原自动推导行为（推荐），手动选择会覆盖自动值。
         vo_combo = QComboBox()
         vo_combo.setObjectName("vo_combo")
-        vo_items = [
-            ('auto', tr("vo_auto", "Auto (Recommended - derive from HDR mode)")),
-            ('gpu', tr("vo_gpu", "gpu (Default cross-platform VO)")),
-            ('gpu-next', tr("vo_gpu_next", "gpu-next (Next-gen, HDR passthrough/scRGB)")),
-        ]
-        # 只列出当前平台真正可用的 vo：Linux 的 wid 嵌入不支持 libmpv/direct3d，
-        # 列出这些选项会让用户选到必然黑屏的配置。
-        from utils.platform_utils import is_windows, is_linux
-        if not is_linux():
-            vo_items.append(('libmpv', tr("vo_libmpv", "libmpv (Render API, macOS default)")))
-        if is_windows():
-            vo_items.append(('direct3d', tr("vo_direct3d", "direct3d (Windows legacy VO)")))
+        # 与播放侧的 vo 白名单共用同一份来源，避免两边漂移：
+        # 只有 macOS 创建了 render context，libmpv 只在 macOS 提供；
+        # direct3d 只在 Windows 提供；Linux/Windows 选到 libmpv 会黑屏。
+        from services.mpv_playback import allowed_vo_values
+        vo_labels = {
+            'auto': tr("vo_auto", "Auto (Recommended - derive from HDR mode)"),
+            'gpu': tr("vo_gpu", "gpu (Default cross-platform VO)"),
+            'gpu-next': tr("vo_gpu_next", "gpu-next (Next-gen, HDR passthrough/scRGB)"),
+            'libmpv': tr("vo_libmpv", "libmpv (Render API, macOS default)"),
+            'direct3d': tr("vo_direct3d", "direct3d (Windows legacy VO)"),
+        }
+        vo_items = [(value, vo_labels[value]) for value in allowed_vo_values()]
         current_vo = str(playback_settings.get('vo', 'auto')).lower()
         selected_vo_idx = 0
         for i, (val, label) in enumerate(vo_items):

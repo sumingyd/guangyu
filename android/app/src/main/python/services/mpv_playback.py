@@ -55,6 +55,34 @@ from services.mpv_common import (
 )
 
 
+def allowed_vo_values():
+    """当前平台可用的 vo 白名单。
+
+    libmpv 需要宿主程序自己创建 mpv render context，目前只有 macOS 实现了
+    （services/mpv_gl_widget.py）。Windows/Android 上没有对应的 render context
+    创建逻辑，选到 libmpv 会走到 "No render context set." 的路径，视频初始化
+    必然失败、只剩声音，所以不放进白名单。direct3d 是 Windows 专用。
+    """
+    if is_macos():
+        return ('auto', 'gpu', 'gpu-next', 'libmpv')
+    if is_windows():
+        return ('auto', 'gpu', 'gpu-next', 'direct3d')
+    return ('auto', 'gpu', 'gpu-next')
+
+
+def resolve_vo(requested):
+    """把配置里的 vo 落到当前平台可用的值上；不可用时回退 auto。
+
+    返回 (vo, 被拒绝的原始值)；原始值为空串表示配置的 vo 在当前平台可用。
+    这样旧配置里存了 libmpv/direct3d 的机器升级后不会卡在无效值上。
+    """
+    values = allowed_vo_values()
+    vo = str(requested or '').strip().lower()
+    if vo not in values:
+        return 'auto', vo
+    return vo, ''
+
+
 class MpvPlayback:
     """MpvPlayback — 通过 facade 访问 mpv 实例和播放器。"""
 
@@ -311,21 +339,15 @@ class MpvPlayback:
             # vo 推导：auto 时始终使用 gpu-next（支持 HDR 和 SDR，gpu 不支持 HDR 信号输出）。
             # 这样无论用户启动时选什么 HDR 模式，运行时切换到 passthrough/scrgb 时，
             # vo 已经是 gpu-next，配合 target-colorspace-hint=yes 可以动态切换 swapchain。
-            user_vo = str(self._facade._playback_settings.get('vo', 'auto')).lower()
-            # vo 支持范围按平台区分：Linux 的 wid 嵌入只能走 gpu/gpu-next + X11，
-            # libmpv 需要 render API、direct3d 是 Windows 专用，选错只会黑屏。
-            if is_linux():
-                allowed_vo = ('auto', 'gpu', 'gpu-next')
-            elif is_macos():
-                allowed_vo = ('auto', 'gpu', 'gpu-next', 'libmpv')
-            else:
-                allowed_vo = ('auto', 'gpu', 'gpu-next', 'libmpv', 'direct3d')
-            if user_vo not in allowed_vo:
-                if user_vo:
-                    self._facade.logger.warning(
-                        f"当前平台不支持 vo={user_vo}，已回退为 auto"
-                    )
-                user_vo = 'auto'
+            # vo 支持范围按平台区分：只有 macOS 真的创建了 render context，
+            # libmpv 因此只在 macOS 可用；Linux/Windows 走 wid 嵌入，选到 libmpv
+            # 只会黑屏。配置里残留的无效值在这里回退为 auto。
+            user_vo, _rejected_vo = resolve_vo(
+                self._facade._playback_settings.get('vo', 'auto'))
+            if _rejected_vo:
+                self._facade.logger.warning(
+                    f"当前平台不支持 vo={_rejected_vo}，已回退为 auto"
+                )
             if user_vo == 'auto':
                 vo = 'gpu-next'
             else:
