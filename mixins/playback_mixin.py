@@ -85,13 +85,16 @@ class PlaybackMixin:
                 f"{tr('reconnecting', 'Reconnecting')}: {channel_name} "
                 f"({self.player_controller._reconnect_count}/{self.player_controller._max_reconnect})")
 
+        # 退避时长由 ReconnectBudget 计算（1/2/4/8/15 秒），不再固定 2 秒
+        delay_ms = getattr(pc, '_next_reconnect_delay_ms', 0) or self.RECONNECT_DELAY_MS
+
         def _reconnect_callback():
             try:
                 self._do_reconnect(url)
             except RuntimeError:
                 pass
 
-        safe_single_shot(self.RECONNECT_DELAY_MS, self, _reconnect_callback)
+        safe_single_shot(delay_ms, self, _reconnect_callback)
 
     def _on_timeshift_continue(self):
         # 回看流的URL带endTime，节目播完服务器会切断流触发EOF，

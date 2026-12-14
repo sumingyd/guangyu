@@ -32,6 +32,11 @@ PLAYBACK_SETTINGS_DEFAULTS = {
     # 首次启动/配置项缺失时写入 30s；“Auto(0)”在播放层解析为
     # services.mpv_common.DEFAULT_NETWORK_TIMEOUT_SEC（10s）。
     'network_timeout_sec': 30,
+    # 分操作超时：0 表示沿用 network_timeout_sec 的旧口径。
+    # open=打开/首帧，probe=demuxer 探测预算，read=播放中途读超时。
+    'open_timeout_sec': 0,
+    'probe_timeout_sec': 0,
+    'read_timeout_sec': 0,
     'audio_passthrough': 'never',
     'hdr_output_mode': 'disable',
     # HLG 目标峰值：0=自动（面板峰值），>0=手动指定 nit

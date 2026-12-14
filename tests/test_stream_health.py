@@ -62,6 +62,8 @@ def test_buffer_gate_respects_startup_grace():
     assert decision.state == BufferGate.NORMAL
     decision = gate.update(109.0, BufferSample(video_buffer_sec=0.0, is_buffering=True))
     assert not decision.in_startup_grace
+    assert decision.state == BufferGate.NORMAL
+    decision = gate.update(109.6, BufferSample(video_buffer_sec=0.0, is_buffering=True))
     assert decision.state == BufferGate.BUFFERING
 
 

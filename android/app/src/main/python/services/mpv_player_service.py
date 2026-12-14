@@ -4,6 +4,7 @@ import ctypes
 import threading
 from PySide6.QtCore import QObject, Signal, QTimer
 from core.log_manager import global_logger
+from core.stream_health import ReconnectBudget, StreamHealthTracker
 from utils.platform_utils import is_windows, is_macos, is_linux, is_android, get_android_data_dir
 from services.mpv_common import (
     mpv_event,
@@ -180,7 +181,13 @@ class MpvPlayerController(QObject):
         self._live_info_timer = None
         self._last_volume = 80
         self._reconnect_count = 0
-        self._max_reconnect = 3
+        self._max_reconnect = 5
+        # 重连退避与窗口预算的唯一真源；所有重连入口都经过它
+        self.reconnect_budget = ReconnectBudget()
+        # 流健康统计：供流质量面板展示，按频道重置换算
+        self.stream_health = StreamHealthTracker()
+        # 本次断流要等待的退避时长（毫秒），由 reconnect_budget 计算后写入
+        self._next_reconnect_delay_ms = 0
         # 重连次数耗尽后置位：必须落到终态，等待用户重试/换台，不能自动重置再循环
         self._reconnect_exhausted = False
         # 重连发起的 play() 不重置计数，只有用户主动换台才重置
@@ -438,6 +445,9 @@ class MpvPlayerController(QObject):
 
     def get_buffer_state(self):
         return self._playback.get_buffer_state()
+
+    def get_stream_health(self):
+        return self.stream_health.snapshot()
 
     def get_track_list(self, track_type='audio'):
         return self._playback.get_track_list(track_type)

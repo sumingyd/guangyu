@@ -270,6 +270,20 @@ class TestBatch2PlaybackChain:
         ctrl.window = window
         assert ctrl._source_timeout_ms() == 30000
 
+    def test_source_timeout_prefers_split_open_timeout(self):
+        """分操作超时后，首帧看门狗优先用 open_timeout_sec，而不是读超时"""
+        from controllers.playback_controller import PlaybackController
+        window = MockMainWindow()
+        window.player_controller._playback_settings = {
+            'network_timeout_sec': 30,
+            'open_timeout_sec': 8,
+            'read_timeout_sec': 20,
+        }
+
+        ctrl = object.__new__(PlaybackController)
+        ctrl.window = window
+        assert ctrl._source_timeout_ms() == 8000
+
     def test_source_timeout_falls_back_to_default(self):
         """缺少网络超时配置时回退默认值"""
         from controllers.playback_controller import PlaybackController

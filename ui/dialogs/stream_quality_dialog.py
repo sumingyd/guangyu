@@ -173,6 +173,20 @@ class StreamQualityDialog(FloatingDialog):
             ('demuxer_bitrate',  tr('stream_quality_demuxer_bitrate', '解复用码率')),
         ])
         col2.addWidget(net_group)
+
+        # ===== 流健康 =====
+        health_group = QGroupBox(tr('stream_health_group', '流健康'))
+        hf = QFormLayout(health_group)
+        self._add_rows(hf, [
+            ('health_buffer',        tr('stream_health_buffer', '缓冲秒数')),
+            ('health_arrival',       tr('stream_health_arrival', '到达速率')),
+            ('health_bitrate',       tr('stream_health_bitrate', '流码率')),
+            ('health_bandwidth',     tr('stream_health_bandwidth', '带宽状态')),
+            ('health_buffering_cnt', tr('stream_health_buffering_count', '卡顿次数')),
+            ('health_stall_cnt',     tr('stream_health_stall_count', '断流次数')),
+            ('health_reconnect_cnt', tr('stream_health_reconnect_count', '重连次数')),
+        ])
+        col2.addWidget(health_group)
         col2.addStretch()
 
         # ===== 丢帧统计 =====
@@ -337,6 +351,36 @@ class StreamQualityDialog(FloatingDialog):
             self._set('demuxer_bitrate', UIController.format_bitrate(demux_br) if demux_br > 0 else 'N/A')
             first_frame = info.get('first_frame_ms', 0) or 0
             self._set('first_frame', f"{first_frame}ms" if first_frame > 0 else 'N/A')
+
+            # 流健康统计：来自两端共用的 StreamHealthTracker + 重连预算
+            try:
+                health = self.window.playback_ctrl.get_stream_health()
+            except Exception as e:
+                logger.debug(f"读取流健康统计失败: {e}")
+                health = {}
+            if health:
+                hbuf = health.get('buffer_sec', 0) or 0
+                self._set('health_buffer', f"{hbuf:.2f} s" if hbuf > 0 else 'N/A')
+                arrival = health.get('arrival_bps', 0) or 0
+                self._set('health_arrival',
+                          UIController.format_bytes_per_second(arrival) if arrival > 0 else 'N/A')
+                hbr = health.get('bitrate_bps', 0) or 0
+                self._set('health_bitrate',
+                          UIController.format_bitrate(hbr) if hbr > 0 else 'N/A')
+                if health.get('bandwidth_insufficient'):
+                    self._set('health_bandwidth',
+                              tr('stream_health_bandwidth_low', '带宽不足'))
+                elif arrival > 0 and hbr > 0:
+                    self._set('health_bandwidth',
+                              tr('stream_health_bandwidth_ok', '带宽充足'))
+                else:
+                    self._set('health_bandwidth',
+                              tr('stream_health_bandwidth_unknown', '未知'))
+                self._set('health_buffering_cnt',
+                          str(health.get('buffering_episodes', 0) or 0))
+                self._set('health_stall_cnt', str(health.get('stall_count', 0) or 0))
+                self._set('health_reconnect_cnt',
+                          str(health.get('reconnect_count', 0) or 0))
 
             # 丢帧统计
             self._set('vo_drop', str(info.get('frame_drop_count', 0) or 0))

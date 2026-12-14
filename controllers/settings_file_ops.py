@@ -125,6 +125,9 @@ _PLAYBACK_DEFAULT_WIDGETS = {
     'http_headers': ('plain', 'http_headers_edit'),
     'rtsp_transport': ('combo', 'rtsp_transport_combo'),
     'network_timeout_sec': ('combo', 'network_timeout_combo'),
+    'open_timeout_sec': ('combo', 'open_timeout_combo'),
+    'probe_timeout_sec': ('combo', 'probe_timeout_combo'),
+    'read_timeout_sec': ('combo', 'read_timeout_combo'),
     'audio_passthrough': ('combo', 'audio_passthrough_combo'),
     'hdr_output_mode': ('combo', 'hdr_output_mode_combo'),
     'queue_mode': ('combo', 'queue_mode_combo'),
@@ -1224,6 +1227,44 @@ class SettingsFileOperations:
                 selected_idx = i
         timeout_combo.setCurrentIndex(selected_idx)
         layout.addRow(tr("network_timeout_colon", "Network Timeout:"), timeout_combo)
+
+        # 分操作超时：0 = 跟随上面的 network_timeout（兼容旧配置）。
+        # open 用于连接/首帧看门狗，probe 用于 demuxer 探测，read 用于中途读超时。
+        split_items = [
+            (0, tr("auto_follow_network", "Auto (follow above)")),
+            (3, "3s"), (5, "5s"), (8, "8s"), (10, "10s"),
+            (15, "15s"), (20, "20s"), (30, "30s"), (45, "45s"), (60, "60s"),
+        ]
+
+        def _add_split_timeout(key: str, widget_name: str,
+                               label_key: str, label_default: str):
+            combo = QComboBox()
+            combo.setObjectName(widget_name)
+            current = int(playback_settings.get(key, 0) or 0)
+            selected = 0
+            for i, (val, text) in enumerate(split_items):
+                combo.addItem(text, val)
+                if val == current:
+                    selected = i
+            combo.setCurrentIndex(selected)
+            layout.addRow(tr(label_key, label_default), combo)
+
+        _add_split_timeout('open_timeout_sec', 'open_timeout_combo',
+                           'open_timeout_colon', 'Open / First Frame:')
+        _add_split_timeout('probe_timeout_sec', 'probe_timeout_combo',
+                           'probe_timeout_colon', 'Probe Timeout:')
+        _add_split_timeout('read_timeout_sec', 'read_timeout_combo',
+                           'read_timeout_colon', 'Read Timeout:')
+
+        timeout_hint = QLabel(tr(
+            "split_timeout_hint",
+            "打开/首帧与中途读超时分开生效；探测超时用于限制 demuxer 分析耗时，"
+            "播放器不支持的项由首帧看门狗与“位置长时间不前进”兜底。"
+        ))
+        timeout_hint.setWordWrap(True)
+        timeout_hint.setObjectName("settingsHint")
+        timeout_hint.setStyleSheet(AppStyles.settings_hint_style())
+        layout.addRow(timeout_hint)
 
         scope_hint = QLabel(tr(
             "connection_scope_hint",
@@ -3272,6 +3313,14 @@ class SettingsFileOperations:
         combo = dialog.findChild(QComboBox, "network_timeout_combo")
         if combo:
             settings['network_timeout_sec'] = combo.currentData() if combo.currentData() is not None else 0
+        for key, widget_name in (
+            ('open_timeout_sec', 'open_timeout_combo'),
+            ('probe_timeout_sec', 'probe_timeout_combo'),
+            ('read_timeout_sec', 'read_timeout_combo'),
+        ):
+            combo = dialog.findChild(QComboBox, widget_name)
+            if combo:
+                settings[key] = combo.currentData() if combo.currentData() is not None else 0
         combo = dialog.findChild(QComboBox, "audio_passthrough_combo")
         if combo:
             settings['audio_passthrough'] = combo.currentData() if combo.currentData() is not None else 'never'

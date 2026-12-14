@@ -77,12 +77,28 @@ class SettingsMixin:
         pc.is_playing = False
         pc.is_paused = False
         pc._safe_emit(pc.play_state_changed, False)
-        if pc._reconnect_count < pc._max_reconnect:
-            pc._reconnect_count += 1
-            logger.info(f"断线自动重连 ({pc._reconnect_count}/{pc._max_reconnect})")
+        # 兜底：无控制器时也必须走同一份退避预算，避免出现第二套重连计数
+        from core.stream_health import ReconnectBudget
+        from time import monotonic
+        budget = getattr(pc, 'reconnect_budget', None)
+        if budget is None:
+            budget = ReconnectBudget()
+            pc.reconnect_budget = budget
+        decision = budget.note_failure(monotonic())
+        if decision.reason == 'duplicate':
+            return
+        pc._reconnect_count = decision.attempt
+        if decision.accepted:
+            pc._next_reconnect_delay_ms = decision.delay_ms
+            try:
+                pc.stream_health.note_reconnect()
+            except AttributeError:
+                pass
+            logger.info(f"断线自动重连 ({decision.attempt}/{pc._max_reconnect})，"
+                        f"{decision.delay_sec:.0f}s 后重试")
             pc._safe_emit(pc.reconnect_requested, url)
         else:
-            logger.error("已达最大重连次数，停止重连")
+            logger.error("重连预算耗尽，停止重连")
             pc._reconnect_exhausted = True
             tr = getattr(getattr(self, 'language_manager', None), 'tr', None)
             message = (tr('reconnect_failed', '重连失败，请检查网络或更换频道')

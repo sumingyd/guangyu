@@ -7,6 +7,7 @@ import time
 
 from PySide6.QtCore import QTimer
 from core.log_manager import global_logger as logger
+from core.stream_health import resolve_timeout_profile
 from services.fcc_service import is_fcc_url
 from services.stream_protocols import (
     classify_stream_url,
@@ -48,7 +49,6 @@ from services.mpv_common import (
     observe_property as _mpv_observe_property,
     get_property_node as _mpv_get_property_node,
     DEFAULT_USER_AGENT,
-    DEFAULT_NETWORK_TIMEOUT_SEC,
     AUDIO_SPDIF_MAP,
     effective_hwdec,
     normalize_hwdec,
@@ -145,6 +145,11 @@ class MpvPlayback:
             if is_large_file:
                 cache_secs = max(cache_secs, 240)
                 max_bytes_mib = max(max_bytes_mib, 3072)
+            # 探测超时上限：避免 4K/HDR 的自动值超过用户配置的探测预算
+            analyzeduration = min(
+                float(analyzeduration),
+                resolve_timeout_profile(self._facade._playback_settings).probe_sec,
+            )
             self._facade._set_cache_param('cache-secs', str(cache_secs))
             self._facade._set_cache_param('demuxer-max-bytes', f'{max_bytes_mib}MiB')
             self._facade._set_mpv_string('demuxer-max-back-bytes', f'{max_bytes_mib // 2}MiB')
@@ -556,11 +561,13 @@ class MpvPlayback:
             _mpv_set_property_string(self._facade.mpv_handle, 'audio', 'yes')
             _mpv_set_property_string(self._facade.mpv_handle, 'audio-device', 'auto')
 
-            net_to = self._facade._playback_settings.get('network_timeout_sec', 0)
-            if not net_to or net_to <= 0:
-                # Auto：显式写入与看门狗/校验器相同的值，避免 mpv 用自身默认 60s
-                net_to = DEFAULT_NETWORK_TIMEOUT_SEC
-            _mpv_set_property_string(self._facade.mpv_handle, 'network-timeout', str(net_to))
+            # 分操作超时：network-timeout 是 mpv 原生支持的“读超时”，
+            # 打开/首帧由 UI 看门狗负责（见 PlaybackController._source_timeout_ms），
+            # probe 由 demuxer-lavf-analyzeduration 上限约束。
+            timeout_profile = resolve_timeout_profile(self._facade._playback_settings)
+            _mpv_set_property_string(
+                self._facade.mpv_handle, 'network-timeout',
+                str(timeout_profile.read_sec))
 
             # 性能与卡顿优化：
             # - framedrop：视频输出慢时丢帧策略，默认 vo（VO 慢时丢帧），用户可配置
@@ -879,8 +886,10 @@ class MpvPlayback:
                             self._facade.logger.debug(f"处理 pause 属性变更事件失败: {_e}")
 
                 elif event.event_id == MPV_EVENT_FILE_LOADED:
-                    self._facade._reconnect_count = 0
-                    self._facade._reconnect_exhausted = False
+                    # 恢复播放：退避阶梯重置，但窗口内失败记录保留（预算仍生效）
+                    self._facade.reconnect_budget.note_success()
+                    self._facade._reconnect_count = self._facade.reconnect_budget.attempt
+                    self._facade._reconnect_exhausted = self._facade.reconnect_budget.exhausted
                     self._facade._reconnect_in_progress = False
                     self._facade._last_reconnect_ts = 0.0
                     self._facade.is_connecting = False
@@ -968,18 +977,32 @@ class MpvPlayback:
                                     self._facade._safe_emit(self._facade.play_state_changed, False)
                                     if self._facade._reconnect_exhausted:
                                         self._facade.logger.warning(
-                                            "重连已耗尽，忽略新的 END_FILE 错误（等待用户重试/换台）")
-                                    elif self._facade._reconnect_count < self._facade._max_reconnect:
-                                        self._facade._reconnect_count += 1
-                                        self._facade.logger.info(f"断线自动重连 ({self._facade._reconnect_count}/{self._facade._max_reconnect})")
-                                        self._facade._safe_emit(self._facade.reconnect_requested, self._facade.current_url)
+                                            "重连预算已耗尽，忽略新的 END_FILE 错误（等待用户重试/换台）")
                                     else:
-                                        self._facade.logger.error("已达最大重连次数，停止重连")
-                                        # 进入终态：保留计数供 UI 显示，不再自动重置成 0
-                                        self._facade._reconnect_exhausted = True
-                                        self._facade._safe_emit(
-                                            self._facade.play_error,
-                                            "重连失败，请检查网络或更换频道")
+                                        decision = self._facade.reconnect_budget.note_failure(
+                                            time.monotonic())
+                                        if decision.reason == 'duplicate':
+                                            self._facade.logger.debug(
+                                                "同一失败已在其他路径处理，忽略重复重连")
+                                        elif decision.exhausted:
+                                            self._facade._reconnect_count = decision.attempt
+                                            self._facade._reconnect_exhausted = True
+                                            self._facade.logger.error(
+                                                f"重连预算耗尽（窗口内 {decision.attempt} 次失败），停止重连")
+                                            self._facade._safe_emit(
+                                                self._facade.play_error,
+                                                "重连失败，请检查网络或更换频道")
+                                        else:
+                                            self._facade._reconnect_count = decision.attempt
+                                            self._facade._next_reconnect_delay_ms = decision.delay_ms
+                                            self._facade.stream_health.note_reconnect()
+                                            self._facade.logger.info(
+                                                f"断线自动重连 ({decision.attempt}/"
+                                                f"{self._facade._max_reconnect})，"
+                                                f"{decision.delay_sec:.0f}s 后重试")
+                                            self._facade._safe_emit(
+                                                self._facade.reconnect_requested,
+                                                self._facade.current_url)
                         elif reason in (MPV_END_FILE_REASON_STOP, MPV_END_FILE_REASON_QUIT):
                             self._facade.logger.debug(f"END_FILE: 正常停止/退出 reason={reason}")
                         else:
@@ -1175,15 +1198,23 @@ class MpvPlayback:
             return
 
         settings = self._facade._playback_settings
+        _timeout_profile = resolve_timeout_profile(settings)
 
         # 用户自定义 probesize/analyzeduration 覆盖（0 表示使用各流类型的自动值）
         _probe_override = int(settings.get('probesize_override', 0) or 0)
         _analyze_override = float(settings.get('analyzeduration_override', 0) or 0)
 
         def _probe(probesize, analyzeduration):
-            """应用用户覆盖值（如果已配置）"""
+            """应用用户覆盖值（如果已配置）。
+
+            analyzeduration 同时受“探测超时”上限约束：mpv 没有独立的 probe
+            timeout 选项，只能限制 lavf 分析时长，真正卡死由首帧看门狗兜底。
+            """
             p = str(_probe_override) if _probe_override > 0 else str(probesize)
-            a = str(_analyze_override) if _analyze_override > 0 else str(analyzeduration)
+            if _analyze_override > 0:
+                a = str(_analyze_override)
+            else:
+                a = str(min(float(analyzeduration), _timeout_profile.probe_sec))
             self._facade._set_mpv_string('demuxer-lavf-probesize', p)
             self._facade._set_mpv_string('demuxer-lavf-analyzeduration', a)
 
@@ -1504,9 +1535,16 @@ class MpvPlayback:
             paused_for_cache = self._facade._get_mpv_property_string('paused-for-cache')
             if paused_for_cache == 'yes':
                 buffering = True
+            # 流健康统计需要到达速率与码率；缓存时长拿不到时由上层按未知处理。
             return {
                 'cache_duration': cache_duration,
-                'buffering': buffering
+                'buffering': buffering,
+                'cache_speed': self._facade._get_mpv_property_double('cache-speed') or 0,
+                'video_bitrate': self._facade._get_mpv_property_double('video-bitrate') or 0,
+                'audio_bitrate': self._facade._get_mpv_property_double('audio-bitrate') or 0,
+                'time_pos': self._facade._get_mpv_property_double('time-pos') or 0,
+                'paused': self._facade.is_paused,
+                'buffer_known': cache_duration > 0,
             }
         except Exception:
             return None
@@ -1954,11 +1992,13 @@ class MpvPlayback:
             self._facade._user_stopped = False
             self._facade._switching_channel = True
             self._facade._eof_notified_url = None
-            # 用户主动换台/重试才清除重连终态；重连自身发起的 play 必须保留计数，
+            # 用户主动换台/重试才清除重连预算；重连自身发起的 play 必须保留计数，
             # 否则耗尽后会被重置成 0 再次进入无限循环
             if not self._facade._reconnect_in_progress:
+                self._facade.reconnect_budget.reset()
                 self._facade._reconnect_count = 0
                 self._facade._reconnect_exhausted = False
+                self._facade.stream_health.reset()
             self._facade.is_connecting = True
             self._facade.is_playing = False
 

@@ -221,8 +221,9 @@ class BufferGate:
                 effective_buffer_sec=effective,
             )
 
-        low = bool(sample.is_buffering) or (
-            sample.buffer_known and effective < cfg.enter_buffer_sec)
+        low = (not in_grace) and (
+            bool(sample.is_buffering) or (
+                sample.buffer_known and effective < cfg.enter_buffer_sec))
         high = (not sample.is_buffering) and (
             (not sample.buffer_known) or effective >= cfg.exit_buffer_sec)
 

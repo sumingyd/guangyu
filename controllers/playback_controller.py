@@ -5,6 +5,14 @@ from PySide6.QtGui import QIcon
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 from core.log_manager import global_logger as logger
+from core.stream_health import (
+    BufferGate,
+    BufferGateConfig,
+    BufferSample,
+    ReconnectBudget,
+    StreamHealthTracker,
+    resolve_timeout_profile,
+)
 from controllers.main_window_protocol import MainWindowProtocol
 from ui.styles import AppStyles
 from services.fcc_service import FCCService
@@ -42,12 +50,22 @@ class PlaybackController:
         # 级联降级：已尝试过的同名线路，以及已因缓冲降级过的地址
         self._tried_urls = set()
         self._auto_degraded_urls = set()
-        # 持续缓冲统计
+        # 持续缓冲统计：闸门做滞回与断流判定，健康统计做滚动展示
         self._buf_was_buffering = False
         self._buf_episode_times = []
         self._buf_episode_ended_at = 0.0
         self._buf_continuous_start = 0.0
         self._buf_watch_started_at = 0.0
+        self._buffer_gate = BufferGate(BufferGateConfig(
+            enter_hold_sec=0.0,
+            startup_grace_sec=self.BUFFER_STARTUP_GRACE_SEC,
+            degrade_episode_count=self.BUFFER_EPISODE_COUNT,
+            degrade_episode_window_sec=self.BUFFER_WINDOW_SEC,
+            degrade_episode_min_gap_sec=self.BUFFER_EPISODE_MIN_GAP,
+            degrade_continuous_sec=self.BUFFER_CONTINUOUS_SEC,
+        ))
+        self._last_frame_pos: Optional[float] = None
+        self._fallback_stream_health = StreamHealthTracker()
         self._buffer_watch_timer = QTimer()
         self._buffer_watch_timer.setInterval(1000)
         self._buffer_watch_timer.timeout.connect(self._tick_buffer_watch)
@@ -79,6 +97,12 @@ class PlaybackController:
             pc._reconnect_exhausted = False
             pc._reconnect_count = 0
             pc._reconnect_in_progress = False
+            budget = getattr(pc, 'reconnect_budget', None)
+            if budget is not None:
+                budget.reset()
+            tracker = getattr(pc, 'stream_health', None)
+            if tracker is not None:
+                tracker.reset()
             pc._last_reconnect_ts = 0.0
             pc.is_connecting = False
 
@@ -324,14 +348,20 @@ class PlaybackController:
         text = url.lower()
         if not is_network_stream_url(text):
             return
-        # 同一次失败可能同时触发 source_timeout 与 END_FILE 两条路径，
-        # 3 秒内只认作一次断流，避免一次失败吃掉两次重连机会。
+        # 同一次失败可能同时触发 source_timeout 与 END_FILE 两条路径；
+        # 统一由 ReconnectBudget 做 3 秒去重与窗口预算，避免两套计数并存。
         now = monotonic()
-        last = getattr(pc, '_last_reconnect_ts', 0.0)
-        if now - last < 3.0:
-            logger.debug(f"直播断流({reason})：{now - last:.1f}s 内已触发过重连，忽略重复触发")
+        budget = getattr(pc, 'reconnect_budget', None)
+        if budget is None:
+            budget = ReconnectBudget()
+            pc.reconnect_budget = budget
+        decision = budget.note_failure(now)
+        if decision.reason == 'duplicate':
+            logger.debug(f"直播断流({reason})：{now - getattr(pc, '_last_reconnect_ts', 0.0):.1f}s "
+                         f"内已触发过重连，忽略重复触发")
             return
         pc._last_reconnect_ts = now
+        pc._reconnect_count = decision.attempt
         channel = self.current_channel or getattr(self.window, 'current_channel', None)
         if not channel:
             return
@@ -343,12 +373,17 @@ class PlaybackController:
         pc.is_paused = False
         pc._safe_emit(pc.play_state_changed, False)
 
-        if pc._reconnect_count < pc._max_reconnect:
-            pc._reconnect_count += 1
-            logger.info(f"直播断流({reason})，自动重连 ({pc._reconnect_count}/{pc._max_reconnect}): {name}")
+        if decision.accepted:
+            pc._next_reconnect_delay_ms = decision.delay_ms
+            try:
+                pc.stream_health.note_reconnect()
+            except AttributeError:
+                pass
+            logger.info(f"直播断流({reason})，{decision.delay_sec:.0f}s 后自动重连 "
+                        f"({decision.attempt}/{pc._max_reconnect}): {name}")
             self.window.status_bar_show_message(
                 f"{tr('stream_interrupted', '流已中断，正在重连')} "
-                f"({pc._reconnect_count}/{pc._max_reconnect}): {name}")
+                f"({decision.attempt}/{pc._max_reconnect}): {name}")
             if hasattr(self.window, 'remain_label') and self.window.remain_label:
                 self.window.remain_label.setText(tr('reconnecting_label', '重连中…'))
             pc._safe_emit(pc.reconnect_requested, url)
@@ -356,6 +391,7 @@ class PlaybackController:
             # 终态：先尝试同名备用线路，全部线路都失败才进入终态
             backup = self._find_backup_channel(channel)
             if backup is not None:
+                budget.reset()
                 pc._reconnect_exhausted = False
                 pc._reconnect_count = 0
                 pc._last_reconnect_ts = 0.0
@@ -367,7 +403,7 @@ class PlaybackController:
                 return
             # 终态：保留计数、置位 exhausted，等用户重试/换台；不再自动重连
             pc._reconnect_exhausted = True
-            logger.error(f"直播断流({reason})：重连次数耗尽，停止重连: {name}")
+            logger.error(f"直播断流({reason})：重连预算耗尽，停止重连: {name}")
             pc._safe_emit(pc.play_error, tr('reconnect_failed', '重连失败，请检查网络或更换频道'))
             if hasattr(self.window, 'remain_label') and self.window.remain_label:
                 self.window.remain_label.setText(tr('play_failed_label', '播放失败'))
@@ -413,11 +449,25 @@ class PlaybackController:
         return candidates[0][1]
 
     def _reset_buffer_tracking(self):
-        self._buf_was_buffering = False
-        self._buf_episode_times = []
-        self._buf_episode_ended_at = 0.0
-        self._buf_continuous_start = 0.0
-        self._buf_watch_started_at = 0.0
+        now = monotonic()
+        self._buffer_gate.reset(now)
+        self._buf_watch_started_at = now
+        self._last_frame_pos = None
+
+    def _stream_health(self) -> StreamHealthTracker:
+        pc = getattr(self.window, 'player_controller', None)
+        tracker = getattr(pc, 'stream_health', None)
+        return tracker if tracker is not None else self._fallback_stream_health
+
+    def get_stream_health(self) -> Dict[str, Any]:
+        """供流质量面板读取的流健康统计快照。"""
+        snapshot = self._stream_health().snapshot(monotonic())
+        snapshot['gate_state'] = self._buffer_gate.state
+        pc = getattr(self.window, 'player_controller', None)
+        budget = getattr(pc, 'reconnect_budget', None)
+        if budget is not None:
+            snapshot['reconnect'] = budget.snapshot()
+        return snapshot
 
     def _tick_buffer_watch(self):
         """持续缓冲检测：只看直播，起播窗口内与回看/时移不参与。"""
@@ -436,30 +486,62 @@ class PlaybackController:
         now = monotonic()
         if not self._buf_watch_started_at:
             self._buf_watch_started_at = now
-        if now - self._buf_watch_started_at < self.BUFFER_STARTUP_GRACE_SEC:
-            return
+            self._buffer_gate.reset(now)
 
         state = pc.get_buffer_state() or {}
         buffering = bool(state.get('buffering'))
-        if not buffering:
-            if self._buf_was_buffering:
-                self._buf_episode_ended_at = now
-            self._buf_was_buffering = False
-            self._buf_continuous_start = 0.0
+        cache_duration = float(state.get('cache_duration') or 0.0)
+        buffer_known = bool(state.get('buffer_known', cache_duration > 0))
+        paused = bool(getattr(pc, 'is_paused', False))
+
+        # 出帧判定：位置前进即视为有帧；暂停期间不参与断流判定
+        pos = state.get('time_pos')
+        advancing = True
+        if isinstance(pos, (int, float)):
+            if self._last_frame_pos is not None and not paused:
+                advancing = float(pos) > self._last_frame_pos + 0.001
+            self._last_frame_pos = float(pos)
+
+        sample = BufferSample(
+            video_buffer_sec=cache_duration,
+            is_buffering=buffering,
+            frame_advancing=advancing,
+            is_paused=paused,
+            buffer_known=buffer_known,
+        )
+        decision = self._buffer_gate.update(now, sample)
+
+        # 滚动统计：到达速率取 cache-speed，码率取音视频之和
+        try:
+            self._stream_health().update(
+                now,
+                buffer_sec=cache_duration,
+                arrival_bps=float(state.get('cache_speed') or 0.0),
+                bitrate_bps=(float(state.get('video_bitrate') or 0.0) +
+                             float(state.get('audio_bitrate') or 0.0)),
+                buffering=buffering,
+                frame_advancing=advancing,
+            )
+        except Exception as e:
+            logger.debug(f"流健康统计更新失败: {e}")
+
+        if decision.just_stalled:
+            try:
+                self._stream_health().note_stall()
+            except AttributeError:
+                pass
+            tr = getattr(getattr(w, 'language_manager', None), 'tr', None)
+            text = (tr('stream_stalled_reconnecting', '画面停止前进，正在重连')
+                    if tr else '画面停止前进，正在重连')
+            if hasattr(w, 'status_bar_show_message'):
+                w.status_bar_show_message(text)
+            logger.warning("缓冲闸门判定断流：超过 5 秒没有出帧")
+            self.on_live_disconnect(getattr(pc, 'current_url', '') or '', reason='stall')
             return
 
-        if not self._buf_was_buffering:
-            self._buf_was_buffering = True
-            if now - self._buf_episode_ended_at >= self.BUFFER_EPISODE_MIN_GAP:
-                self._buf_episode_times.append(now)
-            self._buf_episode_times = [
-                t for t in self._buf_episode_times if now - t <= self.BUFFER_WINDOW_SEC]
-        if not self._buf_continuous_start:
-            self._buf_continuous_start = now
-
-        frequent = len(self._buf_episode_times) >= self.BUFFER_EPISODE_COUNT
-        continuous = (now - self._buf_continuous_start) >= self.BUFFER_CONTINUOUS_SEC
-        if frequent or continuous:
+        reason = self._buffer_gate.should_degrade(now)
+        if reason:
+            logger.info(f"缓冲闸门触发降级：{reason}")
             self._degrade_on_buffering(channel)
 
     def _degrade_on_buffering(self, channel: Dict[str, Any]):
@@ -571,14 +653,14 @@ class PlaybackController:
         self.window._last_media_info = {}
 
     def _source_timeout_ms(self) -> int:
-        """看门狗超时与真实网络超时保持一致，未配置时回退默认值。"""
+        """首帧看门狗时长取“打开超时”，与中途读超时解耦。"""
         try:
             settings = getattr(
                 getattr(self.window, 'player_controller', None),
                 '_playback_settings', None) or {}
-            net_to = float(settings.get('network_timeout_sec', 0) or 0)
-            if net_to > 0:
-                return int(net_to * 1000)
+            open_sec = resolve_timeout_profile(settings).open_sec
+            if open_sec > 0:
+                return int(open_sec * 1000)
         except (TypeError, ValueError):
             pass
         return self.SOURCE_TIMEOUT_MS
