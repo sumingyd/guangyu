@@ -446,9 +446,6 @@ class MpvPlayerController(QObject):
     def get_buffer_state(self):
         return self._playback.get_buffer_state()
 
-    def get_stream_health(self):
-        return self.stream_health.snapshot()
-
     def get_track_list(self, track_type='audio'):
         return self._playback.get_track_list(track_type)
 
