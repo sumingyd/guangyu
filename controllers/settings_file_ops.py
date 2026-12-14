@@ -49,7 +49,8 @@ from ui.theme_manager import get_theme_manager
 from utils.delay_constants import DelayMs
 from core.version import CURRENT_VERSION
 from services.m3u_parser import load_m3u_file
-from services.mpv_common import DEFAULT_NETWORK_TIMEOUT_SEC, AUDIO_SPDIF_MAP
+from core.stream_health import resolve_timeout_profile
+from services.mpv_common import AUDIO_SPDIF_MAP
 from controllers.main_window_protocol import MainWindowProtocol
 
 
@@ -3776,15 +3777,18 @@ class SettingsFileOperations:
             except Exception as e:
                 logger.debug(f"即时应用 tls-verify={new_tls} 失败: {e}")
 
-        # 网络超时：与看门狗同口径，Auto(0) 时也写入默认值（mpv 自身默认 60s）
-        old_net = old_playback.get('network_timeout_sec')
-        new_net = new_playback.get('network_timeout_sec')
-        if old_net != new_net and new_net is not None:
+        # 网络超时：分操作超时后，运行中的 mpv 只能即时更新“中途读超时”
+        # （network-timeout）；open/probe 在下一次 loadfile 时生效。
+        old_profile = resolve_timeout_profile(old_playback)
+        new_profile = resolve_timeout_profile(new_playback)
+        if old_profile.read_sec != new_profile.read_sec:
             try:
-                net_to = new_net if new_net and new_net > 0 else DEFAULT_NETWORK_TIMEOUT_SEC
-                pc.set_property_string('network-timeout', str(net_to))
+                pc.set_property_string('network-timeout', str(new_profile.read_sec))
             except Exception as e:
-                logger.debug(f"即时应用 network-timeout={new_net} 失败: {e}")
+                logger.debug(f"即时应用 network-timeout={new_profile.read_sec} 失败: {e}")
+        if (old_profile.open_sec != new_profile.open_sec or
+                old_profile.probe_sec != new_profile.probe_sec):
+            logger.info("打开/探测超时已更改，将在下一次起播时生效")
 
         # 反交错：auto 用 mpv 的 deinterlace=auto（FFmpeg 检测到隔行帧才插滤镜），
         # yes（旧配置）仍用 yadif bob 滤镜。
