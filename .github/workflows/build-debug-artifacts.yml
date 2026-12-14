@@ -1,0 +1,344 @@
+name: Build Debug Artifacts (artifact only)
+
+# 仅用于把当前分支上的调试改动打成 Windows / Android 包交给用户实测：
+# 不校验版本、不读取发布说明、不创建或更新任何 Release，产物只留在本次 run 的 artifacts。
+# 正式发版仍走 build.yml（Build and Publish App）。
+# Android 两个包用与正式包完全相同的 release 签名与 versionCode，
+# 可以直接覆盖安装到已装正式版的设备上（不要产出 debug 签名的包）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "要构建的分支或提交（默认 main）"
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+  # 与 build.yml 保持同一组锁定的输入哈希，避免调试包和正式包用的 libmpv/ffmpeg 不同
+  MPV_URL: "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261208/mpv-dev-x86_64-20261208-git-afd386480c.7z"
+  MPV_SHA256: "d538b2fa4cb23cccbc8cacba2971c6d44ce3b04087503a72ea9eaf3a8fec256d"
+  FFMPEG_URL: "https://github.com/GyanD/codexffmpeg/releases/download/2026-06-08-git-6028720d70/ffmpeg-2026-06-08-git-6028720d70-essentials_build.7z"
+  FFMPEG_SHA256: "868634ab565f6220d7e066911311c4e41e1e9c44a4b0e953421d02b0b74cd2c4"
+  CAVS_WINDOWS_SHA256: "37e730cdff6d64894f53b1641a78c31e7e5f619c96baa3be130083e25b8876d0"
+  ANDROID_MPV_ARM64_SHA256: "4400bcba6be9cec1128e24d1eba153d8727384926b0639fa7fe44d4e36b04f81"
+  ANDROID_MPV_ARM32_SHA256: "95a863eddc407f95bb1e5917957d7a9b0e6e290109ee5709b7eb3bc90458a024"
+  ANDROID_MPV_X86_64_SHA256: "af240afd26d7110f83ee14a6dbb6c2b451eb1849ea99bb8a27e1928a7df7d873"
+  CAVS_ANDROID_SHA256: "2eed94040834ad9870caa469b51471e5d64d6e70cf22f7c9ffbb202f973332e4"
+
+jobs:
+  windows-x86_64-debug:
+    name: Build Windows x86_64 (debug artifact)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Resolve app name
+        shell: pwsh
+        run: |
+          $text = Get-Content -Raw "core/version.py"
+          $name = [regex]::Match($text, 'APP_NAME\s*(?::\s*str\s*)?=\s*["'']([^"'']+)["'']').Groups[1].Value
+          if (-not $name) { throw "core/version.py 中无法解析 APP_NAME" }
+          $ver = [regex]::Match($text, 'CURRENT_VERSION\s*(?::\s*str\s*)?=\s*["'']([^"'']+)["'']').Groups[1].Value
+          if (-not $ver) { throw "core/version.py 中无法解析 CURRENT_VERSION" }
+          Add-Content -Path $env:GITHUB_ENV -Value "APP_NAME=$name"
+          Add-Content -Path $env:GITHUB_ENV -Value "APP_VERSION=$ver"
+          Write-Host "构建 $name $ver"
+
+      - name: Download and Prepare MPV/FFmpeg
+        shell: pwsh
+        run: |
+          function Assert-Sha256($Path, $Expected, $Label) {
+            $actual = (Get-FileHash $Path -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $Expected.ToLower()) {
+              throw "$Label SHA256 check failed: expected $Expected, got $actual"
+            }
+            Write-Host "$Label SHA256 check passed"
+          }
+
+          $cavsUrl = "https://github.com/${{ github.repository }}/releases/download/libmpv-cavs-latest/mpv-dev-x86_64-cavs.7z"
+          $useCavs = $false
+          try {
+            Write-Host "Downloading CAVS-enabled libmpv from: $cavsUrl"
+            Invoke-WebRequest -Uri $cavsUrl -OutFile "mpv.7z" -ErrorAction Stop
+            $useCavs = $true
+          } catch {
+            Write-Host "CAVS-enabled libmpv not found, falling back to official shinchiro build"
+          }
+          if ($useCavs) {
+            Assert-Sha256 "mpv.7z" $env:CAVS_WINDOWS_SHA256 "CAVS libmpv"
+          } else {
+            Write-Host "Downloading mpv from: $env:MPV_URL"
+            Invoke-WebRequest -Uri $env:MPV_URL -OutFile "mpv.7z"
+            Assert-Sha256 "mpv.7z" $env:MPV_SHA256 "fallback libmpv"
+            Write-Host "::warning title=libmpv::CAVS asset unavailable; using baseline x86-64 libmpv (no CAVS/AVS2 support)"
+          }
+          7z x mpv.7z -ompv -y
+          dir ./mpv
+
+          Write-Host "Downloading ffmpeg from: $env:FFMPEG_URL"
+          Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile "ffmpeg.7z"
+          Assert-Sha256 "ffmpeg.7z" $env:FFMPEG_SHA256 "ffmpeg"
+          $ffmpegExtractDir = "_ffmpeg_extract"
+          7z x ffmpeg.7z "-o$ffmpegExtractDir" -y
+
+          $ffmpegBin = Get-ChildItem -Path $ffmpegExtractDir -Directory -Recurse |
+            Where-Object { Test-Path (Join-Path $_.FullName "ffmpeg.exe") } |
+            Select-Object -First 1
+          if ($null -eq $ffmpegBin) {
+            throw "Could not find ffmpeg.exe after extracting ffmpeg.7z."
+          }
+          if (Test-Path ".\ffmpeg") {
+            Remove-Item ".\ffmpeg" -Recurse -Force
+          }
+          Move-Item -Path $ffmpegBin.FullName -Destination ".\ffmpeg"
+          dir ./ffmpeg
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Build executable
+        run: python build.py
+
+      - name: Rename and checksum executable
+        shell: pwsh
+        run: |
+          $src = "dist/${env:APP_NAME}.exe"
+          if (-not (Test-Path $src)) { throw "Expected executable was not found: $src" }
+          $dst = "dist/${env:APP_NAME}-Windows-x86_64-debug.exe"
+          Move-Item $src $dst -Force
+          $hash = (Get-FileHash $dst -Algorithm SHA256).Hash.ToLower()
+          "$hash  ${env:APP_NAME}-Windows-x86_64-debug.exe" | Out-File -Encoding ascii "${dst}.sha256"
+          Get-Item $dst | Select-Object Name, Length
+
+      - name: Upload debug artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64-debug
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/*-Windows-x86_64-debug.exe
+            dist/*-Windows-x86_64-debug.exe.sha256
+
+  android-debug:
+    name: Build Android ${{ matrix.label }} (debug artifact)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            label: arm64
+          - abi: armeabi-v7a
+            label: arm32
+    env:
+      MPV_AVS_RELEASE: "libmpv-cavs-latest"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Resolve app name and version
+        run: |
+          set -euo pipefail
+          APP_NAME="$(python3 - <<'PY'
+          import pathlib
+          import re
+          text = pathlib.Path("core/version.py").read_text(encoding="utf-8")
+          match = re.search(r"^APP_NAME\s*(?::\s*str\s*)?=\s*[\"']([^\"']+)[\"']", text, re.MULTILINE)
+          print(match.group(1) if match else "GuangYu")
+          PY
+          )"
+          APP_VERSION="$(python3 - <<'PY'
+          import pathlib
+          import re
+          text = pathlib.Path("core/version.py").read_text(encoding="utf-8")
+          match = re.search(r"^CURRENT_VERSION\s*(?::\s*str\s*)?=\s*[\"']([^\"']+)[\"']", text, re.MULTILINE)
+          print(match.group(1) if match else "")
+          PY
+          )"
+          if [ -z "$APP_VERSION" ]; then
+            echo "::error::core/version.py 中无法解析 CURRENT_VERSION"
+            exit 1
+          fi
+          echo "APP_NAME=${APP_NAME}" >> "$GITHUB_ENV"
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+          echo "构建 ${APP_NAME} ${APP_VERSION}"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Python 3.11 (for Chaquopy)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        # 与 build.yml 一致：CLI 内部的 --licenses 交互在 CI 无 stdin 环境下会失败，
+        # 此时 SDK 工具本身已就位，下一步显式接受许可。
+        continue-on-error: true
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDKM=$(ls /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+          yes | "$SDKM" --licenses > /dev/null
+
+      - name: Install Android SDK packages
+        run: |
+          SDKM=$(ls /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+          yes | "$SDKM" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Download mpv-android .so files (official base + AVS overlay)
+        working-directory: android
+        env:
+          MATRIX_ABI: ${{ matrix.abi }}
+        run: |
+          set -euo pipefail
+          JNILIBS_DIR="app/src/main/jniLibs"
+          ASSETS_DIR="app/src/main/assets"
+          mkdir -p "$JNILIBS_DIR" "$ASSETS_DIR"
+
+          # 1) 官方基座（提供 libplayer.so 与 libc++_shared.so）
+          BASE_URL="https://github.com/mpv-android/mpv-android/releases/download/2026-04-25"
+          for arch in "arm64-v8a" "armeabi-v7a" "x86_64"; do
+            case "$arch" in
+              arm64-v8a) expected_sha="$ANDROID_MPV_ARM64_SHA256" ;;
+              armeabi-v7a) expected_sha="$ANDROID_MPV_ARM32_SHA256" ;;
+              x86_64) expected_sha="$ANDROID_MPV_X86_64_SHA256" ;;
+            esac
+            APK="app-default-${arch}-release.apk"
+            curl -fsSL -o "mpv-${arch}.apk" "${BASE_URL}/${APK}"
+            echo "$expected_sha  mpv-${arch}.apk" | sha256sum -c -
+            mkdir -p "$JNILIBS_DIR/$arch"
+            unzip -o "mpv-${arch}.apk" "lib/${arch}/*.so" -d /tmp/mpv-extract
+            if [ -d "/tmp/mpv-extract/lib/${arch}" ]; then
+              cp /tmp/mpv-extract/lib/${arch}/*.so "$JNILIBS_DIR/$arch/"
+            else
+              echo "ERROR: No .so files found for $arch"
+              exit 1
+            fi
+            rm -rf /tmp/mpv-extract "mpv-${arch}.apk"
+          done
+
+          # 2) CAVS/AVS 支持版覆盖（含 CAVS/AVS2/AVS3-P2/AV3A 解码）
+          AVS_URL="https://github.com/${{ github.repository }}/releases/download/${MPV_AVS_RELEASE}/libmpv-cavs-android.tar.gz"
+          echo "Downloading CAVS/AVS-enabled libmpv from: $AVS_URL"
+          curl -fsSL -o /tmp/mpv-avs.tar.gz "$AVS_URL"
+          echo "$CAVS_ANDROID_SHA256  /tmp/mpv-avs.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/mpv-avs-extract
+          for arch in "arm64-v8a" "armeabi-v7a" "x86_64"; do
+            tar xzf /tmp/mpv-avs.tar.gz -C /tmp/mpv-avs-extract "jniLibs/${arch}"
+            if ls /tmp/mpv-avs-extract/jniLibs/${arch}/*.so >/dev/null 2>&1; then
+              cp /tmp/mpv-avs-extract/jniLibs/${arch}/*.so "$JNILIBS_DIR/$arch/"
+              echo "$arch CAVS/AVS overlay done"
+            else
+              echo "ERROR: No CAVS/AVS .so files found for $arch"
+              exit 1
+            fi
+            if [ ! -f "/tmp/mpv-avs-extract/jniLibs/${arch}/libplayer.so" ]; then
+              echo "ERROR: AVS 包缺少 $arch 的 libplayer.so，会退回官方旧版导致播放器加载失败"
+              exit 1
+            fi
+          done
+
+          # 3) AV3A 解码模型
+          tar xzf /tmp/mpv-avs.tar.gz -C /tmp/mpv-avs-extract "assets/model.bin"
+          cp /tmp/mpv-avs-extract/assets/model.bin "$ASSETS_DIR/model.bin"
+          rm -rf /tmp/mpv-avs.tar.gz /tmp/mpv-avs-extract
+
+          echo "=== Final jniLibs structure ==="
+          find "$JNILIBS_DIR" -name "*.so" -ls
+          echo "=== assets ==="
+          ls -la "$ASSETS_DIR/model.bin"
+
+      - name: Create local.properties
+        working-directory: android
+        run: |
+          PYTHON_PATH=$(which python3.11 2>/dev/null || which python3 2>/dev/null || echo "python3")
+          echo "chaquopy.buildPython=$PYTHON_PATH" > local.properties
+          echo "Using Python: $PYTHON_PATH"
+
+      - name: Grant execute permission for gradlew
+        working-directory: android
+        run: chmod +x gradlew
+
+      - name: Build ${{ matrix.label }} release APK (release signing, same versionCode)
+        working-directory: android
+        env:
+          MATRIX_ABI: ${{ matrix.abi }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew assembleRelease -PtargetAbi=${MATRIX_ABI}
+
+      - name: Stash and rename APK
+        working-directory: android
+        env:
+          MATRIX_LABEL: ${{ matrix.label }}
+        run: |
+          set -euo pipefail
+          mkdir -p apk-output
+          SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          if [ -z "$SRC" ]; then
+            echo "::error::未找到构建产物 APK"
+            exit 1
+          fi
+          cp "$SRC" "apk-output/${APP_NAME}-Android-${APP_VERSION}-${MATRIX_LABEL}-debug.apk"
+          ls -la apk-output/
+
+      - name: Verify APK signature (must match release keystore)
+        working-directory: android/apk-output
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(ls /usr/local/lib/android/sdk/build-tools/*/apksigner | head -1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::未找到 apksigner"
+            exit 1
+          fi
+          "$APKSIGNER" verify --print-certs ./*.apk | tee /tmp/apksigner.txt
+          if grep -qi "certificate DN: CN=Android Debug" /tmp/apksigner.txt; then
+            echo "::error::产物是 debug 签名，无法覆盖安装正式包"
+            exit 1
+          fi
+
+      - name: Generate checksums
+        working-directory: android/apk-output
+        run: |
+          for apk in *.apk; do
+            sha256sum "$apk" > "$apk.sha256"
+          done
+          ls -la
+
+      - name: Upload debug artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ matrix.label }}-debug
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            android/apk-output/*.apk
+            android/apk-output/*.apk.sha256
