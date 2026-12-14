@@ -78,6 +78,19 @@ ICO_ICON = PROJECT_ROOT / "resources" / "logo.ico"
 # themes/ 是配色单一真源（palette.json），缺失会回退内置默认色但无法换肤。
 DATA_DIRS = ["mpv", "ffmpeg", "resources", "i18n", "shaders", "themes"]
 
+# macOS 上不交给 PyInstaller 的运行时目录，改由 _install_macos_runtime_libs()
+# 在打包完成后整目录放进 Contents/Frameworks/。原因见 _macos_data_args()。
+MACOS_RUNTIME_LIB_DIRS = ("mpv", "ffmpeg")
+
+# macOS 上不需要随包分发的依赖前缀（系统库）
+_MACOS_SYSTEM_DEP_PREFIXES = ("/usr/lib/", "/System/", "/Library/Apple/")
+
+# FFmpeg 系符号前缀，用于校验每个 dylib 需要的符号能否在自身目录里找到定义
+FFMPEG_SYMBOL_PREFIXES = (
+    "_av_", "_avpriv_", "_avcodec_", "_avformat_", "_avfilter_", "_avdevice_",
+    "_avutil_", "_sws_", "_swr_",
+)
+
 # 许可证与第三方声明：GPL 要求随二进制分发附带许可证文本，缺失时不阻断构建但会告警。
 DATA_FILES = ["LICENSE", "THIRD-PARTY-NOTICES"]
 
@@ -262,10 +275,21 @@ def _check_pyinstaller():
     print(f"PyInstaller 版本: {PyInstaller.__version__}")
 
 
-def _data_args():
-    """统一的 --add-data 清单，所有平台共用，避免各平台漏收集资源。"""
+def _macos_data_args():
+    """macOS --add-data 清单：mpv/ 与 ffmpeg/ 不交给 PyInstaller。
+
+    这两个目录各带一套 FFmpeg，且同名（libavfilter.12.dylib 等）。PyInstaller
+    会把 Mach-O 数据文件重新归类为二进制，对它们做依赖分析并把 @rpath 依赖
+    按文件名收进 Contents/Frameworks 根目录，同时把每个库的 LC_RPATH 改写成
+    @loader_path/..；两套同名库在根目录互相覆盖，libmpv 就会加载到 ffprobe
+    那一套 FFmpeg，运行时报 Symbol not found。
+    因此这两个目录改由 _install_macos_runtime_libs() 在打包后原样放入，
+    并把依赖固定为同目录 @loader_path 解析。
+    """
     args = []
     for name in DATA_DIRS:
+        if name in MACOS_RUNTIME_LIB_DIRS:
+            continue
         src = PROJECT_ROOT / name
         if not src.exists():
             print(f"错误: 缺少打包资源目录: {src}")
@@ -720,7 +744,7 @@ def build_macos():
     icns = _macos_icns_path()
     if icns:
         cmd.extend(["--icon", str(icns)])
-    cmd.extend(_data_args())
+    cmd.extend(_macos_data_args())
     cmd.extend(_hidden_import_args())
     cmd.append(str(PROJECT_ROOT / "main.py"))
     return cmd
@@ -910,11 +934,214 @@ def post_process_windows():
             print(f"警告: ffmpeg/{filename} 不存在，跳过备用复制")
 
 
+def _quiet_run(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def _is_macho_file(path):
+    try:
+        with open(path, "rb") as f:
+            magic = f.read(4)
+    except OSError:
+        return False
+    # 64/32 位、大小端、以及 fat（Universal）头
+    return magic in (
+        b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe",
+        b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce",
+        b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf",
+    )
+
+
+def _macho_deps(path):
+    """返回 otool -L 列出的依赖路径（含 dylib 自身 id 那一行以外的全部）。"""
+    result = _quiet_run(["otool", "-L", str(path)])
+    if result.returncode != 0:
+        _fail_build(f"otool -L 失败: {path}: {result.stderr.strip()}")
+    deps = []
+    for line in result.stdout.splitlines()[1:]:
+        line = line.strip()
+        if line:
+            deps.append(line.split(" (")[0].strip())
+    return deps
+
+
+def _macho_rpaths(path):
+    result = _quiet_run(["otool", "-l", str(path)])
+    if result.returncode != 0:
+        return []
+    rpaths = []
+    lines = result.stdout.splitlines()
+    for index, line in enumerate(lines):
+        if "cmd LC_RPATH" not in line:
+            continue
+        for follow in lines[index + 1:index + 4]:
+            follow = follow.strip()
+            if follow.startswith("path "):
+                rpaths.append(follow[5:].split(" (offset")[0].strip())
+                break
+    return rpaths
+
+
+def _macho_symbols(path, undefined_only):
+    """读取符号表：undefined_only 取未定义符号，否则取外部已定义符号（含间接别名）。"""
+    result = _quiet_run(["nm", "-u" if undefined_only else "-g", str(path)])
+    if result.returncode != 0:
+        _fail_build(f"nm 解析失败: {path}: {result.stderr.strip()}")
+    names = set()
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if undefined_only:
+            names.add(parts[-1])
+        elif len(parts) >= 2 and parts[-2] not in ("U", "u"):
+            names.add(parts[-1])
+    return names
+
+
+def _isolate_macos_lib_dir(directory, label):
+    """把一个运行时库目录里的依赖全部固定为“同目录解析”。
+
+    依赖统一改写为 @loader_path/<文件名>（@loader_path 就是该库自身所在目录，
+    比 @executable_path/../Resources/... 等旧前缀更短，能原地改写），并删除所有
+    LC_RPATH，避免 dyld 再到别处按文件名撞上另一套同名 FFmpeg。
+    """
+    directory = Path(directory)
+    files = {p.name: p for p in sorted(directory.iterdir()) if p.is_file()}
+    problems = []
+    for name, path in files.items():
+        if not _is_macho_file(path):
+            continue
+        for dep in _macho_deps(path):
+            if dep.startswith(_MACOS_SYSTEM_DEP_PREFIXES):
+                continue
+            base = os.path.basename(dep)
+            if base not in files:
+                problems.append(
+                    f"{label}/{name}: 依赖 {dep} 在 {label}/ 里没有同名文件，用户机上会加载失败")
+                continue
+            wanted = f"@loader_path/{base}"
+            if dep != wanted:
+                result = _quiet_run(["install_name_tool", "-change", dep, wanted, str(path)])
+                if result.returncode != 0:
+                    problems.append(
+                        f"{label}/{name}: 改写依赖 {dep} 失败: {result.stderr.strip()}")
+        if name.endswith(".dylib"):
+            result = _quiet_run(["install_name_tool", "-id", f"@rpath/{name}", str(path)])
+            if result.returncode != 0:
+                problems.append(f"{label}/{name}: 改写 install name 失败: {result.stderr.strip()}")
+        for rpath in _macho_rpaths(path):
+            result = _quiet_run(["install_name_tool", "-delete_rpath", rpath, str(path)])
+            if result.returncode != 0:
+                problems.append(f"{label}/{name}: 删除 rpath {rpath} 失败: {result.stderr.strip()}")
+        os.chmod(path, 0o755)
+        # install_name_tool 会破坏原签名，arm64 上不重签会被内核拒绝加载
+        _quiet_run(["codesign", "--force", "--sign", "-", str(path)])
+    if problems:
+        for problem in problems:
+            print(f"::error::{problem}")
+        _fail_build(f"{label}/ 依赖隔离失败，共 {len(problems)} 处问题")
+
+
+def _verify_macos_runtime_libs(app_path):
+    """校验 .app 内 mpv/ 与 ffmpeg/ 各自解析本目录的同源库，返回问题列表。
+
+    检查三件事：
+    1. 除系统库外，依赖一律是 @loader_path/<name>，且该文件就在同一目录；
+    2. 没有 LC_RPATH 残留，解析只取决于库自身位置，与拷贝顺序、DYLD_* 无关；
+    3. 本文件需要的 FFmpeg 符号能在本目录的库里找到定义（防止两套 FFmpeg 串库）。
+    """
+    frameworks = Path(app_path) / "Contents" / "Frameworks"
+    problems = []
+    for label in MACOS_RUNTIME_LIB_DIRS:
+        directory = frameworks / label
+        if not directory.is_dir():
+            problems.append(f"缺少目录: {directory}")
+            continue
+        files = {p.name: p for p in sorted(directory.iterdir()) if p.is_file()}
+        macho = [p for p in files.values() if _is_macho_file(p)]
+        if not macho:
+            problems.append(f"{label}/ 里没有 Mach-O 文件")
+            continue
+
+        defined = set()
+        for path in macho:
+            defined |= _macho_symbols(path, undefined_only=False)
+
+        resolved = 0
+        for path in macho:
+            local_deps = []
+            for dep in _macho_deps(path):
+                if dep.startswith(_MACOS_SYSTEM_DEP_PREFIXES):
+                    continue
+                base = os.path.basename(dep)
+                if not dep.startswith("@loader_path/"):
+                    problems.append(f"{label}/{path.name}: 依赖不是 @loader_path/ 形式: {dep}")
+                    continue
+                if base not in files:
+                    problems.append(f"{label}/{path.name}: {dep} 在本目录不存在")
+                    continue
+                local_deps.append(f"{base}")
+                resolved += 1
+            rpaths = _macho_rpaths(path)
+            if rpaths:
+                problems.append(f"{label}/{path.name}: 不该残留 LC_RPATH，实际 {rpaths}")
+            missing = sorted(
+                sym for sym in _macho_symbols(path, undefined_only=True)
+                if sym.startswith(FFMPEG_SYMBOL_PREFIXES) and sym not in defined
+            )
+            if missing:
+                problems.append(
+                    f"{label}/{path.name}: {len(missing)} 个 FFmpeg 符号在本目录找不到定义，"
+                    f"例如 {', '.join(missing[:5])}")
+            if path.name.startswith(("libmpv", "ffprobe")) and local_deps:
+                print(f"  {label}/{path.name} -> {label}/ 内: {', '.join(local_deps)}")
+
+        print(f"  {label}/: {len(macho)} 个 Mach-O，{resolved} 条库依赖均解析到 {label}/")
+        if label == "mpv":
+            sentinel = "_av_chroma_location_enum_to_pos"
+            if sentinel in defined:
+                print(f"  符号校验: {sentinel} 由 mpv/ 内的库导出")
+            else:
+                problems.append(f"mpv/ 内没有库导出 {sentinel}，libmpv 会加载失败")
+    return problems
+
+
+def _install_macos_runtime_libs(app_path):
+    """把 mpv/ 与 ffmpeg/ 原样放进 .app，并按目录隔离依赖解析。"""
+    frameworks = Path(app_path) / "Contents" / "Frameworks"
+    frameworks.mkdir(parents=True, exist_ok=True)
+    for name in MACOS_RUNTIME_LIB_DIRS:
+        src = PROJECT_ROOT / name
+        if not src.is_dir():
+            _fail_build(f"缺少运行时目录: {src}")
+        dst = frameworks / name
+        if dst.exists():
+            shutil.rmtree(dst)
+        dst.mkdir(parents=True)
+        count = 0
+        for item in sorted(src.iterdir()):
+            # 子目录里的头文件（mpv/include）只在编译期用，不进包
+            if item.is_file():
+                shutil.copy2(item, dst / item.name)
+                count += 1
+        print(f"{name}/: 收进 {count} 个文件 -> {dst}")
+        _isolate_macos_lib_dir(dst, name)
+
+    problems = _verify_macos_runtime_libs(app_path)
+    if problems:
+        for problem in problems:
+            print(f"::error::{problem}")
+        _fail_build(f"macOS 包内 dylib 依赖校验失败，共 {len(problems)} 处问题")
+
+
 def post_process_macos_app():
     app_path = DIST_DIR / f"{APP_NAME}.app"
     if not app_path.exists():
         print(f"警告: .app 未找到: {app_path}")
         return
+
+    _install_macos_runtime_libs(app_path)
 
     _copy_license_files(app_path / "Contents" / "Resources")
 
@@ -1285,6 +1512,22 @@ def run_build():
 
 
 def main():
+    # CI 里对已签名的 .app 再跑一次只读校验，证明交付产物里两套 FFmpeg 没有串库
+    if len(sys.argv) >= 3 and sys.argv[1] == "--verify-macos-app":
+        app_path = Path(sys.argv[2])
+        if not app_path.is_dir():
+            print(f"错误: 未找到 .app: {app_path}")
+            sys.exit(1)
+        print(f"=== 校验 macOS 包内 dylib 依赖隔离: {app_path} ===")
+        problems = _verify_macos_runtime_libs(app_path)
+        if problems:
+            for problem in problems:
+                print(f"::error::{problem}")
+            print(f"错误: 共 {len(problems)} 处问题")
+            sys.exit(1)
+        print("校验通过: mpv/ 与 ffmpeg/ 各自解析本目录内的同源库")
+        return
+
     print("=== GuangYu 打包脚本 ===")
     _log_environment()
     _check_pyinstaller()

@@ -32,10 +32,22 @@ def test_data_args_cover_runtime_dirs(monkeypatch, tmp_path):
     monkeypatch.setattr(build, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(build, "DATA_DIRS", ["resources", "i18n", "shaders"])
 
-    pairs = _add_data_pairs(build._data_args())
+    pairs = _add_data_pairs(build._macos_data_args())
     assert ("resources", "resources") in pairs
     assert ("i18n", "i18n") in pairs
     assert ("shaders", "shaders") in pairs
+
+
+def test_macos_data_args_exclude_runtime_lib_dirs(monkeypatch, tmp_path):
+    # mpv/ 与 ffmpeg/ 各带一套同名 FFmpeg，交给 PyInstaller 会在
+    # Contents/Frameworks 根目录互相覆盖，libmpv 会加载到另一套库
+    for name in ("mpv", "ffmpeg", "resources"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(build, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(build, "DATA_DIRS", ["mpv", "ffmpeg", "resources"])
+
+    dests = [dest for _, dest in _add_data_pairs(build._macos_data_args())]
+    assert dests == ["resources"]
 
 
 def test_every_platform_builder_bundles_shaders(monkeypatch, tmp_path):

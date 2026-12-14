@@ -495,6 +495,12 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: python build.py
 
+      - name: Verify dylib isolation inside macOS bundle
+        # mpv/ 与 ffmpeg/ 各带一套同名 FFmpeg（libavfilter.12.dylib 等）。
+        # 用真实 otool/nm 复核：每个 dylib 的依赖只解析到自身目录，且 libmpv
+        # 需要的 FFmpeg 符号由 mpv/ 里的库导出，避免又拿错另一套库。
+        run: python build.py --verify-macos-app "dist/${APP_NAME}.app"
+
       - name: Verify macOS signature and notarization
         env:
           MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
@@ -755,6 +761,12 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: python build.py
+
+      - name: Verify dylib isolation inside macOS bundle
+        # mpv/ 与 ffmpeg/ 各带一套同名 FFmpeg（libavfilter.12.dylib 等）。
+        # 用真实 otool/nm 复核：每个 dylib 的依赖只解析到自身目录，且 libmpv
+        # 需要的 FFmpeg 符号由 mpv/ 里的库导出，避免又拿错另一套库。
+        run: python build.py --verify-macos-app "dist/${APP_NAME}.app"
 
       - name: Verify macOS signature and notarization
         env:
