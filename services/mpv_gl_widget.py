@@ -20,10 +20,17 @@ import sys
 import ctypes
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QGuiApplication, QSurfaceFormat
+from PySide6.QtGui import QGuiApplication, QOpenGLContext, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from core.log_manager import global_logger as logger
+
+# mpv 的 get_proc_address 回调签名：void *(void *ctx, const char *name)
+_PROC_ADDRESS_TYPE = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p)
+_GL_VENDOR = 0x1F00
+_GL_RENDERER = 0x1F01
+_GL_VERSION = 0x1F02
+_GL_COLOR_BUFFER_BIT = 0x00004000
 
 
 class MpvGLWidget(QOpenGLWidget):
@@ -41,6 +48,10 @@ class MpvGLWidget(QOpenGLWidget):
         # 创建 render context 时所用的 GL 上下文；上下文被 Qt 重建后必须重新创建
         self._render_ctx_context = None
         self._connected_gl_context = None
+        # mpv 需要的 GL 函数解析器；CFUNCTYPE 实例必须保持引用，否则会被 GC
+        self._proc_address_cb = None
+        self._proc_address_ctx = None
+        self._gl_info_logged = False
 
         # macOS OpenGL 3.2+ 只支持 Core Profile；
         # CompatibilityProfile + version(3,2) 是无效组合，会导致上下文创建失败。
@@ -178,6 +189,64 @@ class MpvGLWidget(QOpenGLWidget):
     # ------------------------------------------------------------------
     # render context 创建（公共逻辑）
     # ------------------------------------------------------------------
+    def _ensure_proc_address_resolver(self):
+        """构造 mpv 需要的 get_proc_address 回调。
+
+        mpv 的 OpenGL 后端在 mpv_render_context_create 时要求
+        MPV_RENDER_PARAM_OPENGL_INIT_PARAMS 里带一个非空的 get_proc_address，
+        缺失/为空时会直接返回 -4（INVALID_PARAMETER）。
+        Qt 的 QOpenGLContext.getProcAddress 正好提供同名解析能力，
+        这里把它包装成 C 回调并保持引用（否则被 GC 后回调会野指针）。
+        """
+        ctx = self.context() or QOpenGLContext.currentContext()
+        if ctx is None:
+            return None
+        if self._proc_address_cb is not None and self._proc_address_ctx is ctx:
+            return self._proc_address_cb
+
+        def _resolve(_ctx_ptr, name):
+            try:
+                return ctx.getProcAddress(name) or None
+            except Exception:
+                return None
+
+        self._proc_address_cb = _PROC_ADDRESS_TYPE(_resolve)
+        self._proc_address_ctx = ctx
+        return self._proc_address_cb
+
+    def _log_gl_info(self):
+        """记录 GL/渲染器信息，用于判断是否跑在软件渲染（虚拟机）上。"""
+        if self._gl_info_logged:
+            return
+        try:
+            funcs = self.context().functions()
+
+            def _s(enum):
+                value = funcs.glGetString(enum)
+                return value.decode('utf-8', 'replace') if isinstance(value, bytes) else (value or '?')
+
+            logger.info(
+                f"GL 信息: vendor={_s(_GL_VENDOR)}, renderer={_s(_GL_RENDERER)}, "
+                f"version={_s(_GL_VERSION)}, dpr={self.devicePixelRatioF()}"
+            )
+            self._gl_info_logged = True
+        except Exception as e:
+            logger.warning(f"读取 GL 信息失败: {e}")
+
+    def _clear_to_black(self):
+        """把本控件的默认 FBO 清成不透明黑。
+
+        没有 render context 时如果完全不绘制，这块原生 GL 表面的内容是未定义的，
+        在软件合成/虚拟机环境下会显示出别的缓冲区内容（例如整窗 UI 的倒影），
+        看起来像渲染出了错误画面。清黑能保证"没有画面就是黑底"。
+        """
+        try:
+            funcs = self.context().functions()
+            funcs.glClearColor(0.0, 0.0, 0.0, 1.0)
+            funcs.glClear(_GL_COLOR_BUFFER_BIT)
+        except Exception as e:
+            logger.debug(f"清空 GL 表面失败: {e}")
+
     def _create_render_context_impl(self):
         """创建 mpv render context。调用前必须已经 makeCurrent。
 
@@ -202,7 +271,11 @@ class MpvGLWidget(QOpenGLWidget):
                 render_context_create,
                 render_context_set_update_callback,
             )
-            self._render_ctx = render_context_create(self._mpv_handle)
+            resolver = self._ensure_proc_address_resolver()
+            if resolver is None:
+                logger.warning("GL 上下文尚未就绪，暂时无法创建 mpv render context")
+                return False
+            self._render_ctx = render_context_create(self._mpv_handle, resolver)
             if not self._render_ctx:
                 logger.error("创建mpv render context失败")
                 return False
@@ -233,6 +306,7 @@ class MpvGLWidget(QOpenGLWidget):
         context 的创建由 setup_render_context() / paintGL() 兜底。
         """
         self._connect_gl_context_signals()
+        self._log_gl_info()
         self._create_render_context_impl()
 
     def _connect_gl_context_signals(self):
@@ -267,6 +341,9 @@ class MpvGLWidget(QOpenGLWidget):
         if self._mpv_handle and not self._render_ctx and not self._gl_ready:
             self._create_render_context_impl()
         if not self._gl_ready or not self._render_ctx:
+            # 没有可渲染的 render context 时也要清黑，避免这块原生 GL 表面
+            # 保留未定义内容（软件合成下会显示成其他缓冲区的倒影）。
+            self._clear_to_black()
             return
         try:
             fbo = self.defaultFramebufferObject()
