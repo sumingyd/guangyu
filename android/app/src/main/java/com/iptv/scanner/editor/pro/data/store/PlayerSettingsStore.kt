@@ -418,6 +418,42 @@ class PlayerSettingsStore(
     }
 
     // -----------------------------------------------------------------
+    // 分操作超时：探测/中途读（0=自动，与桌面端 open/probe/read 口径一致）
+    // -----------------------------------------------------------------
+
+    fun getProbeTimeoutIndex(): Int = prefs.getInt(KEY_PROBE_TIMEOUT_INDEX, 0)
+
+    fun setProbeTimeoutIndex(value: Int) {
+        prefs.edit().putInt(KEY_PROBE_TIMEOUT_INDEX, value).apply()
+    }
+
+    /** 毫秒；0 表示自动（跟随首帧超时，并受 5 秒上限约束） */
+    fun getProbeTimeoutMs(): Long = when (getProbeTimeoutIndex()) {
+        1 -> 3_000L
+        2 -> 5_000L
+        3 -> 8_000L
+        4 -> 10_000L
+        5 -> 15_000L
+        else -> 0L
+    }
+
+    fun getReadTimeoutIndex(): Int = prefs.getInt(KEY_READ_TIMEOUT_INDEX, 0)
+
+    fun setReadTimeoutIndex(value: Int) {
+        prefs.edit().putInt(KEY_READ_TIMEOUT_INDEX, value).apply()
+    }
+
+    /** 毫秒；0 表示自动（跟随首帧超时） */
+    fun getReadTimeoutMs(): Long = when (getReadTimeoutIndex()) {
+        1 -> 5_000L
+        2 -> 8_000L
+        3 -> 10_000L
+        4 -> 15_000L
+        5 -> 30_000L
+        else -> 0L
+    }
+
+    // -----------------------------------------------------------------
     // 画面锁定（换源不黑屏）
     // -----------------------------------------------------------------
 
@@ -572,6 +608,8 @@ class PlayerSettingsStore(
         private const val DEFAULT_TIMEOUT_SWITCH_SOURCE = 2
         private const val KEY_RECONNECT_INDEX = "reconnect_index"
         private const val DEFAULT_RECONNECT_INDEX = 0
+        private const val KEY_PROBE_TIMEOUT_INDEX = "probe_timeout_index"
+        private const val KEY_READ_TIMEOUT_INDEX = "read_timeout_index"
         private const val KEY_SCREEN_LOCK = "screen_lock"
         private const val KEY_LIQUID_GLASS = "liquid_glass"
 

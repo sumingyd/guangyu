@@ -8,6 +8,7 @@ import com.iptv.scanner.editor.pro.data.store.isValidHttpProxy
 import com.iptv.scanner.editor.pro.mpv.MpvProtocolConstants
 import com.iptv.scanner.editor.pro.mpv.SwitchPerf
 import com.iptv.scanner.editor.pro.player.FccHelper
+import com.iptv.scanner.editor.pro.player.StreamGuardBridge
 
 /**
  * 播放控制子控制器：playFile/stop/pause/seek/volume/mute/speed/音轨字幕切换/章节/AB循环/逐帧。
@@ -372,24 +373,37 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
             if (!u.startsWith("rtsp://")) {
                 MPVLib.setPropertyString("user-agent", MpvProtocolConstants.USER_AGENT)
             }
+            // 探测/读超时统一由共享解析逻辑给出（与桌面端同一份规则）；
+            // 这版 libmpv 没有独立 probe 超时，只能把 probe 上限落到
+            // demuxer-lavf-analyzeduration，真正卡死由首帧看门狗兜底。
+            val prefs = UserPrefs.getInstance()
+            val timeoutProfile = StreamGuardBridge.resolveTimeoutProfileCached(
+                prefs.getTimeoutMs() / 1000.0,
+                prefs.getProbeTimeoutMs() / 1000.0,
+                prefs.getReadTimeoutMs() / 1000.0,
+                prefs.getTimeoutMs() / 1000.0,
+            )
+            fun probeDur(auto: String): String =
+                minOf(auto.toDouble(), timeoutProfile.probeSec).toString()
+
             // 慢源放弃：这版 libmpv 没有 source-timeout / stream-open-timeout /
             // demuxer-read-timeout（实测启动 rc=-5），只能用 network-timeout
             // 加 lavf 的 rw_timeout（微秒，读不到数据即放弃）。
             // FCC 流给 30s：代理要先向 FCC 服务器取关键帧再回填；
-            // 其余网络流 8s，和 network-timeout 同口径。
+            // 其余网络流用共享 read 超时。
             val rwTimeoutUs = if (isFcc) {
                 MpvProtocolConstants.FCC_RW_TIMEOUT_US
             } else {
-                MpvProtocolConstants.NETWORK_RW_TIMEOUT_US
+                (timeoutProfile.readSec * 1_000_000).toLong()
             }
             MPVLib.setPropertyString("stream-lavf-o", "verify=1,rw_timeout=$rwTimeoutUs")
             MPVLib.setPropertyString(
                 "network-timeout",
-                MpvProtocolConstants.NETWORK_TIMEOUT_SEC.toString()
+                timeoutProfile.readSec.toString()
             )
             applyHttpSettings()
             if (isFcc) {
-                Log.i(TAG, "FCC stream: rw_timeout=${rwTimeoutUs}us, network-timeout=${MpvProtocolConstants.NETWORK_TIMEOUT_SEC}s")
+                Log.i(TAG, "FCC stream: rw_timeout=${rwTimeoutUs}us, network-timeout=${timeoutProfile.readSec}s")
             }
             when {
                 ".m3u8" in u || "format=hls" in u -> {
@@ -410,14 +424,14 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                     MPVLib.setPropertyString("cache-secs", "60")
                     if (transport == "udp") {
                         MPVLib.setPropertyString("demuxer-lavf-probesize", if (fullProbe) "5000000" else "1000000")
-                        MPVLib.setPropertyString("demuxer-lavf-analyzeduration", if (fullProbe) "5" else "0.5")
+                        MPVLib.setPropertyString("demuxer-lavf-analyzeduration", probeDur(if (fullProbe) "5" else "0.5"))
                         MPVLib.setPropertyString("demuxer-readahead-secs", "5")
                         MPVLib.setPropertyString("force-seekable", "no")
                         Log.i(TAG, "RTSP-UDP options: probesize=${if (fullProbe) "5M" else "1M"}, " +
                             "analyzeduration=${if (fullProbe) "5s" else "0.5s"}, readahead=5s")
                     } else {
                         MPVLib.setPropertyString("demuxer-lavf-probesize", if (fullProbe) "5000000" else "1000000")
-                        MPVLib.setPropertyString("demuxer-lavf-analyzeduration", if (fullProbe) "5" else "0.5")
+                        MPVLib.setPropertyString("demuxer-lavf-analyzeduration", probeDur(if (fullProbe) "5" else "0.5"))
                         MPVLib.setPropertyString("demuxer-readahead-secs", "4")
                         Log.i(TAG, "RTSP-TCP options: probesize=${if (fullProbe) "5M" else "1M"}, " +
                             "analyzeduration=${if (fullProbe) "5s" else "0.5s"}, readahead=4s")
@@ -428,7 +442,7 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                     MPVLib.setPropertyString("demuxer-lavf-format", "mpegts")
                     MPVLib.setPropertyString("demuxer-lavf-buffersize", "128000")
                     MPVLib.setPropertyString("demuxer-lavf-probesize", if (fullProbe) "5000000" else "1000000")
-                    MPVLib.setPropertyString("demuxer-lavf-analyzeduration", if (fullProbe) "5" else "0.5")
+                    MPVLib.setPropertyString("demuxer-lavf-analyzeduration", probeDur(if (fullProbe) "5" else "0.5"))
                     // FCC 流缓冲更短，减少换台后首帧等待
                     MPVLib.setPropertyString("demuxer-readahead-secs", if (isFcc) "4" else "15")
                     MPVLib.setPropertyString("cache-secs", if (isFcc) "60" else "120")
@@ -442,12 +456,12 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                     MPVLib.setPropertyString("demuxer-lavf-format", "")
                     if (isFcc) {
                         MPVLib.setPropertyString("demuxer-lavf-probesize", "1000000")
-                        MPVLib.setPropertyString("demuxer-lavf-analyzeduration", "0.5")
+                        MPVLib.setPropertyString("demuxer-lavf-analyzeduration", probeDur("0.5"))
                         MPVLib.setPropertyString("demuxer-readahead-secs", "4")
                         MPVLib.setPropertyString("cache-secs", "60")
                     } else {
                         MPVLib.setPropertyString("demuxer-lavf-probesize", "5000000")
-                        MPVLib.setPropertyString("demuxer-lavf-analyzeduration", "5")
+                        MPVLib.setPropertyString("demuxer-lavf-analyzeduration", probeDur("5"))
                         MPVLib.setPropertyString("demuxer-readahead-secs", "15")
                         MPVLib.setPropertyString("cache-secs", "120")
                     }
@@ -475,13 +489,20 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
      */
     private fun resetProtocolOptions() {
         try {
+            val prefs = UserPrefs.getInstance()
+            val profile = StreamGuardBridge.resolveTimeoutProfileCached(
+                prefs.getTimeoutMs() / 1000.0,
+                prefs.getProbeTimeoutMs() / 1000.0,
+                prefs.getReadTimeoutMs() / 1000.0,
+                prefs.getTimeoutMs() / 1000.0,
+            )
             MPVLib.setPropertyString(
                 "stream-lavf-o",
-                "verify=1,rw_timeout=${MpvProtocolConstants.NETWORK_RW_TIMEOUT_US}"
+                "verify=1,rw_timeout=${(profile.readSec * 1_000_000).toLong()}"
             )
             MPVLib.setPropertyString(
                 "network-timeout",
-                MpvProtocolConstants.NETWORK_TIMEOUT_SEC.toString()
+                profile.readSec.toString()
             )
             // demuxer 是纯字符串选项，空串表示恢复默认的自动探测。
             // 不能写 "auto"：这版 libmpv 只认具体解复用器名，会被判定为不存在，

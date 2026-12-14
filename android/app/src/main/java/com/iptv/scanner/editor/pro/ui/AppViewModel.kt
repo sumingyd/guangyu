@@ -45,6 +45,7 @@ import com.iptv.scanner.editor.pro.player.CatchupProgram
 import com.iptv.scanner.editor.pro.player.ExoPlayerWrapper
 import com.iptv.scanner.editor.pro.player.FccService
 import com.iptv.scanner.editor.pro.player.PlayMode
+import com.iptv.scanner.editor.pro.player.StreamGuardBridge
 import com.iptv.scanner.editor.pro.player.SubPlayer
 import com.iptv.scanner.editor.pro.player.SubPlayerState
 import com.iptv.scanner.editor.pro.player.PlaybackState
@@ -484,6 +485,14 @@ internal var switchPlayJob: Job? = null
     internal val _reconnectIndex = MutableStateFlow(userPrefs.getReconnectIndex())
     val reconnectIndex: StateFlow<Int> = _reconnectIndex.asStateFlow()
 
+    /** 探测超时档位（0=自动 ... 5=15s） */
+    internal val _probeTimeoutIndex = MutableStateFlow(userPrefs.getProbeTimeoutIndex())
+    val probeTimeoutIndex: StateFlow<Int> = _probeTimeoutIndex.asStateFlow()
+
+    /** 中途读超时档位（0=自动 ... 5=30s） */
+    internal val _readTimeoutIndex = MutableStateFlow(userPrefs.getReadTimeoutIndex())
+    val readTimeoutIndex: StateFlow<Int> = _readTimeoutIndex.asStateFlow()
+
     /** 倍速双步进配置 */
     internal val _speedConfig = MutableStateFlow(userPrefs.getSpeedConfig())
     val speedConfig: StateFlow<SpeedConfig> = _speedConfig.asStateFlow()
@@ -799,65 +808,87 @@ if (consecutiveTimeoutCount > maxConsecutive) {
     Log.w(TAG, "onFileError: stopped after $consecutiveTimeoutCount consecutive errors")
     consecutiveTimeoutCount = 0
     showOsd("自动换源已停止", "连续加载失败，请检查网络或切换播放器内核")
-} else if (consecutiveTimeoutCount <= 3 && currentPlaybackUrl.isNotEmpty()) {
-    showOsd("重新连接", "频道断流，尝试重连 ($consecutiveTimeoutCount/3)")
-    val retryUrl = currentPlaybackUrl
-    val retryIdx = _currentIdx.value
-    val retryGen = playAttemptGeneration
-    fileErrorSwitchJob = viewModelScope.launch {
-        delay(800)
-        if (retryGen != playAttemptGeneration) {
-            Log.i(TAG, "onFileError: skipped reconnect, generation $retryGen -> $playAttemptGeneration")
-            return@launch
-        }
-        if (mpv.fileLoaded.value) {
-            Log.i(TAG, "onFileError: skipped reconnect, file already loaded")
-            return@launch
-        }
-        Log.i(TAG, "onFileError: reconnecting to same channel: $retryUrl")
-        if (retryIdx >= 0) {
-            // 同址重连时 onChannelChange 会因端点相同早退，必须强制重发 JOIN，
-            // 让代理重新把组播数据推给新连接
-            fccService.resendJoin(retryUrl)
-            playChannel(retryIdx, silent = true, origin = SwitchOrigin.RECONNECT)
-        } else {
-            fccService.resendJoin(retryUrl)
-            mpv.playFile(retryUrl)
-        }
-    }
-} else if (tryPlaybackFailover(
-        _currentIdx.value, playAttemptGeneration, "load-error", preferLower = false
-    )) {
-    // 同频道还有别的线路：直接换线，不换台、不重建播放器，旧画面保留到新线路首帧
-    Log.i(TAG, "onFileError: switched to backup line of the same channel")
 } else {
-showOsd("加载失败", "当前频道所有线路均失败，自动切换下一频道")
-val switchGen = playAttemptGeneration
-fileErrorSwitchJob = viewModelScope.launch {
-delay(1000)
-if (switchGen != playAttemptGeneration) {
-Log.i(TAG, "onFileError: skipped auto-switch, stale generation $switchGen -> $playAttemptGeneration")
-return@launch
-}
-if (mpv.fileLoaded.value) {
-Log.i(TAG, "onFileError: skipped auto-switch, file already loaded (user manually switched)")
-return@launch
-}
-if (_playerType.value == PlayerType.MPV) {
-Log.w(TAG, "onFileError: forcing mpv state reset before switch")
-mpvSingleton.forceRecreate()
-mpvSingleton.markNeedPreStop()
-delay(500)
-// 重置核心期间用户可能已经换了台，重建后再校验一次代次
-if (switchGen != playAttemptGeneration) return@launch
-}
-nextChannel()
-}
-}
+    // 同址重连的间隔与预算统一走共享 ReconnectBudget（1/2/4/8/15 秒），
+    // 不再固定 800ms、也不再单独维护“<=3 次”的第二套计数。
+    val reconnectDecision = if (currentPlaybackUrl.isNotEmpty()) {
+        StreamGuardBridge.noteReconnect()
+    } else null
+    if (reconnectDecision?.accepted == true) {
+        val delayMs = reconnectDecision.delayMs.takeIf { it > 0 } ?: 800L
+        showOsd(
+            "重新连接",
+            "频道断流，${delayMs / 1000}s 后重连 (${reconnectDecision.attempt})"
+        )
+        val retryUrl = currentPlaybackUrl
+        val retryIdx = _currentIdx.value
+        val retryGen = playAttemptGeneration
+        fileErrorSwitchJob = viewModelScope.launch {
+            delay(delayMs)
+            if (retryGen != playAttemptGeneration) {
+                Log.i(TAG, "onFileError: skipped reconnect, generation $retryGen -> $playAttemptGeneration")
+                return@launch
+            }
+            if (mpv.fileLoaded.value) {
+                Log.i(TAG, "onFileError: skipped reconnect, file already loaded")
+                return@launch
+            }
+            Log.i(TAG, "onFileError: reconnecting to same channel: $retryUrl")
+            if (retryIdx >= 0) {
+                // 同址重连时 onChannelChange 会因端点相同早退，必须强制重发 JOIN，
+                // 让代理重新把组播数据推给新连接
+                fccService.resendJoin(retryUrl)
+                playChannel(retryIdx, silent = true, origin = SwitchOrigin.RECONNECT)
+            } else {
+                fccService.resendJoin(retryUrl)
+                mpv.playFile(retryUrl)
+            }
+        }
+    } else if (reconnectDecision?.exhausted == true) {
+        consecutiveTimeoutCount = 0
+        showOsd("自动重连已停止", "短时间内失败过多，请检查网络或切换线路")
+        if (tryPlaybackFailover(
+                _currentIdx.value, playAttemptGeneration, "reconnect-budget", preferLower = false
+            )
+        ) {
+            Log.i(TAG, "onFileError: reconnect budget exhausted, switched to backup line")
+        } else {
+            nextChannel()
+        }
+    } else if (tryPlaybackFailover(
+            _currentIdx.value, playAttemptGeneration, "load-error", preferLower = false
+        )) {
+        // 同频道还有别的线路：直接换线，不换台、不重建播放器，旧画面保留到新线路首帧
+        Log.i(TAG, "onFileError: switched to backup line of the same channel")
+    } else {
+        showOsd("加载失败", "当前频道所有线路均失败，自动切换下一频道")
+        val switchGen = playAttemptGeneration
+        fileErrorSwitchJob = viewModelScope.launch {
+            delay(1000)
+            if (switchGen != playAttemptGeneration) {
+                Log.i(TAG, "onFileError: skipped auto-switch, stale generation $switchGen -> $playAttemptGeneration")
+                return@launch
+            }
+            if (mpv.fileLoaded.value) {
+                Log.i(TAG, "onFileError: skipped auto-switch, file already loaded (user manually switched)")
+                return@launch
+            }
+            if (_playerType.value == PlayerType.MPV) {
+                Log.w(TAG, "onFileError: forcing mpv state reset before switch")
+                mpvSingleton.forceRecreate()
+                mpvSingleton.markNeedPreStop()
+                delay(500)
+                // 重置核心期间用户可能已经换了台，重建后再校验一次代次
+                if (switchGen != playAttemptGeneration) return@launch
+            }
+            nextChannel()
+        }
+    }
 }
 }
 }
     }
+}
 
     init {
     // 时移 EOF 自动续播：监听 mpv eofReached，在时移模式下自动重建 URL 续播

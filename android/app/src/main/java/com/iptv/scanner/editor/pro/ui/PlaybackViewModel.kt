@@ -48,6 +48,7 @@ import com.iptv.scanner.editor.pro.data.SpeedConfig
 import com.iptv.scanner.editor.pro.player.PlayerCapabilities
 import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.player.ProgressHelper
+import com.iptv.scanner.editor.pro.player.StreamGuardBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
@@ -730,6 +731,8 @@ internal fun AppViewModel.playChannel(
         attemptedUrlsThisSwitch.clear()
         autoFailoverCount = 0
         lastAutoFailoverAtMs = 0L
+        // 用户主动换台：清空缓冲闸门/重连预算/健康统计；重连自身不能清，否则预算永远不耗尽
+        StreamGuardBridge.reset()
     }
     attemptedUrlsThisSwitch.add(channel.url)
     // 代次自增：在途的超时看门狗 / 延迟回调据此判定自己是否已过期
@@ -816,6 +819,7 @@ internal fun AppViewModel.playChannel(
             return@launch
         }
         // 首帧已出：把标题从「加载中」恢复成真实名称，并开始持续缓冲观测
+        StreamGuardBridge.noteSuccess()
         withContext(kotlinx.coroutines.Dispatchers.Main) {
             _channelDisplayInfo.value = _channelDisplayInfo.value.copy(name = displayName)
         }
@@ -856,13 +860,23 @@ internal fun AppViewModel.startTimeoutSwitchSource(
     timeoutSwitchJob?.cancel()
     timeoutSwitchJob = viewModelScope.launch {
         val configuredTimeout = userPrefs.getTimeoutMs()
+        // 三类超时统一走共享解析：打开/首帧 = 超时换源档位，
+        // probe/read 为设置在 python 侧解析，避免 Kotlin 再写一套阈值规则。
+        val profile = withContext(Dispatchers.IO) {
+            StreamGuardBridge.resolveTimeoutProfile(
+                configuredTimeout / 1000.0,
+                userPrefs.getProbeTimeoutMs() / 1000.0,
+                userPrefs.getReadTimeoutMs() / 1000.0,
+                configuredTimeout / 1000.0,
+            )
+        }
         // EXO 的 fileLoaded 在 STATE_READY（完成首段缓冲）才置位，冷启动常超过
         // MPV 秒开级别的配置超时（默认 5s）——直接套用会把正在正常缓冲的流
         // stop 并切台，表现为"停在第一帧不播放"。EXO 超时窗口加下限保护。
         val timeoutMs = if (_playerType.value == PlayerType.EXO) {
-            maxOf(configuredTimeout, 20_000L)
+            maxOf((profile.openSec * 1000).toLong(), 20_000L)
         } else {
-            configuredTimeout
+            (profile.openSec * 1000).toLong()
         }
         delay(timeoutMs)
         // 代次已过期（期间用户又换了台）：本看门狗作废，绝不能动新频道（第 27 条）
@@ -917,13 +931,22 @@ internal fun AppViewModel.startTimeoutSwitchSource(
 }
 
 internal fun AppViewModel.startReconnect() {
-    val delayMs = userPrefs.getReconnectDelayMs()
-    if (delayMs <= 0) return  // 关闭重连
+    // 0=关闭：保持用户显式关闭重连的意图
+    if (userPrefs.getReconnectDelayMs() <= 0) return
     if (_playbackState.value.mode != PlayMode.LIVE) return  // 仅直播重连
+
+    val decision = StreamGuardBridge.noteReconnect()
+    if (decision != null && !decision.accepted) {
+        if (decision.exhausted) {
+            showOsd("重连已停止", "短时间内失败过多，请检查网络或切换线路")
+        }
+        return
+    }
+    val delayMs = decision?.delayMs?.takeIf { it > 0 } ?: userPrefs.getReconnectDelayMs()
 
     reconnectJob?.cancel()
     reconnectJob = viewModelScope.launch {
-        Log.i(AppViewModel.TAG, "Reconnect in ${delayMs}ms")
+        Log.i(AppViewModel.TAG, "Reconnect in ${delayMs}ms (attempt=${decision?.attempt ?: 1})")
         delay(delayMs)
         val url = currentPlaybackUrl
         if (url.isNotEmpty() && _playbackState.value.mode == PlayMode.LIVE) {
@@ -942,6 +965,16 @@ internal fun AppViewModel.setTimeoutSwitchSource(value: Int) {
 internal fun AppViewModel.setReconnectIndex(value: Int) {
     _reconnectIndex.value = value
     userPrefs.setReconnectIndex(value)
+}
+
+internal fun AppViewModel.setProbeTimeoutIndex(value: Int) {
+    _probeTimeoutIndex.value = value
+    userPrefs.setProbeTimeoutIndex(value)
+}
+
+internal fun AppViewModel.setReadTimeoutIndex(value: Int) {
+    _readTimeoutIndex.value = value
+    userPrefs.setReadTimeoutIndex(value)
 }
 
 internal fun AppViewModel.speedUp() {
@@ -1659,46 +1692,87 @@ internal fun AppViewModel.stopBufferWatch() {
 }
 
 /**
- * 持续缓冲观测（第 5 条）：起播窗口后每 500ms 采样一次。
- * 22 秒内累计 3 次缓冲事件（间隔 ≥700ms）、或单次连续缓冲 9 秒，才切到更低分辨率的同名线路；
- * 一缓冲就降会来回抖动，所以必须有滞回与冷却。
+ * 持续缓冲观测（第 5 条）：起播窗口后每 500ms 采样一次，交给共享 BufferGate 判定。
+ * 闸门内部做双水位滞回（进入 1s / 退出 3s）、8 秒起播宽限与 5 秒无出帧断流判定，
+ * 连续缓冲 9 秒或 22 秒内 3 次缓冲才触发降级。
  */
 internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
     stopBufferWatch()
     if (_playbackState.value.mode != PlayMode.LIVE) return
     if (currentIsLocalFile) return
-    val startedAt = android.os.SystemClock.elapsedRealtime()
     bufferWatchJob = viewModelScope.launch {
-        var lastAttemptAt = 0L
+        var lastPos = -1.0
         while (isActive) {
             delay(AppViewModel.BUFFER_POLL_MS)
             if (generation != playAttemptGeneration) return@launch
-            val now = android.os.SystemClock.elapsedRealtime()
-            // 起播窗口内不判卡顿，避免把正常起播缓冲当成弱网
-            if (now - startedAt < AppViewModel.BUFFER_WATCH_STARTUP_GRACE_MS) continue
-            if (!isBufferingNow()) {
-                continuousBufferingSinceMs = 0L
-                continue
+
+            val player = _player.value
+            if (player == null) continue
+            val buffering = isBufferingNow()
+            val paused = player.paused.value
+            val pos = when (player) {
+                is MpvController -> player.getPropertyDouble("time-pos") ?: player.timePos.value
+                else -> player.timePos.value
             }
-            if (now - lastBufferingEventAtMs >= AppViewModel.BUFFER_EVENT_MIN_GAP_MS) {
-                lastBufferingEventAtMs = now
-                bufferingEventTimes.addLast(now)
-                while (bufferingEventTimes.isNotEmpty() &&
-                    now - bufferingEventTimes.first() > AppViewModel.BUFFER_EVENT_WINDOW_MS
-                ) {
-                    bufferingEventTimes.removeFirst()
+            val advancing = paused || pos > lastPos + 0.001
+            lastPos = pos
+
+            val bufferSec: Double
+            val bufferKnown: Boolean
+            val arrivalBps: Double
+            val bitrateBps: Double
+            when (player) {
+                is MpvController -> {
+                    bufferSec = player.getPropertyDouble("demuxer-cache-duration") ?: 0.0
+                    bufferKnown = bufferSec > 0.0 || buffering
+                    arrivalBps = player.getPropertyDouble("cache-speed") ?: 0.0
+                    bitrateBps = (player.getPropertyDouble("video-bitrate") ?: 0.0) +
+                        (player.getPropertyDouble("audio-bitrate") ?: 0.0)
+                }
+                is ExoPlayerWrapper -> {
+                    bufferSec = player.bufferedSeconds()
+                    bufferKnown = true
+                    arrivalBps = player.bandwidthEstimateBps()
+                    bitrateBps = player.currentBitrateBps()
+                }
+                else -> {
+                    bufferSec = 0.0
+                    bufferKnown = false
+                    arrivalBps = 0.0
+                    bitrateBps = 0.0
                 }
             }
-            if (continuousBufferingSinceMs == 0L) continuousBufferingSinceMs = now
-            val frequent = bufferingEventTimes.size >= AppViewModel.BUFFER_EVENT_COUNT
-            val continuous = now - continuousBufferingSinceMs >= AppViewModel.BUFFER_CONTINUOUS_MS
-            if (!frequent && !continuous) continue
-            if (now - lastAttemptAt < AppViewModel.FAILOVER_COOLDOWN_MS) continue
-            lastAttemptAt = now
-            bufferingEventTimes.clear()
-            continuousBufferingSinceMs = 0L
-            val reason = if (continuous) "buffer-9s" else "buffer-3x22s"
-            if (tryPlaybackFailover(idx, generation, reason, preferLower = true)) return@launch
+
+            val decision = withContext(Dispatchers.IO) {
+                StreamGuardBridge.update(
+                    videoBufferSec = bufferSec,
+                    isBuffering = buffering,
+                    frameAdvancing = advancing,
+                    isPaused = paused,
+                    bufferKnown = bufferKnown,
+                    arrivalBps = arrivalBps,
+                    bitrateBps = bitrateBps,
+                )
+            } ?: continue
+
+            if (decision.justStalled) {
+                Log.w(AppViewModel.TAG, "Buffer gate: stalled >5s, try failover")
+                showOsd("流已中断", "超过 5 秒没有画面，尝试切换")
+                if (!tryPlaybackFailover(idx, generation, "stall", preferLower = false)) {
+                    startReconnect()
+                }
+                return@launch
+            }
+            if (decision.degradeReason.isNotEmpty()) {
+                Log.i(AppViewModel.TAG, "Buffer gate: degrade=${decision.degradeReason}")
+                if (tryPlaybackFailover(
+                        idx, generation, "buffer-${decision.degradeReason}",
+                        preferLower = true,
+                    )
+                ) {
+                    return@launch
+                }
+            }
         }
     }
 }

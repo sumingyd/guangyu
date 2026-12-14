@@ -234,17 +234,27 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         // 不等待缓存填满就开始播放，实现秒开（与 PC 端 cache-pause-initial=no 配合）
         setOptionChecked("demuxer-cache-wait", "no")
 
-        // 网络无响应超时：8 秒。坏流时 mpv 的 demuxer 线程会卡在网络读取上，
-        // 期间后续 loadfile 都无法执行，所以还要靠 startTimeoutSwitchSource（5s）
-        // 先 stop 强制中断。
+        // 网络无响应超时与 lavf rw_timeout：统一取共享的分操作超时（read），
+        // 不再固定在 8 秒。坏流卡死仍由 startTimeoutSwitchSource 的 stop 中断。
         // 注意：这版 libmpv 不认识 source-timeout / stream-open-timeout /
-        // demuxer-read-timeout（实测启动日志 rc=-5，选项不存在），不要指望它们；
+        // demuxer-read-timeout（实测启动日志 rc=-5），不要指望它们；
         // 真正生效的两项是这里的 network-timeout 和 loadfile 前的
         // stream-lavf-o=rw_timeout（见 MpvPlaybackController.setupProtocolOptions）。
-        setOptionChecked("network-timeout", MpvProtocolConstants.NETWORK_TIMEOUT_SEC.toString())
+        val timeoutProfile = try {
+            val prefs = UserPrefs.getInstance()
+            com.iptv.scanner.editor.pro.player.StreamGuardBridge.resolveTimeoutProfileCached(
+                prefs.getTimeoutMs() / 1000.0,
+                prefs.getProbeTimeoutMs() / 1000.0,
+                prefs.getReadTimeoutMs() / 1000.0,
+                prefs.getTimeoutMs() / 1000.0,
+            )
+        } catch (_: Throwable) {
+            com.iptv.scanner.editor.pro.player.StreamGuardBridge.TimeoutProfile(10.0, 5.0, 10.0)
+        }
+        setOptionChecked("network-timeout", timeoutProfile.readSec.toString())
         setOptionChecked(
             "stream-lavf-o",
-            "verify=1,rw_timeout=${MpvProtocolConstants.NETWORK_RW_TIMEOUT_US}"
+            "verify=1,rw_timeout=${(timeoutProfile.readSec * 1_000_000).toLong()}"
         )
         setOptionChecked("tls-verify", "yes")
 

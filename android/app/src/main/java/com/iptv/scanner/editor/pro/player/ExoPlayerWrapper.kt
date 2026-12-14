@@ -20,8 +20,10 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.analytics.PlaybackStatsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import com.iptv.scanner.editor.pro.data.UserPrefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -295,6 +297,13 @@ class ExoPlayerWrapper(
     private var textureFallbackRequested = false
     var onRequestTextureViewFallback: (() -> Unit)? = null
 
+    /** 标准 PlaybackStats（缓冲/卡顿/播放时长），流健康统计的 Android 数据源 */
+    private val playbackStatsListener = PlaybackStatsListener(false, null)
+
+    /** 最近一次带宽估计（bps），ExoPlayer AnalyticsListener 提供，用于判断带宽是否不足 */
+    @Volatile
+    private var lastBandwidthEstimateBps: Double = 0.0
+
     private val firstFrameWatchdogRunnable = Runnable {
         if (!firstFrameSeen && _videoHeight.value >= 1440 && !textureFallbackRequested) {
             textureFallbackRequested = true
@@ -314,10 +323,20 @@ class ExoPlayerWrapper(
             // ExoPlayer 使用 Android HTTP 栈，受 network_security_config.xml 限制。
             // MPV 用自己的网络栈不受影响，但 ExoPlayer 需要显式允许 cleartext HTTP。
             // setAllowCrossProtocolRedirects=true 允许 HTTPS→HTTP 重定向（IPTV 常见）。
+            val timeoutProfile = try {
+                StreamGuardBridge.resolveTimeoutProfile(
+                    UserPrefs.getInstance().getTimeoutMs() / 1000.0,
+                    UserPrefs.getInstance().getProbeTimeoutMs() / 1000.0,
+                    UserPrefs.getInstance().getReadTimeoutMs() / 1000.0,
+                    UserPrefs.getInstance().getTimeoutMs() / 1000.0,
+                )
+            } catch (_: Throwable) {
+                StreamGuardBridge.TimeoutProfile(10.0, 5.0, 10.0)
+            }
             val httpDataSourceFactory = DefaultHttpDataSource.Factory()
                 .setUserAgent(USER_AGENT)
-                .setConnectTimeoutMs(10_000)
-                .setReadTimeoutMs(30_000)
+                .setConnectTimeoutMs((timeoutProfile.openSec * 1000).toInt().coerceAtLeast(1000))
+                .setReadTimeoutMs((timeoutProfile.readSec * 1000).toInt().coerceAtLeast(1000))
                 .setAllowCrossProtocolRedirects(true)
             val dataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
             val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
@@ -633,7 +652,20 @@ class ExoPlayerWrapper(
                     ) {
                         Log.w(TAG, "AUDIO underrun"); diagLog("AUDIO underrun")
                     }
+
+                    override fun onBandwidthEstimate(
+                        eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                        totalLoadTimeMs: Int,
+                        totalBytesLoaded: Long,
+                        bitrateEstimate: Long
+                    ) {
+                        if (bitrateEstimate > 0) {
+                            lastBandwidthEstimateBps = bitrateEstimate.toDouble()
+                        }
+                    }
                 })
+                // 标准 PlaybackStats：供流健康面板读取播放/缓冲/卡顿统计
+                p.addAnalyticsListener(playbackStatsListener)
                 }
             Log.i(TAG, "ExoPlayer initialized, hwdec=$hardwareDecodeEnabled")
             // 播放器会因缓冲档位重建、解码降级等原因被 release 后重建。重建后必须把新实例
@@ -1175,4 +1207,46 @@ class ExoPlayerWrapper(
             // ignore
         }
     }
+
+    // -----------------------------------------------------------------
+    // 流健康采样（交给共享 core.stream_health 判定，不在 Kotlin 里写阈值）
+    // -----------------------------------------------------------------
+
+    /** 已缓冲但尚未播放的秒数（bufferedPosition - currentPosition） */
+    fun bufferedSeconds(): Double {
+        val p = player ?: return 0.0
+        return try {
+            ((p.bufferedPosition - p.currentPosition) / 1000.0).coerceAtLeast(0.0)
+        } catch (_: Throwable) {
+            0.0
+        }
+    }
+
+    /** 最近一次带宽估计（bps）；ExoPlayer AnalyticsListener 采样 */
+    fun bandwidthEstimateBps(): Double = lastBandwidthEstimateBps
+
+    /** 当前选中视频轨的编码码率（bps），拿不到返回 0 */
+    fun currentBitrateBps(): Double {
+        val p = player ?: return 0.0
+        return try {
+            for (group in p.currentTracks.groups) {
+                if (group.type == C.TRACK_TYPE_VIDEO) {
+                    for (i in 0 until group.length) {
+                        if (group.isTrackSelected(i)) {
+                            group.getTrackFormat(i).bitrate.takeIf { it > 0 }?.let {
+                                return it.toDouble()
+                            }
+                        }
+                    }
+                }
+            }
+            0.0
+        } catch (_: Throwable) {
+            0.0
+        }
+    }
+
+    /** 标准 PlaybackStats（缓冲/卡顿/播放时长），供流健康面板按需读取 */
+    fun playbackStats(): androidx.media3.exoplayer.analytics.PlaybackStats? =
+        playbackStatsListener.playbackStats
 }

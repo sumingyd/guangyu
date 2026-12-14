@@ -38,11 +38,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.iptv.scanner.editor.pro.player.detectColorVerdict
+import com.iptv.scanner.editor.pro.player.StreamGuardBridge
 import com.iptv.scanner.editor.pro.ui.UiMode
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * 流质量检测面板：与 PC 端 get_live_media_info + Web 端 stream_quality 面板对齐。
@@ -68,6 +71,14 @@ fun StreamQualityPanel(viewModel: AppViewModel) {
         while (fileLoaded) {
             tick++
             delay(1000)
+        }
+    }
+
+    // 流健康：规则在 Python 侧共用实现，这里只取快照展示
+    var healthDecision by remember { mutableStateOf<StreamGuardBridge.GateDecision?>(null) }
+    LaunchedEffect(tick, fileLoaded) {
+        if (fileLoaded) {
+            healthDecision = withContext(Dispatchers.IO) { StreamGuardBridge.snapshot() }
         }
     }
 
@@ -189,6 +200,50 @@ fontSize = 13.sp
                         InfoRow("缓存速度", info.cacheSpeed, isTv = isTv)
                         InfoRow("缓冲状态", info.buffering, isTv = isTv)
                         InfoRow("解复用码率", info.demuxerBitrate, isTv = isTv)
+                    }
+                }
+
+                item { Spacer(modifier = Modifier.height(16.dp)) }
+
+                // 流健康（与桌面端流质量面板同口径：共享 StreamHealthTracker）
+                item {
+                    val health = healthDecision?.health
+                    val reconnect = healthDecision?.reconnect
+                    SettingsGroup("流健康") {
+                        InfoRow(
+                            "缓冲秒数",
+                            health?.bufferSec?.takeIf { it > 0 }?.let { "%.2f s".format(it) } ?: "N/A",
+                            isTv = isTv
+                        )
+                        InfoRow(
+                            "到达速率",
+                            health?.arrivalBps?.takeIf { it > 0 }
+                                ?.let { formatBytesPerSecond(it.toLong()) } ?: "N/A",
+                            isTv = isTv
+                        )
+                        InfoRow(
+                            "流码率",
+                            health?.bitrateBps?.takeIf { it > 0 }?.let { formatBps(it) } ?: "N/A",
+                            isTv = isTv
+                        )
+                        InfoRow(
+                            "带宽状态",
+                            when {
+                                health == null -> "N/A"
+                                health.bandwidthInsufficient -> "带宽不足"
+                                health.arrivalBps > 0 && health.bitrateBps > 0 -> "带宽充足"
+                                else -> "未知"
+                            },
+                            isTv = isTv
+                        )
+                        InfoRow("卡顿次数", (health?.bufferingEpisodes ?: 0).toString(), isTv = isTv)
+                        InfoRow("断流次数", (health?.stallCount ?: 0).toString(), isTv = isTv)
+                        InfoRow("重连次数", (health?.reconnectCount ?: 0).toString(), isTv = isTv)
+                        InfoRow(
+                            "重连预算",
+                            reconnect?.let { "${it.failuresInWindow}/${it.maxFailuresInWindow}" } ?: "N/A",
+                            isTv = isTv
+                        )
                     }
                 }
 
@@ -370,6 +425,16 @@ private fun formatBytes(bytes: Long): String {
 /** 缓存速度格式化（字节/秒） */
 private fun formatBytesPerSecond(bytesPerSec: Long): String {
     return formatBytes(bytesPerSec) + "/s"
+}
+
+/** 码率格式化（bps → kbps/Mbps，支持 Double） */
+private fun formatBps(bps: Double): String {
+    if (bps <= 0) return "N/A"
+    return if (bps >= 1_000_000) {
+        "%.2f Mbps".format(bps / 1_000_000)
+    } else {
+        "${(bps / 1000).toInt()} kbps"
+    }
 }
 
 // -----------------------------------------------------------------

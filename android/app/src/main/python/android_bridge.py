@@ -2948,3 +2948,168 @@ def save_playback_settings(url, settings_json, name=''):
     except Exception as e:
         _ab_logger.exception('save_playback_settings failed')
         return _err(str(e))
+
+
+# -------------------------------------------------------------------
+# 流健康 / 重连退避 / 分操作超时（与桌面端共用 core.stream_health）
+# -------------------------------------------------------------------
+
+_stream_guard_sessions = {}
+_stream_guard_lock = _threading.RLock()
+
+
+def _stream_guard_session(session_id='default'):
+    """按会话取共享状态；Kotlin 每次换台用 reset 开新会话。"""
+    from core.stream_health import (
+        BufferGate, BufferGateConfig, ReconnectBudget, StreamHealthTracker,
+    )
+    key = str(session_id or 'default')
+    with _stream_guard_lock:
+        session = _stream_guard_sessions.get(key)
+        if session is None:
+            session = {
+                'gate': BufferGate(BufferGateConfig(
+                    startup_grace_sec=8.0,
+                    stall_timeout_sec=5.0,
+                    enter_buffer_sec=1.0,
+                    exit_buffer_sec=3.0,
+                    enter_hold_sec=0.5,
+                    exit_hold_sec=1.0,
+                    degrade_episode_count=3,
+                    degrade_episode_window_sec=22.0,
+                    degrade_episode_min_gap_sec=0.7,
+                    degrade_continuous_sec=9.0,
+                )),
+                'budget': ReconnectBudget(),
+                'health': StreamHealthTracker(),
+            }
+            _stream_guard_sessions[key] = session
+        return session
+
+
+def stream_guard_reset(session_id='default'):
+    """换台/用户重试：清空缓冲闸门、重连预算与健康统计。"""
+    key = str(session_id or 'default')
+    with _stream_guard_lock:
+        _stream_guard_sessions.pop(key, None)
+    return _ok({'ok': True})
+
+
+def stream_guard_update(session_id='default', sample_json='{}', now_ms=0):
+    """喂入一次缓冲采样，返回闸门决策、降级原因与健康快照。
+
+    Kotlin 端固定传 SystemClock.elapsedRealtime()，保证所有时间点同一时钟。
+    """
+    try:
+        import json
+        sample = json.loads(sample_json) if sample_json else {}
+        session = _stream_guard_session(session_id)
+        now = float(now_ms) / 1000.0 if float(now_ms or 0) > 0 else time.monotonic()
+
+        from core.stream_health import BufferSample
+        video_buffer = float(sample.get('video_buffer_sec', 0) or 0)
+        audio_raw = sample.get('audio_buffer_sec')
+        sample_obj = BufferSample(
+            video_buffer_sec=video_buffer,
+            audio_buffer_sec=float(audio_raw) if audio_raw is not None else None,
+            is_buffering=bool(sample.get('is_buffering')),
+            frame_advancing=bool(sample.get('frame_advancing', True)),
+            is_paused=bool(sample.get('is_paused')),
+            buffer_known=bool(sample.get('buffer_known', True)),
+        )
+        decision = session['gate'].update(now, sample_obj)
+        if decision.just_stalled:
+            session['health'].note_stall()
+
+        session['health'].update(
+            now,
+            buffer_sec=video_buffer,
+            arrival_bps=float(sample.get('arrival_bps', 0) or 0),
+            bitrate_bps=float(sample.get('bitrate_bps', 0) or 0),
+            buffering=sample_obj.is_buffering,
+            frame_advancing=sample_obj.frame_advancing,
+        )
+
+        degrade_reason = session['gate'].should_degrade(now)
+        return _ok({
+            'state': decision.state,
+            'buffering': decision.buffering,
+            'stalled': decision.stalled,
+            'just_stalled': decision.just_stalled,
+            'just_entered_buffering': decision.just_entered_buffering,
+            'just_recovered': decision.just_recovered,
+            'in_startup_grace': decision.in_startup_grace,
+            'buffering_sec': decision.buffering_sec,
+            'effective_buffer_sec': decision.effective_buffer_sec,
+            'degrade_reason': degrade_reason or '',
+            'health': session['health'].snapshot(now),
+            'reconnect': session['budget'].snapshot(),
+        })
+    except Exception as e:
+        _ab_logger.exception('stream_guard_update failed')
+        return _err(str(e))
+
+
+def stream_guard_note_reconnect(session_id='default', now_ms=0):
+    """记录一次断流并返回退避时长；预算耗尽时 accepted=False。"""
+    try:
+        session = _stream_guard_session(session_id)
+        now = float(now_ms) / 1000.0 if float(now_ms or 0) > 0 else time.monotonic()
+        decision = session['budget'].note_failure(now)
+        if decision.accepted:
+            session['health'].note_reconnect()
+        return _ok({
+            'accepted': decision.accepted,
+            'attempt': decision.attempt,
+            'delay_ms': decision.delay_ms,
+            'delay_sec': decision.delay_sec,
+            'exhausted': decision.exhausted,
+            'reason': decision.reason,
+            'reconnect': session['budget'].snapshot(),
+        })
+    except Exception as e:
+        _ab_logger.exception('stream_guard_note_reconnect failed')
+        return _err(str(e))
+
+
+def stream_guard_note_success(session_id='default', now_ms=0):
+    """播放恢复：重置退避阶梯，窗口预算仍保留。"""
+    try:
+        session = _stream_guard_session(session_id)
+        now = float(now_ms) / 1000.0 if float(now_ms or 0) > 0 else time.monotonic()
+        session['budget'].note_success(now)
+        return _ok({'ok': True, 'reconnect': session['budget'].snapshot()})
+    except Exception as e:
+        _ab_logger.exception('stream_guard_note_success failed')
+        return _err(str(e))
+
+
+def stream_guard_snapshot(session_id='default', now_ms=0):
+    """供流质量面板读取的健康统计与重连预算快照。"""
+    try:
+        session = _stream_guard_session(session_id)
+        now = float(now_ms) / 1000.0 if float(now_ms or 0) > 0 else time.monotonic()
+        return _ok({
+            'health': session['health'].snapshot(now),
+            'reconnect': session['budget'].snapshot(),
+            'gate_state': session['gate'].state,
+        })
+    except Exception as e:
+        _ab_logger.exception('stream_guard_snapshot failed')
+        return _err(str(e))
+
+
+def resolve_timeout_profile_json(open_sec=0, probe_sec=0, read_sec=0, legacy_sec=0):
+    """把打开/探测/读三类超时统一交给共享解析逻辑。"""
+    try:
+        from core.stream_health import resolve_timeout_profile
+        settings = {
+            'open_timeout_sec': open_sec,
+            'probe_timeout_sec': probe_sec,
+            'read_timeout_sec': read_sec,
+            'network_timeout_sec': legacy_sec,
+        }
+        return _ok(resolve_timeout_profile(settings).as_dict())
+    except Exception as e:
+        _ab_logger.exception('resolve_timeout_profile_json failed')
+        return _err(str(e))

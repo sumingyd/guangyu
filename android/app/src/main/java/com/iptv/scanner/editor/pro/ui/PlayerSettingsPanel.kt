@@ -153,6 +153,8 @@ private fun PlayerSettingsLeftColumn(viewModel: AppViewModel) {
     val hardwareDecode by viewModel.hardwareDecode.collectAsState()
     val timeoutSwitch by viewModel.timeoutSwitchSource.collectAsState()
     val reconnectIdx by viewModel.reconnectIndex.collectAsState()
+    val probeTimeoutIdx by viewModel.probeTimeoutIndex.collectAsState()
+    val readTimeoutIdx by viewModel.readTimeoutIndex.collectAsState()
     val screenLocked by viewModel.screenLock.collectAsState()
 
     // 内核选择行的焦点：纳入独立 focusGroup + 打开面板时把初始焦点放到当前内核 chip。
@@ -257,6 +259,18 @@ private fun PlayerSettingsLeftColumn(viewModel: AppViewModel) {
             onClick = { viewModel.setReconnectIndex((reconnectIdx + 1) % 6) },
             label = { Text("断线重连: ${listOf("关闭","3s","5s","10s","15s","20s")[reconnectIdx]}") },
             modifier = Modifier.rowEndFocus().tvFocusBorder()
+        )
+        FilterChip(
+            selected = false,
+            onClick = { viewModel.setProbeTimeoutIndex((probeTimeoutIdx + 1) % 6) },
+            label = { Text("探测超时: ${listOf("自动","3s","5s","8s","10s","15s")[probeTimeoutIdx]}") },
+            modifier = Modifier.tvFocusBorder()
+        )
+        FilterChip(
+            selected = false,
+            onClick = { viewModel.setReadTimeoutIndex((readTimeoutIdx + 1) % 6) },
+            label = { Text("读超时: ${listOf("自动","5s","8s","10s","15s","30s")[readTimeoutIdx]}") },
+            modifier = Modifier.tvFocusBorder()
         )
     }
     Spacer(modifier = Modifier.height(8.dp))
@@ -698,6 +712,8 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel) {
     val hardwareDecode by viewModel.hardwareDecode.collectAsState()
     val timeoutSwitch by viewModel.timeoutSwitchSource.collectAsState()
     val reconnectIdx by viewModel.reconnectIndex.collectAsState()
+    val probeTimeoutIdx by viewModel.probeTimeoutIndex.collectAsState()
+    val readTimeoutIdx by viewModel.readTimeoutIndex.collectAsState()
     val screenLocked by viewModel.screenLock.collectAsState()
     val actualVo by viewModel.actualVo.collectAsState()
     val renderPathReason by viewModel.renderPathReason.collectAsState()
@@ -784,6 +800,26 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel) {
                     ),
                     selectedKey = reconnectIdx.toString(),
                     onSelect = { viewModel.setReconnectIndex(it.toInt()) }
+                )
+                AptvRowDivider()
+                SelectionGroup(
+                    title = "探测超时",
+                    options = listOf(
+                        "0" to "自动", "1" to "3s", "2" to "5s",
+                        "3" to "8s", "4" to "10s", "5" to "15s"
+                    ),
+                    selectedKey = probeTimeoutIdx.toString(),
+                    onSelect = { viewModel.setProbeTimeoutIndex(it.toInt()) }
+                )
+                AptvRowDivider()
+                SelectionGroup(
+                    title = "读超时",
+                    options = listOf(
+                        "0" to "自动", "1" to "5s", "2" to "8s",
+                        "3" to "10s", "4" to "15s", "5" to "30s"
+                    ),
+                    selectedKey = readTimeoutIdx.toString(),
+                    onSelect = { viewModel.setReadTimeoutIndex(it.toInt()) }
                 )
                 AptvRowDivider()
                 SwitchRow(
