@@ -952,16 +952,37 @@ def _is_macho_file(path):
     )
 
 
+def _macho_id(path):
+    """返回 dylib 自身的 install name（LC_ID_DYLIB）；可执行文件返回 None。"""
+    result = _quiet_run(["otool", "-D", str(path)])
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines()[1:]:
+        line = line.strip()
+        if line.startswith(("@", "/")) and not line.endswith(":"):
+            return line
+    return None
+
+
 def _macho_deps(path):
-    """返回 otool -L 列出的依赖路径（含 dylib 自身 id 那一行以外的全部）。"""
+    """返回 otool -L 列出的依赖，跳过文件自身 install name 那一行。
+
+    dylib 的 otool -L 会把自身 LC_ID_DYLIB 列在首行，它不是依赖。误当成依赖时
+    校验会要求它也必须是 @loader_path/ 形式，从而把每个库自己报成错误。
+    """
+    own_id = _macho_id(path)
     result = _quiet_run(["otool", "-L", str(path)])
     if result.returncode != 0:
         _fail_build(f"otool -L 失败: {path}: {result.stderr.strip()}")
     deps = []
     for line in result.stdout.splitlines()[1:]:
         line = line.strip()
-        if line:
-            deps.append(line.split(" (")[0].strip())
+        if not line:
+            continue
+        dep = line.split(" (")[0].strip()
+        if own_id is not None and dep == own_id:
+            continue
+        deps.append(dep)
     return deps
 
 

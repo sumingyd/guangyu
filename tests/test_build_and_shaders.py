@@ -87,6 +87,50 @@ def test_windows_data_args_exclude_ffplay_and_import_libs(monkeypatch, tmp_path)
     assert not (staged / "mpv" / "libmpv.dll.a").exists()
 
 
+def _fake_otool(macho_id, deps):
+    """伪造 otool -D / -L 输出，用于在非 macOS 上验证解析逻辑。"""
+
+    class _Result:
+        returncode = 0
+        stderr = ""
+
+        def __init__(self, stdout):
+            self.stdout = stdout
+
+    def run(cmd):
+        if "-D" in cmd:
+            head = f"{cmd[-1]}:\n"
+            return _Result(head + (f"{macho_id}\n" if macho_id else ""))
+        body = "".join(
+            f"\t{dep} (compatibility version 1.0.0, current version 1.0.0)\n"
+            for dep in ([macho_id] if macho_id else []) + deps
+        )
+        return _Result(f"{cmd[-1]}:\n" + body)
+
+    return run
+
+
+def test_macho_deps_skip_own_install_name(monkeypatch):
+    # otool -L 会把 dylib 自身 install name 列在首行；把它当成依赖会让
+    # 每个库都被报「依赖不是 @loader_path/ 形式」，macOS 打包直接失败
+    monkeypatch.setattr(build, "_quiet_run", _fake_otool(
+        "@rpath/libavcodec.dylib",
+        ["@loader_path/libavutil.dylib", "/usr/lib/libSystem.B.dylib"],
+    ))
+    deps = build._macho_deps("/tmp/libavcodec.dylib")
+    assert deps == ["@loader_path/libavutil.dylib", "/usr/lib/libSystem.B.dylib"]
+
+
+def test_macho_deps_keep_first_dep_for_executables(monkeypatch):
+    # 可执行文件没有 LC_ID_DYLIB，首行就是真实依赖，不能被跳过
+    monkeypatch.setattr(build, "_quiet_run", _fake_otool(
+        None,
+        ["@loader_path/libavformat.dylib", "/usr/lib/libSystem.B.dylib"],
+    ))
+    deps = build._macho_deps("/tmp/ffprobe")
+    assert deps == ["@loader_path/libavformat.dylib", "/usr/lib/libSystem.B.dylib"]
+
+
 def test_hidden_imports_cover_dynamic_controllers():
     # 控制器注册表与 pyqt_player 里的函数内导入都必须在打包清单中，
     # 否则源码测试全绿、打包后运行才 ModuleNotFoundError。
