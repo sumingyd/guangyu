@@ -348,8 +348,17 @@ private fun readStreamInfo(mpv: com.iptv.scanner.editor.pro.player.Player): Stre
         gs("video-params/colormatrix"), gamma, sigPeak,
         gs("video-params/primaries")
     )
-    val hdrType = verdict.hdrType
-    val colorNote = if (verdict.suspicious) "可疑：${verdict.reason}" else "正常"
+    // 推断档：画面按 IPTV 推断的 HLG 渲染，面板上必须标出来
+    val inferred = com.iptv.scanner.editor.pro.player.ColorInferenceState.active
+    val hdrType = when {
+        inferred -> "HLG（IPTV 推断）"
+        else -> verdict.hdrType
+    }
+    val colorNote = when {
+        verdict.suspicious -> "可疑：${verdict.reason}"
+        inferred -> "推断：片源未声明传递函数，按 BT.2020 + 位深推断"
+        else -> "正常"
+    }
 
     // 缓存速度
     val cacheSpeed = mpv.getPropertyDouble("cache-speed")?.let { formatBytesPerSecond(it.toLong()) } ?: "N/A"

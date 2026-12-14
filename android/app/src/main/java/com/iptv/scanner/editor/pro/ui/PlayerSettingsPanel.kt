@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import com.iptv.scanner.editor.pro.player.HLG_INFER_AUTO
+import com.iptv.scanner.editor.pro.player.HLG_INFER_COMPAT
+import com.iptv.scanner.editor.pro.player.HLG_INFER_NEVER
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
@@ -568,30 +571,31 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
     }
     Spacer(modifier = Modifier.height(6.dp))
 
-    // HLG 自动推断（默认关闭）：只在“传递函数缺失 + BT.2020 原色/矩阵 + 位深足够”时生效
+    // HLG 自动推断（默认自动）：只在“传递函数缺失 + BT.2020 原色/矩阵 + 位深足够”时生效
     SectionTitle("HLG 推断")
     Spacer(modifier = Modifier.height(4.dp))
     SectionDesc("部分 IPTV 4K 组播流没有声明传递函数，会被当成 SDR 解码导致整片发白。" +
-        "开启后仅在“传递函数缺失 + BT.2020 原色 + BT.2020 NCL 矩阵 + 位深大于 8”同时成立时按 HLG 处理，" +
-        "并在画面上标注“HLG（推断）”。8 位档接受运营商转成 NV12/YUV420P 的流，只是近似、暗部可能有轻微色带")
+        "默认仅在“传递函数缺失 + BT.2020 原色 + BT.2020 NCL 矩阵 + 位深大于 8”同时成立时按 HLG 处理，" +
+        "并标注“HLG（IPTV 推断）”。“8 位近似”也接受运营商转成 NV12/YUV420P 的流（只是近似、暗部可能轻微色带）；" +
+        "“不推断”只用于排障")
     Spacer(modifier = Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(
-            selected = hlgInferMode == "off",
-            onClick = { viewModel.setHlgInferMode("off") },
-            label = { Text("关闭") },
+            selected = hlgInferMode == HLG_INFER_AUTO,
+            onClick = { viewModel.setHlgInferMode(HLG_INFER_AUTO) },
+            label = { Text("自动") },
             modifier = Modifier.rowStartFocus().tvFocusBorder()
         )
         FilterChip(
-            selected = hlgInferMode == "strict",
-            onClick = { viewModel.setHlgInferMode("strict") },
-            label = { Text("仅 >8bit") },
+            selected = hlgInferMode == HLG_INFER_COMPAT,
+            onClick = { viewModel.setHlgInferMode(HLG_INFER_COMPAT) },
+            label = { Text("8 位近似") },
             modifier = Modifier.tvFocusBorder()
         )
         FilterChip(
-            selected = hlgInferMode == "compat",
-            onClick = { viewModel.setHlgInferMode("compat") },
-            label = { Text("8bit 也接受") },
+            selected = hlgInferMode == HLG_INFER_NEVER,
+            onClick = { viewModel.setHlgInferMode(HLG_INFER_NEVER) },
+            label = { Text("不推断") },
             modifier = Modifier.rowEndFocus().tvFocusBorder()
         )
     }

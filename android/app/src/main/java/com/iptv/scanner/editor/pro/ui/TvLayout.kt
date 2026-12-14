@@ -3039,6 +3039,7 @@ internal fun buildTvMediaBadges(mpv: com.iptv.scanner.editor.pro.player.Player, 
     val gamma = mediaInfo["videoGamma"]
     val primaries = mediaInfo["videoPrimaries"]
     when {
+        com.iptv.scanner.editor.pro.player.ColorInferenceState.active -> result.add("HLG 推断")
         gamma == "hlg" -> result.add("HLG")
         gamma == "pq" -> result.add("HDR10")
         primaries == "bt.2020" -> result.add("HDR")

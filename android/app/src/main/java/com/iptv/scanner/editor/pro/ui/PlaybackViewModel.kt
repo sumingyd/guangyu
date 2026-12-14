@@ -1139,10 +1139,11 @@ internal fun AppViewModel.extractHost(url: String): String? {
 internal fun AppViewModel.applyChannelSettingsIfNeeded(idx: Int) {
     if (!userPrefs.isPerChannelPlayerSettings()) return
     val settings = userPrefs.getChannelSettings(idx) ?: return
-    // 频道级 HLG 推断覆盖：null 表示跟随全局
-    currentHlgInferOverride = settings.hlgInferMode?.lowercase()?.takeIf {
-        it == "off" || it == "strict" || it == "compat"
-    }
+    // 频道级 HLG 推断覆盖：null 表示跟随全局；旧值 off/strict 归到自动
+    currentHlgInferOverride = settings.hlgInferMode
+        ?.trim()?.lowercase()
+        ?.takeIf { it.isNotEmpty() && it != "inherit" }
+        ?.let { com.iptv.scanner.editor.pro.player.normalizeHlgInferMode(it) }
 
     // 1. 应用 vo/hwdec（会触发 mpv 重新加载，随后 playFile 加载新频道）
     settings.vo?.let { vo ->

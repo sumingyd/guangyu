@@ -1654,15 +1654,14 @@ internal fun markAudioPlayback() {
     val hdrMode: StateFlow<HdrMode> = _hdrMode.asStateFlow()
 
     /**
-     * HLG 自动推断档位（off / strict / compat，默认 off）。
+     * HLG 自动推断档位（auto / compat / never，默认 auto）。
      *
      * 只在“传递函数缺失 + BT.2020 原色 + BT.2020 NCL 矩阵 + 位深足够”同时成立时
      * 才按 HLG 处理；单频道可以在频道级设置里覆盖。
      */
     internal val _hlgInferMode = MutableStateFlow(
-        userPrefs.getHlgInferMode().lowercase().let {
-            if (it == "strict" || it == "compat") it else "off"
-        }
+        com.iptv.scanner.editor.pro.player.normalizeHlgInferMode(
+            userPrefs.getHlgInferMode())
     )
     val hlgInferMode: StateFlow<String> = _hlgInferMode.asStateFlow()
 

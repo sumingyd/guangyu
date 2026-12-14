@@ -41,6 +41,10 @@ import com.iptv.scanner.editor.pro.data.ScanResult
 import com.iptv.scanner.editor.pro.data.ScanStatus
 import com.iptv.scanner.editor.pro.data.SubtitleItem
 import com.iptv.scanner.editor.pro.player.detectColorVerdict
+import com.iptv.scanner.editor.pro.player.ColorInferenceState
+import com.iptv.scanner.editor.pro.player.HLG_INFER_COMPAT
+import com.iptv.scanner.editor.pro.player.HLG_INFER_NEVER
+import com.iptv.scanner.editor.pro.player.IPTV_HLG_SDR_WHITE
 import com.iptv.scanner.editor.pro.data.UserPrefs
 import com.iptv.scanner.editor.pro.mpv.MpvController
 import com.iptv.scanner.editor.pro.mpv.controller.FilterApplyCheck
@@ -357,9 +361,16 @@ internal fun AppViewModel.setHdrMode(mode: HdrMode) {
         false
     }
     if (voUnsupported) {
-        showOsd("HDR 模式：硬解直写表面不支持，请把视频输出切到 GPU")
-    } else if (mode == HdrMode.PASSTHROUGH && !isDeviceHdrSupported()) {
-        showOsd("设备不支持 HDR，直通将回退为色调映射")
+        // 直写 Surface 由系统接管 HDR：直通只有在这条通路上才是真的直通
+        if (mode == HdrMode.PASSTHROUGH) {
+            showOsd("HDR 直通由硬解直写表面交给系统处理",
+                if (isDeviceHdrSupported()) "当前屏幕支持 HDR" else "系统未声明 HDR 能力")
+        } else {
+            showOsd("HDR 模式：硬解直写表面不支持 GPU 色调映射", "可切换到 GPU 输出后生效")
+            promptNeedsGpu("HDR 色调映射参数不生效")
+        }
+    } else if (mode == HdrMode.PASSTHROUGH) {
+        showOsd("GPU 输出不支持真 HDR 直通", "将按色调映射输出；需要直通请用硬解直写表面")
     } else {
         showOsd("HDR 模式：$modeName")
     }
@@ -379,12 +390,12 @@ internal fun AppViewModel.setColorCompatMode(enabled: Boolean) {
 }
 
 /**
- * 切换全局 HLG 推断档位（off / strict / compat）。
+ * 切换全局 HLG 推断档位（auto / compat / never）。
  *
  * 立即对当前已加载的片源重新判定：命中就加 setparams 滤镜，取消就移除。
  */
 internal fun AppViewModel.setHlgInferMode(mode: String) {
-    val normalized = mode.lowercase().let { if (it == "strict" || it == "compat") it else "off" }
+    val normalized = com.iptv.scanner.editor.pro.player.normalizeHlgInferMode(mode)
     if (_hlgInferMode.value == normalized) return
     userPrefs.setHlgInferMode(normalized)
     _hlgInferMode.value = normalized
@@ -392,9 +403,9 @@ internal fun AppViewModel.setHlgInferMode(mode: String) {
         applyHdrOnFileLoaded(recheck = true)
     }
     showOsd("HLG 推断", when (normalized) {
-        "strict" -> "仅位深大于 8 的片源"
-        "compat" -> "8 位片源也接受（近似，暗部可能轻微色带）"
-        else -> "关闭"
+        HLG_INFER_COMPAT -> "8 位近似（暗部可能轻微色带）"
+        HLG_INFER_NEVER -> "不推断（排障）"
+        else -> "自动"
     })
     Log.i(AppViewModel.TAG, "HLG 推断档位切换：$normalized")
 }
@@ -402,8 +413,8 @@ internal fun AppViewModel.setHlgInferMode(mode: String) {
 /**
  * HLG 自动推断：规则在共享 Python（utils/color_tags.py），Kotlin 只拿结论。
  *
- * 返回 true 表示已按 HLG 接管渲染（调用方跳过 WCG/SDR 分支）。
- * applies=false 时绝不修改播放参数；命中但没开启时只提示一次。
+ * 返回 true 表示已按 IPTV 推断的 HLG 接管渲染（调用方跳过 WCG/SDR 分支）。
+ * applies=false 时绝不修改播放参数；命中但档位是“不推断”时只提示一次。
  */
 internal fun AppViewModel.applyHlgInferenceIfNeeded(
     mpv: Player,
@@ -412,19 +423,24 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
     cm: String,
 ): Boolean {
     val pixelFormat = runCatching { mpv.getPropertyString("video-format") ?: "" }.getOrDefault("")
+    val mode = com.iptv.scanner.editor.pro.player.normalizeHlgInferMode(_hlgInferMode.value)
     val obj = runCatching {
         val raw = com.chaquo.python.Python.getInstance()
             .getModule("android_bridge")
             .callAttr(
                 "hlg_infer_decide", prim, cm, gamma, pixelFormat,
-                _hlgInferMode.value, currentHlgInferOverride ?: "", 0
+                mode, currentHlgInferOverride ?: "", 0
             ).toString()
         org.json.JSONObject(raw)
     }.getOrNull()
     if (obj == null || obj.has("error")) {
+        ColorInferenceState.active = false
+        ColorInferenceState.tier = ""
         return false
     }
     val applies = obj.optBoolean("applies", false)
+    ColorInferenceState.active = applies
+    ColorInferenceState.tier = if (applies) obj.optString("tier", "") else ""
     // 没命中就清掉上一条流留下的滤镜，避免跨频道串味
     if (!applies) {
         if (hlgInferFilterActive) {
@@ -432,14 +448,15 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
             hlgInferFilterActive = false
             Log.i(AppViewModel.TAG, "HLG 推断：取消滤镜（本片源不再命中）")
         }
-        if (obj.optBoolean("hit", false) && _hlgInferMode.value == "off"
+        val resolvedMode = obj.optString("mode", mode)
+        if (obj.optBoolean("hit", false) && resolvedMode == HLG_INFER_NEVER
             && currentHlgInferOverride.isNullOrEmpty()
             && !runCatching { userPrefs.isHlgInferHintShown() }.getOrDefault(true)
         ) {
             // 只提示一次，且不修改任何播放参数
             runCatching { userPrefs.setHlgInferHintShown(true) }
-            showOsd("该流可能缺少 HLG 色彩标识", "可在播放器设置里开启 HLG 推断")
-            Log.i(AppViewModel.TAG, "HLG 推断：检测到疑似 HLG 流，但功能未开启（仅提示一次）")
+            showOsd("该流可能缺少 HLG 色彩标识", "可在播放器设置里把 HLG 推断改为“自动”")
+            Log.i(AppViewModel.TAG, "HLG 推断：检测到疑似 HLG 流，但档位为不推断（仅提示一次）")
         }
         return false
     }
@@ -455,11 +472,11 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
         hlgInferFilterActive = true
     }
     val tier = obj.optString("tier", "")
-    if (tier == "compat") {
-        showOsd("HLG（推断·8bit 近似）", "暗部可能有轻微色带")
-        Log.w(AppViewModel.TAG, "HLG 推断命中 8 位兼容档：${obj.optString("reason_text", "")}")
+    if (tier == HLG_INFER_COMPAT) {
+        showOsd("HLG（IPTV 推断·8bit 近似）", "暗部可能有轻微色带")
+        Log.w(AppViewModel.TAG, "HLG 推断命中 8 位近似档：${obj.optString("reason_text", "")}")
     } else {
-        showOsd("HLG（推断）")
+        showOsd("HLG（IPTV 推断）")
         Log.i(AppViewModel.TAG, "HLG 推断命中 ${obj.optInt("bit_depth", 0)}bit：" +
             obj.optString("reason_text", ""))
     }
@@ -528,25 +545,6 @@ internal fun dolbyVisionConvertState(vo: String): String =
     if (vo == "gpu-next") DV_SUPPORTED else DV_UNKNOWN
 
 /**
- * 面板 HDR 峰值亮度（nits），取不到返回 null。
- *
- * HLG 的 OOTF 随显示端峰值变化，target-peak 必须用实际面板峰值；
- * getDesiredMaxLuminance() 在部分设备上会返回 0，此时由调用方回退到 1000nit。
- */
-internal fun AppViewModel.hdrPanelPeakLuminance(): Int? {
-    return try {
-        val display = (getApplication() as android.app.Application)
-            .getSystemService(android.content.Context.WINDOW_SERVICE)
-            .let { it as? android.view.WindowManager }
-            ?.defaultDisplay
-        val peak = display?.hdrCapabilities?.desiredMaxLuminance ?: 0f
-        if (peak.isFinite() && peak > 0f) peak.toInt() else null
-    } catch (_: Throwable) {
-        null
-    }
-}
-
-/**
  * 片源杜比视界 profile：开发者强制值 → 设置项 → 扫描阶段按播放地址登记的 profile。
  *
  * 内核不暴露 profile（直写路径连 DV 标记都读不到），p5 与 p8/p7 的处理差异只能靠
@@ -593,6 +591,9 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
     if (!recheck) {
         hdrRecheckJob?.cancel()
         hdrRecheckAttempts = 0
+        // 新片源先清掉上一条流的推断结论，避免徽标/媒体信息串台
+        ColorInferenceState.active = false
+        ColorInferenceState.tier = ""
     }
 
     val currentVo = try { mpv.getPropertyString("vo") ?: "" } catch (_: Throwable) { "" }
@@ -627,6 +628,9 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
                 showOsd("杜比视界 profile 5：当前设备无法正确转换，颜色可能异常")
             }
         }
+        // 推断判定仍然要做：直写表面挂不了滤镜，只能标注并给出切 GPU 的入口，
+        // 让用户知道“没变白是因为没推断”，而不是以为片源本身正常。
+        detectHlgOnEmbed(mpv)
         Log.i(AppViewModel.TAG, "HDR 配置：跳过，vo=mediacodec_embed 不支持 GPU 色调映射属性")
         return
     }
@@ -656,13 +660,13 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
         // 标签，不再判 WCG；峰值 >1 的 BT.2020 按 HLG 兜底且渲染也走 HLG。
         val verdict = detectColorVerdict(cm, gamma, peak, prim)
         // HLG 推断：规则本体在 utils/color_tags.py（通过桥接调用），命中也只加滤镜，
-        // 不改模式设置；未开启时最多提示一次。
-        val hlgInferred = applyHlgInferenceIfNeeded(mpv, gamma, prim, cm)
-        val isPq = !hlgInferred && verdict.baseTransfer == "pq"
-        val isHlg = hlgInferred || verdict.baseTransfer == "hlg"
-        val isHdr = hlgInferred || verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" ||
+        // 不改模式设置；档位为“不推断”时最多提示一次。
+        val iptvHlg = applyHlgInferenceIfNeeded(mpv, gamma, prim, cm)
+        val isPq = !iptvHlg && verdict.baseTransfer == "pq"
+        val isHlg = iptvHlg || verdict.baseTransfer == "hlg"
+        val isHdr = iptvHlg || verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" ||
             verdict.hdrType == "HLG" || verdict.hdrType == "DV"
-        val isWcg = !hlgInferred && verdict.hdrType == "WCG"
+        val isWcg = !iptvHlg && verdict.hdrType == "WCG"
         // 杜比视界：mpv 把 DV 片源的 colormatrix 报成 dolbyvision；有些通路读不到这个
         // 标记，此时以扫描阶段登记的 profile 为准（仅在确认是 HDR 基础层时采信，
         // 避免同一地址内容变化后旧 profile 把 SDR 误判成杜比）
@@ -672,7 +676,7 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
         Log.i(AppViewModel.TAG, "HDR 检测：gamma=$gamma, primaries=$prim, sig_peak=$peak, " +
             "type=${verdict.hdrType}, isHdr=$isHdr, isWcg=$isWcg, isPq=$isPq, " +
             "isHlg=$isHlg, isDv=$isDv, suspicious=${verdict.suspicious}, " +
-            "hlgInferred=$hlgInferred")
+            "iptvHlg=$iptvHlg")
         if (verdict.suspicious) {
             Log.w(AppViewModel.TAG, "色彩标签可疑：${verdict.reason}")
             showOsd("色彩标签可疑，已保留 BT.2020")
@@ -696,11 +700,10 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
             }
         }
 
-        // WCG 视频无论 hdr_mode 如何都必须保持 bt.2020 色域
+        // WCG 视频无论 hdr_mode 如何都必须收敛到 bt.709，避免向 sRGB Surface 塞 bt.2020
         if (isWcg) {
-            // WCG 视频（宽色域 SDR）：保持 bt.2020 色域（与 PC 端 _apply_wcg_config 对齐）
             applyWcgConfig(mpv)
-            Log.i(AppViewModel.TAG, "HDR 配置：WCG 视频 → 保持 bt.2020 色域")
+            Log.i(AppViewModel.TAG, "HDR 配置：WCG 视频 → 收敛到 bt.709 + 感知映射")
             return
         }
 
@@ -718,19 +721,17 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
                 Log.i(AppViewModel.TAG, "HDR 配置：disable → 强制 SDR 输出 (bt.709, clip)")
             }
             HdrMode.TONEMAP -> {
-                applyTonemapConfig(mpv, isPq, isHlg)
+                applyTonemapConfig(mpv, isPq, isHlg, iptvHlg)
                 Log.i(AppViewModel.TAG, "HDR 配置：tonemap → HDR 色调映射到 SDR (bt.709)")
             }
             HdrMode.PASSTHROUGH -> {
-                if (isDeviceHdrSupported()) {
-                    applyPassthroughConfig(mpv, isPq)
-                    Log.i(AppViewModel.TAG, "HDR 配置：passthrough → 直通")
-                } else {
-                    applyTonemapConfig(mpv, isPq, isHlg)
-                    // 与 PC 端一致：回退必须让用户看得见，否则选项与实际输出不一致
-                    showOsd("设备不支持 HDR 或系统已关闭 HDR，直通已回退为色调映射")
-                    Log.i(AppViewModel.TAG, "HDR 配置：passthrough → 设备不支持 HDR，回退色调映射")
-                }
+                // gpu/gpu-next 没有 dataspace 交付通路，真正的 HDR 直通只有
+                // mediacodec_embed（上面已提前 return，由系统接管）。GPU 路径
+                // 选直通时如实回退到色调映射，不能假装已直通。
+                applyTonemapConfig(mpv, isPq, isHlg, iptvHlg)
+                showOsd("GPU 输出不支持真 HDR 直通，已按色调映射输出")
+                Log.i(AppViewModel.TAG,
+                    "HDR 配置：passthrough → GPU 无 dataspace 交付，回退色调映射")
             }
         }
         Log.i(AppViewModel.TAG, "HDR 配置：mode=$mode 应用完成")
@@ -956,6 +957,63 @@ private fun AppViewModel.buildFilterIssueMessage(
     }
 }
 
+/**
+ * embed 下遇到需要 GPU 参数的能力（色调映射 / 推断滤镜）时的用户确认入口。
+ *
+ * 电视/盒子默认 mediacodec_embed，运行中自动切 vo 会重建播放器并失去杜比直通，
+ * 因此这里只复用现有滤镜提示交互，绝不自动切换。
+ */
+private fun AppViewModel.promptNeedsGpu(reason: String) {
+    val switchable = !isArm32TvDevice && !userPrefs.isHwdecComboBlacklisted("gpu", "auto-copy")
+    val message = buildString {
+        append("当前为直写 Surface（mediacodec_embed），$reason。")
+        when {
+            isArm32TvDevice ->
+                append("\n\n本机是 arm32 电视/盒子，没有可用的 copy-back 路径，无法切换。")
+            !switchable ->
+                append("\n\n目标解码组合曾导致崩溃，已被黑名单禁用，无法切换。")
+            else ->
+                append(
+                    "\n\n切换到 GPU + copy-back 会重建播放器，画面会短暂中断；" +
+                        "同时会失去杜比视界直通，copy-back 下 4K 内容还可能掉帧。"
+                )
+        }
+    }
+    val prompt = FilterSupportPrompt(message, switchable, "gpu", "auto-copy")
+    lastFilterPrompt = prompt
+    if (switchable) _filterSupportPrompt.value = prompt
+    Log.i(AppViewModel.TAG, "embed 不支持 GPU 参数（$reason），switchable=$switchable")
+}
+
+/** embed 下只做推断判定与标注：不挂滤镜，也不自动切 vo */
+private fun AppViewModel.detectHlgOnEmbed(mpv: Player) {
+    val gamma = runCatching {
+        (mpv.getPropertyString("video-params/gamma") ?: "").lowercase()
+    }.getOrDefault("")
+    val prim = runCatching {
+        (mpv.getPropertyString("video-params/primaries") ?: "").lowercase()
+    }.getOrDefault("")
+    val cm = runCatching {
+        (mpv.getPropertyString("video-params/colormatrix") ?: "").lowercase()
+    }.getOrDefault("")
+    val pixelFormat = runCatching {
+        mpv.getPropertyString("video-format") ?: ""
+    }.getOrDefault("")
+    val obj = runCatching {
+        val raw = com.chaquo.python.Python.getInstance()
+            .getModule("android_bridge")
+            .callAttr(
+                "hlg_infer_decide", prim, cm, gamma, pixelFormat,
+                com.iptv.scanner.editor.pro.player.normalizeHlgInferMode(_hlgInferMode.value),
+                currentHlgInferOverride ?: "", 0
+            ).toString()
+        org.json.JSONObject(raw)
+    }.getOrNull()
+    if (obj == null || obj.has("error") || !obj.optBoolean("hit", false)) return
+    showOsd("疑似 HLG 片源：直写表面无法挂滤镜", "切到 GPU 输出后可按 IPTV 推断处理")
+    promptNeedsGpu("HLG 推断需要 copy-back 视频滤镜")
+}
+
 /** embed 路径换台时增强项无法重放：明确告知，并提供用户确认后的切换入口 */
 internal fun AppViewModel.onEnhancementsSkippedOnEmbed(mcStrength: String, srDetail: Int) {
     val mc = mcStrength != "off"
@@ -1078,6 +1136,12 @@ internal fun AppViewModel.confirmFilterSwitch() {
     }
 }
 
+/**
+ * 屏幕是否具备 HDR 输出能力（只看 display 声明）。
+ *
+ * 注意：具备能力不等于能做真 HDR 直通——gpu/gpu-next 没有 dataspace 交付通路，
+ * 直通只在 mediacodec_embed 交系统这一条路上成立。这里仅用于提示文案。
+ */
 internal fun AppViewModel.isDeviceHdrSupported(): Boolean {
     return try {
         val display = (getApplication() as android.app.Application)
@@ -1105,6 +1169,14 @@ internal fun AppViewModel.safeSetProperty(mpv: Player, name: String, value: Stri
         mpv.setPropertyString(name, value)
     } catch (e: Throwable) {
         // 属性不存在或格式不支持，静默忽略（mediacodec_embed VO 不支持 GPU 色调映射属性）
+        return
+    }
+    // 回读校验：mpv 对部分 VO/属性会静默忽略或取整，只写不读会让“已应用”
+    // 与真实输出脱节，排障时看不到任何线索。
+    val actual = runCatching { mpv.getPropertyString(name) }.getOrNull() ?: return
+    if (actual.isEmpty()) return
+    if (!actual.equals(value, ignoreCase = true)) {
+        Log.w(AppViewModel.TAG, "HDR 参数回读不一致：$name 期望=$value 实际=$actual")
     }
 }
 
@@ -1150,24 +1222,35 @@ internal fun AppViewModel.applyDisableConfig(mpv: Player) {
 }
 
 internal fun AppViewModel.applyWcgConfig(mpv: Player) {
-    // WCG 视频（宽色域 SDR）：保持 bt.2020 色域，SDR 亮度（与 PC 端 _apply_wcg_config 对齐）
-    // 显式设置所有参数（不用空字符串重置，避免残留 HDR 参数）
+    // WCG 视频（宽色域 SDR）：SDR 输出统一收敛到 bt.709 + perceptual
+    // （与 PC 端 _apply_wcg_config 对齐）。sRGB Surface 装不下 BT.2020 三角，
+    // 继续下发 bt.2020 会让高饱和区域过曝或偏色。
     safeSetProperty(mpv, "tone-mapping", "auto")
     safeSetProperty(mpv, "hdr-compute-peak", "no")
-    safeSetProperty(mpv, "target-prim", "bt.2020")
+    safeSetProperty(mpv, "target-prim", "bt.709")
     safeSetProperty(mpv, "target-trc", "bt.1886")
     safeSetProperty(mpv, "target-colorspace-hint", "no")
-    safeSetProperty(mpv, "target-peak", "100")
-    safeSetProperty(mpv, "gamut-mapping-mode", "relative")
+    safeSetProperty(mpv, "target-peak", IPTV_HLG_SDR_WHITE.toString())
+    safeSetProperty(mpv, "gamut-mapping-mode", "perceptual")
 }
 
-internal fun AppViewModel.applyTonemapConfig(mpv: Player, isPq: Boolean, isHlg: Boolean = false) {
+internal fun AppViewModel.applyTonemapConfig(
+    mpv: Player,
+    isPq: Boolean,
+    isHlg: Boolean = false,
+    iptvHlg: Boolean = false,
+) {
     // HDR→SDR 色调映射（与 PC 端 _apply_tonemap_config 对齐）
     // target-prim=bt.709：目标是真正的 SDR，广色域内容在此做色域压缩
     // target-trc=bt.1886 SDR 伽马，确保 SDR 显示正确
     // gamut-mapping-mode=perceptual 感知映射，减少色域裁剪损失
     // 注意：hint 必须关闭，否则 target-* 会被系统目标覆盖，等于没做色调映射
-    if (isHlg) {
+    if (iptvHlg) {
+        // 推断档拿不到 maxCLL/maxFALL，固定用 bt.2446a + 不计算峰值，
+        // 同一路流在不同设备上亮度才一致
+        safeSetProperty(mpv, "tone-mapping", "bt.2446a")
+        safeSetProperty(mpv, "hdr-compute-peak", "no")
+    } else if (isHlg) {
         // HLG tonemap: auto (gpu-next 选 spline, 感知均匀, 保留中间调亮度)
         // hdr-compute-peak=yes: HLG 无嵌入 maxCLL, 需动态计算场景峰值
         // 避免用 bt.2390 (线性扩展段压缩中间调, 比 spline 更暗)
@@ -1180,32 +1263,9 @@ internal fun AppViewModel.applyTonemapConfig(mpv: Player, isPq: Boolean, isHlg: 
     safeSetProperty(mpv, "target-prim", "bt.709")
     safeSetProperty(mpv, "target-trc", "bt.1886")
     // 显式写 SDR 峰值基准，避免从直通残留 10000/1000 导致色调映射整体变暗
-    safeSetProperty(mpv, "target-peak", "100")
+    safeSetProperty(mpv, "target-peak", IPTV_HLG_SDR_WHITE.toString())
     safeSetProperty(mpv, "target-colorspace-hint", "no")
     safeSetProperty(mpv, "gamut-mapping-mode", "perceptual")
-}
-
-internal fun AppViewModel.applyPassthroughConfig(mpv: Player, isPq: Boolean) {
-    safeSetProperty(mpv, "tone-mapping", if (isPq) "clip" else "auto")
-    safeSetProperty(mpv, "hdr-compute-peak", "no")  // PQ 用 maxCLL, HLG 用 sig_peak
-    // 按片源元数据输出：PQ 用 source 模式透传，HLG 由 mpv 转成 PQ（Android 只有 PQ 容器）
-    safeSetProperty(mpv, "target-prim", "bt.2020")
-    safeSetProperty(mpv, "target-trc", "pq")
-    safeSetProperty(mpv, "target-colorspace-hint", "yes")
-    safeSetProperty(mpv, "target-colorspace-hint-mode", if (isPq) "source" else "target")
-    // 显式设置峰值基准（与 PC 端 _apply_passthrough_config 对齐）：
-    // PQ 按 10000nit 母版峰值直通；HLG 是显示端相关的，按面板实际峰值取，
-    // 取不到时保留 1000nit 参考值，不猜其他数值
-    val targetPeak = if (isPq) {
-        "10000"
-    } else {
-        val panelPeak = hdrPanelPeakLuminance()
-        Log.i(AppViewModel.TAG, "HDR 峰值: 面板=${panelPeak ?: "未取到"}nit, " +
-            "HLG target-peak=${panelPeak ?: 1000}")
-        (panelPeak ?: 1000).toString()
-    }
-    safeSetProperty(mpv, "target-peak", targetPeak)
-    safeSetProperty(mpv, "gamut-mapping-mode", "relative")
 }
 
 internal fun AppViewModel.isSafAvailable(): Boolean {

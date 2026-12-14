@@ -9,11 +9,42 @@ package com.iptv.scanner.editor.pro.player
  *   避免出现“显示 HLG、实际按 SDR 渲染”的不一致。
  */
 data class ColorVerdict(
-    val hdrType: String,      // DV / HDR10 / HDR10+ / HLG / WCG / SDR
+    val hdrType: String,      // DV / HDR10 / HDR10+ / HLG / IPTV_HLG / WCG / SDR
     val baseTransfer: String, // pq / hlg / sdr
     val suspicious: Boolean,
     val reason: String
 )
+
+/** 推断出来的 HLG 是独立分类：不是片源元数据，展示层标为“HLG（IPTV 推断）” */
+const val IPTV_HLG = "IPTV_HLG"
+
+// HLG 推断档位：auto=自动（默认，只接受 >8bit）；compat=8 位近似；never=不推断（排障）。
+// 旧值 off/strict/on 一律归到 auto，与桌面端 normalize_hlg_infer_mode 保持一致。
+const val HLG_INFER_AUTO = "auto"
+const val HLG_INFER_COMPAT = "compat"
+const val HLG_INFER_NEVER = "never"
+
+/** 推断档的固定假设：源峰值 1000nit，SDR 输出白点 100nit（与 PC 端常量一致）。 */
+const val IPTV_HLG_ASSUMED_PEAK = 1000
+const val IPTV_HLG_SDR_WHITE = 100
+
+internal fun normalizeHlgInferMode(mode: String?): String =
+    when (mode?.trim()?.lowercase()) {
+        HLG_INFER_COMPAT -> HLG_INFER_COMPAT
+        HLG_INFER_NEVER -> HLG_INFER_NEVER
+        else -> HLG_INFER_AUTO
+    }
+
+/**
+ * 最近一次文件加载的推断结论，供徽标/媒体信息复用。
+ *
+ * 判定本体在播放路径（经桥接调用共享规则），UI 只读这里的结论，避免在
+ * Compose 里重复判定、也避免“画面按推断渲染、徽标却显示 WCG”的错位。
+ */
+internal object ColorInferenceState {
+    @Volatile var active: Boolean = false
+    @Volatile var tier: String = ""
+}
 
 private const val TRANSFER_PQ = "pq"
 private const val TRANSFER_HLG = "hlg"

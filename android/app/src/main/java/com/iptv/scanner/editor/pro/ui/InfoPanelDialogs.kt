@@ -788,11 +788,15 @@ internal fun PortraitMediaInfoBar(viewModel: AppViewModel) {
                 val colormatrix = mediaInfo["videoColormatrix"] ?: ""
                 val sigPeak = mediaInfo["videoSigPeak"]?.toDoubleOrNull() ?: 0.0
                 val verdict = detectColorVerdict(colormatrix, gamma, sigPeak, primaries)
-                when (verdict.hdrType) {
-                    "DV" -> MediaBadge(label = "DV", oc = oc, isHighlight = true)
-                    "HDR10", "HDR10+" -> MediaBadge(label = "HDR10", oc = oc, isHighlight = true)
-                    "HLG" -> MediaBadge(label = "HLG", oc = oc, isHighlight = true)
-                    "WCG" -> MediaBadge(label = "WCG", oc = oc)
+                when {
+                    verdict.hdrType == "DV" -> MediaBadge(label = "DV", oc = oc, isHighlight = true)
+                    verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" ->
+                        MediaBadge(label = "HDR10", oc = oc, isHighlight = true)
+                    // 推断出来的 HLG 不是片源元数据，必须标出来
+                    com.iptv.scanner.editor.pro.player.ColorInferenceState.active ->
+                        MediaBadge(label = "HLG 推断", oc = oc, isHighlight = true)
+                    verdict.hdrType == "HLG" -> MediaBadge(label = "HLG", oc = oc, isHighlight = true)
+                    verdict.hdrType == "WCG" -> MediaBadge(label = "WCG", oc = oc)
                 }
                 if (verdict.suspicious) {
                     MediaBadge(label = "色彩标签可疑", oc = oc, isAccent = false)

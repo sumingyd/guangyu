@@ -66,37 +66,53 @@ def test_bridge_reconnect_budget_sequence_and_exhaustion():
 
 def test_bridge_hlg_infer_decide_uses_shared_rules():
     """Android 侧的 HLG 推断必须走共享规则，不能各写一份。"""
-    strict = _call('hlg_infer_decide', 'bt2020', 'bt.2020nc', 'unknown',
-                   'yuv420p10', 'strict', '', 0)
-    assert strict['hit'] is True
-    assert strict['applies'] is True
-    assert strict['tier'] == 'strict'
-    assert strict['bit_depth'] == 10
+    auto = _call('hlg_infer_decide', 'bt2020', 'bt.2020nc', 'unknown',
+                 'yuv420p10', 'auto', '', 0)
+    assert auto['hit'] is True
+    assert auto['applies'] is True
+    assert auto['tier'] == 'auto'
+    assert auto['bit_depth'] == 10
+    assert auto['hdr_type'] == 'IPTV_HLG'
+    assert auto['source'] == 'inferred'
 
-    # 8 位流只有兼容档才生效
-    compat = _call('hlg_infer_decide', 'bt2020', 'bt2020nc', 'unknown',
-                   'nv12', 'strict', '', 0)
+    # 8 位流只有“8 位近似”档才生效
+    compat = _call('hlg_infer_decide', 'bt2020', 'bt.2020nc', 'unknown',
+                   'nv12', 'auto', '', 0)
     assert compat['hit'] is True
     assert compat['applies'] is False
     assert compat['tier'] == 'compat'
-    compat_on = _call('hlg_infer_decide', 'bt2020', 'bt2020nc', 'unknown',
+    compat_on = _call('hlg_infer_decide', 'bt2020', 'bt.2020nc', 'unknown',
                       'nv12', 'compat', '', 0)
     assert compat_on['applies'] is True
 
-    # 关闭档一律不下发
-    off = _call('hlg_infer_decide', 'bt2020', 'bt.2020nc', 'unknown',
-                'yuv420p10', 'off', '', 0)
-    assert off['hit'] is True
-    assert off['applies'] is False
+    # 不推断档一律不下发
+    never = _call('hlg_infer_decide', 'bt2020', 'bt.2020nc', 'unknown',
+                  'yuv420p10', 'never', '', 0)
+    assert never['hit'] is True
+    assert never['applies'] is False
+
+    # 旧值 off/strict 按“自动”处理（老配置一次性迁移的兜底）
+    legacy = _call('hlg_infer_decide', 'bt2020', 'bt.2020nc', 'unknown',
+                   'yuv420p10', 'off', '', 0)
+    assert legacy['mode'] == 'auto'
+    assert legacy['applies'] is True
 
     # 单频道覆盖优先于全局
-    override = _call('hlg_infer_decide', 'bt2020', 'bt2020nc', 'unknown',
-                     'yuv420p10', 'off', 'strict', 0)
+    override = _call('hlg_infer_decide', 'bt2020', 'bt.2020nc', 'unknown',
+                     'yuv420p10', 'never', 'auto', 0)
     assert override['applies'] is True
 
-    # 显式声明过 PQ 的流不推断
+    # bt2020-10/12 视为“未声明”，仍可推断
+    bt2020_sdr = _call('hlg_infer_decide', 'bt2020', 'bt.2020nc', 'bt2020-10',
+                       'yuv420p10', 'auto', '', 0)
+    assert bt2020_sdr['hit'] is True
+    assert bt2020_sdr['applies'] is True
+
+    # 显式声明过 PQ / 明确 BT.709 的流不推断
     pq = _call('hlg_infer_decide', 'bt2020', 'bt2020nc', 'pq', 'yuv420p10', 'compat', '', 0)
     assert pq['hit'] is False
+    bt709 = _call('hlg_infer_decide', 'bt2020', 'bt.2020nc', 'bt709', 'yuv420p10', 'auto', '', 0)
+    assert bt709['hit'] is False
 
 
 def test_bridge_keyframe_wait_has_five_second_fallback():

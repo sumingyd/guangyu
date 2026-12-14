@@ -593,6 +593,7 @@ internal suspend fun AppViewModel.reportPlayerStatus() {
     val hdrInfo = when {
         hasDovi || verdict.hdrType == "DV" -> "DV (基础层)"
         verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" -> "HDR10"
+        com.iptv.scanner.editor.pro.player.ColorInferenceState.active -> "HLG (推断)"
         verdict.hdrType == "HLG" -> "HLG"
         verdict.hdrType == "WCG" -> "WCG"
         else -> ""

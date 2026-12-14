@@ -3134,26 +3134,30 @@ def stream_guard_snapshot(session_id='default', now_ms=0):
 
 
 def hlg_infer_decide(primaries='', colormatrix='', gamma='', pixel_format='',
-                     global_mode='off', per_url_mode='', bit_depth=0):
+                     global_mode='auto', per_url_mode='', bit_depth=0):
     """共享 HLG 推断：Android 侧只做展示与下发，规则本体在 utils/color_tags.py。
 
-    applies=True 时才允许调用方加 setparams 滤镜；applies=False 时必须保持
-    原有播放参数不动（最多按“仅提示一次”的约定告知用户）。
+    命中且当前档位允许时返回 applies=True；调用方据此决定是否挂 setparams
+    滤镜。推断出来的分类是独立的 IPTV_HLG，与片源声明的 HLG 分开。
     """
     try:
         from utils.color_tags import (
-            bit_depth_from_pixfmt, hlg_infer_applies, infer_hlg,
-            resolve_hlg_infer_mode,
+            IPTV_HLG, SOURCE_INFERRED, bit_depth_from_pixfmt, hlg_infer_applies,
+            infer_hlg, resolve_hlg_infer_mode, transfer_declared,
         )
         depth = int(bit_depth or 0) or bit_depth_from_pixfmt(pixel_format)
-        result = infer_hlg(primaries, colormatrix, gamma, depth)
+        result = infer_hlg(primaries, colormatrix, gamma, depth,
+                           declared=transfer_declared(gamma))
         mode = resolve_hlg_infer_mode(global_mode, per_url_mode)
+        applies = hlg_infer_applies(mode, result)
         return _ok({
             'hit': result.hit,
-            'applies': hlg_infer_applies(mode, result),
+            'applies': applies,
             'tier': result.tier,
             'bit_depth': result.bit_depth,
             'mode': mode,
+            'hdr_type': IPTV_HLG if applies else '',
+            'source': SOURCE_INFERRED if applies else '',
             'reason_key': result.reason_key,
             'reason_text': result.reason_text,
         })

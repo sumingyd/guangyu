@@ -1093,6 +1093,7 @@ private fun buildSplitAllBadges(
     }
     // HDR（传输特性/色彩域）
     when {
+        com.iptv.scanner.editor.pro.player.ColorInferenceState.active -> result.add("HLG 推断")
         mediaInfo["videoGamma"] == "hlg" -> result.add("HLG")
         mediaInfo["videoGamma"] == "pq" -> result.add("HDR10")
         mediaInfo["videoPrimaries"] == "bt.2020" -> result.add("HDR")

@@ -288,16 +288,38 @@ class PlayerSettingsStore(
     }
 
     // -----------------------------------------------------------------
-    // HLG 自动推断（默认关闭）
+    // HLG 自动推断（默认自动）
     // 部分 IPTV 4K 组播流不声明传递函数，会被当成 SDR 解码导致整片发白；
-    // 开启后只在“传递函数缺失 + BT.2020 原色/矩阵 + 位深足够”时按 HLG 处理。
+    // 默认只在“传递函数缺失 + BT.2020 原色/矩阵 + 位深>8”时按 HLG 处理。
     // -----------------------------------------------------------------
 
-    fun getHlgInferMode(): String =
-        prefs.getString(KEY_HLG_INFER_MODE, DEFAULT_HLG_INFER_MODE) ?: DEFAULT_HLG_INFER_MODE
+    fun getHlgInferMode(): String {
+        migrateHlgInferModeIfNeeded()
+        return prefs.getString(KEY_HLG_INFER_MODE, DEFAULT_HLG_INFER_MODE)
+            ?: DEFAULT_HLG_INFER_MODE
+    }
 
     fun setHlgInferMode(mode: String) {
         prefs.edit().putString(KEY_HLG_INFER_MODE, mode).apply()
+    }
+
+    /**
+     * 旧版默认是 off / strict，新口径默认“自动”。
+     *
+     * 只覆盖旧值，compat 与用户明确选的 never 保持不动；标记只置位一次，
+     * 与桌面端 load_playback_settings 的迁移保持一致。
+     */
+    @Synchronized
+    private fun migrateHlgInferModeIfNeeded() {
+        if (prefs.getBoolean(KEY_HLG_INFER_MIGRATED, false)) return
+        val legacy = prefs.getString(KEY_HLG_INFER_MODE, null)?.trim()?.lowercase()
+        prefs.edit().putBoolean(KEY_HLG_INFER_MIGRATED, true).apply()
+        if (legacy.isNullOrEmpty() || legacy in setOf(
+                "off", "strict", "on", "1", "true", "yes"
+            )
+        ) {
+            prefs.edit().putString(KEY_HLG_INFER_MODE, "auto").apply()
+        }
     }
 
     /** “看着像 HLG 但没开”只提示一次，标记持久化避免每次换台都弹 */
@@ -579,6 +601,7 @@ class PlayerSettingsStore(
             .remove(KEY_PLAYER_TYPE)
             .remove(KEY_HDR_MODE)
             .remove(KEY_HLG_INFER_MODE)
+            .remove(KEY_HLG_INFER_MIGRATED)
             .remove(KEY_VIDEO_MC_STRENGTH)
             .remove(KEY_VIDEO_MC_FPS)
             .remove(KEY_VIDEO_SR_SCALE)
@@ -621,9 +644,10 @@ class PlayerSettingsStore(
         private const val KEY_HDR_MODE = "hdr_output_mode"
         private const val DEFAULT_HDR_MODE = "disable"
 
-        // HLG 自动推断：off / strict（>8bit）/ compat（8bit 近似）
+        // HLG 自动推断：auto（默认，>8bit）/ compat（8bit 近似）/ never（不推断）
         private const val KEY_HLG_INFER_MODE = "hlg_infer_mode"
-        private const val DEFAULT_HLG_INFER_MODE = "off"
+        private const val DEFAULT_HLG_INFER_MODE = "auto"
+        private const val KEY_HLG_INFER_MIGRATED = "hlg_infer_mode_migrated"
         private const val KEY_HLG_INFER_HINT_SHOWN = "hlg_infer_hint_shown"
 
         // 视频增强持久化（与 PC 端 VideoEQ 键语义对齐）

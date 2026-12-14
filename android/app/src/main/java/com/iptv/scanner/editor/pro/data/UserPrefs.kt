@@ -176,7 +176,7 @@ class UserPrefs private constructor() {
     fun getHdrMode(): String = playerSettingsStore.getHdrMode()
     fun setHdrMode(mode: String) = playerSettingsStore.setHdrMode(mode)
 
-    // HLG 自动推断（默认关闭，单频道可覆盖）
+    // HLG 自动推断（默认自动，单频道可覆盖）
     fun getHlgInferMode(): String = playerSettingsStore.getHlgInferMode()
     fun setHlgInferMode(mode: String) = playerSettingsStore.setHlgInferMode(mode)
     fun isHlgInferHintShown(): Boolean = playerSettingsStore.isHlgInferHintShown()
