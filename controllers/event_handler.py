@@ -1252,14 +1252,21 @@ class EventHandler:
                 logger.debug(f"清理代理样式失败: {e}")
 
         # 6.9 清理系统托盘
+        # 退出路径不销毁托盘对象。deleteLater() 会在事件循环内真正析构
+        # QSystemTrayIcon，析构时子对象重新挂 NULL 父对象会向应用派发事件，
+        # 在 macOS 上会命中 QMenuBar 的全局事件过滤器并访问已释放对象，
+        # 表现为退出瞬间 SIGSEGV（crash.log 里 main.py:304 +
+        # QSystemTrayIconWrapper 析构那条栈）。这里只做"失活"处理：
+        # 隐藏、摘掉上下文菜单、解除父子关系，Python 侧引用保留到进程结束，
+        # 由进程退出统一回收。
         tray = getattr(self.window, '_system_tray', None)
         if tray:
             try:
                 tray.hide()
-                tray.deleteLater()
+                tray.setContextMenu(None)
+                tray.setParent(None)
             except Exception as e:
                 logger.debug(f"清理系统托盘失败: {e}")
-            self.window._system_tray = None
 
         # 6.10 执行注册的资源清理器
         try:

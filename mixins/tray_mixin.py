@@ -12,6 +12,7 @@ class TrayMixin:
             self._setup_macos_dock_restore()
         if is_android():
             self._system_tray = None
+            self._tray_menu = None
             self._tray_available = False
             self._is_hidden_to_tray = False
             return
@@ -19,6 +20,7 @@ class TrayMixin:
             # GNOME 默认没有托盘/AppIndicator，此时隐藏主窗口会让程序"消失"且
             # 无法从托盘找回（静默失败），改为不创建托盘并降级为最小化。
             self._system_tray = None
+            self._tray_menu = None
             self._tray_available = False
             self._is_hidden_to_tray = False
             logger.warning("当前桌面环境没有可用的系统托盘，关闭窗口时将改为最小化到任务栏")
@@ -38,7 +40,11 @@ class TrayMixin:
                 break
         icon = QIcon(icon_path) if icon_path else QIcon()
         self._system_tray = QSystemTrayIcon(icon, self)
-        tray_menu = QMenu()
+        # 菜单必须挂父对象并由本对象持引用：QSystemTrayIcon::setContextMenu 不接管
+        # 所有权，只用局部变量持有的话，函数返回后 Python 引用归零，PySide 会销毁
+        # 这个 QMenu，托盘里留下悬空的菜单指针（macOS 上会在退出析构时崩）。
+        tray_menu = QMenu(self)
+        self._tray_menu = tray_menu
         tr = self.language_manager.tr
         show_action = tray_menu.addAction(tr('tray_show', '显示主窗口'))
         show_action.triggered.connect(self._tray_show_window)
