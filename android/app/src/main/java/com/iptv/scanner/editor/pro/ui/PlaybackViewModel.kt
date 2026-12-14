@@ -953,6 +953,9 @@ internal fun AppViewModel.startReconnect() {
             Log.i(AppViewModel.TAG, "Reconnecting: $url")
             mpv.playFile(url)
             showOsd("正在重连...")
+            // 重连成功也要重置退避阶梯，否则下一次断流直接跳到更长间隔
+            val loaded = withTimeoutOrNull(15_000) { mpv.fileLoaded.first { it } }
+            if (loaded == true) StreamGuardBridge.noteSuccess()
         }
     }
 }
