@@ -301,7 +301,29 @@ def main():
     elif len(sys.argv) > 1:
         _open_path_from_os(player, sys.argv[1])
 
-    sys.exit(app.exec())
+    exit_code = app.exec()
+
+    # 快速退出：事件循环返回即直接终止进程，不再回到 Python 解释器收尾。
+    # 收尾阶段 PySide6 会在 atexit 里执行 destroyQCoreApplication()，按任意顺序
+    # 销毁残留的 wrapper；macOS 上销毁主窗口时会命中 QMenuBar 的事件过滤器并
+    # 访问已释放对象，进程最后以 SIGSEGV 结束，系统弹出「意外退出」——
+    # 而此时退出清理（closeEvent / aboutToQuit）其实已经全部跑完。
+    # 这里跳过 Py_FinalizeEx 与 PySide 的收尾链；PyInstaller onefile 的临时目录
+    # 由 bootloader 在进程结束后清理，不受影响。
+    try:
+        from core.log_manager import global_logger
+        global_logger.info(
+            f"事件循环已退出（code={exit_code}），走快速退出路径，跳过 Python 解释器收尾"
+        )
+        for handler in global_logger.handlers:
+            try:
+                handler.flush()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    os._exit(exit_code if isinstance(exit_code, int) else 0)
+
 
 
 if __name__ == "__main__":
