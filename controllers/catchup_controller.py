@@ -16,6 +16,11 @@ class CatchupController:
     URL_REBUILD_COOLDOWN = 3.0
     # 节目结束时间距"现在"不超过该阈值即视为已追到直播边缘
     LIVE_EDGE_TOLERANCE_SECONDS = 30
+    # 回看/时移会主动取消首帧看门狗，这里补一套只对回看生效的重载兜底：
+    # 每次等待 max(3, 打开超时) 秒仍没出帧就重新 load，最多 3 次。
+    # 直播不加这个逻辑，否则会和源超时降级/重连预算打架。
+    FIRST_FRAME_RETRY_MAX = 3
+    FIRST_FRAME_RETRY_MIN_SEC = 3.0
 
     def __init__(self, main_window: MainWindowProtocol):
         self.window: MainWindowProtocol = main_window
@@ -25,6 +30,10 @@ class CatchupController:
         self._url_rebuild_pending: bool = False
         self._pending_seek_after_cooldown: float | None = None
         self._cooldown_timer = None
+        self._first_frame_retry_count = 0
+        self._first_frame_retry_url = ''
+        self._first_frame_retry_label = ''
+        self._first_frame_retry_timer = None
 
     def _fcc_leave(self):
         """进入回看/时移前，向 FCC 代理补发直播源的 LEAVE。"""
@@ -81,6 +90,7 @@ class CatchupController:
             w._progress_program_end = program.get('end')
 
     def _clear_catchup_state(self, set_state='idle'):
+        self._cancel_first_frame_retry()
         self._original_channel = None
         self._catchup_program = None
         if set_state == 'live':
@@ -97,6 +107,75 @@ class CatchupController:
                 sync()
             except Exception:
                 pass
+
+    def _first_frame_timeout_sec(self) -> float:
+        """单次等待时长：max(3, 打开超时)，与界面首帧看门狗同一口径。"""
+        try:
+            from core.stream_health import resolve_timeout_profile
+            pc = getattr(self.window, 'player_controller', None)
+            settings = getattr(pc, '_playback_settings', None) or {}
+            open_sec = float(resolve_timeout_profile(settings).open_sec or 0)
+        except Exception:
+            open_sec = 0.0
+        return max(self.FIRST_FRAME_RETRY_MIN_SEC, open_sec)
+
+    def _arm_first_frame_retry(self, url, label=''):
+        """回看/时移起播后启动首帧兜底（新一次起播重置次数）。"""
+        if not url:
+            return
+        self._first_frame_retry_count = 0
+        self._first_frame_retry_url = url
+        self._first_frame_retry_label = label or ''
+        self._start_first_frame_retry_timer()
+
+    def _start_first_frame_retry_timer(self):
+        timer = self._first_frame_retry_timer
+        if timer is None:
+            timer = QTimer(self.window)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._on_first_frame_retry_timeout)
+            self._first_frame_retry_timer = timer
+        timer.start(int(self._first_frame_timeout_sec() * 1000))
+
+    def _on_first_frame_retry_timeout(self):
+        w = self.window
+        pc = getattr(w, 'player_controller', None)
+        url = self._first_frame_retry_url
+        if pc is None or not url:
+            self._cancel_first_frame_retry()
+            return
+        # 已经退出回看/时移：兜底交给直播那条源超时路径
+        if not getattr(getattr(w, 'play_state', None), 'is_catchup_or_timeshift', False):
+            self._cancel_first_frame_retry()
+            return
+        # 出帧（播/暂停都算）或用户已停止，说明这次起播已经有结果
+        if (getattr(pc, 'is_playing', False) or getattr(pc, 'is_paused', False)
+                or getattr(pc, '_user_stopped', False)):
+            self._cancel_first_frame_retry()
+            return
+        if self._first_frame_retry_count >= self.FIRST_FRAME_RETRY_MAX:
+            logger.warning(
+                f"回看首帧重试已达上限({self.FIRST_FRAME_RETRY_MAX}次)，停止重载: {url[:80]}")
+            self._cancel_first_frame_retry()
+            return
+        self._first_frame_retry_count += 1
+        logger.warning(
+            f"回看首帧超时，重新加载 "
+            f"({self._first_frame_retry_count}/{self.FIRST_FRAME_RETRY_MAX}): {url[:80]}")
+        pc.play(url, self._first_frame_retry_label)
+        self._start_first_frame_retry_timer()
+
+    def _cancel_first_frame_retry(self):
+        self._first_frame_retry_count = 0
+        self._first_frame_retry_url = ''
+        self._first_frame_retry_label = ''
+        timer = self._first_frame_retry_timer
+        if timer is not None:
+            try:
+                timer.stop()
+            except RuntimeError:
+                # C++ 对象已销毁（退出流程）
+                self._first_frame_retry_timer = None
 
     def replace_catchup_variables(self, catchup_source: str, start_time: datetime, end_time: datetime) -> str:
         if not catchup_source:
@@ -378,6 +457,8 @@ class CatchupController:
 
             self._fcc_leave()
             self.window.player_controller.play(catchup_url, f"{channel_name} - {title} ({self.window.language_manager.tr('catchup_osd', '回看')})")
+            self._arm_first_frame_retry(
+                catchup_url, f"{channel_name} - {title} ({self.window.language_manager.tr('catchup_osd', '回看')})")
             self.add_exit_catchup_button()
             if hasattr(self.window, 'media_ctrl'):
                 self.window.media_ctrl.update_catchup_indicator()
@@ -589,6 +670,8 @@ class CatchupController:
             if hasattr(w, 'player_controller') and w.player_controller:
                 self._fcc_leave()
                 w.player_controller.play(catchup_url, f"{channel_name} - {title} ({w.language_manager.tr('catchup_osd', '回看')})")
+                self._arm_first_frame_retry(
+                    catchup_url, f"{channel_name} - {title} ({w.language_manager.tr('catchup_osd', '回看')})")
         except Exception as e:
 
             logger.error(f"重新构建回看 URL 失败：{e}")
@@ -873,6 +956,8 @@ class CatchupController:
         if hasattr(w, 'player_controller') and w.player_controller:
             self._fcc_leave()
             w.player_controller.play(catchup_url, f"{channel_name} ({w.language_manager.tr('timeshift_resume', '时移续播')})")
+            self._arm_first_frame_retry(
+                catchup_url, f"{channel_name} ({w.language_manager.tr('timeshift_resume', '时移续播')})")
 
     def start_live_timeshift_from_progress(self, slider_seconds, catchup_source, has_epg=True):
         w = self.window
@@ -984,6 +1069,8 @@ class CatchupController:
         if w.player_controller:
             self._fcc_leave()
             w.player_controller.play(timeshift_url, f"{channel_name} ({w.language_manager.tr('timeshift_label', '时移')} {offset_str})")
+            self._arm_first_frame_retry(
+                timeshift_url, f"{channel_name} ({w.language_manager.tr('timeshift_label', '时移')} {offset_str})")
         w._show_exit_timeshift_button()
         w.media_ctrl.update_catchup_indicator()
         w._populate_epg_list()
