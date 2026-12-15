@@ -31,9 +31,8 @@ env:
   ANDROID_MPV_ARM32_SHA256: "95a863eddc407f95bb1e5917957d7a9b0e6e290109ee5709b7eb3bc90458a024"
   ANDROID_MPV_X86_64_SHA256: "af240afd26d7110f83ee14a6dbb6c2b451eb1849ea99bb8a27e1928a7df7d873"
   # Android 的 CAVS/AVS 版 libmpv 来自 libmpv-cavs-latest，该 tag 会被重新构建覆盖，
-  # 这里钉住本次调试包实际使用的摘要（2026-12-14 重新上传后的资产）。
-  # 注意：build.yml 里的 CAVS_ANDROID_SHA256 仍是旧摘要，正式发版前需要同步。
-  CAVS_ANDROID_SHA256: "dd39ef8ef6fb5fc3d8dc1298f40f73bbca879b138b9cbc097a54130a3cf74500"
+  # 这里钉住本次调试包实际使用的摘要（2026-12-15 重新构建后的资产，与 build.yml 保持一致）。
+  CAVS_ANDROID_SHA256: "a07cab8a12d6dbb1c0699c5a574ed6777cf82d33dfd642faff50349ddb7077e9"
 
 jobs:
   windows-x86_64-debug:
