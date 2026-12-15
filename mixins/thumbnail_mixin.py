@@ -48,6 +48,13 @@ class ThumbnailMixin:
     def _on_thumbnail_ready(self, channel_name, url):
         self._update_grid_thumbnail(url)
 
+    def _on_music_cover_ready(self, track_path, size, cache_path):
+        """音乐封面后台解码完成：回填可见行与当前播放项（渲染线程不解码原图）。"""
+        try:
+            self.channel_ctrl.on_music_cover_ready(track_path, size, cache_path)
+        except Exception as e:
+            logger.debug(f"回填音乐封面失败: {e}")
+
     def _on_player_thumbnail_captured(self, url):
         self._update_grid_thumbnail(url)
 

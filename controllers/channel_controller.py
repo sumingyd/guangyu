@@ -945,14 +945,20 @@ class ChannelController:
                 else:
                     ch_url = channel.get('url', '')
                     if ch_url:
-                        from services.audio_visual_service import AUDIO_EXTENSIONS, extract_cover_art
+                        from services.audio_visual_service import AUDIO_EXTENSIONS
                         if ch_url.lower().endswith(AUDIO_EXTENSIONS):
-                            cover = extract_cover_art(ch_url)
-                            if cover and not cover.isNull():
+                            # 渲染路径只读封面缓存，缺失的排进后台队列，绝不在这里解码音频封面
+                            cover_service = getattr(w, '_music_cover_service', None)
+                            cover_path = (cover_service.get_cached(ch_url, 96)
+                                          if cover_service else None)
+                            if cover_path:
                                 dedupe_key = ('list_logo', i)
                                 if dedupe_key not in icon_load_set:
-                                    queue_items.append(('list_logo', item, logo_label, cover))
+                                    queue_items.append(('list_logo', item, logo_label,
+                                                        QPixmap(cover_path)))
                                     icon_load_set.add(dedupe_key)
+                            elif cover_service:
+                                cover_service.request(ch_url, 96)
 
         icon_load_queue.extend(queue_items)
         if icon_load_queue and icon_load_timer and not icon_load_timer.isActive():
@@ -1029,20 +1035,15 @@ class ChannelController:
             ch_url = w.current_channel.get('url', '') if w.current_channel else ''
             from services.audio_visual_service import AUDIO_EXTENSIONS
             if ch_url and ch_url.lower().endswith(AUDIO_EXTENSIONS):
-                from services.audio_visual_service import extract_cover_art
-                cover = extract_cover_art(ch_url)
-                if cover and not cover.isNull():
-                    from utils.general_utils import set_default_channel_logo
-                    scaled = cover.scaled(w.channel_logo.width(), w.channel_logo.height(),
-                                          Qt.AspectRatioMode.KeepAspectRatio,
-                                          Qt.TransformationMode.SmoothTransformation)
-                    w.channel_logo.setPixmap(scaled)
-                    w.channel_logo.setText("")
-                    if hasattr(w, 'player_controller') and w.player_controller:
-                        if hasattr(w.player_controller, 'audio_visual') and w.player_controller.audio_visual:
-                            if w.player_controller.audio_visual._widget:
-                                w.player_controller.audio_visual._widget.set_cover(cover)
+                # 这里同样只读封面缓存；缓存缺失时先放默认图，后台解码完成后回填
+                cover_service = getattr(w, '_music_cover_service', None)
+                cover_path = (cover_service.get_cached(ch_url, 300)
+                              if cover_service else None)
+                if cover_path:
+                    self._apply_audio_cover(QPixmap(cover_path))
                 else:
+                    if cover_service:
+                        cover_service.request(ch_url, 300)
                     from utils.general_utils import set_default_channel_logo
                     set_default_channel_logo(w.channel_logo, w.channel_logo.width(), w.channel_logo.height())
             else:
@@ -1099,6 +1100,71 @@ class ChannelController:
             w.buffer_info.hide()
         if hasattr(w, 'hdr_badge'):
             w.hdr_badge.hide()
+
+    def _apply_audio_cover(self, cover: QPixmap):
+        """把封面应用到当前频道大图与可视化控件（只做缩放，不解析音频）。"""
+        w = self.window
+        if cover is None or cover.isNull():
+            return
+        try:
+            scaled = cover.scaled(w.channel_logo.width(), w.channel_logo.height(),
+                                  Qt.AspectRatioMode.KeepAspectRatio,
+                                  Qt.TransformationMode.SmoothTransformation)
+            w.channel_logo.setPixmap(scaled)
+            w.channel_logo.setText("")
+        except Exception as e:
+            logger.debug(f"应用音频封面失败: {e}")
+        try:
+            pc = getattr(w, 'player_controller', None)
+            visual = getattr(pc, 'audio_visual', None) if pc else None
+            widget = getattr(visual, '_widget', None) if visual else None
+            if widget:
+                widget.set_cover(cover)
+        except Exception as e:
+            logger.debug(f"更新可视化封面失败: {e}")
+
+    def on_music_cover_ready(self, track_path: str, size: int, cache_path: str):
+        """封面后台解码完成：只回填可见行与当前播放项，不触发重新扫描。"""
+        if not track_path or not cache_path:
+            return
+        w = self.window
+        pixmap = QPixmap(cache_path)
+        if pixmap.isNull():
+            return
+        if size == 96:
+            for list_widget, channels in (
+                    (getattr(w, 'sub_channel_list', None), getattr(w, '_sub_channels', None)),
+                    (getattr(w, 'local_channel_list', None), getattr(w, '_local_channels', None))):
+                if list_widget is None or not channels:
+                    continue
+                row_h = int((getattr(list_widget, '_channel_render', None) or {}).get('row_h') or 46)
+                try:
+                    first_visible, last_visible = self._visible_row_bounds(list_widget, row_h)
+                except Exception:
+                    continue
+                for i in range(max(0, first_visible), min(list_widget.count() - 1, last_visible) + 1):
+                    item = list_widget.item(i)
+                    if item is None:
+                        continue
+                    channel_idx = item.data(Qt.ItemDataRole.UserRole)
+                    if channel_idx is None or channel_idx >= len(channels):
+                        continue
+                    channel = channels[channel_idx]
+                    if not isinstance(channel, dict) or channel.get('url') != track_path:
+                        continue
+                    item_widget = list_widget.itemWidget(item)
+                    if not item_widget:
+                        continue
+                    logo_label = item_widget.findChild(QtWidgets.QLabel, "channel_logo_label")
+                    if logo_label is None:
+                        continue
+                    logo_label.setPixmap(pixmap.scaled(
+                        logo_label.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation))
+                    logo_label.setText("")
+        cur = getattr(w, 'current_channel', None)
+        if isinstance(cur, dict) and cur.get('url') == track_path:
+            self._apply_audio_cover(pixmap)
 
     @property
     def channel_count(self) -> int:
