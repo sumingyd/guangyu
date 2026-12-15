@@ -156,19 +156,22 @@ class MpvGLWidget(QOpenGLWidget):
         self._diag_red_test = self._diag and switch_enabled('GUANGYU_GL_RED_TEST')
         # 试错开关：关闭 QOpenGLWidget 的部分更新（Tahoe 上合成异常时验证用）
         self._diag_no_partial = self._diag and switch_enabled('GUANGYU_GL_NO_PARTIAL')
-        # 统一格式：不再给控件单独 setFormat，跟随 setDefaultFormat 的格式。
-        # 控件与窗口格式不一致时，macOS 创建共享 NSOpenGLContext 会失败
-        # （Qt 打 "Could not create NSOpenGLContext with shared context"），
-        # 而 QOpenGLWidget 的上屏依赖共享上下文。
-        self._diag_unified_fmt = self._diag and switch_enabled('GUANGYU_GL_FMT')
+        # macOS 默认走"统一格式"：控件不再单独 setFormat，跟随 setDefaultFormat。
+        # 控件与窗口格式不一致时创建共享 NSOpenGLContext 会失败
+        # （"falling back to unshared context"），QOpenGLWidget 的 GL 表面
+        # 就不会被合成 —— 这正是长期"有声音无画面"的根因。
+        # GUANGYU_GL_LEGACY_FMT=1 可回退到旧行为，仅用于对照排查。
+        self._legacy_fmt = (
+            sys.platform == 'darwin' and switch_enabled('GUANGYU_GL_LEGACY_FMT')
+        )
         # 试错：不让控件成为独立原生表面（取消 WA_NativeWindow）。
         self._diag_no_native = self._diag and switch_enabled('GUANGYU_GL_NO_NATIVE')
         self._diag_red_logged = False
 
         # macOS OpenGL 3.2+ 只支持 Core Profile；
         # CompatibilityProfile + version(3,2) 是无效组合，会导致上下文创建失败。
-        if self._diag_unified_fmt:
-            logger.info("[render-diag] 统一格式模式：控件不再单独 setFormat，跟随默认 QSurfaceFormat")
+        if sys.platform == 'darwin' and not self._legacy_fmt:
+            logger.info("[render-diag] 控件格式：跟随默认 QSurfaceFormat（不单独 setFormat）")
         else:
             fmt = QSurfaceFormat()
             fmt.setVersion(3, 2)
@@ -183,6 +186,15 @@ class MpvGLWidget(QOpenGLWidget):
             # 真正的 HDR/EDR 输出需要自建 GL_RGBA16F FBO 并开启 NSView EDR，
             # 属于必须真机验证的改动，暂不改动渲染链路。
             self.setFormat(fmt)
+        try:
+            eff = self.format()
+            logger.info(
+                f"[render-diag] 控件实际格式: {eff.majorVersion()}.{eff.minorVersion()} "
+                f"profile={eff.profile()} depth={eff.depthBufferSize()} "
+                f"stencil={eff.stencilBufferSize()} samples={eff.samples()}"
+            )
+        except Exception:
+            pass
 
         if self._diag_no_native:
             logger.info("[render-diag] 试错：控件不设为独立原生窗口（不设 WA_NativeWindow）")

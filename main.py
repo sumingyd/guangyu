@@ -246,18 +246,23 @@ def _apply_macos_gl_trial_switches() -> None:
         def switch_file_path():
             return ''
     use_layer = switch_enabled('GUANGYU_GL_LAYER')
-    use_fmt = switch_enabled('GUANGYU_GL_FMT')
+    # macOS 默认就走"统一格式"：窗口与控件共用 setDefaultFormat 的格式。
+    # 历史问题：控件单独 setFormat(3.2 Core)、窗口用默认格式时，Qt 创建共享
+    # NSOpenGLContext 失败（"falling back to unshared context"），
+    # QOpenGLWidget 的 GL 表面不会被合成，表现为有声音无画面。
+    legacy_fmt = switch_enabled('GUANGYU_GL_LEGACY_FMT')
     if use_layer:
         os.environ['QT_MAC_WANTS_LAYER'] = '1'
     try:
         from core.log_manager import global_logger
         global_logger.info(
-            f"[render-diag] GL 试错开关: LAYER={use_layer} FMT={use_fmt} "
+            f"[render-diag] GL 开关: LAYER={use_layer} "
+            f"格式={'旧行为(控件单独3.2Core)' if legacy_fmt else '统一(默认4.1Core)'}"
             f"（环境变量或 {switch_file_path()}）"
         )
     except Exception:
         pass
-    if not use_fmt:
+    if legacy_fmt:
         return
     try:
         from PySide6.QtGui import QSurfaceFormat
@@ -273,10 +278,10 @@ def _apply_macos_gl_trial_switches() -> None:
         QSurfaceFormat.setDefaultFormat(fmt)
         from core.log_manager import global_logger
         global_logger.info(
-            f"[render-diag] 已显式设置默认 QSurfaceFormat: "
+            f"[render-diag] 默认 QSurfaceFormat: "
             f"{fmt.majorVersion()}.{fmt.minorVersion()} "
             f"profile={fmt.profile()} swapBehavior={fmt.swapBehavior()} "
-            f"samples={fmt.samples()}"
+            f"samples={fmt.samples()}（窗口与控件共用，控件不再单独 setFormat）"
         )
     except Exception as e:
         print(f"设置默认 QSurfaceFormat 失败: {e}")
