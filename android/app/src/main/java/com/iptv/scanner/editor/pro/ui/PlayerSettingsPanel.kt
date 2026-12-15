@@ -1188,15 +1188,18 @@ private fun voActualText(actual: String, selected: String, autoFallback: Boolean
     }
 }
 
-/** 「当前为什么走这条渲染路径」：自适应切 GPU 时给出原因，直写时提示不可用的能力 */
-private fun renderPathText(actualVo: String, reason: String?): String? = when (reason) {
-    "subtitle" -> "当前路径：GPU 路径（当前内容有字幕轨，需要 mpv 渲染字幕）"
-    "filter" -> "当前路径：GPU 路径（已启用去色带/反交错/超分等滤镜）"
-    "fallback" -> "当前路径：GPU 路径（直写 Surface 起播失败，已自动回退）"
-    else -> when (actualVo) {
-        "mediacodec_embed" -> "当前路径：直写 Surface（无字幕/无滤镜；字幕、滤镜、截图暂不可用）"
-        "gpu", "gpu-next" -> "当前路径：GPU 路径（手动选择）"
-        else -> null
+/** 「当前为什么走这条渲染路径」：带上实际生效的 vo，避免 gpu 与 gpu-next 显示成同一句话 */
+private fun renderPathText(actualVo: String, reason: String?): String? {
+    val vo = actualVo.ifBlank { "等待生效" }
+    return when (reason) {
+        "subtitle" -> "当前路径：GPU 路径（$vo，当前内容有字幕轨，需要 mpv 渲染字幕）"
+        "filter" -> "当前路径：GPU 路径（$vo，已启用去色带/反交错/超分等滤镜）"
+        "fallback" -> "当前路径：GPU 路径（$vo，直写 Surface 起播失败，已自动回退）"
+        else -> when (actualVo) {
+            "mediacodec_embed" -> "当前路径：直写 Surface（无字幕/无滤镜；字幕、滤镜、截图暂不可用）"
+            "gpu", "gpu-next" -> "当前路径：GPU 路径（$vo，手动选择）"
+            else -> null
+        }
     }
 }
 
