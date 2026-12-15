@@ -832,6 +832,14 @@ class IPTVPlayer(
             except Exception as ex:
                 logger.error(f"启动自动打开上次播放列表失败: {ex}")
 
+            # 恢复上次的播放队列（顺序/随机序/当前位置），不自动播放；
+            # 播放到第几秒仍由断点续播按 URL 回位
+            try:
+                if self.file_queue_ctrl:
+                    self.file_queue_ctrl.restore_queue_state()
+            except Exception as ex:
+                logger.debug(f"恢复上次播放队列失败: {ex}")
+
             self._check_for_updates_async()
             self._auto_start_server()
 
@@ -1057,6 +1065,29 @@ class IPTVPlayer(
         from services.thumbnail_service import ThumbnailService
         self._thumbnail_service = ThumbnailService(self)
         self._thumbnail_service.thumbnail_ready.connect(self._on_thumbnail_ready)
+
+        # 本地音乐库：SQLite 索引 + 后台增量扫描（扫描时按 200 项/20 变更让出主循环）
+        try:
+            from services.music_library import MusicLibraryService
+            self.music_library_service = MusicLibraryService(self)
+            from PySide6.QtCore import QCoreApplication, QEventLoop
+            self.music_library_service.set_event_pump(
+                lambda max_ms: QCoreApplication.processEvents(
+                    QEventLoop.ProcessEventsFlag.AllEvents, max_ms))
+            # 外接盘/网络盘插回后自动恢复挂起的条目（只检查有挂起记录的根目录）
+            self.music_library_service.start_auto_recover()
+        except Exception as e:
+            logger.error(f"初始化本地音乐库失败: {e}")
+            self.music_library_service = None
+
+        # 音乐封面：优先级链 + 磁盘缓存，列表只用 get_cached 读缓存
+        try:
+            from services.music_cover_service import MusicCoverService
+            self._music_cover_service = MusicCoverService(self)
+            self._music_cover_service.cover_ready.connect(self._on_music_cover_ready)
+        except Exception as e:
+            logger.error(f"初始化音乐封面服务失败: {e}")
+            self._music_cover_service = None
 
         self._source_timeout_timer = None
         self._current_source_index = {}

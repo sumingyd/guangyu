@@ -156,6 +156,7 @@ class ContextMenuController:
         open_menu.setStyleSheet(AppStyles.player_menu_bar_style())
         open_menu.addAction(tr("ctx_open_stream", "Open Stream\tCtrl+U"), lambda *a: self._facade.window._open_stream())
         open_menu.addAction(tr("ctx_open_video", "Open Video\tCtrl+Shift+O"), lambda *a: self._facade.window._open_video_file())
+        open_menu.addAction(tr("ctx_music_library", "本地音乐库..."), lambda *a: self._facade._show_music_library_dialog())
         open_menu.addSeparator()
         open_menu.addAction(tr("ctx_scan", "Scan & Organize"), lambda *a: self._facade.window.open_scan_ui())
 
@@ -964,6 +965,20 @@ class ContextMenuController:
             self._facade.window._playback_queue_dialog.activateWindow()
         except Exception as e:
             logger.error(f"打开播放队列对话框失败: {e}")
+
+    def _show_music_library_dialog(self):
+        """打开本地音乐库对话框"""
+        try:
+            from ui.dialogs.music_library_dialog import MusicLibraryDialog
+            dialog = getattr(self._facade.window, '_music_library_dialog', None)
+            if dialog is None:
+                self._facade.window._music_library_dialog = MusicLibraryDialog(self._facade.window)
+            dialog = self._facade.window._music_library_dialog
+            dialog.show()
+            dialog.raise_()
+            dialog.activateWindow()
+        except Exception as e:
+            logger.error(f"打开本地音乐库对话框失败: {e}")
 
     def _show_resume_list_dialog(self):
         """打开断点续播列表对话框"""

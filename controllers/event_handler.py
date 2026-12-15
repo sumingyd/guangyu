@@ -1161,6 +1161,14 @@ class EventHandler:
             except Exception as e:
                 logger.debug(f"保存最后频道失败: {e}")
 
+        # 1.6 保存音乐队列结构（顺序/随机序索引/当前位置），退出前落盘
+        try:
+            fq = getattr(self.window, 'file_queue_ctrl', None)
+            if fq is not None and hasattr(fq, '_persist_queue_state'):
+                fq._persist_queue_state()
+        except Exception as e:
+            logger.debug(f"保存音乐队列失败: {e}")
+
         # 屏保：先退出覆盖层并释放对空闲停绘的 hold，再关闭空闲控制器
         screensaver = getattr(self.window, 'screensaver_controller', None)
         if screensaver is not None:
@@ -1255,6 +1263,15 @@ class EventHandler:
                     warmup_timer.stop()
             except Exception as e:
                 logger.debug(f"停止台标缓存定时器失败: {e}")
+
+        # 6.6 停止本地音乐库扫描线程与封面后台线程
+        for attr_name in ('music_library_service', '_music_cover_service'):
+            service = getattr(self.window, attr_name, None)
+            if service is not None and hasattr(service, 'shutdown'):
+                try:
+                    service.shutdown()
+                except Exception as e:
+                    logger.debug(f"停止 {attr_name} 失败: {e}")
 
         # 6.7 停止EPG提醒服务
         epg_reminder = getattr(self.window, 'epg_reminder_ctrl', None)

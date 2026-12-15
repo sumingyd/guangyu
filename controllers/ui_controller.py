@@ -1407,6 +1407,12 @@ class UIController:
                 open_video.triggered.connect(self.window._open_video_file)
                 file_menu.addAction(open_video)
 
+                music_library = QAction(tr("menu_music_library", "本地音乐库..."), self.window)
+                music_library.triggered.connect(
+                    lambda: self.window.media_ctrl._show_music_library_dialog()
+                    if hasattr(self.window, 'media_ctrl') else None)
+                file_menu.addAction(music_library)
+
                 recent_menu = self._add_submenu(file_menu, tr("menu_recent_open", "Recent"))
                 save_as = QAction(tr("menu_save_as", "Save As...\tCtrl+S"), self.window)
                 save_as.triggered.connect(self.window.save_as)

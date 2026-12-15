@@ -215,6 +215,9 @@ class MediaController:
     def _show_resume_list_dialog(self):
         return self._context_menu._show_resume_list_dialog()
 
+    def _show_music_library_dialog(self):
+        return self._context_menu._show_music_library_dialog()
+
     def _show_network_enhance_dialog(self):
         return self._context_menu._show_network_enhance_dialog()
 

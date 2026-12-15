@@ -1,5 +1,7 @@
 """文件队列控制器 - 管理播放队列模式（循环/随机）+ AB循环 + 逐帧"""
+import os
 import random
+import time
 from typing import Optional
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -19,6 +21,9 @@ class FileQueueController(QObject):
       'single'  - 单文件循环（mpv loop-file='inf'）
       'all'     - 列表循环（顺序播放下一文件）
       'shuffle' - 随机播放
+
+    队列结构（顺序 / 随机序索引 / 当前索引）持久化在 music_queue.json，
+    播放到第几秒仍由断点续播（resume_positions.json）负责，两者不重复存储。
     """
 
     # 队列模式变更信号
@@ -30,8 +35,10 @@ class FileQueueController(QObject):
         super().__init__()
         self.window = main_window
         self._queue_mode = 'none'
-        self._shuffle_history = []  # 记录随机播放历史，避免短期重复
-        self._shuffle_history_max = 50
+        # 随机序：一次性打乱整个队列，逐项走完再重排，重启后按索引续上
+        self._shuffle_order: list = []
+        self._shuffle_pos = -1
+        self._saved_state: Optional[dict] = None
 
         pc = main_window.player_controller
         if pc and hasattr(pc, 'local_file_ended'):
@@ -65,6 +72,11 @@ class FileQueueController(QObject):
         except Exception as e:
             logger.debug(f"持久化队列模式失败: {e}")
 
+        if mode == 'shuffle':
+            total = len(self._get_local_channels())
+            if total > 1:
+                self._rebuild_shuffle_order(total)
+        self._persist_queue_state()
         self.queue_mode_changed.emit(mode)
 
     def cycle_queue_mode(self) -> str:
@@ -84,7 +96,7 @@ class FileQueueController(QObject):
         return self.is_shuffle()
 
     def load_from_config(self):
-        """启动时从配置加载队列模式"""
+        """启动时从配置加载队列模式与上次的随机序"""
         try:
             cfg = self.window.config.load_playback_settings()
             mode = cfg.get('queue_mode', 'none')
@@ -100,6 +112,122 @@ class FileQueueController(QObject):
                 logger.info(f"从配置加载队列模式: {mode}")
         except Exception as e:
             logger.debug(f"加载队列模式失败: {e}")
+        self._load_queue_state()
+
+    # ---------- 队列结构持久化 ----------
+    def _load_queue_state(self):
+        """读取上次的随机序与当前索引（列表本身在 restore_queue_state 里恢复）。"""
+        try:
+            state = self.window.config.load_music_queue_state()
+        except Exception as e:
+            logger.debug(f"读取音乐队列状态失败: {e}")
+            return
+        if not state:
+            return
+        order = state.get('shuffle_order') or []
+        current_order = state.get('order') or []
+        total = len(current_order)
+        if order and total > 1 and len(order) == total:
+            self._shuffle_order = list(order)
+            self._shuffle_pos = int(state.get('shuffle_index', -1))
+        self._saved_state = state
+
+    def _persist_queue_state(self):
+        """把队列顺序、随机序索引与当前位置写入 music_queue.json。"""
+        try:
+            channels = self._get_local_channels()
+            order = [ch.get('url', '') for ch in channels
+                     if isinstance(ch, dict) and ch.get('url')]
+            if not order:
+                return
+            cur = getattr(self.window, 'current_channel', None)
+            cur_url = cur.get('url', '') if isinstance(cur, dict) else ''
+            current_index = -1
+            if cur_url:
+                for i, url in enumerate(order):
+                    if url == cur_url:
+                        current_index = i
+                        break
+            state = {
+                'mode': self._queue_mode,
+                'order': order,
+                'shuffle_order': list(self._shuffle_order),
+                'shuffle_index': self._shuffle_pos,
+                'current_index': current_index,
+                'current_url': cur_url,
+                'updated_at': int(time.time()),
+            }
+            self.window.config.save_music_queue_state(state)
+        except Exception as e:
+            logger.debug(f"保存音乐队列状态失败: {e}")
+
+    def restore_queue_state(self) -> bool:
+        """重启后恢复队列：重建本地列表并选中上次的位置，不自动播放。
+
+        播放秒数不在这里恢复——沿用断点续播，用户点播放时按 URL 自动回位。
+        """
+        try:
+            state = getattr(self, '_saved_state', None) or self.window.config.load_music_queue_state()
+        except Exception as e:
+            logger.debug(f"恢复音乐队列失败: {e}")
+            return False
+        if not state:
+            return False
+        order = state.get('order') or []
+        if not order:
+            return False
+        if self._get_local_channels():
+            # 已有列表（例如启动自动打开了 m3u）时不覆盖
+            return False
+        existing = [path for path in order if path and os.path.isfile(path)]
+        if not existing:
+            return False
+        channels = [self._make_channel(path) for path in existing]
+        add_batch = getattr(self.window, '_add_local_channels_batch', None)
+        if not callable(add_batch):
+            return False
+        # 批量加入会切到本地页签；恢复完把用户原来的页签还原
+        tab = getattr(self.window, 'playlist_tab', None)
+        previous_tab = tab.currentIndex() if tab is not None else None
+        add_batch(channels, play_first=False)
+        if tab is not None and previous_tab is not None:
+            try:
+                tab.setCurrentIndex(previous_tab)
+            except Exception as e:
+                logger.debug(f"恢复页签失败: {e}")
+        total = len(existing)
+        if len(self._shuffle_order) != total:
+            self._shuffle_pos = -1
+            if self._queue_mode == 'shuffle' and total > 1:
+                self._rebuild_shuffle_order(total)
+        else:
+            self._shuffle_pos = min(self._shuffle_pos, total - 1)
+        cur_url = state.get('current_url') or ''
+        idx = next((i for i, path in enumerate(existing) if path == cur_url), -1)
+        if idx < 0:
+            idx = state.get('current_index', -1)
+            if not 0 <= idx < total:
+                idx = -1
+        if idx >= 0:
+            try:
+                self._select_channel_in_list(idx)
+                self.window.current_channel = self._get_local_channels()[idx]
+                self.window.update_channel_info_on_selection()
+            except Exception as e:
+                logger.debug(f"恢复队列选中项失败: {e}")
+        logger.info(f"已恢复音乐队列: {total} 项，当前索引 {idx}")
+        return True
+
+    def _make_channel(self, path: str) -> dict:
+        maker = getattr(self.window, '_create_local_video_channel', None)
+        if callable(maker):
+            try:
+                return maker(path)
+            except Exception as e:
+                logger.debug(f"重建队列频道失败: {e}")
+        name = os.path.splitext(os.path.basename(path))[0]
+        group = self.window.language_manager.tr("local_audio", "本地音频")
+        return {'name': name, 'url': path, 'group': group, '_groups': [group]}
 
     # ---------- 文件结束自动续播 ----------
     def _on_local_file_ended(self, ended_url: str):
@@ -142,6 +270,7 @@ class FileQueueController(QObject):
         self._notify_skip_resume(channel)
         # 更新 UI 选中项
         self._select_channel_in_list(next_idx)
+        self._persist_queue_state()
         # 播放
         QTimer.singleShot(DelayMs.LAYOUT_SETTLE, lambda: self.window and self.window.play_channel(channel))
 
@@ -184,22 +313,30 @@ class FileQueueController(QObject):
                 return i
         return -1
 
+    def _rebuild_shuffle_order(self, total: int) -> list:
+        """重建随机序：整条队列打乱一次，之后按索引逐项走。"""
+        order = list(range(total))
+        random.shuffle(order)
+        self._shuffle_order = order
+        self._shuffle_pos = -1
+        return order
+
     def _pick_random_index(self, total: int, current_idx: int) -> int:
-        """随机选择一个索引，避免短期重复"""
+        """按持久化的随机序取下一项，走完一轮再重排（结果可跨重启续上）。"""
         if total <= 1:
             return 0
-        # 清理过长的历史
-        if len(self._shuffle_history) > self._shuffle_history_max:
-            self._shuffle_history = self._shuffle_history[-self._shuffle_history_max // 2:]
-        # 尝试找到一个不在近期历史中的索引
-        candidates = [i for i in range(total) if i != current_idx and i not in self._shuffle_history]
-        if not candidates:
-            candidates = [i for i in range(total) if i != current_idx]
-        if not candidates:
-            return current_idx
-        idx = random.choice(candidates)
-        self._shuffle_history.append(idx)
-        return idx
+        order = self._shuffle_order
+        if len(order) != total:
+            order = self._rebuild_shuffle_order(total)
+        for _ in range(total * 2):
+            self._shuffle_pos += 1
+            if self._shuffle_pos >= len(order):
+                order = self._rebuild_shuffle_order(total)
+                self._shuffle_pos = 0
+            idx = order[self._shuffle_pos]
+            if idx != current_idx:
+                return idx
+        return current_idx
 
     def _select_channel_in_list(self, idx: int):
         """在 local_channel_list UI 中选中指定索引的项"""
@@ -228,6 +365,7 @@ class FileQueueController(QObject):
         self._select_channel_in_list(idx)
         channel = channels[idx]
         self._notify_skip_resume(channel)
+        self._persist_queue_state()
         QTimer.singleShot(DelayMs.LAYOUT_SETTLE, lambda: self.window and self.window.play_channel(channel))
 
     def play_previous(self):
@@ -245,6 +383,7 @@ class FileQueueController(QObject):
         self._select_channel_in_list(idx)
         channel = channels[idx]
         self._notify_skip_resume(channel)
+        self._persist_queue_state()
         QTimer.singleShot(DelayMs.LAYOUT_SETTLE, lambda: self.window and self.window.play_channel(channel))
 
     # ---------- AB 循环 ----------
