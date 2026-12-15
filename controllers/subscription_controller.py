@@ -61,6 +61,10 @@ class SubscriptionController:
         self._last_epg_force_signature = ''
         # 正在执行（尚未成功）的强制重载指纹；成功后才会写入 _last_epg_force_signature
         self._pending_epg_force_signature = ''
+        # 多源 EPG 逐源发布快照：每发布一份就重绘一次，用户先看到第一个源的节目单
+        register_cb = getattr(global_subscription_manager, 'register_update_callback', None)
+        if callable(register_cb):
+            register_cb(self._on_epg_snapshot_published)
 
     def _cleanup_worker(self, worker):
         """从_workers列表中移除已完成的worker"""
@@ -104,9 +108,14 @@ class SubscriptionController:
             return 'failed'
 
     def _download_subscription_content(self, url: str) -> Optional[str]:
-        """下载订阅内容"""
+        """下载订阅内容
+
+        落盘的 ETag / Last-Modified 会作为条件请求头带上去；服务端回 304 时
+        直接复用本地缓存内容，不再重新下载整份播放列表。
+        """
         import requests
         from utils.http_session import get as _http_get
+        from utils import http_cache
 
         config = ConfigManager()
         timeout = int(config.get_value('Network', 'timeout', '30') or 30)
@@ -122,11 +131,28 @@ class SubscriptionController:
         if referer:
             headers['Referer'] = referer
 
+        cache_path = self._get_cache_file_path(url)
+        meta_file = http_cache.meta_path(cache_path)
+        # 本地缓存不在时不带条件头：否则可能拿到 304 却没有内容可复用
+        cached_exists = os.path.exists(cache_path)
+        meta = http_cache.read_meta(meta_file) if cached_exists else {}
+        conditional = http_cache.conditional_headers(meta)
+
         try:
             ssl_verify = config.get_value('Network', 'ssl_verify', 'true').lower() != 'false'
-            response = _http_get(url, timeout=timeout, headers=headers,
-                                   allow_redirects=True, verify=ssl_verify)
+            response = _http_get(url, timeout=timeout,
+                                 headers={**headers, **conditional},
+                                 allow_redirects=True, verify=ssl_verify)
+            if http_cache.is_not_modified(response):
+                cached = self._load_from_local_cache(url) if cached_exists else None
+                if cached is not None:
+                    logger.info(f"订阅内容未变化(304)，复用本地缓存: {url[:60]}")
+                    return cached
+                logger.warning(f"收到304但本地缓存不可用，改为无条件重新下载: {url[:60]}")
+                response = _http_get(url, timeout=timeout, headers=headers,
+                                     allow_redirects=True, verify=ssl_verify)
             response.raise_for_status()
+            http_cache.write_meta(meta_file, response)
             return response.text
         except requests.exceptions.Timeout:
             logger.warning(f"下载超时: {url}")
@@ -725,28 +751,45 @@ class SubscriptionController:
             self._last_epg_force_signature = ''
             self._pending_epg_force_signature = ''
 
-        def refresh():
-            try:
-                if hasattr(self.window, '_populate_epg_list'):
-                    self.window._populate_epg_list()
-                # 详情视图的下半行是当前节目，EPG 更新后同步重算
-                channel_ctrl = getattr(self.window, 'channel_ctrl', None)
-                if channel_ctrl is not None and hasattr(channel_ctrl, 'refresh_detail_subtitles'):
-                    channel_ctrl.refresh_detail_subtitles()
-                # 还没开始播放时同步刷新顶部当前节目；播放中不动进度/时间控件
-                player = getattr(self.window, 'player_controller', None)
-                if (not getattr(player, 'is_playing', False)
-                        and hasattr(self.window, 'update_channel_info_on_selection')):
-                    self.window.update_channel_info_on_selection()
-                failure = getattr(self, '_last_epg_failure_msg', '')
-                if failure and hasattr(self.window, 'status_bar_show_message'):
-                    self.window.status_bar_show_message(failure, 8000)
-                    self._last_epg_failure_msg = ''
-            except Exception as e:
-                logger.error(f"刷新EPG界面失败: {e}", exc_info=True)
-
         from utils.thread_safety import invoke_on_thread
-        invoke_on_thread(self.window, refresh)
+        invoke_on_thread(self.window, self._refresh_epg_ui_after_refresh)
+
+    def _on_epg_snapshot_published(self):
+        """EPG 每发布一份快照就重绘一次（管理器已调度到主线程）。
+
+        多源合并时后续源还没解析完，先发布出去的部分就是用户能立刻看到的节目单。
+        """
+        try:
+            from core.application_state import app_state
+            app_state.epg_data = global_subscription_manager.get_epg_data_copy()
+        except Exception as e:
+            logger.debug(f"同步EPG数据到 app_state 失败: {e}")
+        self._refresh_epg_ui()
+
+    def _refresh_epg_ui(self):
+        """重绘节目单面板、详情下半行与顶部当前节目"""
+        try:
+            if hasattr(self.window, '_populate_epg_list'):
+                self.window._populate_epg_list()
+            # 详情视图的下半行是当前节目，EPG 更新后同步重算
+            channel_ctrl = getattr(self.window, 'channel_ctrl', None)
+            if channel_ctrl is not None and hasattr(channel_ctrl, 'refresh_detail_subtitles'):
+                channel_ctrl.refresh_detail_subtitles()
+            # 还没开始播放时同步刷新顶部当前节目；播放中不动进度/时间控件
+            player = getattr(self.window, 'player_controller', None)
+            if (not getattr(player, 'is_playing', False)
+                    and hasattr(self.window, 'update_channel_info_on_selection')):
+                self.window.update_channel_info_on_selection()
+        except Exception as e:
+            logger.error(f"刷新EPG界面失败: {e}", exc_info=True)
+
+    def _refresh_epg_ui_after_refresh(self):
+        """整轮 EPG 刷新结束后的重绘：额外把失败原因带到状态栏"""
+        self._refresh_epg_ui()
+        failure = getattr(self, '_last_epg_failure_msg', '')
+        if failure and hasattr(self.window, 'status_bar_show_message'):
+            self.window.status_bar_show_message(failure, 8000)
+            self._last_epg_failure_msg = ''
 
     def _on_subscription_finished(self, result):
         """订阅更新完成回调 - EPG加载完成后刷新EPG列表（在主线程中执行）"""

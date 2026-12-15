@@ -333,7 +333,7 @@ class EPGController:
     def _show_epg_empty(self, kind: str):
         """统一 EPG 空态：按原因分文案与 CTA，且每次显式设置，避免残留上一次状态。
 
-        kind: 'no_source' | 'no_channel' | 'no_selection' | 'loading' | 'no_program'
+        kind: 'no_source' | 'no_channel' | 'no_selection' | 'loading' | 'epg_loading' | 'no_program'
         """
         if kind != 'no_program':
             # 没有频道时清掉上一个频道残留的匹配来源说明
@@ -363,6 +363,12 @@ class EPGController:
             self.window.epg_empty_action = None
         elif kind == 'loading':
             label.setText(tr("epg_empty_loading", "正在加载频道…"))
+            label.setToolTip('')
+            label.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            self.window.epg_empty_action = None
+        elif kind == 'epg_loading':
+            # 节目单还在下载/解析：不能说成「该频道暂无节目单」
+            label.setText(tr("epg_empty_epg_loading", "正在加载节目单…"))
             label.setToolTip('')
             label.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
             self.window.epg_empty_action = None
@@ -592,9 +598,22 @@ class EPGController:
             if hasattr(self.window, 'epg_content'):
                 self.window.epg_content.clear()
                 self.window.epg_content.show()
-            # 有频道但没有节目单：不提供跳转 CTA，避免误导去打开订阅文件
-            self._show_epg_empty('no_program')
-            logger.debug(f"频道 {channel_name} 无EPG数据")
+            # 有频道但没有节目单：区分「节目单还在加载」与「这个频道本来就没有」，
+            # 两种情况都显示空白会让用户以为 EPG 有问题
+            self._show_epg_empty('epg_loading' if self._epg_loading() else 'no_program')
+            logger.debug(f"频道 {channel_name} 无EPG数据（加载中={self._epg_loading()}）")
+
+    def _epg_loading(self) -> bool:
+        """EPG 是否仍在下载/解析（多源合并期间后续源还没发布）"""
+        parser = getattr(self.window, 'epg_parser', None)
+        checker = getattr(parser, 'is_epg_loading', None)
+        if not callable(checker):
+            return False
+        try:
+            return bool(checker())
+        except Exception as e:
+            logger.debug(f"读取EPG加载状态失败: {e}")
+            return False
 
     def on_epg_item_clicked(self, item: QListWidgetItem):
         """处理EPG列表项点击事件"""

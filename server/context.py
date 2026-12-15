@@ -676,6 +676,24 @@ class ServerContext:
         """频道缓存文件路径（与 config.ini 同目录）"""
         return os.path.join(self._config.config_dir, 'channels_cache.json')
 
+    def _source_validators_path(self, src_url: str) -> str:
+        """订阅源的条件请求指纹文件（放缓存目录，清缓存可安全丢弃）"""
+        import hashlib
+        try:
+            from utils.app_paths import get_cache_dir
+            cache_dir = get_cache_dir()
+            os.makedirs(cache_dir, exist_ok=True)
+        except Exception as e:
+            logger.debug(f"取缓存目录失败，本次订阅源请求不带条件头: {e}")
+            return ''
+        digest = hashlib.md5(src_url.encode('utf-8')).hexdigest()[:16]
+        return os.path.join(cache_dir, f'm3u_{digest}.http.json')
+
+    def _channels_from_source(self, src_url: str) -> List[Dict]:
+        """已加载的、来自该订阅源的频道（内容未变时直接复用，不重新下载解析）"""
+        with self._channels_lock:
+            return [c for c in self._channels if c.get('source', '') == src_url]
+
     def _load_channels_from_cache(self):
         """从本地缓存文件加载频道（进程重启后立即可用，无需等待网络）"""
         if not self._config:
@@ -907,16 +925,27 @@ class ServerContext:
                     self._source_load_status['loaded'] = idx + 1
                     self._source_load_status['message'] = f'加载中 {idx+1}/{len(sources)}'
                 try:
+                    from utils import http_cache
                     from utils.http_session import get as _http_get
+                    # 条件请求：内容没变（304）时直接复用已加载的频道，跳过下载与解析
+                    meta_path = self._source_validators_path(src_url)
+                    reusable_channels = self._channels_from_source(src_url)
+                    meta = http_cache.read_meta(meta_path) if reusable_channels else {}
+                    conditional = http_cache.conditional_headers(meta)
                     # 弱网下单次请求容易读超时（raw.githubusercontent.com 常见 20s+），
                     # 每个源失败后自动重试一次，显著提高订阅源加载成功率
                     resp = None
+                    not_modified = False
                     last_err = ''
                     for _attempt in range(2):
                         try:
-                            _resp = _http_get(src_url, timeout=30, headers={'User-Agent': APP_USER_AGENT})
+                            _resp = _http_get(src_url, timeout=30,
+                                              headers={'User-Agent': APP_USER_AGENT, **conditional})
                             if _resp.status_code == 200:
                                 resp = _resp
+                                break
+                            if _resp.status_code == 304:
+                                not_modified = True
                                 break
                             last_err = f'HTTP {_resp.status_code}'
                         except Exception as fetch_err:
@@ -924,6 +953,22 @@ class ServerContext:
                         if _attempt == 0:
                             logger.warning(f"加载源 {redact_url(src_url)} 第 1 次失败: {last_err}，1.5s 后重试")
                             time.sleep(1.5)
+                    if not_modified:
+                        # 内容没变：复用上一次解析出的频道，M3U 文件头的 EPG 地址也一并沿用
+                        header_epg = str(meta.get('epg_url', '') or '')
+                        if header_epg:
+                            epg_urls_from_m3u.append(header_epg)
+                        reused = [dict(c) for c in reusable_channels]
+                        for c in reused:
+                            c['source'] = src_url
+                        all_channels.extend(reused)
+                        from datetime import datetime
+                        config.update_playlist_source_last_update(idx, datetime.now().isoformat())
+                        logger.info(
+                            f"订阅源内容未变化(304)，复用 {len(reused)} 个频道，跳过下载与解析: "
+                            f"{redact_url(src_url)}"
+                        )
+                        continue
                     if resp is None:
                         err = (last_err or '加载失败')[:60]
                         errors.append(err)
@@ -946,6 +991,11 @@ class ServerContext:
                     if epg_url_from_m3u:
                         logger.info(f"M3U 源 {redact_url(src_url)} 包含 EPG 地址: {redact_url(epg_url_from_m3u)}")
                         epg_urls_from_m3u.append(epg_url_from_m3u)
+                    # 校验信息与文件头信息一起落盘：下次内容未变（304）时直接复用
+                    http_cache.write_meta(
+                        meta_path, resp,
+                        extra={'epg_url': epg_url_from_m3u} if epg_url_from_m3u else None,
+                    )
                     # 更新该源的 last_update 时间戳（无论是否解析到频道，HTTP 拉取已成功）
                     from datetime import datetime
                     config.update_playlist_source_last_update(idx, datetime.now().isoformat())

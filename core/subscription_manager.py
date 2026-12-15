@@ -50,6 +50,14 @@ class SubscriptionManager(Singleton):
         # 同一 URL 的下载单飞/结果复用表：{url: {'lock': Lock, 'ts': float, 'data': dict|None}}
         self._epg_download_entries = {}
         self._epg_download_guard = threading.Lock()
+        # 每个源最近一次解析完成的结果：{url: {'signature': 频道表指纹, 'data': {频道: 节目}}}
+        # 条件请求收到 304 时直接复用这里的数据，跳过下载与解析。
+        self._epg_source_data = {}
+        # 磁盘缓存按来源切好的数据（冷启动时 304 复用），以及它对应的频道表指纹
+        self._epg_cached_source_slices = {}
+        self._epg_cached_signature = ''
+        # EPG 是否正在加载：UI 用它区分「节目单还在加载」与「该频道本来就没有节目单」
+        self._epg_loading = False
         # 最近一次 EPG 解析时使用的频道表指纹：解析会按频道表过滤，频道表变了要重解析
         self._epg_filter_signature = ''
         self._initialized = True
@@ -238,6 +246,95 @@ class SubscriptionManager(Singleton):
         with self._epg_lock:
             self._epg_filter_signature = signature
         return signature
+
+    def is_epg_loading(self) -> bool:
+        """EPG 是否正在加载（供 UI 区分「加载中」与「本来就没有节目单」）"""
+        return bool(getattr(self, '_epg_loading', False))
+
+    def _set_epg_loading(self, loading: bool):
+        with self._epg_lock:
+            self._epg_loading = bool(loading)
+
+    def _epg_validators_path(self, epg_url: str) -> str:
+        """每个 EPG 源的条件请求指纹文件（与该源的缓存内容一起落盘）"""
+        import hashlib
+        try:
+            cache_dir = self._get_cache_dir()
+        except Exception as e:
+            logger.debug(f"取EPG缓存目录失败，本次不带条件请求: {e}")
+            return ''
+        digest = hashlib.md5(epg_url.encode('utf-8')).hexdigest()[:16]
+        return os.path.join(cache_dir, f'epg_{digest}.http.json')
+
+    def _epg_reusable_snapshot(self, epg_url: str, signature: str) -> dict | None:
+        """304 时可以复用的该源解析结果，取不到返回 None。
+
+        两种情况可用：
+        - 本次进程内已经解析过该源，且频道表指纹没变；
+        - 刚启动时内存里没有，但磁盘缓存已按来源切好（见 _index_cached_source_slices），
+          且缓存也是按同一份频道表过滤的。
+
+        都取不到时调用方不能再发条件请求，否则会收到 304 却无数据可用。
+        """
+        if not epg_url or not signature:
+            return None
+        entry = (getattr(self, '_epg_source_data', None) or {}).get(epg_url) or {}
+        data = entry.get('data') or {}
+        if data and entry.get('signature') == signature:
+            return data
+        if getattr(self, '_epg_cached_signature', '') != signature:
+            return None
+        cached = (getattr(self, '_epg_cached_source_slices', None) or {}).get(epg_url) or {}
+        return cached or None
+
+    def _index_cached_source_slices(self):
+        """把缓存里的合并数据按来源切好，供冷启动时的条件请求 304 复用。
+
+        逐源发布快照会改写内存里的合并表，所以这里在加载缓存时一次性切好，
+        后续再逐源合并也不会影响它。
+        """
+        with self._epg_lock:
+            merged = dict(self._epg_data)
+            sources = dict(getattr(self, '_epg_channel_sources', {}) or {})
+            signature = self.get_epg_filter_signature()
+        slices: dict = {}
+        for channel_id, programs in merged.items():
+            url = (sources.get(channel_id) or {}).get('url') or ''
+            if url:
+                slices.setdefault(url, {})[channel_id] = programs
+        with self._epg_lock:
+            self._epg_cached_source_slices = slices
+            self._epg_cached_signature = signature
+
+    def _remember_epg_source_data(self, epg_url: str, signature: str, data: dict):
+        """记住单个源的解析结果，供下次条件请求收到 304 时复用"""
+        if not epg_url or not data:
+            return
+        with self._epg_lock:
+            if not isinstance(getattr(self, '_epg_source_data', None), dict):
+                self._epg_source_data = {}
+            self._epg_source_data[epg_url] = {'signature': signature, 'data': data}
+
+    def _publish_epg_snapshot(self, merged_data: dict, merged_sources: dict,
+                              loading: bool):
+        """发布一份 EPG 快照并通知 UI 重绘。
+
+        多源合并时每合并完一个源就发布一次：用户先看到第一个源的节目单，
+        不必等全部源解析完。快照做浅拷贝，避免边发布边被后续源改写。
+        """
+        with self._epg_lock:
+            self._epg_data = dict(merged_data)
+            self._epg_channel_sources = dict(merged_sources)
+            # 只保留本轮实际有节目数据的频道台标
+            self._epg_channel_icons = {
+                cid: src for cid, src in self._epg_channel_icons.items()
+                if cid in merged_data
+            }
+            self._last_epg_update = datetime.now()
+            self._epg_loading = bool(loading)
+        self._clear_epg_matcher_cache()
+        self._notify_update_callbacks()
+
     
     def add_epg_source(self, url: str, name: str | None = None) -> int:
         """添加新的EPG源
@@ -355,6 +452,9 @@ class SubscriptionManager(Singleton):
         """加载所有EPG源的数据，多源依次替补
 
         同一个频道只使用第一个有该频道数据的EPG源，不合并多个源的数据。
+
+        每合并完一个源就发布一次快照并通知 UI 重绘，用户先看到第一个源的
+        节目单，不必等全部源下载解析完。
         """
         sources = self.get_epg_sources()
         
@@ -363,7 +463,16 @@ class SubscriptionManager(Singleton):
             if status_callback:
                 status_callback("没有配置任何EPG源")
             return False
-        
+
+        # 冷启动首次刷新时内存里没有数据：先读磁盘缓存，
+        # 这样条件请求收到 304 时可以直接复用，不必重新下载解析整份 XML
+        self._set_epg_loading(True)
+        if not force_download and not self.has_epg_data():
+            try:
+                self.load_cached_epg_data()
+            except Exception as e:
+                logger.debug(f"EPG首次刷新前读取缓存失败（不影响下载）: {e}")
+
         merged_data = {}
         merged_sources = {}
         total_sources = len(sources)
@@ -374,73 +483,79 @@ class SubscriptionManager(Singleton):
             old_icons = dict(self._epg_channel_icons)
             self._epg_channel_icons = {}
 
-        for i, source in enumerate(sources):
-            if status_callback:
-                status_callback(f"正在加载EPG源 {i+1}/{total_sources}: {source.get('name', '')}")
+        try:
+            for i, source in enumerate(sources):
+                if status_callback:
+                    status_callback(f"正在加载EPG源 {i+1}/{total_sources}: {source.get('name', '')}")
 
-            try:
-                data = (self._load_single_epg(source['url'], force_download=True)
-                        if force_download else self._load_single_epg(source['url']))
+                try:
+                    data = (self._load_single_epg(source['url'], force_download=True)
+                            if force_download else self._load_single_epg(source['url']))
 
-                if data:
-                    new_channels = 0
-                    source_info = {
-                        'name': source.get('name', '') or source['url'],
-                        'url': source['url'],
-                    }
-                    for channel_id, programs in data.items():
-                        if channel_id not in merged_data:
-                            merged_data[channel_id] = programs
-                            merged_sources[channel_id] = source_info
-                            new_channels += 1
+                    if data:
+                        new_channels = 0
+                        source_info = {
+                            'name': source.get('name', '') or source['url'],
+                            'url': source['url'],
+                        }
+                        for channel_id, programs in data.items():
+                            if channel_id not in merged_data:
+                                merged_data[channel_id] = programs
+                                merged_sources[channel_id] = source_info
+                                new_channels += 1
 
-                    logger.info(f"成功加载EPG源: {source.get('name', '')}, 包含 {len(data)} 个频道, 新增 {new_channels} 个频道")
-                    self.update_epg_source_last_update(i, datetime.now().isoformat())
-                else:
+                        logger.info(f"成功加载EPG源: {source.get('name', '')}, 包含 {len(data)} 个频道, 新增 {new_channels} 个频道")
+                        self.update_epg_source_last_update(i, datetime.now().isoformat())
+                        # 每合并完一个源就发布一次：用户先看到第一个源的节目单
+                        if new_channels > 0:
+                            self._publish_epg_snapshot(merged_data, merged_sources, loading=True)
+                    else:
+                        failed_sources += 1
+                        reason = self._last_epg_error or '源无可用数据'
+                        failed_reasons.append(f"{source.get('name', '')}: {reason}")
+                        logger.warning(f"EPG源加载失败或无数据: {source.get('name', '')} - {reason}")
+
+                except Exception as e:
                     failed_sources += 1
-                    reason = self._last_epg_error or '源无可用数据'
-                    failed_reasons.append(f"{source.get('name', '')}: {reason}")
-                    logger.warning(f"EPG源加载失败或无数据: {source.get('name', '')} - {reason}")
+                    failed_reasons.append(f"{source.get('name', '')}: 异常 {e}")
+                    logger.error(f"加载EPG源异常: {source.get('name', '')} - {str(e)}")
 
-            except Exception as e:
-                failed_sources += 1
-                failed_reasons.append(f"{source.get('name', '')}: 异常 {e}")
-                logger.error(f"加载EPG源异常: {source.get('name', '')} - {str(e)}")
+            # 全部源都失败时保留现有内存/磁盘缓存，避免网络异常把本地 EPG 清空
+            if not merged_data:
+                detail = '；'.join(failed_reasons) if failed_reasons else '未知原因'
+                logger.warning(f"所有EPG源均加载失败({failed_sources}/{total_sources})，保留现有EPG缓存: {detail}")
+                with self._epg_lock:
+                    self._epg_channel_icons = old_icons
+                    existing_channels = len(self._epg_data)
+                if status_callback:
+                    status_callback(f"EPG加载失败（{detail}），继续使用缓存数据（{existing_channels} 个频道）")
+                return False
 
-        # 全部源都失败时保留现有内存/磁盘缓存，避免网络异常把本地 EPG 清空
-        if not merged_data:
-            detail = '；'.join(failed_reasons) if failed_reasons else '未知原因'
-            logger.warning(f"所有EPG源均加载失败({failed_sources}/{total_sources})，保留现有EPG缓存: {detail}")
-            with self._epg_lock:
-                self._epg_channel_icons = old_icons
-                existing_channels = len(self._epg_data)
+            # 发布最终快照（加载状态一并置为结束）
+            self._publish_epg_snapshot(merged_data, merged_sources, loading=False)
+
+            total_channels = len(merged_data)
+            total_programs = sum(len(progs) for progs in merged_data.values())
+
+            logger.info(f"EPG数据加载完成: 共 {total_sources} 个源, {total_channels} 个频道, {total_programs} 个节目")
+
             if status_callback:
-                status_callback(f"EPG加载失败（{detail}），继续使用缓存数据（{existing_channels} 个频道）")
-            return False
-        
-        with self._epg_lock:
-            self._epg_data = merged_data
-            self._epg_channel_sources = merged_sources
-            # 只保留本轮实际有节目数据的频道台标
-            self._epg_channel_icons = {
-                cid: src for cid, src in self._epg_channel_icons.items() if cid in merged_data
-            }
-            self._last_epg_update = datetime.now()
-        self._clear_epg_matcher_cache()
-        
-        total_channels = len(merged_data)
-        total_programs = sum(len(progs) for progs in merged_data.values())
-        
-        logger.info(f"EPG数据加载完成: 共 {total_sources} 个源, {total_channels} 个频道, {total_programs} 个节目")
-        
-        if status_callback:
-            status_callback(f"EPG数据加载完成: {total_channels} 个频道, {total_programs} 个节目")
-        
-        self._record_epg_filter_signature()
-        self._save_epg_cache(merged_data)
-        self._notify_update_callbacks()
-        
-        return len(merged_data) > 0
+                status_callback(f"EPG数据加载完成: {total_channels} 个频道, {total_programs} 个节目")
+
+            self._record_epg_filter_signature()
+            self._save_epg_cache(merged_data)
+
+            return len(merged_data) > 0
+        finally:
+            self._set_epg_loading(False)
+            # 已删除的源不再占用复用表
+            configured = {s.get('url') for s in sources if s.get('url')}
+            with self._epg_lock:
+                if isinstance(getattr(self, '_epg_source_data', None), dict):
+                    self._epg_source_data = {
+                        url: entry for url, entry in self._epg_source_data.items()
+                        if url in configured
+                    }
     
     def reload_single_epg_source(self, index: int, status_callback=None) -> bool:
         """增量重载单个EPG源，依次替补
@@ -463,6 +578,7 @@ class SubscriptionManager(Singleton):
         if status_callback:
             status_callback(f"正在更新EPG源: {source.get('name', '')}")
 
+        self._set_epg_loading(True)
         try:
             data = self._load_single_epg(source['url'])
             
@@ -508,6 +624,8 @@ class SubscriptionManager(Singleton):
         except Exception as e:
             logger.error(f"EPG源增量重载异常: {source.get('name', '')} - {str(e)}")
             return False
+        finally:
+            self._set_epg_loading(False)
     
     def load_single_epg(self, epg_url: str, status_callback=None) -> bool:
         """加载单个EPG源的数据并合并到现有数据中（用于从M3U文件的tvg-url等场景）
@@ -530,6 +648,7 @@ class SubscriptionManager(Singleton):
         if status_callback:
             status_callback("正在下载EPG数据...")
 
+        self._set_epg_loading(True)
         try:
             data = self._load_single_epg(epg_url)
 
@@ -573,6 +692,8 @@ class SubscriptionManager(Singleton):
             if status_callback:
                 status_callback(f"加载失败: {e}")
             return False
+        finally:
+            self._set_epg_loading(False)
     
     def _load_single_epg(self, epg_url: str, force_download: bool = False) -> dict:
         """加载单个EPG源的数据（同一 URL 单飞 + 结果复用）
@@ -616,7 +737,10 @@ class SubscriptionManager(Singleton):
             if not force_download and entry['data'] is not None and age < EPG_DOWNLOAD_REUSE_SECONDS:
                 logger.info(f"复用 {age:.0f}s 内的 EPG 下载结果，跳过重复下载: {epg_url}")
                 return dict(entry['data'])
-            data = self._download_single_epg(epg_url)
+            # 有可复用的解析结果时才发条件请求，避免收到 304 却没有内容可用
+            signature = self.current_channel_table_signature()
+            reusable = self._epg_reusable_snapshot(epg_url, signature)
+            data = self._download_single_epg(epg_url, reusable=reusable, signature=signature)
             if data:
                 entry['data'] = data
                 entry['ts'] = _time.time()
@@ -624,19 +748,37 @@ class SubscriptionManager(Singleton):
         finally:
             lock.release()
 
-    def _download_single_epg(self, epg_url: str) -> dict:
-        """实际执行单个 EPG 源的下载与解析（调用方需持该 URL 的单飞锁）"""
+    def _download_single_epg(self, epg_url: str, reusable: dict | None = None,
+                             signature: str = '') -> dict:
+        """实际执行单个 EPG 源的下载与解析（调用方需持该 URL 的单飞锁）
+
+        落盘的 ETag / Last-Modified 会作为条件请求头发出去：服务端回 304 时
+        直接返回 reusable（上次的解析结果），跳过下载与解析。
+
+        Args:
+            epg_url: EPG源URL
+            reusable: 304 时可复用的解析结果；为 None 时不发条件请求
+            signature: reusable 对应的频道表指纹
+        """
         if not epg_url:
             self._last_epg_error = '未配置EPG地址'
             return {}
-        
+
+        if not signature:
+            signature = self.current_channel_table_signature()
+
         import requests
+        from utils import http_cache
         from utils.http_session import get as _http_get
 
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
             'Accept': '*/*'
         }
+
+        meta_path = self._epg_validators_path(epg_url)
+        validators = http_cache.read_meta(meta_path) if reusable else {}
+        conditional = http_cache.conditional_headers(validators)
 
         max_retries = 3
         attempts = 0
@@ -646,9 +788,25 @@ class SubscriptionManager(Singleton):
             try:
                 logger.info(f"正在下载EPG数据: {epg_url}" + (f" (第{attempt}次尝试)" if attempt > 1 else ""))
                 # 标量超时：连接与读取各自最多 120s（http_session 统一按标量处理）
-                response = _http_get(epg_url, timeout=120, headers=headers,
+                response = _http_get(epg_url, timeout=120,
+                                     headers={**headers, **conditional},
                                      allow_redirects=True, stream=True)
                 with response:
+                    if http_cache.is_not_modified(response):
+                        if reusable:
+                            logger.info(
+                                f"EPG源内容未变化(304)，复用上次解析结果"
+                                f"（{len(reusable)} 个频道），跳过下载与解析: {epg_url}"
+                            )
+                            self._last_epg_error = ''
+                            return reusable
+                        # 手上没有可复用的数据：去掉条件头重新请求一次完整内容
+                        logger.warning(f"EPG源返回304但没有可复用数据，改为无条件重新下载: {epg_url}")
+                        conditional = {}
+                        if attempt < max_retries:
+                            continue
+                        self._last_epg_error = '服务端返回304但没有可复用数据'
+                        return {}
                     response.raise_for_status()
 
                     declared = response.headers.get('Content-Length', '')
@@ -705,6 +863,9 @@ class SubscriptionManager(Singleton):
                     logger.warning(f"EPG内容解析后为空: {epg_url}")
                 else:
                     self._last_epg_error = ''
+                    # 校验信息与解析结果一起留着：下次刷新收到 304 时直接复用
+                    http_cache.write_meta(meta_path, response)
+                    self._remember_epg_source_data(epg_url, signature, parsed)
                 return parsed
 
             except requests.exceptions.HTTPError as e:
@@ -1384,6 +1545,8 @@ class SubscriptionManager(Singleton):
                 # 旧缓存没有指纹；留空表示"不确定是按哪份频道表解析的"
                 self._epg_filter_signature = data.get('channel_table_signature', '') if isinstance(data, dict) else ''
             self._clear_epg_matcher_cache()
+            # 按来源切好缓存数据：冷启动刷新时收到 304 可以直接复用
+            self._index_cached_source_slices()
             
             logger.info(f"load_cached_epg_data: 成功加载 {len(self._epg_data)} 个频道")
             return True
