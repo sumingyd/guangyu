@@ -191,6 +191,49 @@ def test_iptv_hlg_passthrough_uses_panel_peak():
     assert facade.props['hdr-compute-peak'] == 'no'
 
 
+def test_repeated_apply_skips_unchanged_props():
+    """参数没变时不再写 mpv，避免播放中途反复重配渲染管线。"""
+
+    class _CountingFacade(_Facade):
+        def __init__(self):
+            super().__init__()
+            self.set_calls = []
+
+        def _set_mpv_string(self, name, value):
+            self.set_calls.append((name, str(value)))
+            return super()._set_mpv_string(name, value)
+
+    facade = _CountingFacade()
+    hdr = MpvHdr(facade)
+    hdr._panel_peak = lambda: 358.0
+    hdr._apply_passthrough_config(is_pq=False)
+    assert facade.set_calls
+
+    facade.set_calls.clear()
+    hdr._apply_passthrough_config(is_pq=False)
+    assert facade.set_calls == []
+
+    # 参数真的变了仍然要下发
+    facade._playback_settings = {'hlg_target_peak': 200}
+    hdr._apply_passthrough_config(is_pq=False)
+    assert ('target-peak', '200') in facade.set_calls
+    assert len(facade.set_calls) == 1
+
+
+def test_passthrough_never_writes_runtime_output_csp():
+    """d3d11-output-csp 只在初始化时决定交换链格式，运行时不再下发。"""
+    facade = _Facade()
+    hdr = MpvHdr(facade)
+    hdr._panel_peak = lambda: 358.0
+    hdr._apply_passthrough_config(is_pq=True)
+    hdr._apply_passthrough_config(is_pq=False)
+    hdr._apply_tonemap_config(is_hlg=True, system_hdr=True, force_sdr=False)
+    hdr._apply_disable_config(system_hdr=True)
+    hdr._apply_wcg_config()
+    hdr._restore_mpv_defaults()
+    assert 'd3d11-output-csp' not in facade.props
+
+
 def test_iptv_hlg_keeps_filter_when_forced_sdr():
     """强制 SDR 仍要保留 setparams 滤镜：滤镜只负责让 mpv 按 HLG 解码。"""
     facade = _Facade()

@@ -72,9 +72,9 @@ class MpvHdr:
 
     # 网络流在 FILE_LOADED 时 video-params 可能还是空的，延时复查三次
     _RECHECK_DELAYS_MS = (700, 1600, 3200)
-    # SDR/WCG 不干预时显式恢复的 mpv 默认值；hint 放最后，避免用旧 target 重建交换链
+    # SDR/WCG 不干预时显式恢复的 mpv 默认值；hint 放最后，避免用旧 target 重建交换链。
+    # 不含 d3d11-output-csp：该选项只在初始化时决定交换链格式，运行时改不动。
     _DEFAULT_PLAYBACK_PROPS = (
-        ('d3d11-output-csp', 'auto'),
         ('target-colorspace-hint-mode', 'target'),
         ('target-prim', 'auto'),
         ('target-trc', 'auto'),
@@ -572,12 +572,23 @@ class MpvHdr:
     # ==================== 三种输出模式 ====================
 
     def _set_hdr_prop(self, name, value):
-        """下发 HDR 参数并回读校验。
+        """下发 HDR 参数并回读校验；已经是目标值时不再重复下发。
 
         mpv 对部分 VO/属性会静默忽略（或取整），只写不读会让“设置成功”的日志
         与真实输出脱节；这里把不一致写进日志，便于用户反馈时定位。
+
+        重复下发会让 mpv 重新配置一次渲染管线（网络流起播的延时复查、SPS 复查、
+        HLG 峰值刷新都会重复调用到这里），参数没变时必须跳过，否则播放中途会反复
+        改渲染/换交换链状态。
         """
         facade = self._facade
+        try:
+            current = facade._get_mpv_property_string(name)
+        except Exception:
+            current = None
+        if current is not None and current != '' and \
+                str(current).strip().lower() == str(value).strip().lower():
+            return
         facade._set_mpv_string(name, value)
         try:
             actual = facade._get_mpv_property_string(name)
@@ -599,7 +610,6 @@ class MpvHdr:
         target-peak 是 HLG OOTF 的显示峰值，必须按面板/手动值下发，
         固定成 1000 会让低亮度面板整体偏亮并把高光裁掉。
         """
-        self._set_hdr_prop('d3d11-output-csp', 'pq')
         self._set_hdr_prop('target-colorspace-hint', 'yes')
         self._set_hdr_prop('gamut-mapping-mode', 'relative')
         self._set_hdr_prop('target-prim', 'bt.2020')
@@ -702,7 +712,6 @@ class MpvHdr:
         自适应，固定曲线会把中间调和暗部压死。
         """
         sdr_trc = self._sdr_target_trc(system_hdr)
-        self._set_hdr_prop('d3d11-output-csp', 'srgb')
         self._set_hdr_prop(
             'target-colorspace-hint', 'no' if force_sdr else 'yes')
         self._set_hdr_prop('tone-mapping', 'auto')
@@ -720,7 +729,6 @@ class MpvHdr:
     def _apply_disable_config(self, system_hdr=None):
         """强制 SDR：关闭 colorspace hint 并固定 bt.709/SDR 目标，用 clip 曲线。"""
         sdr_trc = self._sdr_target_trc(system_hdr)
-        self._set_hdr_prop('d3d11-output-csp', 'srgb')
         self._set_hdr_prop('target-colorspace-hint', 'no')
         self._set_hdr_prop('tone-mapping', 'clip')
         self._set_hdr_prop('hdr-compute-peak', 'no')
@@ -738,8 +746,6 @@ class MpvHdr:
         sRGB Surface 装不下 BT.2020 三角；继续下发 bt.2020 会让 mpv 把广色域
         内容原样塞进 sRGB，高饱和区域过曝或偏色。统一压到 bt.709，颜色可预期。
         """
-        if is_windows():
-            self._set_hdr_prop('d3d11-output-csp', 'srgb')
         self._set_hdr_prop('target-colorspace-hint', 'no')
         self._set_hdr_prop('target-colorspace-hint-mode', 'target')
         self._set_hdr_prop('tone-mapping', 'auto')
@@ -753,9 +759,9 @@ class MpvHdr:
             f"target-peak={IPTV_HLG_SDR_WHITE}, gamut=perceptual, hint=no)")
 
     def _restore_mpv_defaults(self):
-        """把之前改过的 HDR 相关属性恢复到 mpv 默认值。"""
+        """把之前改过的 HDR 相关属性恢复到 mpv 默认值（已经是默认值的不重复写）。"""
         for key, value in self._DEFAULT_PLAYBACK_PROPS:
-            self._facade._set_mpv_string(key, value)
+            self._set_hdr_prop(key, value)
 
     def _sdr_target_trc(self, system_hdr=None) -> str:
         """SDR 输出的 target-trc。
