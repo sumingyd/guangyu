@@ -524,6 +524,29 @@ class PlayerSettingsStore(
     }
 
     // -----------------------------------------------------------------
+    // 自动帧率（直播 / 点播各自独立开关）
+    // -----------------------------------------------------------------
+
+    /**
+     * 自动帧率：按内容帧率匹配屏幕刷新率（50Hz 内容在 50Hz 面板上不再 3:2 抖动）。
+     *
+     * 默认关闭：切换显示模式/帧率会让 HDMI 重新握手一次，个别设备会黑屏一下，
+     * 只有用户明确需要时才打开。
+     */
+    fun isAutoFrameRateLive(): Boolean = prefs.getBoolean(KEY_AUTO_FPS_LIVE, false)
+
+    fun setAutoFrameRateLive(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_FPS_LIVE, enabled).apply()
+    }
+
+    /** 点播（回看/时移/本地文件）自动帧率，默认关闭，理由同上 */
+    fun isAutoFrameRateVod(): Boolean = prefs.getBoolean(KEY_AUTO_FPS_VOD, false)
+
+    fun setAutoFrameRateVod(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_FPS_VOD, enabled).apply()
+    }
+
+    // -----------------------------------------------------------------
     // RTSP 传输协议
     // -----------------------------------------------------------------
 
@@ -774,6 +797,10 @@ class PlayerSettingsStore(
 
         /** 色彩兼容模式（默认关闭） */
         private const val KEY_COLOR_COMPAT_MODE = "player_color_compat_mode"
+
+        /** 自动帧率：直播 / 点播各一个开关（默认关闭，避免主动触发 HDMI 重新握手） */
+        private const val KEY_AUTO_FPS_LIVE = "player_auto_fps_live"
+        private const val KEY_AUTO_FPS_VOD = "player_auto_fps_vod"
 
         /**
          * hwdec 偏好键。internal 供启动早期的 NativeCrashLogger 直接读 SharedPreferences

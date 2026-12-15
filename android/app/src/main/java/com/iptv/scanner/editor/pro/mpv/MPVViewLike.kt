@@ -24,4 +24,9 @@ val isSurfaceValid: Boolean
     fun getDiagnosticInfo(): String
     fun setVoInUse(vo: String)
     fun asView(): View
+    /**
+     * 按当前内容帧率应用自动帧率（Surface API 30+ / 窗口 display mode 兜底）。
+     * 开关在设置里（直播/点播各一个，默认关），未开启时本方法不做任何事。
+     */
+    fun refreshAutoFrameRate() {}
 }

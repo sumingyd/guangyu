@@ -281,6 +281,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
             MPVLib.observeProperty("path", MPVLib.MpvFormat.MPV_FORMAT_STRING)
             MPVLib.observeProperty("sub-visibility", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
             MPVLib.observeProperty("hwdec-current", MPVLib.MpvFormat.MPV_FORMAT_STRING)
+            // 自动帧率：内容帧率变化时重新投票（直播/点播开关在设置里）
+            MPVLib.observeProperty("container-fps", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
         } catch (e: Throwable) {
             Log.w(TAG, "observeProperty failed: ${e.message}")
         }
@@ -320,6 +322,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 MPVLib.observeProperty("path", MPVLib.MpvFormat.MPV_FORMAT_STRING)
                 MPVLib.observeProperty("sub-visibility", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
                 MPVLib.observeProperty("hwdec-current", MPVLib.MpvFormat.MPV_FORMAT_STRING)
+                MPVLib.observeProperty("container-fps", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
             } catch (e: Throwable) {
                 Log.w(TAG, "onInstanceRecreated: observeProperty failed: ${e.message}")
             }
@@ -1222,6 +1225,16 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         mpvView?.forceRecreate()
     }
 
+    /**
+     * 设置页切换自动帧率开关后主动应用一次（不重新 loadfile）。
+     *
+     * 只读取当前 container-fps 并重新投票；开关关闭时由
+     * AutoFrameRateController 还原窗口刷新率。
+     */
+    fun refreshAutoFrameRateNow() {
+        postOnUiThread { mpvView?.refreshAutoFrameRate() }
+    }
+
     // -----------------------------------------------------------------
     // 播放控制（委托 MpvPlaybackController）
     // -----------------------------------------------------------------
@@ -1636,7 +1649,18 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
             "time-pos" -> _timePos.value = value
             "duration" -> _duration.value = value
             "speed" -> _speed.value = value
+            // 自动帧率：片源帧率一到就按开关投票（Surface API 30+ / 窗口 display mode）
+            "container-fps" -> applyAutoFrameRate(value)
         }
+    }
+
+    /** 按当前内容帧率应用自动帧率；fps<=0 时回读 mpv 属性兜底 */
+    private fun applyAutoFrameRate(fps: Double) {
+        val effective = if (fps > 0) fps else {
+            try { MPVLib.getPropertyDouble("container-fps") ?: 0.0 } catch (_: Throwable) { 0.0 }
+        }
+        if (effective <= 0) return
+        postOnUiThread { mpvView?.refreshAutoFrameRate() }
     }
 
     override fun eventProperty(property: String, value: String) {
@@ -1657,6 +1681,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 userStopped = false
                 val loadedUrl = try { MPVLib.getPropertyString("path") ?: "" } catch (_: Throwable) { "" }
                 playbackController.onFileLoaded(loadedUrl)
+                // 自动帧率：文件加载完成后按最终帧率再投一次票（观测事件可能早于 Surface 就绪）
+                postOnUiThread { mpvView?.refreshAutoFrameRate() }
                 SwitchPerf.markFileLoaded()
                 scheduleFirstFramePerf()
                 _eofReached.value = false

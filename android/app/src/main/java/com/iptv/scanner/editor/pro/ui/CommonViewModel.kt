@@ -390,6 +390,44 @@ internal fun AppViewModel.setColorCompatMode(enabled: Boolean) {
 }
 
 /**
+ * 自动帧率：把「当前是直播还是点播」同步给 [com.iptv.scanner.editor.pro.player.AutoFrameRateController]。
+ *
+ * 只做分类同步，不主动改帧率；具体应用由 mpv 的 container-fps 观测触发。
+ */
+internal fun AppViewModel.startAutoFrameRateTracking() {
+    if (autoFrameRateJob != null) return
+    autoFrameRateJob = viewModelScope.launch {
+        _playbackState.collect { state ->
+            com.iptv.scanner.editor.pro.player.AutoFrameRateController.liveContent = state.mode.isLive
+        }
+    }
+}
+
+/**
+ * 切换自动帧率（直播 / 点播各一个开关，默认关闭）。
+ *
+ * 打开后立即对当前内容生效（不重新 loadfile）：mpv 的 container-fps 变化会触发，
+ * 这里主动补一次，避免停在旧窗口刷新率上。关掉时把窗口刷新率还原成系统默认。
+ */
+internal fun AppViewModel.setAutoFrameRate(live: Boolean, enabled: Boolean) {
+    if (live) {
+        if (_autoFrameRateLive.value == enabled) return
+        userPrefs.setAutoFrameRateLive(enabled)
+        _autoFrameRateLive.value = enabled
+    } else {
+        if (_autoFrameRateVod.value == enabled) return
+        userPrefs.setAutoFrameRateVod(enabled)
+        _autoFrameRateVod.value = enabled
+    }
+    if (mpv.fileLoaded.value) {
+        com.iptv.scanner.editor.pro.player.AutoFrameRateController.liveContent = live
+        mpvSingleton.refreshAutoFrameRateNow()
+    }
+    showOsd("自动帧率（${if (live) "直播" else "点播"}）：${if (enabled) "开启" else "关闭"}")
+    Log.i(AppViewModel.TAG, "自动帧率切换：live=$live enabled=$enabled")
+}
+
+/**
  * 切换“坏包后只解关键帧”（默认关闭）。
  *
  * 关掉后由播放循环在下一个采样点把 vd-lavc-skipframe 还原成进入前的值，

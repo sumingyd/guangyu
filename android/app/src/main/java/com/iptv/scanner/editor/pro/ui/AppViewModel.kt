@@ -1781,6 +1781,24 @@ internal var musicQueueRestored: Boolean = false
     )
     val colorCompatMode: StateFlow<Boolean> = _colorCompatMode.asStateFlow()
 
+    /**
+     * 自动帧率：直播 / 点播各自一个开关，默认关闭。
+     *
+     * 开启后按片源帧率匹配屏幕刷新率（50Hz 片源在 50Hz 面板不再 3:2 抖动）；
+     * 默认关是因为切换显示模式会让 HDMI 重新握手，个别设备会黑屏一下。
+     */
+    internal val _autoFrameRateLive = MutableStateFlow(
+        runCatching { userPrefs.isAutoFrameRateLive() }.getOrDefault(false)
+    )
+    val autoFrameRateLive: StateFlow<Boolean> = _autoFrameRateLive.asStateFlow()
+    internal val _autoFrameRateVod = MutableStateFlow(
+        runCatching { userPrefs.isAutoFrameRateVod() }.getOrDefault(false)
+    )
+    val autoFrameRateVod: StateFlow<Boolean> = _autoFrameRateVod.asStateFlow()
+
+    /** 直播/点播分类跟随播放状态，自动帧率按它选对应开关 */
+    internal var autoFrameRateJob: Job? = null
+
     /** 音乐播放页全屏可视化风格：0=极光频谱 1=环形脉冲 2=粒子流体 3=流动极光 */
     internal val _visualizerStyle = MutableStateFlow(
         runCatching { userPrefs.getMusicVisualizerStyle() }.getOrDefault(3)

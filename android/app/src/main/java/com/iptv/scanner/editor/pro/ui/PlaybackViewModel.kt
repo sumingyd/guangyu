@@ -144,6 +144,7 @@ internal fun AppViewModel.startInitialization() {
             // 协程恢复时 AppViewModel 构造已完成：此时再启动媒体会话投影与自动帧率跟踪。
             // 不能在 init 里同步启动——这些状态流声明在 init 之后，构造期还是 null。
             startMusicSessionBridge()
+            startAutoFrameRateTracking()
 
             // 1. 初始化 Python + ServerContext 单例（在 IO 线程执行，减少主线程压力）
             // 传递 Android 存储路径给 Python：共享目录（需所有文件访问权限）优先，

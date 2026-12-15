@@ -216,6 +216,12 @@ class UserPrefs private constructor() {
     /** 色彩兼容模式（默认关闭，不改变现有用户画面） */
     fun isColorCompatMode(): Boolean = playerSettingsStore.isColorCompatMode()
     fun setColorCompatMode(enabled: Boolean) = playerSettingsStore.setColorCompatMode(enabled)
+
+    /** 自动帧率：直播 / 点播各自开关，默认关闭（切模式会触发 HDMI 重新握手） */
+    fun isAutoFrameRateLive(): Boolean = playerSettingsStore.isAutoFrameRateLive()
+    fun setAutoFrameRateLive(enabled: Boolean) = playerSettingsStore.setAutoFrameRateLive(enabled)
+    fun isAutoFrameRateVod(): Boolean = playerSettingsStore.isAutoFrameRateVod()
+    fun setAutoFrameRateVod(enabled: Boolean) = playerSettingsStore.setAutoFrameRateVod(enabled)
     fun getRtspTransport(): String = playerSettingsStore.getRtspTransport()
     fun setRtspTransport(transport: String) = playerSettingsStore.setRtspTransport(transport)
     fun getExoSurfaceView(): Boolean = playerSettingsStore.getExoSurfaceView()

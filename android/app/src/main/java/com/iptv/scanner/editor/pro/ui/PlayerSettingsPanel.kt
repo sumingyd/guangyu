@@ -780,6 +780,8 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel) {
     val screenLocked by viewModel.screenLock.collectAsState()
     val actualVo by viewModel.actualVo.collectAsState()
     val renderPathReason by viewModel.renderPathReason.collectAsState()
+    val autoFrameRateLive by viewModel.autoFrameRateLive.collectAsState()
+    val autoFrameRateVod by viewModel.autoFrameRateVod.collectAsState()
 
     val exoSurfaceView by viewModel.exoSurfaceView.collectAsState()
     val epgTz by viewModel.epgTimezoneOffset.collectAsState()
@@ -1015,6 +1017,29 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel) {
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
+
+                SettingsGroup("自动帧率") {
+                    SwitchRow(
+                        title = "直播跟随片源帧率",
+                        checked = autoFrameRateLive,
+                        onCheckedChange = { viewModel.setAutoFrameRate(live = true, enabled = it) }
+                    )
+                    AptvRowDivider()
+                    SwitchRow(
+                        title = "点播跟随片源帧率",
+                        checked = autoFrameRateVod,
+                        onCheckedChange = { viewModel.setAutoFrameRate(live = false, enabled = it) }
+                    )
+                    AptvRowDivider()
+                    Text(
+                        text = "开启后按片源帧率匹配屏幕刷新率：50Hz 片源在 50Hz 面板上不再 3:2 抖动。" +
+                            "默认关闭——切换显示模式会让 HDMI 重新握手，个别电视/功放会黑屏一下；" +
+                            "老设备（Android 10 及以下）改走窗口显示模式切换，效果取决于电视是否提供对应刷新率。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }
             }

@@ -117,6 +117,29 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
 
     override fun asView(): View = this
 
+    /**
+     * 自动帧率：读 mpv 的 container-fps，按直播/点播开关决定是否跟随内容帧率。
+     *
+     * Surface 路径（API 30+）与窗口 display mode 路径（老设备）都在
+     * [com.iptv.scanner.editor.pro.player.AutoFrameRateController] 里，
+     * 这里只提供当前的 Surface、上下文与帧号探针。
+     */
+    override fun refreshAutoFrameRate() {
+        val fps = try {
+            MPVLib.getPropertyDouble("container-fps") ?: 0.0
+        } catch (_: Throwable) {
+            0.0
+        }
+        com.iptv.scanner.editor.pro.player.AutoFrameRateController.apply(
+            surface = holder.surface,
+            context = context,
+            fpsHz = fps,
+            frameProbe = {
+                try { MPVLib.getPropertyInt("estimated-frame-number") ?: 0 } catch (_: Throwable) { 0 }
+            },
+        )
+    }
+
     override fun initialize(
         configDir: String,
         cacheDir: String,
@@ -640,6 +663,8 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
 
         // 通知 MpvController 取消 pendingEndFileError，防止旋转后误报断流
         onSurfaceRebuilt?.invoke()
+        // 新 Surface 需要重新投票帧率（Surface.setFrameRate 绑定在具体 Surface 上）
+        refreshAutoFrameRate()
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -722,6 +747,8 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             Log.i(TAG, "surfaceDestroyed: native instance not active, skipping")
             return
         }
+        // Surface 即将销毁：把窗口刷新率还原成系统默认，避免界面页停留在视频帧率上
+        com.iptv.scanner.editor.pro.player.AutoFrameRateController.reset(holder.surface, context)
         // 通知 MpvController 提前设置 suppressFileErrorFlag，
         // 防止 surfaceCreated 重新 loadfile 触发的 END_FILE 事件误报断流
         onSurfaceAboutToDestroy?.invoke()
