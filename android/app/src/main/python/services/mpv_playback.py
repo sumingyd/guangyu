@@ -1314,6 +1314,22 @@ class MpvPlayback:
         except Exception as e:
             self._facade.logger.debug(f"设置网络挂载盘选项失败: {e}")
 
+    def _apply_cache_pause(self, is_live: bool):
+        """cache-pause 分档：直播关，点播开且把恢复阈值收到 1 秒。
+
+        直播缓存见底时 mpv 默认会暂停播放，恢复后延迟一路累积（越看越落后于
+        直播边缘），所以直播固定 cache-pause=no；点播需要欠载暂停，并把
+        cache-pause-wait 从默认 3s 收到 1s，缓冲回来后更快恢复。
+        """
+        try:
+            if is_live:
+                self._facade._set_mpv_string('cache-pause', 'no')
+            else:
+                self._facade._set_mpv_string('cache-pause', 'yes')
+                self._facade._set_mpv_string('cache-pause-wait', '1')
+        except Exception as e:
+            self._facade.logger.debug(f"设置 cache-pause 失败: {e}")
+
     def _setup_protocol_options(self, url, program_duration=0):
         if not self._facade.mpv_handle or not url:
             return
@@ -1326,6 +1342,11 @@ class MpvPlayback:
         is_fcc = is_fcc_url(url)
 
         is_network = is_network_stream_url(u) or '.m3u8' in u
+        # 直播/点播只在这里判一次，缓存分支与 cache-pause 分档共用同一口径
+        is_vod = ('playseek' in u or 'starttime=' in u or 'endtime=' in u or
+                  'catchup' in u or 'timeshift' in u or 'playback' in u)
+        # 本地文件/蓝光原盘/网络挂载盘都按点播处理
+        self._apply_cache_pause(is_live=is_network and not is_vod)
         if u.startswith('bd://'):
             self._facade._setup_bluray_options()
             return
@@ -1383,9 +1404,6 @@ class MpvPlayback:
             self._facade._set_mpv_string('http-proxy', proxy)
             if proxy:
                 self._facade.logger.debug(f"[mpv] http-proxy set: {proxy[:50]}")
-
-        is_vod = ('playseek' in u or 'starttime=' in u or 'endtime=' in u or
-                  'catchup' in u or 'timeshift' in u or 'playback' in u)
 
         cache_secs = max(program_duration, 3600) if program_duration > 0 else 3600
         cache_secs = min(cache_secs, 14400)
