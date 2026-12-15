@@ -1042,11 +1042,39 @@ class EventHandler:
     def closeEvent(self, event):
         """窗口关闭事件"""
         self.shutdown_for_restart()
+        # macOS：清理全部完成后直接以进程级方式退出，连 Qt 的关窗/控件销毁阶段
+        # 一起跳过。crash.log 第 8 条显示主线程停在 app.exec() 内（main.py:304）、
+        # 时间点在"全局资源清理完成"之后，说明销毁阶段仍会踩到 QMenuBar 事件
+        # 过滤器那类空指针；只堵 exec() 返回之后不够。
+        # 在线更新重启走 update_controller._shutdown_before_restart()，不经过
+        # closeEvent，因此不受影响。
+        if self._fast_exit_after_cleanup():
+            return
         event.accept()
         try:
             QApplication.instance().quit()
         except Exception as e:
             logger.debug(f"应用退出失败: {e}")
+
+    @staticmethod
+    def _fast_exit_after_cleanup() -> bool:
+        """清理完成后直接结束进程（仅 macOS）。返回 True 表示已退出。"""
+        if sys.platform != 'darwin':
+            return False
+        try:
+            # 只 import 一次；os 在 macOS 分支才需要
+            import os
+            logger.info("退出清理完成，走进程级快速退出（跳过 Qt 关窗与控件销毁阶段）")
+            for handler in logger.handlers:
+                try:
+                    handler.flush()
+                except Exception:
+                    pass
+            os._exit(0)
+        except Exception as e:
+            logger.debug(f"快速退出失败，回退到正常退出: {e}")
+            return False
+        return True
 
     def shutdown_for_restart(self):
         """执行完整的退出清理（不关闭事件、不退出事件循环）。
