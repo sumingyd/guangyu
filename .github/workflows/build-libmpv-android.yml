@@ -736,6 +736,17 @@ jobs:
                       for l in out.splitlines() if "Rev: " in l and "Name: " in l}
 
           provided = {lib: verdef(os.path.join(art, lib)) for lib in libs}
+          # 打印每个库的 ffmpeg 版本节点，便于在构建日志里直接核对 arm32 是 _63 而不是 _62
+          for lib in libs:
+              if not lib.startswith(("libav", "libsw")):
+                  continue
+              print("  %-20s 导出 %s" % (lib, ",".join(sorted(provided[lib]))))
+          for lib in libs:
+              need = {d: v for d, v in verneed(os.path.join(art, lib)).items()
+                      if d in provided}
+              if need:
+                  print("  %-20s 需要 %s" % (lib, "; ".join(
+                      "%s=%s" % (d, ",".join(sorted(v))) for d, v in sorted(need.items()))))
           bad = []
           for lib in libs:
               for dep, versions in verneed(os.path.join(art, lib)).items():
