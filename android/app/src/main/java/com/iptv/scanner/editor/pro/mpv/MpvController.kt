@@ -505,6 +505,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         } catch (e: Throwable) { true }
     }
 
+    override fun currentHwdec(): String = _hwdecCache
+
     // -----------------------------------------------------------------
     // 日志等级 / 视频信息（门面保留，依赖 StateFlow）
     // -----------------------------------------------------------------

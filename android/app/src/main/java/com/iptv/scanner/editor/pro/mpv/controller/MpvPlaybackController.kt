@@ -368,8 +368,18 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
             Log.i(TAG, "setupProtocolOptions: VOD/catchup 流，跳过 FCC 调优 url=$url")
         }
         try {
-            // 直播探测预算：常规 1MB/0.5s；该 URL 探测失败后的回退轮使用 5MB/5s
-            val fullProbe = url == fullProbeBudgetUrl
+            // 直播探测预算：常规 1MB/0.5s；该 URL 探测失败后的回退轮使用 5MB/5s。
+            //
+            // 硬件解码（mediacodec）必须首播就给完整预算：探测不完整时 lavf 的 mpegts
+            // 解封装拿不到 VPS/SPS/PPS，codecpar.extradata 为空，随后 ffmpeg 的
+            // mediacodec_decode_init() 会直接调用 ff_hevc_decode_extradata(NULL, 0)，
+            // 在 bytestream.h:141 断言 abort（实测电视 4K HEVC + FCC 首播必崩，堆栈
+            // mediacodec_decode_init+0x1b8 → ff_hevc_decode_extradata+0x4f8）。
+            // 这个崩溃点发生在解码器初始化内部，App 侧没有任何回调窗口可以事先拦截，
+            // 唯一确定的做法是不把参数不完整的流交给硬解。软解没有这条路径，
+            // 保持 1MB/0.5s 的低延迟。
+            val hwDecode = runCatching { host.currentHwdec() != "no" }.getOrDefault(true)
+            val fullProbe = url == fullProbeBudgetUrl || hwDecode
             if (!u.startsWith("rtsp://")) {
                 MPVLib.setPropertyString("user-agent", MpvProtocolConstants.USER_AGENT)
             }
@@ -450,11 +460,12 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                     MPVLib.setPropertyString("force-seekable", "yes")
                     MPVLib.setPropertyString("demuxer-seekable-cache", "yes")
                     Log.i(TAG, "TS/UDP/RTP options: probesize=${if (fullProbe) "5M" else "1M"}, " +
-                        "analyzeduration=${if (fullProbe) "5s" else "0.5s"}, readahead=${if (isFcc) 4 else 15}s, fcc=$isFcc")
+                        "analyzeduration=${if (fullProbe) "5s" else "0.5s"}, readahead=${if (isFcc) 4 else 15}s, " +
+                        "fcc=$isFcc, hwdec=$hwDecode")
                 }
                 else -> {
                     MPVLib.setPropertyString("demuxer-lavf-format", "")
-                    if (isFcc) {
+                    if (isFcc && !fullProbe) {
                         MPVLib.setPropertyString("demuxer-lavf-probesize", "1000000")
                         MPVLib.setPropertyString("demuxer-lavf-analyzeduration", probeDur("0.5"))
                         MPVLib.setPropertyString("demuxer-readahead-secs", "4")
@@ -467,7 +478,9 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                     }
                     MPVLib.setPropertyString("cache", "yes")
                     MPVLib.setPropertyString("force-seekable", "yes")
-                    Log.i(TAG, "Generic stream options: probesize=${if (isFcc) "1M" else "5M"}, analyzeduration=${if (isFcc) "0.5s" else "5s"}, readahead=${if (isFcc) "10s" else "15s"}, fcc=$isFcc")
+                    Log.i(TAG, "Generic stream options: probesize=${if (isFcc && !fullProbe) "1M" else "5M"}, " +
+                        "analyzeduration=${probeDur(if (isFcc && !fullProbe) "0.5" else "5")}s, " +
+                        "readahead=${if (isFcc && !fullProbe) "10s" else "15s"}, fcc=$isFcc, hwdec=$hwDecode")
                 }
             }
         } catch (e: Throwable) {

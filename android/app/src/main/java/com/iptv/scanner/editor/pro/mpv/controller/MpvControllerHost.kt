@@ -16,6 +16,8 @@ interface MpvControllerHost {
     fun getMpvView(): MPVViewLike?
     fun isFileLoaded(): Boolean
     fun getCurrentVolume(): Int
+    /** 当前生效的 hwdec（"no" 表示软解），用于按解码路径选择探测预算 */
+    fun currentHwdec(): String
     /** mpv 核心是否已终止（进程内不可恢复），用于拒绝无效播放请求 */
     fun isCoreDead(): Boolean
     /** 向界面暴露「播放器核心不可用」错误（不再静默失败） */
