@@ -1,6 +1,9 @@
 package com.iptv.scanner.editor.pro
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import android.util.Log
 import com.iptv.scanner.editor.pro.data.UserPrefs
@@ -20,14 +23,26 @@ import java.util.Locale
  *
  * 工作原理：
  * 1. 应用启动时调用 [checkPreviousCrash]：检查 "session_alive" 标记文件
- *    - 若内容以 "true" 开头，说明上次没有正常退出（被 SIGSEGV 杀死）
- *    - 将日志缓冲区中的崩溃日志 + 系统缓冲区 dump 保存到崩溃报告目录
- *    - 若上次会话运行在硬解模式，则加入「硬解崩溃设备黑名单」强制软解
+ *    - 若内容以 "true" 开头，说明上次没有正常退出
+ *    - 但「没正常退出」不等于「native 崩溃」：ANR 弹窗后用户点关闭、播放中被系统回收、
+ *      Java 异常（ACRA 已单独记录）都会留下同样的存活标记。只有拿到原生信号证据时才
+ *      保存崩溃报告并拉黑硬解，见 [hasNativeSignalEvidence]
  * 2. 仅在进程真正退出时调用 [markCleanExit]：标记文件写入 "false"
  *    （Activity 因深浅色/语言/密度等配置变化销毁时不得标记，否则同进程内的
  *    后续 native 崩溃会永久漏报）
  * 3. 后台线程周期性 dump logcat（不按 pid 过滤，保留 debuggerd/system 侧栈），
  *    以环形缓冲方式写入临时文件，避免孤儿进程与无限增长
+ *
+ * 原生信号证据（两条来源，互相补充）：
+ * - Android 11+：ActivityManager.getHistoricalProcessExitReasons() 给出上次退出原因。
+ *   REASON_CRASH_NATIVE 直接算原生崩溃；REASON_ANR / ANR 后用户关闭（REASON_USER_REQUESTED）/
+ *   REASON_LOW_MEMORY / REASON_CRASH 一律不算。
+ *   注意 REASON_EXIT_SELF 不能一概当正常退出：实测索尼 Android 12 电视上 ffmpeg abort()
+ *   被本应用信号处理器接住后自行退出，系统记成 EXIT_SELF(status=1) 且无 tombstone，
+ *   因此 EXIT_SELF/SIGNALED 还需配合信号处理器写出的崩溃文件才算证据
+ * - Android 10 及以下没有该接口：只认 [NativeSignalHandler] 在信号发生瞬间写下的
+ *   crash-reports/crash_native_*.txt，且文件时间必须晚于本会话开始时间
+ *   （会话开始时在标记文件里记了 start=，早于它的崩溃文件属于更早的会话）
  *
  * 崩溃报告保存路径：getFilesDir()/crash-reports/crash_<timestamp>.txt
  *
@@ -60,6 +75,9 @@ object NativeCrashLogger {
     /** 每次从系统缓冲区 dump 的行数（不按 pid 过滤，含 debuggerd/system 日志） */
     private const val DUMP_LINES = 800
 
+    /** 黑名单已切换到「原生信号证据」判定的标记（用于一次性清理旧误判记录） */
+    private const val KEY_BLACKLIST_EVIDENCE_RULE = "hwdec_blacklist_evidence_rule"
+
     @Volatile
     private var collectorRunning = false
 
@@ -90,60 +108,172 @@ object NativeCrashLogger {
 
     /**
      * 检查上次会话是否异常退出。
-     * 若 session_alive 文件内容以 "true" 开头，说明上次没有调用 markCleanExit（被 native 崩溃杀死）。
+     * session_alive 文件内容以 "true" 开头只说明上次没有调用 markCleanExit；
+     * 是否属于原生信号崩溃还要看证据（[hasNativeSignalEvidence]），证据不足时既不写崩溃报告、
+     * 也不拉黑硬解——ANR 后用户点关闭、播放中被系统回收都会留下同样的存活标记。
      */
     private fun checkPreviousCrash(context: Context) {
         try {
+            val p = prefs(context)
+            clearLegacyBlacklistOnce(p)
+
             val sessionFile = File(context.filesDir, SESSION_FILE)
-            if (sessionFile.exists()) {
-                val content = sessionFile.readText().trim()
-                if (content.startsWith("true")) {
-                    // playing=0 表示上次退出时并不在播放：更可能是按 Home 后被系统回收，
-                    // 不是硬解 native 崩溃。此时不写崩溃报告、也不拉黑硬解。
-                    // 旧格式没有 playing=，按原来的崩溃处理，避免升级后漏掉真实崩溃。
-                    val playingFlag = if (content.contains("playing=")) {
-                        content.substringAfter("playing=").substringBefore("|").trim()
-                    } else {
-                        null
-                    }
-                    if (playingFlag == "0") {
-                        Log.i(TAG, "previous session ended while idle (likely background kill), " +
-                            "skip crash report and hwdec blacklist")
-                    } else {
-                        // 上次会话异常退出（native 崩溃），保存日志缓冲区 + 系统缓冲区 dump
-                        saveCrashReport(context)
-                        // 上次会话是硬解：说明该 vo+hwdec 组合可能导致 native 崩溃，
-                        // 加入设备黑名单（按组合记录），本次会话强制软解（用户手动切回硬解时解除）
-                        val crashedHwdec = content.substringAfter("hwdec=", "")
-                            .substringBefore("|").trim()
-                        val crashedVo = content.substringAfter("vo=", "")
-                            .substringBefore("|").trim()
-                        if (crashedHwdec.isNotEmpty() && crashedHwdec != "no") {
-                            // 直接写 SharedPreferences：此时 UserPrefs 门面尚未 init
-                            prefs(context).edit()
-                                .putBoolean(PlayerSettingsStore.KEY_HWDEC_CRASH_BLACKLIST, true)
-                                // 旧格式没有 vo=：不写组合，由 isHwdecComboBlacklisted 按遗留规则
-                                // 只挡 gpu+auto-copy，避免历史 auto-copy 崩溃挡住新的直写 Surface 方案
-                                .apply {
-                                    if (crashedVo.isNotEmpty()) {
-                                        putString(
-                                            PlayerSettingsStore.KEY_HWDEC_CRASH_COMBO,
-                                            "$crashedVo|$crashedHwdec"
-                                        )
-                                    } else {
-                                        remove(PlayerSettingsStore.KEY_HWDEC_CRASH_COMBO)
-                                    }
-                                }
-                                .apply()
-                            Log.w(TAG, "previous session crashed with vo=${crashedVo.ifEmpty { "?" }} " +
-                                "hwdec=$crashedHwdec, this combo blacklisted for this device")
+            if (!sessionFile.exists()) return
+            val content = sessionFile.readText().trim()
+            if (!content.startsWith("true")) return
+
+            val playingFlag = if (content.contains("playing=")) {
+                content.substringAfter("playing=").substringBefore("|").trim()
+            } else {
+                null
+            }
+            val sessionStart = content.substringAfter("start=", "")
+                .substringBefore("|").trim().toLongOrNull() ?: 0L
+
+            if (!hasNativeSignalEvidence(context, sessionStart)) {
+                Log.i(TAG, "previous session ended without native signal evidence " +
+                    "(playing=$playingFlag), skip crash report and hwdec blacklist")
+                return
+            }
+
+            // 上次会话确实是原生信号崩溃：保存日志缓冲区 + 系统缓冲区 dump
+            saveCrashReport(context)
+
+            if (playingFlag == "0") {
+                // 崩溃时并不在播放：硬解没有参与，拉黑硬解没有依据
+                Log.i(TAG, "native crash happened while idle, keep crash report but skip hwdec blacklist")
+                return
+            }
+
+            // 上次会话是硬解：说明该 vo+hwdec 组合导致原生崩溃，
+            // 加入设备黑名单（按组合记录），本次会话强制软解（用户手动切回硬解时解除）
+            val crashedHwdec = content.substringAfter("hwdec=", "").substringBefore("|").trim()
+            val crashedVo = content.substringAfter("vo=", "").substringBefore("|").trim()
+            if (crashedHwdec.isNotEmpty() && crashedHwdec != "no") {
+                // 直接写 SharedPreferences：此时 UserPrefs 门面尚未 init
+                p.edit()
+                    .putBoolean(PlayerSettingsStore.KEY_HWDEC_CRASH_BLACKLIST, true)
+                    // 旧格式没有 vo=：不写组合，由 isHwdecComboBlacklisted 按遗留规则
+                    // 只挡 gpu+auto-copy，避免历史 auto-copy 崩溃挡住新的直写 Surface 方案
+                    .apply {
+                        if (crashedVo.isNotEmpty()) {
+                            putString(
+                                PlayerSettingsStore.KEY_HWDEC_CRASH_COMBO,
+                                "$crashedVo|$crashedHwdec"
+                            )
+                        } else {
+                            remove(PlayerSettingsStore.KEY_HWDEC_CRASH_COMBO)
                         }
                     }
-                }
+                    .apply()
+                Log.w(TAG, "previous session crashed with vo=${crashedVo.ifEmpty { "?" }} " +
+                    "hwdec=$crashedHwdec, this combo blacklisted for this device")
             }
         } catch (e: Exception) {
             Log.w(TAG, "checkPreviousCrash failed: ${e.message}")
         }
+    }
+
+    /**
+     * 上次进程死亡是否有「原生信号崩溃」证据。
+     *
+     * @param sessionStart 上次会话开始时间（epoch 毫秒，0 表示旧格式标记文件没记）
+     */
+    private fun hasNativeSignalEvidence(context: Context, sessionStart: Long): Boolean {
+        val report = nativeCrashReportOfSession(context, sessionStart)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val exit = lastExit(context, sessionStart)
+            if (exit != null) {
+                val native = when (exit.reason) {
+                    // debuggerd 直接判定为原生崩溃，最干净的一种
+                    ApplicationExitInfo.REASON_CRASH_NATIVE -> true
+                    // 实测（索尼 Android 12 电视）：ffmpeg abort() 被本应用的信号处理器接住后
+                    // 自行退出，进程以 status=1 正常退出，系统记成 EXIT_SELF 而不是 CRASH_NATIVE，
+                    // 也不产生 tombstone。这类真崩溃只能靠信号处理器当场写下的
+                    // crash_native_*.txt 认出来，光看 reason 会漏判成「正常退出」
+                    ApplicationExitInfo.REASON_EXIT_SELF,
+                    ApplicationExitInfo.REASON_SIGNALED ->
+                        exit.status != 0 && report != null
+                    // ANR（含 ANR 弹窗后用户点关闭，系统记成 USER_REQUESTED）、
+                    // 后台回收、Java 异常崩溃都不算原生信号崩溃
+                    else -> false
+                }
+                Log.i(TAG, "last exit reason=${exitReasonName(exit.reason)} status=${exit.status} " +
+                    "report=${report?.name ?: "none"} -> nativeCrash=$native")
+                return native
+            }
+        }
+        // Android 10 及以下没有退出原因接口：只认信号处理器当场写下的 crash_native_*.txt
+        if (sessionStart <= 0L) {
+            Log.i(TAG, "session start unknown (legacy session file), refuse to blacklist without evidence")
+            return false
+        }
+        Log.i(TAG, "native crash report evidence=${report?.name ?: "none"} (sessionStart=$sessionStart)")
+        return report != null
+    }
+
+    /**
+     * 本会话期间由 [NativeSignalHandler] 写出的原生信号崩溃报告。
+     * 早于会话开始的属于历史崩溃，不能拿来拉黑。
+     */
+    private fun nativeCrashReportOfSession(context: Context, sessionStart: Long): File? {
+        if (sessionStart <= 0L) return null
+        return newestNativeCrashReport(context)?.takeIf { it.lastModified() >= sessionStart - 2000 }
+    }
+
+    /** 读取系统记录的最近一次进程退出信息（API 30+），失败返回 null 由文件证据兜底 */
+    private fun lastExit(context: Context, sessionStart: Long): ApplicationExitInfo? {
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return null
+            val exits = am.getHistoricalProcessExitReasons(context.packageName, 0, 8)
+            // 只取本会话之后（或时间未知时取最新）的那条
+            exits
+                .filter { sessionStart <= 0L || it.timestamp >= sessionStart }
+                .maxByOrNull { it.timestamp }
+        } catch (e: Exception) {
+            Log.w(TAG, "getHistoricalProcessExitReasons failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun exitReasonName(reason: Int): String = when (reason) {
+        ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
+        ApplicationExitInfo.REASON_CRASH -> "CRASH"
+        ApplicationExitInfo.REASON_ANR -> "ANR"
+        ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_REQUESTED"
+        ApplicationExitInfo.REASON_USER_STOPPED -> "USER_STOPPED"
+        ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
+        ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+        ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
+        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INIT_FAILURE"
+        ApplicationExitInfo.REASON_OTHER -> "OTHER"
+        else -> "reason#$reason"
+    }
+
+    /** 最新的原生信号崩溃报告（[NativeSignalHandler] 写出的 crash_native_*.txt） */
+    private fun newestNativeCrashReport(context: Context): File? {
+        return File(context.filesDir, CRASH_DIR).listFiles()
+            ?.filter { it.isFile && it.name.startsWith("crash_native_") }
+            ?.maxByOrNull { it.lastModified() }
+    }
+
+    /**
+     * 旧判定只看「会话标记 + 播放中」，会把 ANR 弹窗后用户点关闭、播放中被系统回收
+     * 也当成硬解崩溃写进黑名单（现场日志里 vo=gpu + hwdec=mediacodec 就是这样被误判的）。
+     * 新判定只认原生信号证据，升级时把这类没有证据的旧记录清掉一次；
+     * 若设备真的还会崩，下次启动会按证据重新拉黑。
+     */
+    private fun clearLegacyBlacklistOnce(p: SharedPreferences) {
+        if (p.getBoolean(KEY_BLACKLIST_EVIDENCE_RULE, false)) return
+        p.edit().putBoolean(KEY_BLACKLIST_EVIDENCE_RULE, true).apply()
+        val hadBlacklist = p.getBoolean(PlayerSettingsStore.KEY_HWDEC_CRASH_BLACKLIST, false) ||
+            p.contains(PlayerSettingsStore.KEY_HWDEC_CRASH_COMBO)
+        if (!hadBlacklist) return
+        p.edit()
+            .putBoolean(PlayerSettingsStore.KEY_HWDEC_CRASH_BLACKLIST, false)
+            .remove(PlayerSettingsStore.KEY_HWDEC_CRASH_COMBO)
+            .apply()
+        Log.i(TAG, "legacy hwdec blacklist cleared: written before evidence-based rule")
     }
 
     /**
@@ -320,27 +450,28 @@ object NativeCrashLogger {
     /**
      * 记录当前生效的 vo+hwdec 组合，供下次启动判断「哪条渲染/解码路径导致崩溃」。
      * 按频道切换 vo/hwdec 时也会更新，保证崩溃时记录的是真实生效值。
-     * 保留已有的 playing 标记，避免切换时把「播放中」误清成空闲。
+     * 保留已有的 playing 与 start 标记，避免切换时把「播放中」「会话开始时间」冲掉。
      */
     fun setActiveDecode(context: Context, vo: String, hwdec: String) {
         try {
             val appContext = context.applicationContext
             val file = File(appContext.filesDir, SESSION_FILE)
-            val playing = try {
+            var playing = "0"
+            var start = 0L
+            try {
                 if (file.exists()) {
                     val content = file.readText()
                     if (content.startsWith("true")) {
-                        content.substringAfter("playing=", "0").substringBefore("|").trim()
-                    } else {
-                        "0"
+                        playing = content.substringAfter("playing=", "0").substringBefore("|").trim()
+                        start = content.substringAfter("start=", "0").substringBefore("|").trim().toLongOrNull() ?: 0L
                     }
-                } else {
-                    "0"
                 }
             } catch (_: Throwable) {
-                "0"
             }
-            file.writeText("true|vo=$vo|hwdec=$hwdec|playing=${playing.ifEmpty { "0" }}")
+            if (start <= 0L) start = System.currentTimeMillis()
+            file.writeText(
+                "true|vo=$vo|hwdec=$hwdec|playing=${playing.ifEmpty { "0" }}|start=$start"
+            )
         } catch (e: Exception) {
             Log.w(TAG, "setActiveDecode failed: ${e.message}")
         }
@@ -362,9 +493,11 @@ object NativeCrashLogger {
             if (!content.startsWith("true")) return
             val hwdec = content.substringAfter("hwdec=", "unknown").substringBefore("|").trim()
             val vo = content.substringAfter("vo=", "unknown").substringBefore("|").trim()
+            val start = content.substringAfter("start=", "0").substringBefore("|").trim()
+                .toLongOrNull() ?: System.currentTimeMillis()
             file.writeText(
                 "true|vo=${vo.ifEmpty { "unknown" }}|hwdec=${hwdec.ifEmpty { "unknown" }}" +
-                    "|playing=${if (active) 1 else 0}"
+                    "|playing=${if (active) 1 else 0}|start=$start"
             )
         } catch (e: Exception) {
             Log.w(TAG, "setPlaybackActive failed: ${e.message}")
@@ -372,8 +505,9 @@ object NativeCrashLogger {
     }
 
     /**
-     * 标记本次会话为 "alive"（未正常退出），并记录当前 hwdec 设置。
-     * 若下次启动时此标记仍以 "true" 开头，说明本次被 native 崩溃杀死。
+     * 标记本次会话为 "alive"（未正常退出），并记录当前 hwdec 设置与会话开始时间。
+     * 下次启动时若此标记仍以 "true" 开头，说明上次没走正常退出流程，
+     * 是否属于原生崩溃再按证据判定（ANR / 系统回收不会走到黑名单）。
      */
     private fun markSessionAlive(context: Context) {
         try {
@@ -391,7 +525,10 @@ object NativeCrashLogger {
             } catch (e: Exception) {
                 "unknown"
             }
-            File(context.filesDir, SESSION_FILE).writeText("true|vo=$vo|hwdec=$hwdec|playing=0")
+            // start= 记录会话开始时间（epoch 毫秒）：下次启动判定崩溃文件是否属于本次会话
+            File(context.filesDir, SESSION_FILE).writeText(
+                "true|vo=$vo|hwdec=$hwdec|playing=0|start=${System.currentTimeMillis()}"
+            )
         } catch (e: Exception) {
             Log.w(TAG, "markSessionAlive failed: ${e.message}")
         }
