@@ -688,20 +688,16 @@ def _screen_monitor_path(screen_name):
     return None
 
 
-def get_windows_display_peak_luminance(screen_name=None):
-    """显示器实际 HDR 峰值亮度（nits）；取不到返回 None。
+def get_windows_display_peak_sources(screen_name=None):
+    """分别返回面板自我声明的峰值（EDID）与驱动报告的峰值（DXGI）。
 
-    screen_name 为播放窗口所在显示器名（Qt 的 QScreen.name()，形如 \\\\.\\DISPLAY1）。
+    两者经常不一致：同一台 BenQ EW2780U，EDID 的 CTA-861 HDR 静态元数据声明
+    358.9nit，DXGI 1.6 的 MaxLuminance 报 570nit。570 是驱动/面板给的上限参考，
+    按它下发会让大量画面顶到 SDR 白点以上、由显示器再压一次；EDID 值才是这台
+    面板能做到的峰值。因此 target-peak 一类的决策以 EDID 优先，DXGI 只作上限参考
+    与 EDID 缺失时的兜底。
 
-    回退顺序：
-    1. DXGI 1.6 MaxLuminance，按 DeviceName 匹配播放窗口所在输出；
-    2. 同一份 DXGI 结果里第一台峰值有效的显示器（老行为，保持不变）；
-    3. DXGI 不可用时读 EDID CTA-861 HDR 静态元数据的最大亮度，
-       按 DISPLAYCONFIG monitorDevicePath 精确匹配注册表条目；
-    4. 所有 EDID 峰值唯一一致时取该值；
-    5. 都没有返回 None，由调用方沿用 1000 的安全默认，不猜一个数。
-
-    结果缓存 30 秒；查询失败缓存空结果，避免每次播放重复枚举。
+    返回 {'edid': float|None, 'dxgi': float|None}，按播放窗口所在输出匹配。
     """
     import time
     global _win_peak_cache, _win_peak_time
@@ -715,44 +711,67 @@ def get_windows_display_peak_luminance(screen_name=None):
 
     cache = _win_peak_cache if isinstance(_win_peak_cache, dict) else {}
     dxgi = cache.get('dxgi') or []
-
-    if screen_name and dxgi:
-        key = str(screen_name).strip().lower()
-        for name, peak in dxgi:
-            gdi = str(name).strip().lower()
-            if key == gdi or key in gdi or gdi in key:
-                logger.info(f"显示器峰值(DXGI/{screen_name}): {peak:.0f}nit")
-                return peak
-
-    if dxgi:
-        logger.info(f"显示器峰值(DXGI/{dxgi[0][0]}): {dxgi[0][1]:.0f}nit")
-        return dxgi[0][1]
-
     edid = cache.get('edid') or []
-    if not edid:
-        return None
 
-    path = _screen_monitor_path(screen_name)
-    if path:
-        parts = path.split('#')
-        if len(parts) >= 3:
-            hwid = parts[1].strip().lower()
-            inst = parts[2].strip().lower()
-            for entry in edid:
-                if (str(entry.get('hwid')).strip().lower() == hwid
-                        and str(entry.get('instance')).strip().lower() == inst):
-                    peak = float(entry['peak'])
-                    logger.info(
-                        f"显示器峰值(EDID/{entry['hwid']}/{entry['instance']}): "
-                        f"{peak:.0f}nit")
-                    return peak
+    dxgi_peak = None
+    if dxgi:
+        if screen_name:
+            key = str(screen_name).strip().lower()
+            for name, peak in dxgi:
+                gdi = str(name).strip().lower()
+                if key == gdi or key in gdi or gdi in key:
+                    dxgi_peak = float(peak)
+                    break
+        if dxgi_peak is None:
+            # 多屏型号不同时按名字匹配不到就退回第一台，保持原有兜底行为
+            dxgi_peak = float(dxgi[0][1])
 
-    values = {round(float(e['peak']), 1) for e in edid}
-    if len(values) == 1:
-        value = values.pop()
-        logger.info(f"显示器峰值(EDID/唯一值): {value:.0f}nit")
-        return value
-    logger.debug(f"EDID 峰值无法唯一定位（{len(values)} 种取值），按取不到处理")
+    edid_peak = None
+    if edid:
+        path = _screen_monitor_path(screen_name)
+        if path:
+            parts = path.split('#')
+            if len(parts) >= 3:
+                hwid = parts[1].strip().lower()
+                inst = parts[2].strip().lower()
+                for entry in edid:
+                    if (str(entry.get('hwid')).strip().lower() == hwid
+                            and str(entry.get('instance')).strip().lower() == inst):
+                        edid_peak = float(entry['peak'])
+                        break
+        if edid_peak is None:
+            # 只有一台显示器、或多个条目给出同一个值时才能确定归属
+            values = {round(float(e['peak']), 1) for e in edid}
+            if len(values) == 1:
+                edid_peak = values.pop()
+    return {'edid': edid_peak, 'dxgi': dxgi_peak}
+
+
+def get_windows_display_peak_luminance(screen_name=None):
+    """显示器实际 HDR 峰值亮度（nits）；取不到返回 None。
+
+    screen_name 为播放窗口所在显示器名（Qt 的 QScreen.name()，形如 \\\\.\\DISPLAY1）。
+
+    回退顺序：
+    1. EDID CTA-861 HDR 静态元数据的最大亮度（面板自己声明的可实现峰值），
+       按 DISPLAYCONFIG monitorDevicePath 精确匹配注册表条目；
+    2. 所有 EDID 峰值唯一一致时取该值；
+    3. DXGI 1.6 MaxLuminance（驱动上报，常高于面板能力，只作 EDID 缺失时的兜底）；
+    4. 都没有返回 None，由调用方沿用 1000 的安全默认，不猜一个数。
+
+    结果缓存 30 秒；查询失败缓存空结果，避免每次播放重复枚举。
+    """
+    sources = get_windows_display_peak_sources(screen_name)
+    edid = sources.get('edid')
+    if edid and edid > 0:
+        logger.info(f"显示器峰值(EDID/{screen_name or '当前屏'}): {edid:.0f}nit")
+        return edid
+    dxgi = sources.get('dxgi')
+    if dxgi and dxgi > 0:
+        logger.info(
+            f"显示器峰值(DXGI回退/{screen_name or '当前屏'}): {dxgi:.0f}nit")
+        return dxgi
+    logger.debug("显示器峰值取不到（EDID 与 DXGI 均不可用）")
     return None
 
 
