@@ -168,6 +168,20 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             } catch (e: Throwable) {
                 Log.w(TAG, "initialize: reuse setPropertyString failed: ${e.message}")
             }
+            // 本会话已判定 vo=gpu 黑帧：重建时让 gpu VO 以 dumb mode（直接渲染，
+            // 跳过 ra_gl 的离屏 FBO 合成）重新初始化。只在内存里，不落盘。
+            if (sessionGpuDumbMode && vo == "gpu") {
+                try {
+                    MPVLib.setPropertyString("options/gpu-dumb-mode", "yes")
+                    Log.i(
+                        TAG,
+                        "initialize: reuse with gpu-dumb-mode=yes " +
+                            "(readback=${MPVLib.getPropertyString("options/gpu-dumb-mode")})"
+                    )
+                } catch (e: Throwable) {
+                    Log.w(TAG, "initialize: set gpu-dumb-mode failed: ${e.message}")
+                }
+            }
             // 清除 filePath，防止 surfaceCreated 走 filePath 分支加载旧路径
             filePath = null
             // 恢复旋转前的播放路径：destroy() 时保存了 path，
@@ -212,6 +226,10 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         // gpu / gpu-next 路径启用 PBO 上传：减少每帧 glTexImage2D 的同步拷贝开销。
         if (vo == "gpu" || vo == "gpu-next") {
             setOptionChecked("opengl-pbo", "yes")
+        }
+        // vo=gpu 黑帧兜底：本会话已判黑时，直接以 dumb mode 初始化
+        if (sessionGpuDumbMode && vo == "gpu") {
+            setOptionChecked("gpu-dumb-mode", "yes")
         }
         // 记录本次会话实际生效的 hwdec：进程若因硬解 teardown native 崩溃，
         // 下次启动据此把该设备加入硬解黑名单
@@ -728,6 +746,13 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         /** 布局 nudge：最多推 30 次、每次间隔 100ms（surface 到位即停） */
         private const val SURFACE_NUDGE_MAX = 30
         private const val SURFACE_NUDGE_INTERVAL_MS = 100L
+
+        /**
+         * 本会话已判定 vo=gpu 黑帧（PixelCopy 判据），之后重建的 gpu VO 都带
+         * gpu-dumb-mode=yes。只在内存里，不写配置，下次启动重新按像素判定。
+         */
+        @Volatile
+        var sessionGpuDumbMode: Boolean = false
 
         internal val sharedState = MpvInstanceState()
 

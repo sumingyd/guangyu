@@ -3,6 +3,7 @@ package com.iptv.scanner.editor.pro.mpv
 import android.content.Context
 import android.os.Looper
 import android.util.Log
+import android.view.SurfaceView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import `is`.xyz.mpv.MPVLib
@@ -140,12 +141,58 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
 
     /** VO 健康检查（每个文件只做一次） */
     private var voHealthCheckRunnable: Runnable? = null
-
     /** VO 弱判定（无视频轨/无渲染帧）延时任务 */
     private var voWeakCheckRunnable: Runnable? = null
 
     /** 「只有音频轨、没有视频」独立判定任务（与 vo-configured 无关） */
     private var noVideoCheckRunnable: Runnable? = null
+
+    /**
+     * vo=gpu 黑帧兜底：PixelCopy 抓 SurfaceView 实际像素，连续 3s 纯黑才切换。
+     * 只对 vo=gpu 生效，每次会话最多切换一次。
+     */
+    private val gpuBlackWatchdog = GpuBlackWatchdog(object : GpuBlackWatchdog.Host {
+        override fun surfaceView(): SurfaceView? = mpvView?.asView() as? SurfaceView
+
+        override fun applyGpuDumbMode(): Boolean {
+            return try {
+                MPVView.sessionGpuDumbMode = true
+                // 先写运行期选项，rebuild 走到 initialize 时还会再写一次（新实例）
+                try {
+                    MPVLib.setPropertyString("options/gpu-dumb-mode", "yes")
+                } catch (e: Throwable) {
+                    Log.w(TAG, "gpu-black: set gpu-dumb-mode failed: ${e.message}")
+                }
+                val rebuilt = rebuildWithVo("gpu", _hwdecCache)
+                if (!rebuilt) {
+                    mpvView?.reattachSurfaceWithVo("gpu")
+                    val path = try { MPVLib.getPropertyString("path") } catch (_: Throwable) { null }
+                    if (!path.isNullOrEmpty()) mpvView?.playFile(path)
+                }
+                _voCache = "gpu"
+                _actualVo.value = "gpu"
+                Log.i(TAG, "gpu-black: applied vo=gpu + gpu-dumb-mode=yes, rebuilt=$rebuilt")
+                true
+            } catch (e: Throwable) {
+                Log.e(TAG, "gpu-black: apply gpu-dumb-mode failed", e)
+                false
+            }
+        }
+
+        override fun applyGpuNext(): Boolean {
+            return try {
+                applyVoSwitch("gpu-next", _hwdecCache)
+                Log.i(TAG, "gpu-black: applied vo=gpu-next")
+                true
+            } catch (e: Throwable) {
+                Log.e(TAG, "gpu-black: apply gpu-next failed", e)
+                false
+            }
+        }
+
+        override fun canRun(): Boolean =
+            try { !UserPrefs.getInstance().isTvEmbedRequired() } catch (_: Throwable) { true }
+    })
 
     /** 换台首帧耗时打点任务 */
     private var firstFramePerfRunnable: Runnable? = null
@@ -307,6 +354,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     }
 
     override fun detach() {
+        gpuBlackWatchdog.cancel()
         val v = mpvView
         if (v != null) {
             // 清空全部回调：旧 View 的 surfaceDestroyed 仍可能晚于 detach 触发，
@@ -1202,6 +1250,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     }
 
     override fun playFile(url: String) {
+        // 新一次加载：停掉上一路的黑帧采样，避免换台黑场被计入连续黑帧
+        gpuBlackWatchdog.cancel()
         if (isCoreDead()) {
             Log.e(TAG, "playFile: mpv core is dead, refusing loadfile $url")
             postOnUiThread { onFileError?.invoke() }
@@ -1285,6 +1335,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     override fun stop() {
         // 用户主动停止：随后的 END_FILE 不应被当作播放错误
         userStopped = true
+        gpuBlackWatchdog.cancel()
         firstFramePerfRunnable?.let { mpvView?.asView()?.removeCallbacks(it) }
         firstFramePerfRunnable = null
         SwitchPerf.markAbort("user-stop")
@@ -1652,6 +1703,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 }
 
                 scheduleVoHealthCheck()
+                // vo=gpu 黑帧兜底：只看屏幕侧像素，不依赖 mpv 日志/属性
+                gpuBlackWatchdog.start()
                 // 与 vo 无关的「只有音频轨」判定：必须独立于健康检查，
                 // 否则 gpu 路径 vo-configured=true 时永远不会重探
                 scheduleNoVideoTrackCheck()
