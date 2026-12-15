@@ -324,6 +324,14 @@ class MpvPlayerController(QObject):
     def play(self, url, channel_name=None, program_duration=0, **kwargs):
         return self._playback.play(url, channel_name, program_duration, **kwargs)
 
+    def prefetch_next(self, url, label=''):
+        """换台预取：把下一个频道 append 到播放列表做预读（不打断当前播放）。"""
+        return self._playback.prefetch_next(url, label)
+
+    def clear_prefetch(self, reason=''):
+        """清空换台预取，释放预读占用的那条连接。"""
+        return self._playback.clear_prefetch(reason)
+
     def stop(self):
         return self._playback.stop()
 

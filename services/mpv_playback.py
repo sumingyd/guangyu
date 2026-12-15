@@ -91,6 +91,8 @@ class MpvPlayback:
         # 首帧耗时：从发起 loadfile 到首次拿到有效播放位置
         self._load_started_at = 0.0
         self._first_frame_ms = 0
+        # 换台预取槽：{url, mpv_url, label, armed_at}，同一时刻最多一条
+        self._prefetch_slot = None
 
     @staticmethod
     def _render_diag_enabled():
@@ -1405,6 +1407,9 @@ class MpvPlayback:
             if proxy:
                 self._facade.logger.debug(f"[mpv] http-proxy set: {proxy[:50]}")
 
+        is_vod = ('playseek' in u or 'starttime=' in u or 'endtime=' in u or
+                  'catchup' in u or 'timeshift' in u or 'playback' in u)
+
         cache_secs = max(program_duration, 3600) if program_duration > 0 else 3600
         cache_secs = min(cache_secs, 14400)
         max_bytes_mib = min(max(cache_secs * 2 // 60, 256), 4096)
@@ -2142,6 +2147,155 @@ class MpvPlayback:
         except Exception as e:
             self._facade.logger.error(f"暂停播放失败: {str(e)}")
 
+    # ==================== 换台预取 ====================
+    #
+    # mpv 的 prefetch-playlist=yes 只对“播放列表里的下一条”生效，它本身不会预读
+    # 任何东西：必须真的把邻居条目 append 进播放列表，否则这个开关等于没开。
+    # 这里只维护一个预取槽（同一时刻最多一条），换台命中时走 playlist-next
+    # 省掉一次拉流握手，未命中或校验失败立刻回退 loadfile。
+
+    def _playlist_filenames(self) -> dict:
+        """读取播放列表：{索引: 条目路径}。读取失败返回空字典。"""
+        if not self._facade.mpv_handle or self._facade._terminated:
+            return {}
+        node = _mpv_get_property_node(self._facade.mpv_handle, 'playlist')
+        if not isinstance(node, dict):
+            return {}
+        result = {}
+        for key, entry in node.items():
+            if not isinstance(entry, dict):
+                continue
+            try:
+                index = int(key)
+            except (TypeError, ValueError):
+                continue
+            result[index] = entry.get('filename') or ''
+        return result
+
+    def prefetch_next(self, url, label=''):
+        """把下一个频道 append 进播放列表做预读（不打断当前播放）。
+
+        返回 True 表示预取条目已就位。
+        """
+        facade = self._facade
+        if not url or facade._terminated or not facade.mpv_handle:
+            return False
+        mpv_url = facade._normalize_url(url)
+        if not is_network_stream_url(mpv_url.lower()):
+            return False
+        if mpv_url == (facade.current_url or ''):
+            return False
+        slot = self._prefetch_slot
+        if slot and slot.get('mpv_url') == mpv_url:
+            return True
+        # 换目标：先摘掉旧条目，播放列表里始终只有一条预取
+        self.clear_prefetch('replace')
+        with facade._lock:
+            if not facade.mpv_handle or facade._terminated:
+                return False
+            ret = _mpv_send_command(facade.mpv_handle, ['loadfile', mpv_url, 'append'])
+        if ret < 0:
+            facade.logger.warning(f"换台预取追加失败: ret={ret} url={mpv_url[:80]}")
+            return False
+        self._prefetch_slot = {
+            'url': url,
+            'mpv_url': mpv_url,
+            'label': label or url,
+            'armed_at': time.monotonic(),
+        }
+        # 播放列表里有下一条时，keep-open=yes 会让当前流 EOF 后自动前进到预取条目
+        # （实测 mpv 0.41：8 秒片源播完直接跳到了下一条）。预取期间切成 always，
+        # 让 EOF 只产生 eof-reached，交给上层走原有的断流重连，不擅自换台。
+        self._facade._set_mpv_string('keep-open', 'always')
+        facade.logger.info(f"换台预取: 已追加下一条 {label or ''} {mpv_url[:80]}")
+        return True
+
+    def clear_prefetch(self, reason=''):
+        """清空预取条目，释放它为预读占用的那条连接。"""
+        slot = self._prefetch_slot
+        if not slot:
+            return
+        self._prefetch_slot = None
+        self._restore_keep_open()
+        index = self._prefetch_entry_index_for(slot)
+        if index is None:
+            return
+        facade = self._facade
+        if not facade.mpv_handle or facade._terminated:
+            return
+        with facade._lock:
+            if not facade.mpv_handle or facade._terminated:
+                return
+            _mpv_send_command(facade.mpv_handle, ['playlist-remove', str(index)])
+        facade.logger.debug(
+            f"换台预取已清空({reason or 'unknown'}): {slot.get('label', '')}")
+
+    def _restore_keep_open(self):
+        """预取收尾：keep-open 回到普通值，恢复正常的结束语义。"""
+        self._facade._set_mpv_string('keep-open', 'yes')
+
+    def _prefetch_entry_index_for(self, slot):
+        """按槽内容查播放列表索引（清空/校验时定位条目）。"""
+        target = (slot or {}).get('mpv_url')
+        if not target:
+            return None
+        pos = self._facade._get_mpv_property_int('playlist-pos')
+        for index, filename in self._playlist_filenames().items():
+            if index == pos:
+                continue
+            if filename == target:
+                return index
+        return None
+
+    def match_prefetch(self, url):
+        """换台目标正好落在预取槽时返回槽信息（不清槽，由 _play_prefetched 收尾）。"""
+        slot = self._prefetch_slot
+        if not slot:
+            return None
+        if slot.get('mpv_url') != self._facade._normalize_url(url):
+            return None
+        return slot
+
+    def _play_prefetched(self, slot, mpv_url) -> bool:
+        """用 playlist-next 切到预取条目，并校验真的切过去了。
+
+        校验两条：目标条目必须正好是当前项的下一条，且命令执行后 playlist-pos
+        前进、path 等于目标 URL。任何一条不成立都返回 False，由调用方回退 loadfile。
+        """
+        facade = self._facade
+        pos = facade._get_mpv_property_int('playlist-pos')
+        index = self._prefetch_entry_index_for(slot)
+        if pos is None or index is None or index != pos + 1:
+            facade.logger.info(
+                f"换台预取未命中（列表已变化 pos={pos} index={index}），回退 loadfile")
+            return False
+        with facade._lock:
+            if not facade.mpv_handle or facade._terminated:
+                return False
+            ret = _mpv_send_command(facade.mpv_handle, ['playlist-next'])
+        if ret < 0:
+            facade.logger.info(f"换台预取未命中（playlist-next 失败 ret={ret}），回退 loadfile")
+            return False
+        new_pos = facade._get_mpv_property_int('playlist-pos')
+        # 校验用 playlist 口径：playlist-next 是同步的（pos 前进），而 path 要等
+        # 新条目真正开始解码才更新，拿 path 当同步判据会把每次命中都误判成回退。
+        files = self._playlist_filenames()
+        if new_pos is None or new_pos <= pos or files.get(new_pos) != mpv_url:
+            facade.logger.info(
+                f"换台预取未命中（playlist-next 未生效 pos={pos}->{new_pos} "
+                f"entry={(files.get(new_pos) or '')[:60]}），回退 loadfile")
+            return False
+        facade.logger.info(
+            f"换台预取命中: playlist-next -> {slot.get('label', '')} "
+            f"pos={pos}->{new_pos} {mpv_url[:80]}")
+        # 预取条目已成为当前项，扔掉它前面的旧条目，列表保持只含当前项
+        self._prefetch_slot = None
+        self._restore_keep_open()
+        with facade._lock:
+            if facade.mpv_handle and not facade._terminated:
+                _mpv_send_command(facade.mpv_handle, ['playlist-clear'])
+        return True
+
     def play(self, url, channel_name=None, program_duration=0, **kwargs):
         self._load_started_at = time.monotonic()
         self._first_frame_ms = 0
@@ -2185,9 +2339,22 @@ class MpvPlayback:
             if self._facade._terminated:
                 return False
 
+            # 换台预取：目标正好是预取槽里的下一条时优先 playlist-next，
+            # 省掉一次拉流握手；任何校验不通过都立刻回退 loadfile。
+            # 回看/时移（is_vod）不参与，避免和 URL 重建的冷却逻辑打架。
+            is_vod = ('starttime=' in url.lower() or 'endtime=' in url.lower()
+                      or 'playseek' in url.lower())
+            mpv_url = self._facade._normalize_url(url)
+            prefetch_slot = None if is_vod else self.match_prefetch(url)
+            used_prefetch = bool(prefetch_slot) and self._play_prefetched(prefetch_slot, mpv_url)
+            if not used_prefetch:
+                self.clear_prefetch('switch')
+
             # 切换频道前显式停止当前播放，让 mpv 释放 hwdec/D3D11 解码器资源
             # 避免 keep-open=yes + idle=yes 导致旧解码器未释放，新文件 hwdec 初始化失败（黑屏）
-            if (self._facade.is_playing or self._facade.is_paused) and not self._facade._user_stopped:
+            if (not used_prefetch
+                    and (self._facade.is_playing or self._facade.is_paused)
+                    and not self._facade._user_stopped):
                 # 保存本地视频播放位置（stop 触发的 END_FILE reason=STOP 不会保存位置）
                 old_url = _prev_url or ''
                 if old_url and not self._facade._is_network_url(old_url):
@@ -2237,17 +2404,20 @@ class MpvPlayback:
             if self._facade.audio_visual:
                 self._facade.audio_visual.prepare_before_loadfile(url)
 
-            is_vod = 'starttime=' in url.lower() or 'endtime=' in url.lower() or 'playseek' in url.lower()
+            # prefetch-playlist 只对播放列表里的下一条生效；直播才允许预读
             if is_vod:
                 self._facade._set_mpv_string('prefetch-playlist', 'no')
             else:
                 self._facade._set_mpv_string('prefetch-playlist', 'yes')
 
-            mpv_url = self._facade._normalize_url(url)
-            with self._facade._lock:
-                if not self._facade.mpv_handle or self._facade._terminated:
-                    return False
-                result = _mpv_send_command(self._facade.mpv_handle, ['loadfile', mpv_url])
+            if used_prefetch:
+                # playlist-next 已经切到目标条目，不能再 loadfile（会重开一次拉流）
+                result = 0
+            else:
+                with self._facade._lock:
+                    if not self._facade.mpv_handle or self._facade._terminated:
+                        return False
+                    result = _mpv_send_command(self._facade.mpv_handle, ['loadfile', mpv_url])
 
             if result < 0:
                 error_msg = f"播放失败: {result}"
@@ -2594,6 +2764,9 @@ class MpvPlayback:
         try:
             self._facade._user_stopped = True
             was_playing = self._facade.is_playing or self._facade.current_url
+
+            # 先清掉预取条目：它是额外占着的一条连接，停止后必须释放
+            self.clear_prefetch('stop')
 
             with self._facade._lock:
                 if self._facade.mpv_handle and not self._facade._terminated:

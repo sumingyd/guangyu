@@ -22,6 +22,7 @@ from core.application_state import app_state
 from core.log_manager import global_logger as logger
 from utils.general_utils import get_display_channel_name
 from controllers.main_window_protocol import ChannelProtocol
+from services.fcc_service import is_fcc_url
 from services.stream_quality_scorer import StreamQualityScorer
 from services.logo_resolver import resolve_channel_logo
 from ui.quality_bar import QualityBarWidget
@@ -41,6 +42,10 @@ class ChannelController:
 
     def __init__(self, main_window: ChannelProtocol):
         self.window: ChannelProtocol = main_window
+        # 换台预取：挂过 file_loaded 的播放器、待落地目标与合并计时器
+        self._prefetch_hook_pc = None
+        self._pending_prefetch = None
+        self._prefetch_timer = None
 
     def on_group_changed(self, group_name: str):
         """处理分组切换事件"""
@@ -148,6 +153,9 @@ class ChannelController:
     def populate_channel_list_for(self, list_widget, channels, selected_group=''):
         w = self.window
         tr = w.language_manager.tr
+
+        # 频道列表至少填充过一次，说明播放器已就绪：补挂换台预取的首帧回调
+        self._ensure_prefetch_hook()
 
         list_widget.clear()
         list_widget._channel_render = None
@@ -980,6 +988,9 @@ class ChannelController:
         if not w.current_channel:
             return
 
+        # 每次选台都确认首帧回调已挂上（启动自动播放等路径不会先填列表）
+        self._ensure_prefetch_hook()
+
         w.media_ctrl.update_catchup_indicator()
 
         display_name = self._get_display_channel_name(w.current_channel)
@@ -1142,3 +1153,156 @@ class ChannelController:
                     if bar:
                         bar.set_score(score, grade)
                 break
+
+    # ==================== 换台预取 ====================
+    #
+    # mpv 的 prefetch-playlist=yes 只对播放列表里的"下一条"生效，所以必须真的把
+    # 邻居频道 append 进去。这里只负责挑目标与安全边界：4K 源会同时占两条流，
+    # 组播/FCC 走的是另一套快速换台路径，同名多路流（多源频道）不叠加预取。
+    # 连续快速换台用一个槽合并：首帧后等 PREFETCH_SETTLE_MS 再锚定，期间再换台
+    # 只保留最后一次请求，2 秒内没有落地的预取直接作废，不会留下过期条目。
+
+    PREFETCH_SETTLE_MS = 2000
+    # 超过 1440p 视为 4K 档：预取会同时拉两条 4K 流，收益抵不上带宽风险
+    PREFETCH_MAX_HEIGHT = 1440
+
+    def _ensure_prefetch_hook(self):
+        """首帧后才锚定预取，避免和起播抢带宽。挂一次即可。"""
+        pc = getattr(self.window, 'player_controller', None)
+        if pc is None or pc is self._prefetch_hook_pc:
+            return
+        signal = getattr(pc, 'file_loaded', None)
+        if signal is None:
+            return
+        try:
+            signal.connect(self._on_player_file_loaded)
+        except (RuntimeError, TypeError):
+            return
+        self._prefetch_hook_pc = pc
+
+    def _on_player_file_loaded(self):
+        """一次新的播放真的出帧了：2 秒内没有再换台就把邻居频道放进预取槽。"""
+        w = self.window
+        play_state = getattr(w, 'play_state', None)
+        channel = getattr(w, 'current_channel', None)
+        if channel is None or play_state is None or not play_state.is_live:
+            # 回看/时移/本地播放不预取，顺手把上一条预取释放掉
+            self._cancel_prefetch('not_live')
+            return
+        self._pending_prefetch = channel
+        if self._prefetch_timer is None:
+            self._prefetch_timer = QTimer(w)
+            self._prefetch_timer.setSingleShot(True)
+            self._prefetch_timer.timeout.connect(self._apply_prefetch)
+        # 连续快速换台：重启计时器即合并，只保留最后一次目标
+        self._prefetch_timer.start(self.PREFETCH_SETTLE_MS)
+
+    def _apply_prefetch(self):
+        w = self.window
+        channel = self._pending_prefetch
+        self._pending_prefetch = None
+        if channel is None:
+            return
+        pc = getattr(w, 'player_controller', None)
+        play_state = getattr(w, 'play_state', None)
+        if pc is None or play_state is None or not play_state.is_live:
+            return
+        # 等待期间又换台或已停止：这一轮预取作废
+        if (not getattr(pc, 'is_playing', False)
+                or channel.get('url', '') != getattr(pc, 'current_url', None)):
+            if hasattr(pc, 'clear_prefetch'):
+                pc.clear_prefetch('stale')
+            return
+        target = self._next_channel(channel)
+        if target is None or not self._prefetch_allowed(target):
+            if hasattr(pc, 'clear_prefetch'):
+                pc.clear_prefetch('unsupported')
+            return
+        if hasattr(pc, 'prefetch_next'):
+            pc.prefetch_next(target.get('url', ''), target.get('name', ''))
+
+    def _cancel_prefetch(self, reason=''):
+        self._pending_prefetch = None
+        if self._prefetch_timer is not None:
+            self._prefetch_timer.stop()
+        pc = getattr(self.window, 'player_controller', None)
+        if pc is not None and hasattr(pc, 'clear_prefetch'):
+            pc.clear_prefetch(reason)
+
+    def _next_channel(self, channel: Dict[str, Any]):
+        """当前过滤后列表里的下一个频道（行序，末行回到首行）。"""
+        list_widget = (getattr(self.window, 'active_channel_list', None)
+                       or getattr(self.window, 'channel_list', None))
+        channels = self._get_current_channels() or []
+        if list_widget is None or not channels or list_widget.count() < 2:
+            return None
+        row = self._find_channel_row(list_widget, channel, channels)
+        if row < 0:
+            return None
+        item = list_widget.item((row + 1) % list_widget.count())
+        if item is None:
+            return None
+        idx = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(idx, int) or not (0 <= idx < len(channels)):
+            return None
+        return channels[idx]
+
+    @staticmethod
+    def _find_channel_row(list_widget, channel, channels) -> int:
+        url = (channel or {}).get('url', '')
+        if not url:
+            return -1
+        row = list_widget.currentRow()
+        if row >= 0 and ChannelController._row_matches(list_widget, row, channels, url):
+            return row
+        for i in range(list_widget.count()):
+            if ChannelController._row_matches(list_widget, i, channels, url):
+                return i
+        return -1
+
+    @staticmethod
+    def _row_matches(list_widget, row, channels, url) -> bool:
+        item = list_widget.item(row)
+        if item is None:
+            return False
+        idx = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(idx, int) or not (0 <= idx < len(channels)):
+            return False
+        return channels[idx].get('url', '') == url
+
+    def _prefetch_allowed(self, channel: Dict[str, Any]) -> bool:
+        url = (channel.get('url') or '').strip()
+        low = url.lower()
+        # 只预取普通 http(s) 单播直播源：组播/FCC/rtsp 有自己的快速换台路径
+        if not low.startswith(('http://', 'https://')):
+            return False
+        if is_fcc_url(url) or '/rtp/' in low:
+            return False
+        if 'starttime=' in low or 'endtime=' in low or 'playseek' in low:
+            return False
+        if self._channel_height(channel) > self.PREFETCH_MAX_HEIGHT:
+            return False
+        return self._is_single_source(channel)
+
+    def _is_single_source(self, channel: Dict[str, Any]) -> bool:
+        """同名多路流的频道不预取：它们本来就有换线逻辑，叠加预取只会多占连接。"""
+        name = (channel.get('name') or '').strip()
+        if not name:
+            return False
+        channels = self._get_current_channels() or []
+        return sum(1 for ch in channels
+                   if (ch.get('name') or '').strip() == name) <= 1
+
+    @staticmethod
+    def _channel_height(channel: Dict[str, Any]) -> int:
+        raw = str(channel.get('resolution', '') or '').strip().lower()
+        if 'x' in raw:
+            digits = ''.join(c for c in raw.rsplit('x', 1)[-1] if c.isdigit())
+            if digits:
+                return int(digits)
+        name = str(channel.get('name', '') or '').lower()
+        if '4k' in name or '2160' in name:
+            return 2160
+        if '2k' in name or '1440' in name:
+            return 1440
+        return 0
