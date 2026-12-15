@@ -1065,14 +1065,16 @@ class EventHandler:
             # 只 import 一次；os 在 macOS 分支才需要
             import os
             logger.info("退出清理完成，走进程级快速退出（跳过 Qt 关窗与控件销毁阶段）")
-            for handler in logger.handlers:
+            # global_logger 是 LogManager 包装类，没有 .handlers，必须取出内部 Logger
+            inner = logger.get_logger() if hasattr(logger, 'get_logger') else logger
+            for handler in getattr(inner, 'handlers', []):
                 try:
                     handler.flush()
                 except Exception:
                     pass
             os._exit(0)
         except Exception as e:
-            logger.debug(f"快速退出失败，回退到正常退出: {e}")
+            logger.info(f"快速退出失败，回退到正常退出: {e}")
             return False
         return True
 

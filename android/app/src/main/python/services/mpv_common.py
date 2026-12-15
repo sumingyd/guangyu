@@ -585,12 +585,60 @@ def get_property_node(handle, name):
         return None
 
 
+def _mpv_error_string(code):
+    """把 mpv 负值错误码翻成可读文本。"""
+    try:
+        return libmpv.mpv_error_string(code).decode('utf-8', 'ignore')
+    except Exception:
+        return ''
+
+
+def describe_mpv_load_state():
+    """汇总 libmpv 加载/创建失败时的诊断信息。
+
+    排查"创建mpv实例失败"这类无原因日志：带上库是否加载、路径、API 版本、
+    locale（mpv 要求 LC_NUMERIC=C）以及库目录里是否有同名多版本 dylib。
+    """
+    parts = []
+    try:
+        parts.append(f"MPV_AVAILABLE={MPV_AVAILABLE}")
+        parts.append(f"libmpv={'loaded' if libmpv else 'not-loaded'}")
+        parts.append(f"path={libmpv_path or 'empty'}")
+        err = globals().get('_last_load_error')
+        if err:
+            parts.append(f"load_error={err}")
+        if libmpv is not None:
+            try:
+                parts.append(f"api={libmpv.mpv_client_api_version()}")
+            except Exception as e:
+                parts.append(f"api_err={e}")
+        import locale as _locale
+        parts.append(f"LC_NUMERIC={_locale.setlocale(_locale.LC_NUMERIC)}")
+        parts.append(f"LANG={os.environ.get('LANG', '') or 'unset'}")
+        parts.append(f"LC_ALL={os.environ.get('LC_ALL', '') or 'unset'}")
+        if mpv_dir and os.path.isdir(mpv_dir):
+            names = os.listdir(mpv_dir)
+            dups = []
+            for prefix in ('libmpv', 'libavcodec', 'libavformat', 'libavutil', 'libswscale'):
+                hit = sorted(n for n in names if n.startswith(prefix))
+                if len(hit) > 1:
+                    dups.append(f"{prefix}x{len(hit)}:{','.join(hit)}")
+            parts.append(f"dylib_dup={'|'.join(dups) if dups else 'none'}")
+    except Exception as e:
+        parts.append(f"summary_err={e}")
+    return ' '.join(parts)
+
+
 def create_mpv_handle():
     if not MPV_AVAILABLE or not libmpv:
+        logger.error(f"libmpv 未加载，无法创建 mpv 实例: {describe_mpv_load_state()}")
         return None
     try:
         handle = libmpv.mpv_create()
-        return handle if handle else None
+        if not handle:
+            logger.error(f"mpv_create 返回空指针: {describe_mpv_load_state()}")
+            return None
+        return handle
     except Exception as e:
         logger.error(f"create_mpv_handle failed: {e}")
         return None
@@ -600,7 +648,10 @@ def initialize_mpv(handle):
     if not handle or not libmpv:
         return False
     try:
-        return libmpv.mpv_initialize(handle) >= 0
+        ret = libmpv.mpv_initialize(handle)
+        if ret < 0:
+            logger.error(f"mpv_initialize 失败 rc={ret} ({_mpv_error_string(ret)})")
+        return ret >= 0
     except Exception as e:
         logger.error(f"initialize_mpv failed: {e}")
         return False

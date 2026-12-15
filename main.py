@@ -58,6 +58,26 @@ def _warn_if_native_wayland(app):
 
 
 
+def _force_c_numeric_locale() -> None:
+    """把 LC_NUMERIC 强制设为 C。
+
+    mpv 只支持 C 的数字 locale，否则会打印
+    "Non-C locale detected. This is not supported."（它自己要求调用方设置）。
+    从终端启动时会继承 shell 的 locale（LANG/LC_ALL），双击启动时没有，
+    所以这个问题只在终端启动时出现——表现为 mpv 创建/初始化失败。
+    """
+    try:
+        import locale
+        locale.setlocale(locale.LC_NUMERIC, 'C')
+        from core.log_manager import global_logger
+        global_logger.info(
+            f"[render-diag] LC_NUMERIC 已设为 C（LANG={os.environ.get('LANG', '') or '未设置'} "
+            f"LC_ALL={os.environ.get('LC_ALL', '') or '未设置'}）"
+        )
+    except Exception as e:
+        print(f"设置 LC_NUMERIC 失败: {e}")
+
+
 def _suppress_qfont_pointsize_warning(msg_type, context, msg):
     if msg_type == QtMsgType.QtWarningMsg and 'setPointSize' in msg and 'Point size <= 0' in msg:
         return
@@ -67,6 +87,13 @@ def _suppress_qfont_pointsize_warning(msg_type, context, msg):
         tag = 'Qt Critical'
     else:
         return
+    # 同步写进 app.log：排查 macOS 渲染问题时的关键告警（共享上下文、layer、
+    # dpr 不一致）只出现在终端，用户不方便贴，落到日志里才能复盘。
+    try:
+        from core.log_manager import global_logger as _logger
+        _logger.warning(f"[{tag}] {msg.replace(chr(10), ' ')}")
+    except Exception:
+        pass
     # PyInstaller --windowed 模式下 sys.stderr 为 None，直接写入会崩溃
     stream = sys.stderr if sys.stderr is not None else sys.__stderr__
     if stream is not None:
@@ -210,9 +237,27 @@ def _apply_macos_gl_trial_switches() -> None:
     """
     if sys.platform != 'darwin':
         return
-    if os.environ.get('GUANGYU_GL_LAYER', '0').strip() == '1':
+    try:
+        from services.mpv_gl_widget import switch_enabled, switch_file_path
+    except Exception:
+        def switch_enabled(name):
+            return os.environ.get(name, '0').strip() == '1'
+
+        def switch_file_path():
+            return ''
+    use_layer = switch_enabled('GUANGYU_GL_LAYER')
+    use_fmt = switch_enabled('GUANGYU_GL_FMT')
+    if use_layer:
         os.environ['QT_MAC_WANTS_LAYER'] = '1'
-    if os.environ.get('GUANGYU_GL_FMT', '0').strip() != '1':
+    try:
+        from core.log_manager import global_logger
+        global_logger.info(
+            f"[render-diag] GL 试错开关: LAYER={use_layer} FMT={use_fmt} "
+            f"（环境变量或 {switch_file_path()}）"
+        )
+    except Exception:
+        pass
+    if not use_fmt:
         return
     try:
         from PySide6.QtGui import QSurfaceFormat
@@ -264,6 +309,7 @@ def main():
 
     _apply_macos_gl_trial_switches()
     app = QApplication(sys.argv)
+    _force_c_numeric_locale()
     _warn_if_native_wayland(app)
 
     # PC 端字号/界面缩放：先装 QSS 拦截器，保证之后所有 setStyleSheet 都经过
@@ -356,7 +402,9 @@ def main():
         global_logger.info(
             f"事件循环已退出（code={exit_code}），走快速退出路径，跳过 Python 解释器收尾"
         )
-        for handler in global_logger.handlers:
+        # global_logger 是 LogManager 包装类，没有 .handlers，必须取内部 Logger
+        inner = global_logger.get_logger() if hasattr(global_logger, 'get_logger') else global_logger
+        for handler in getattr(inner, 'handlers', []):
             try:
                 handler.flush()
             except Exception:

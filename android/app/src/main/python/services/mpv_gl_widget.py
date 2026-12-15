@@ -59,6 +59,45 @@ def _env_flag(name):
     return os.environ.get(name, '').strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+# 双击启动的 .app 拿不到环境变量，所以同时支持配置文件开关：
+# 在配置目录写 gl_switches.txt，每行 KEY=VALUE（如 GUANGYU_GL_RED_TEST=1）。
+_SWITCH_FILE_NAME = 'gl_switches.txt'
+
+
+def switch_file_path():
+    """返回 GL 开关文件路径（配置目录下）。"""
+    try:
+        from utils.app_paths import get_config_dir
+        return os.path.join(get_config_dir(), _SWITCH_FILE_NAME)
+    except Exception:
+        return os.path.join(os.path.expanduser('~'), _SWITCH_FILE_NAME)
+
+
+def read_switch_file():
+    """读取开关文件，返回 (键值字典, 路径)。文件不存在时返回空字典。"""
+    values = {}
+    path = switch_file_path()
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                key, _, val = line.partition('=')
+                values[key.strip()] = val.strip()
+    except OSError:
+        return {}, path
+    return values, path
+
+
+def switch_enabled(name):
+    """开关判定：环境变量优先，其次 gl_switches.txt。"""
+    if _env_flag(name):
+        return True
+    values, _ = read_switch_file()
+    return values.get(name, '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 _OPENGL_FRAMEWORK_PATH = '/System/Library/Frameworks/OpenGL.framework/OpenGL'
 _gl_framework = None
 
@@ -114,29 +153,42 @@ class MpvGLWidget(QOpenGLWidget):
         # 红屏切分实验：诊断模式下不渲染 mpv，只把整块区域清成纯红。
         # 屏幕变红 = GL 表面被正常合成（问题在 mpv 与 Qt 的 FBO 约定）；
         # 屏幕仍是旧内容/倒置 = 表面根本没上屏（问题在 Qt 与系统合成）。
-        self._diag_red_test = self._diag and _env_flag('GUANGYU_GL_RED_TEST')
+        self._diag_red_test = self._diag and switch_enabled('GUANGYU_GL_RED_TEST')
         # 试错开关：关闭 QOpenGLWidget 的部分更新（Tahoe 上合成异常时验证用）
-        self._diag_no_partial = self._diag and _env_flag('GUANGYU_GL_NO_PARTIAL')
+        self._diag_no_partial = self._diag and switch_enabled('GUANGYU_GL_NO_PARTIAL')
+        # 统一格式：不再给控件单独 setFormat，跟随 setDefaultFormat 的格式。
+        # 控件与窗口格式不一致时，macOS 创建共享 NSOpenGLContext 会失败
+        # （Qt 打 "Could not create NSOpenGLContext with shared context"），
+        # 而 QOpenGLWidget 的上屏依赖共享上下文。
+        self._diag_unified_fmt = self._diag and switch_enabled('GUANGYU_GL_FMT')
+        # 试错：不让控件成为独立原生表面（取消 WA_NativeWindow）。
+        self._diag_no_native = self._diag and switch_enabled('GUANGYU_GL_NO_NATIVE')
         self._diag_red_logged = False
 
         # macOS OpenGL 3.2+ 只支持 Core Profile；
         # CompatibilityProfile + version(3,2) 是无效组合，会导致上下文创建失败。
-        fmt = QSurfaceFormat()
-        fmt.setVersion(3, 2)
-        fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
-        fmt.setDepthBufferSize(0)
-        fmt.setStencilBufferSize(0)
-        fmt.setSwapInterval(0)
-        # 注意：QSurfaceFormat 无法请求浮点色彩缓冲（rgba16hf）。
-        # 这里原先设置的 Red/Green/BlueBufferSize=16 在 macOS 上并不会生成 16-bit
-        # 浮点 FBO，Qt 仍会给出 8-bit 缓冲，而 render 时 internal_format=0 也表示
-        # "按 8-bit 处理"，两处声明互相矛盾。删掉这些无效请求，保留默认 8-bit；
-        # 真正的 HDR/EDR 输出需要自建 GL_RGBA16F FBO 并开启 NSView EDR，
-        # 属于必须真机验证的改动，暂不改动渲染链路。
-        self.setFormat(fmt)
+        if self._diag_unified_fmt:
+            logger.info("[render-diag] 统一格式模式：控件不再单独 setFormat，跟随默认 QSurfaceFormat")
+        else:
+            fmt = QSurfaceFormat()
+            fmt.setVersion(3, 2)
+            fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+            fmt.setDepthBufferSize(0)
+            fmt.setStencilBufferSize(0)
+            fmt.setSwapInterval(0)
+            # 注意：QSurfaceFormat 无法请求浮点色彩缓冲（rgba16hf）。
+            # 这里原先设置的 Red/Green/BlueBufferSize=16 在 macOS 上并不会生成 16-bit
+            # 浮点 FBO，Qt 仍会给出 8-bit 缓冲，而 render 时 internal_format=0 也表示
+            # "按 8-bit 处理"，两处声明互相矛盾。删掉这些无效请求，保留默认 8-bit；
+            # 真正的 HDR/EDR 输出需要自建 GL_RGBA16F FBO 并开启 NSView EDR，
+            # 属于必须真机验证的改动，暂不改动渲染链路。
+            self.setFormat(fmt)
 
-        self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors, True)
+        if self._diag_no_native:
+            logger.info("[render-diag] 试错：控件不设为独立原生窗口（不设 WA_NativeWindow）")
+        else:
+            self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+            self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors, True)
         self.setMinimumSize(1, 1)
         if self._diag_no_partial:
             # 试错：部分更新在 macOS 的 GL over Metal 上曾导致合成异常
@@ -394,7 +446,9 @@ class MpvGLWidget(QOpenGLWidget):
                 f"[render-diag] 渲染诊断已启用（{RENDER_DIAG_ENV}，仅 macOS，"
                 f"下个版本移除）控件={self.width()}x{self.height()} "
                 f"dpr={self.devicePixelRatioF():.2f} visible={self.isVisible()} "
-                f"handle={bool(self._mpv_handle)}"
+                f"handle={bool(self._mpv_handle)} "
+                f"红屏={self._diag_red_test} NoPartial={self._diag_no_partial} "
+                f"开关文件={switch_file_path()}"
             )
         self._create_render_context_impl()
 
