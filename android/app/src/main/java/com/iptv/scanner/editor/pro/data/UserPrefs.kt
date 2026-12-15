@@ -6,6 +6,8 @@ import com.iptv.scanner.editor.pro.data.store.BookmarkStore
 import com.iptv.scanner.editor.pro.data.store.EpgSettingsStore
 import com.iptv.scanner.editor.pro.data.store.FavoriteStore
 import com.iptv.scanner.editor.pro.data.store.HistoryStore
+import com.iptv.scanner.editor.pro.data.store.MusicQueueSnapshot
+import com.iptv.scanner.editor.pro.data.store.MusicQueueStore
 import com.iptv.scanner.editor.pro.data.store.NetworkSettingsStore
 import com.iptv.scanner.editor.pro.data.store.PlayerSettingsStore
 import com.iptv.scanner.editor.pro.data.store.QueueStore
@@ -43,6 +45,7 @@ class UserPrefs private constructor() {
     private lateinit var networkSettingsStore: NetworkSettingsStore
     private lateinit var bookmarkStore: BookmarkStore
     private lateinit var resumeStore: ResumeStore
+    private lateinit var musicQueueStore: MusicQueueStore
 
     fun init(context: Context) {
         prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -54,6 +57,7 @@ class UserPrefs private constructor() {
         networkSettingsStore = NetworkSettingsStore(prefs)
         bookmarkStore = BookmarkStore(prefs)
         resumeStore = ResumeStore(prefs)
+        musicQueueStore = MusicQueueStore(prefs)
         favoriteStore.initCache()
     }
 
@@ -105,6 +109,14 @@ class UserPrefs private constructor() {
     fun addToQueueUrl(url: String) = queueStore.addToQueueUrl(url)
     fun removeFromQueueUrl(url: String) = queueStore.removeFromQueueUrl(url)
     fun setQueueUrls(urls: List<String>) = queueStore.setQueueUrls(urls)
+
+    // -----------------------------------------------------------------
+    // 音乐队列（委托 MusicQueueStore；与桌面 queue_mode/队列顺序/随机序同义）
+    // -----------------------------------------------------------------
+
+    fun getMusicQueueState(): MusicQueueSnapshot? = musicQueueStore.load()
+    fun setMusicQueueState(snapshot: MusicQueueSnapshot) = musicQueueStore.save(snapshot)
+    fun clearMusicQueueState() = musicQueueStore.clear()
 
     // -----------------------------------------------------------------
     // 上次播放频道（启动时恢复）

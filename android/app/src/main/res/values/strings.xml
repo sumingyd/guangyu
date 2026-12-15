@@ -1,5 +1,7 @@
 <resources>
     <string name="app_name">GuangYu</string>
+    <!-- 音乐播放的系统媒体通知渠道（锁屏/蓝牙/车机同源） -->
+    <string name="music_notification_channel">Music playback</string>
     <string name="server_starting">Starting server…</string>
     <string name="server_failed">Server startup failed</string>
     <string name="permission_network">Network access required for streaming</string>

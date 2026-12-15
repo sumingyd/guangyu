@@ -318,6 +318,10 @@ dependencies {
     implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
     implementation 'androidx.media3:media3-exoplayer-dash:1.4.1'
     implementation 'androidx.media3:media3-exoplayer-rtsp:1.4.1'
+    /* media3-session: 本地音乐播放的系统媒体会话（通知/锁屏/蓝牙车机元数据）
+     * 与 Auxio 同一思路：会话 Player 只是现有 mpv 状态的投影与命令转发，
+     * 不另建播放状态。 */
+    implementation 'androidx.media3:media3-session:1.4.1'
     /* JLayer: 纯Java MPEG音频解码器，用于ExoPlayer解码MP2(audio/mpeg-L2)音频。
      * Android MediaCodec不支持MP2，用JLayer实现自定义ExoPlayer音频渲染器。 */
     implementation 'javazoom:jlayer:1.0.1'

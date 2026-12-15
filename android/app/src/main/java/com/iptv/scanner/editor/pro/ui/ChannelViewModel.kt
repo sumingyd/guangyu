@@ -199,10 +199,30 @@ internal fun AppViewModel.nextChannel() {
     if (next != cur && next in _channels.value.indices) playChannelDebounced(next)
 }
 
-/** 当前音乐列表：只包含音频 URL 的频道，视频永远不会进入候选。 */
+/**
+ * 当前音乐列表：只包含音频 URL 的频道，视频永远不会进入候选。
+ *
+ * 本地条目额外要求文件仍然存在：本地音乐以绝对路径入列表，文件被删/缓存被清后
+ * 这条会变成“切过去就停住”的死条目，既污染上/下一首，也会被队列持久化写进磁盘。
+ */
 internal fun AppViewModel.musicChannelIndices(): List<Int> {
     val all = _channels.value
-    return all.indices.filter { isAudioUrl(all[it].url) }
+    return all.indices.filter { idx ->
+        val channel = all[idx]
+        isAudioUrl(channel.url) && isPlayableMusicChannel(channel)
+    }
+}
+
+/** 本地音频频道（source 为空且绝对路径）要求文件存在；网络频道直接放过 */
+private fun isPlayableMusicChannel(channel: com.iptv.scanner.editor.pro.data.IptvChannel): Boolean {
+    if (channel.source.isNotEmpty()) return true
+    val url = channel.url
+    if (!url.startsWith("/")) return true
+    return try {
+        java.io.File(url).exists()
+    } catch (_: Throwable) {
+        true
+    }
 }
 
 internal fun AppViewModel.nextMusic() {

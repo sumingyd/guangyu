@@ -141,6 +141,10 @@ internal fun AppViewModel.startInitialization() {
             // 避免 Python native 库加载与 JIT 线程冲突导致偶发 SIGSEGV
             delay(300)
 
+            // 协程恢复时 AppViewModel 构造已完成：此时再启动媒体会话投影与自动帧率跟踪。
+            // 不能在 init 里同步启动——这些状态流声明在 init 之后，构造期还是 null。
+            startMusicSessionBridge()
+
             // 1. 初始化 Python + ServerContext 单例（在 IO 线程执行，减少主线程压力）
             // 传递 Android 存储路径给 Python：共享目录（需所有文件访问权限）优先，
             // Python 侧会再写探针验证，不可写时自动回退到私有目录。
@@ -664,6 +668,8 @@ internal fun AppViewModel.loadUserPrefs() {
     startReminderCheck()
     // 启动续播位置自动保存（10 秒间隔，与 Web 端 autoSaveResume 对齐）
     startResumeAutoSave()
+    // 音乐队列（顺序/随机序/当前位置）冷启动重建 + 周期性保存
+    startMusicQueuePersistence()
 }
 
 internal fun AppViewModel.setChannelsTab(tab: ChannelTab) {

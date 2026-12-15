@@ -515,6 +515,8 @@ internal fun AppViewModel.toggleMusicPlayMode() {
     userPrefs.setMusicPlayMode(next.ordinal)
     musicShuffleHistory.clear()
     musicShuffleBackStack.clear()
+    // 模式切换立即落盘：否则杀进程重进会回到上一次周期性保存时的模式与随机序
+    saveMusicQueueState(force = true)
     showOsd("播放模式", next.label)
     Log.i(AppViewModel.TAG, "音乐播放模式切换：${next.label}")
 }

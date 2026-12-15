@@ -1216,6 +1216,29 @@ internal fun markAudioPlayback() {
     _isAudioPlayback.value = true
 }
 
+/**
+ * 系统媒体会话（音乐后台播放/锁屏/蓝牙车机）相关状态。
+ *
+ * - [musicSessionJob]：投影协程（把曲目/进度推给 MediaSession）
+ * - [musicSessionSink]：会话命令回落到现有播放器
+ * - [musicSessionMetaCache]：本地音频内嵌标签/封面缓存（按 URL）
+ */
+internal var musicSessionJob: Job? = null
+internal var musicSessionSink: com.iptv.scanner.editor.pro.media.MusicSessionCommandSink? = null
+internal val musicSessionMetaCache =
+    mutableMapOf<String, com.iptv.scanner.editor.pro.media.MusicSessionTrack>()
+
+/**
+ * 音乐队列持久化状态（顺序/随机序/当前位置）。
+ *
+ * - [musicQueueJob]：周期性保存 + 冷启动重建的反向恢复协程
+ * - [musicQueueSavedAt]：保存节流时间戳
+ * - [musicQueueRestored]：本次进程是否已从磁盘恢复过（避免重复覆盖运行时随机序）
+ */
+internal var musicQueueJob: kotlinx.coroutines.Job? = null
+internal var musicQueueSavedAt: Long = 0L
+internal var musicQueueRestored: Boolean = false
+
     /** 跳过下次自动恢复（队列/书签切换时设置） */
     internal var skipNextResumeFlag: Boolean = false
 
@@ -2357,6 +2380,10 @@ internal fun markAudioPlayback() {
 
     override fun onCleared() {
         super.onCleared()
+        // 退出前把音乐队列的当前位置落盘，下次冷启动从这一首这一段继续
+        try { saveMusicQueueState(force = true) } catch (_: Throwable) {}
+        // 会话先解绑并撤掉通知：随后 mpv 会被 stop/detach，避免通知停在「播放中」
+        try { stopMusicSessionBridge() } catch (_: Throwable) {}
         statusPollJob?.cancel()
         osdHideJob?.cancel()
         avSyncJob?.cancel()
