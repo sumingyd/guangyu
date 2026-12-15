@@ -755,20 +755,38 @@ viewModel.mpv.setMute(savedMute)
                     ) {
                     Column(modifier = Modifier.fillMaxSize()) {
                         PortraitInfoBarV2(viewModel = viewModel)
-                        // 视频渲染层：画布上的圆角视频窗口（边距/圆角与玻璃条一致；
-                        // API31+ SurfaceView 支持按 View outline 圆角裁剪）
+                        // 竖屏视频覆盖层的控制层可见性：提到视频 Box 之外，
+                        // 圆角裁剪要按它决定（见下面的 clip 说明）
+                        var videoControlsVisible by remember { mutableStateOf(false) }
+                        // 视频渲染层：画布上的圆角视频窗口（边距/圆角与玻璃条一致）。
+                        // API31+ SurfaceView 支持按 View outline 圆角裁剪（SurfaceFlinger 直接裁，
+                        // 不走 GPU 合成）；API31 以下圆角裁剪只能靠 GPU 合成，会把 SurfaceView
+                        // 从 hardware overlay / direct scan-out 拉下来，所以待机态（控制层不可见）
+                        // 不叠加圆角，等控制层呼出后再裁。
+                        val canOutlineClip =
+                            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 8.dp)
                                 .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(14.dp))
+                                .then(
+                                    if (canOutlineClip || videoControlsVisible) {
+                                        Modifier.clip(RoundedCornerShape(14.dp))
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .background(Color.Black)
                         ) {
                             primaryPlayer()
                             // 竖屏视频覆盖层：单击切换控制层 + 双击全屏 + 上下滑动换台
                             if (!showHome && !anyPanelOpen) {
                                 var controlsVisible by remember { mutableStateOf(false) }
+                                // 把控制层可见性同步给上层的圆角裁剪判断
+                                androidx.compose.runtime.SideEffect {
+                                    videoControlsVisible = controlsVisible
+                                }
                                 var gestureHint by remember { mutableStateOf<String?>(null) }
                                 val pausedState by viewModel.mpv.paused.collectAsState()
                                 val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current

@@ -285,21 +285,17 @@ fun TvPlayerLayout(
     val scaledDensity = Density(origDensity.density * dpiScale, origDensity.fontScale)
 
     Box(modifier = Modifier.fillMaxSize()) {
+        // 播放器固定是第一个子节点（画在最底层）：待机态（控制层不可见）时，
+        // 它上方不允许再组合任何常驻覆盖，否则 SurfaceView 会掉出 hardware overlay /
+        // direct scan-out，4K 在 GPU 合成下掉到个位数帧率。
         if (playerPlacedState.value) primaryPlayer()
 
         // 触控分区由 Activity dispatchTouchEvent 处理（Compose 无法拦截 AndroidView 触控）
         // 多画面模式下 dispatchTouchEvent 跳过分区toggle，触控直接传递给 MultiViewOverlay
 
         CompositionLocalProvider(LocalDensity provides scaledDensity) {
-        // 侧边栏风格：右上角时间组（始终显示）
-        if (osdShowTime) {
-            TvTimeGroup(
-                modifier = Modifier.align(Alignment.TopEnd),
-                channelNumberInput = channelNumberInput,
-                channelNumDisplay = channelNumDisplay
-            )
-        } else if (channelNumberInput.isNotEmpty() || channelNumDisplay.isNotEmpty()) {
-            // 即使关闭时间显示，数字选台/切台时仍显示频道号
+        // 侧边栏风格：右上角时间组（仅控制层可见时组合，待机态不留任何覆盖）
+        if (showOverlays && (osdShowTime || channelNumberInput.isNotEmpty() || channelNumDisplay.isNotEmpty())) {
             TvTimeGroup(
                 modifier = Modifier.align(Alignment.TopEnd),
                 channelNumberInput = channelNumberInput,
@@ -307,8 +303,8 @@ fun TvPlayerLayout(
             )
         }
 
-        // 侧边栏风格：右下角网速显示
-        if (fileLoaded && !sidebarVisible && osdShowNetSpeed) {
+        // 侧边栏风格：右下角网速显示（同样只在控制层可见时组合）
+        if (showOverlays && fileLoaded && !sidebarVisible && osdShowNetSpeed) {
             TvNetSpeed(
                 modifier = Modifier.align(Alignment.BottomEnd),
                 mpv = viewModel.mpv
@@ -350,9 +346,15 @@ fun TvPlayerLayout(
         val barDensity = if (abs(viewportScale - 1f) > 0.02f) {
             Density(scaledDensity.density * viewportScale, scaledDensity.fontScale)
         } else scaledDensity
+        // 底栏只在可见时组合（不可见时不组合内容、不占合成层），待机态播放器上方不留覆盖
+        AnimatedVisibility(
+            visible = showOverlays && !sidebarVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
         Box(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
                 .width(820.dp)
                 // 只取导航栏的「下 + 左右」内边距：
                 // 部分车机 ROM 把顶部系统条也上报为 navigationBars，整组 navigationBarsPadding()
@@ -367,11 +369,6 @@ fun TvPlayerLayout(
                 .padding(vertical = 4.dp)
         ) {
             CompositionLocalProvider(LocalDensity provides barDensity) {
-            AnimatedVisibility(
-                visible = showOverlays && !sidebarVisible,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
                 TvBottomBar(
                     viewModel = viewModel,
                     displayInfo = displayInfo,
