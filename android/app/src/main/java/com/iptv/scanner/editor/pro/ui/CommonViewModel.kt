@@ -2251,6 +2251,8 @@ internal fun AppViewModel.applyVoChange(vo: String) {
         if (url.isNotEmpty()) {
             player.playFile(url)
         }
+        // 渲染路径变了就换 Surface：Realtek 系解码器在旧 Surface 上重建 VO 会 configure 失败
+        requestSurfaceReset("vo-change")
         Log.i(AppViewModel.TAG, "applyVoChange: vo=$vo, reloading $url")
     } catch (e: Exception) {
         Log.e(AppViewModel.TAG, "applyVoChange failed", e)

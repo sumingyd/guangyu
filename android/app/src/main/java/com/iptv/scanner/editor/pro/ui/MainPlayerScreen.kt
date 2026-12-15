@@ -473,6 +473,25 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     // 横屏：手机横屏 + TV横屏，统一侧边栏风格，支持触控+遥控器
     val portraitSplit = isPortrait && !multiViewState.active && !forceLandscape
 
+    // 旋转后换 Surface：Realtek 系解码器在旧 Surface 上继续 4K 会话会报 0x80001000。
+    // 首次组合不算旋转（否则启动就白重建一次）。
+    val rotationSurfaceArmed = remember { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(isPortrait) {
+        if (!rotationSurfaceArmed.value) {
+            rotationSurfaceArmed.value = true
+            return@LaunchedEffect
+        }
+        viewModel.requestSurfaceReset("rotation")
+    }
+
+    // 4K 会话计数：同一 Surface 上第二次 4K 会让 SurfaceView 重建（见 AppViewModel.noteSurface4kSession）
+    val sessionFileLoaded by player.fileLoaded.collectAsState()
+    val sessionVideoHeight by player.videoHeight.collectAsState()
+    LaunchedEffect(sessionFileLoaded, sessionVideoHeight) {
+        if (!sessionFileLoaded || sessionVideoHeight < 2160) return@LaunchedEffect
+        viewModel.noteSurface4kSession("${viewModel.playerType.value.name}:${viewModel.currentPlaybackUrl}")
+    }
+
     // 全局EPG预加载（竖屏+横屏统一）：频道加载后立即预加载，15秒后重试
     val globalChannels by viewModel.channels.collectAsState()
     LaunchedEffect(globalChannels.size) {
@@ -563,6 +582,11 @@ viewModel.mpv.setMute(savedMute)
         // ExoPlayer 视频渲染视图（true=SurfaceView, false=TextureView），变化时触发 update 回调重建
         val exoSurfaceView by viewModel.exoSurfaceView.collectAsState()
         val exoSurfaceViewUpdated = rememberUpdatedState(exoSurfaceView)
+        // Surface 重置令牌：变化时丢弃当前 MPVView 重建一个全新 SurfaceView。
+        // 换 Surface 是为了绕开 Realtek 解码器复用同一 Surface 连续起 4K 报 0x80001000。
+        // 令牌通过 movableContentOf 参数传进播放器节点（见下方 primaryPlayer），
+        // 在组合阶段读取，保证 update 能拿到最新值。
+        val surfaceResetToken by viewModel.surfaceResetToken.collectAsState()
 
         // -----------------------------------------------------------------
         // 1. 底层：播放器 View 容器
@@ -577,8 +601,8 @@ viewModel.mpv.setMute(savedMute)
             container
         }
 
-        // update 回调：每次 playerType 变化时执行，动态替换子 View
-        val updatePlayerView: (android.view.View) -> Unit = view@ { container ->
+        // update 回调：每次 playerType / 渲染视图类型 / Surface 令牌变化时执行，动态替换子 View
+        val updatePlayerView: (android.view.View, Int) -> Unit = view@ { container, token ->
             if (container !is android.widget.FrameLayout) return@view
             val ctx = container.context
             val pType = playerTypeUpdated.value
@@ -587,8 +611,9 @@ viewModel.mpv.setMute(savedMute)
             // 检查当前容器中的子 View 是否已匹配 playerType（EXO 还需匹配渲染视图类型）
             val currentChild = container.getChildAt(0)
             val expectedExoTag = if (exoSurfaceViewUpdated.value) TAG_EXO_SURFACE else TAG_EXO_TEXTURE
+            // MPVView 额外带 Surface 重置令牌：令牌变化必须换一个新的 SurfaceView
             val childMatches = when {
-                currentChild is MPVViewLike -> pType == PlayerType.MPV
+                currentChild is MPVViewLike -> pType == PlayerType.MPV && currentChild.asView().tag == token
                 currentChild is PlayerView -> pType == PlayerType.EXO && currentChild.tag == expectedExoTag
                 else -> false
             }
@@ -597,6 +622,8 @@ viewModel.mpv.setMute(savedMute)
             // 移除旧子 View（不调用 detach/destroy，只从容器移除）
             if (currentChild != null) {
                 container.removeView(currentChild)
+                // Surface 复用到期：旧 MPVView 必须 destroy 走完整的 VO 释放流程
+                (currentChild as? MPVViewLike)?.destroy()
                 Log.i("MainPlayerScreen", "Removed old player view: ${currentChild.javaClass.simpleName}")
             }
 
@@ -618,6 +645,8 @@ viewModel.mpv.setMute(savedMute)
                         Log.e("MainPlayerScreen", "MPVView init failed", e)
                     }
                     val view = mpvView.asView()
+                    // 标记本 View 对应的 Surface 令牌，令牌变化时 update 会把它换掉
+                    view.tag = token
                     container.addView(view, android.widget.FrameLayout.LayoutParams(
                         android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                         android.widget.FrameLayout.LayoutParams.MATCH_PARENT
@@ -687,10 +716,12 @@ viewModel.mpv.setMute(savedMute)
         // SurfaceView 被 reparent 时只触发 surfaceDestroyed → surfaceCreated 生命周期，
         // MPVView 在 surfaceCreated 中检测到 path 非空会自动恢复渲染，无需重新 loadfile。
         val primaryPlayer = remember {
-            movableContentOf {
+            // 带参 movableContent：Surface 令牌在组合阶段读取，令牌一变就重新执行，
+            // 由 update 重建 SurfaceView（update 内部读 State 依赖快照观察，不够可靠）
+            movableContentOf<Int> { token ->
                 AndroidView(
                     factory = createPlayerView,
-                    update = updatePlayerView,
+                    update = { container -> updatePlayerView(container, token) },
                     onRelease = onReleasePlayer,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -779,7 +810,7 @@ viewModel.mpv.setMute(savedMute)
                                 )
                                 .background(Color.Black)
                         ) {
-                            primaryPlayer()
+                            primaryPlayer(surfaceResetToken)
                             // 竖屏视频覆盖层：单击切换控制层 + 双击全屏 + 上下滑动换台
                             if (!showHome && !anyPanelOpen) {
                                 var controlsVisible by remember { mutableStateOf(false) }
@@ -1151,7 +1182,7 @@ viewModel.mpv.setMute(savedMute)
                         primaryPlayer = {
                             MultiViewOverlay(
                                 state = multiViewState,
-                                primaryContent = { primaryPlayer() },
+                                primaryContent = { primaryPlayer(surfaceResetToken) },
                                 getSubPlayer = { idx -> viewModel.getSubPlayer(idx) },
                                 onViewportClick = { idx ->
                                     viewModel.setFocusedViewport(idx)
@@ -1168,7 +1199,7 @@ viewModel.mpv.setMute(savedMute)
                 Box(modifier = Modifier.fillMaxSize()) {
                     TvPlayerLayout(
                         viewModel = viewModel,
-                        primaryPlayer = { primaryPlayer() },
+                        primaryPlayer = { primaryPlayer(surfaceResetToken) },
                         videoAspectRatio = aspectRatio,
                         homeOverlay = showHome && !uiMode.isTV
                     )

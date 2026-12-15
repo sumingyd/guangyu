@@ -199,6 +199,49 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     internal val _pendingSwitchPlayUrl = MutableStateFlow("")
     val pendingSwitchPlayUrl: StateFlow<String> = _pendingSwitchPlayUrl.asStateFlow()
 
+    /**
+     * Surface 重置令牌：自增后 MainPlayerScreen 丢弃当前播放器 View，重建一个新的
+     * SurfaceView（新的 Surface / BufferQueue）。
+     *
+     * 触发场景（Realtek 系解码器实测）：
+     * - 同一 Surface 上连续两次 4K 会话，MediaCodec configure 返回 0x80001000
+     * - 切换渲染路径（vo）与屏幕旋转后复用旧 Surface
+     */
+    internal val _surfaceResetToken = MutableStateFlow(0)
+    val surfaceResetToken: StateFlow<Int> = _surfaceResetToken.asStateFlow()
+
+    /** 当前 SurfaceView 是否已经承载过一次 4K 会话（Surface 重建后清零） */
+    private var surface4kSessionDone = false
+
+    /** 已记录的 4K 会话标识，避免同一会话内 fileLoaded/尺寸抖动反复触发重建 */
+    private var surface4kSessionKey: String? = null
+
+    /** 请求重建 SurfaceView（重建后 surface4k 记录清零，新 Surface 从头计数） */
+    fun requestSurfaceReset(reason: String) {
+        surface4kSessionDone = false
+        surface4kSessionKey = null
+        _surfaceResetToken.value = _surfaceResetToken.value + 1
+        Log.w(TAG, "requestSurfaceReset: reason=$reason token=${_surfaceResetToken.value}")
+    }
+
+    /**
+     * 记录一次 4K 会话（sessionKey 通常取播放地址）。
+     *
+     * 当前 SurfaceView 已经跑过一次 4K 时，先重建 SurfaceView 再进入下一次 4K 会话，
+     * 避免 Realtek 解码器在复用 Surface 上 configure 失败（0x80001000）。
+     * 非 4K 会话不参与计数，1080P 切台不触发重建。
+     */
+    fun noteSurface4kSession(sessionKey: String) {
+        if (sessionKey.isEmpty() || sessionKey == surface4kSessionKey) return
+        surface4kSessionKey = sessionKey
+        if (surface4kSessionDone) {
+            Log.w(TAG, "noteSurface4kSession: 同一 Surface 上的第二次 4K 会话，重建 SurfaceView")
+            requestSurfaceReset("consecutive-4k-session")
+        } else {
+            surface4kSessionDone = true
+        }
+    }
+
 internal val _player = MutableStateFlow<Player>(
 when (_playerType.value) {
 PlayerType.MPV -> mpvSingleton
