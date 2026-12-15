@@ -182,6 +182,10 @@ class UserPrefs private constructor() {
     fun isHlgInferHintShown(): Boolean = playerSettingsStore.isHlgInferHintShown()
     fun setHlgInferHintShown(shown: Boolean) = playerSettingsStore.setHlgInferHintShown(shown)
 
+    // 坏包后只解关键帧（默认关闭，与桌面端 packet_loss_skip_nonkey 对齐）
+    fun getPacketLossSkipNonkey(): Boolean = playerSettingsStore.getPacketLossSkipNonkey()
+    fun setPacketLossSkipNonkey(enabled: Boolean) = playerSettingsStore.setPacketLossSkipNonkey(enabled)
+
     // 视频增强（运动补偿 / 分辨率提升 / 着色器）：与 PC 端 VideoEQ 一样持久化
     fun getVideoMcStrength(): String = playerSettingsStore.getVideoMcStrength()
     fun setVideoMcStrength(value: String) = playerSettingsStore.setVideoMcStrength(value)
