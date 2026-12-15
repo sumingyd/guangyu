@@ -54,6 +54,11 @@ def render_diag_enabled():
     return value not in RENDER_DIAG_DISABLED_VALUES
 
 
+def _env_flag(name):
+    """读取布尔型环境变量开关（1/true/yes/on 视为开）。"""
+    return os.environ.get(name, '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 _OPENGL_FRAMEWORK_PATH = '/System/Library/Frameworks/OpenGL.framework/OpenGL'
 _gl_framework = None
 
@@ -106,6 +111,13 @@ class MpvGLWidget(QOpenGLWidget):
         self._diag_update_cb_count = 0
         self._diag_update_main_count = 0
         self._diag_idle_logged = False
+        # 红屏切分实验：诊断模式下不渲染 mpv，只把整块区域清成纯红。
+        # 屏幕变红 = GL 表面被正常合成（问题在 mpv 与 Qt 的 FBO 约定）；
+        # 屏幕仍是旧内容/倒置 = 表面根本没上屏（问题在 Qt 与系统合成）。
+        self._diag_red_test = self._diag and _env_flag('GUANGYU_GL_RED_TEST')
+        # 试错开关：关闭 QOpenGLWidget 的部分更新（Tahoe 上合成异常时验证用）
+        self._diag_no_partial = self._diag and _env_flag('GUANGYU_GL_NO_PARTIAL')
+        self._diag_red_logged = False
 
         # macOS OpenGL 3.2+ 只支持 Core Profile；
         # CompatibilityProfile + version(3,2) 是无效组合，会导致上下文创建失败。
@@ -126,6 +138,13 @@ class MpvGLWidget(QOpenGLWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors, True)
         self.setMinimumSize(1, 1)
+        if self._diag_no_partial:
+            # 试错：部分更新在 macOS 的 GL over Metal 上曾导致合成异常
+            try:
+                self.setUpdateBehavior(QOpenGLWidget.UpdateBehavior.NoPartialUpdate)
+                logger.info("[render-diag] 已启用试错开关：QOpenGLWidget.NoPartialUpdate")
+            except Exception as e:
+                logger.info(f"[render-diag] 设置 NoPartialUpdate 失败: {e}")
 
         # update_callback 来自 mpv 渲染线程，必须通过 QueuedConnection 转发到 GUI 线程
         self._render_update_signal.connect(
@@ -287,6 +306,15 @@ class MpvGLWidget(QOpenGLWidget):
         except Exception as e:
             logger.warning(f"读取 GL 信息失败: {e}")
 
+    def _clear_to_red(self):
+        """把本控件清成纯红（红屏切分实验专用）。"""
+        try:
+            funcs = self.context().functions()
+            funcs.glClearColor(1.0, 0.0, 0.0, 1.0)
+            funcs.glClear(_GL_COLOR_BUFFER_BIT)
+        except Exception as e:
+            logger.warning(f"红屏清屏失败: {e}")
+
     def _clear_to_black(self):
         """把本控件的默认 FBO 清成不透明黑。
 
@@ -399,6 +427,17 @@ class MpvGLWidget(QOpenGLWidget):
     def paintGL(self):
         if self._diag:
             self._diag_paint_count += 1
+        if self._diag_red_test:
+            # 红屏切分实验：完全不碰 mpv，只清红，用来判断 GL 表面有没有被合成
+            self._clear_to_red()
+            if not self._diag_red_logged:
+                self._diag_red_logged = True
+                logger.info(
+                    f"[render-diag] 红屏模式：paintGL 只 glClear(红)，不渲染 mpv "
+                    f"(paint#{self._diag_paint_count}, 控件={self.width()}x{self.height()}, "
+                    f"visible={self.isVisible()})"
+                )
+            return
         # 兜底：若 initializeGL() 被过早调用导致 render context 未创建，
         # 在 paintGL() 中补创建（此时 GL 上下文已 current）
         if self._mpv_handle and not self._render_ctx and not self._gl_ready:

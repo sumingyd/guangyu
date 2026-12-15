@@ -197,6 +197,46 @@ def _install_smoke_test(player) -> None:
     QTimer.singleShot(25000, lambda: (print('SMOKE FAIL: 启动超时', flush=True), _exit(1)))
 
 
+def _apply_macos_gl_trial_switches() -> None:
+    """macOS GL 试错开关（排查"有声音无画面"用，默认全关，仅 macOS 生效）。
+
+    必须在 QApplication 创建前调用：QSurfaceFormat 与 QT_MAC_WANTS_LAYER
+    都只在初始化阶段被 Qt 读取。
+
+    - GUANGYU_GL_LAYER=1：设置 QT_MAC_WANTS_LAYER=1（强制 layer-backed 视图）
+    - GUANGYU_GL_FMT=1：显式设置默认 QSurfaceFormat
+      （4.1 Core / DoubleBuffer / 无多重采样 / swapInterval=0）
+    红屏与 NoPartialUpdate 两个开关在 services/mpv_gl_widget.py 里读取。
+    """
+    if sys.platform != 'darwin':
+        return
+    if os.environ.get('GUANGYU_GL_LAYER', '0').strip() == '1':
+        os.environ['QT_MAC_WANTS_LAYER'] = '1'
+    if os.environ.get('GUANGYU_GL_FMT', '0').strip() != '1':
+        return
+    try:
+        from PySide6.QtGui import QSurfaceFormat
+        fmt = QSurfaceFormat()
+        fmt.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
+        fmt.setVersion(4, 1)
+        fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+        fmt.setSwapBehavior(QSurfaceFormat.SwapBehavior.DoubleBuffer)
+        fmt.setSamples(0)
+        fmt.setSwapInterval(0)
+        fmt.setDepthBufferSize(0)
+        fmt.setStencilBufferSize(0)
+        QSurfaceFormat.setDefaultFormat(fmt)
+        from core.log_manager import global_logger
+        global_logger.info(
+            f"[render-diag] 已显式设置默认 QSurfaceFormat: "
+            f"{fmt.majorVersion()}.{fmt.minorVersion()} "
+            f"profile={fmt.profile()} swapBehavior={fmt.swapBehavior()} "
+            f"samples={fmt.samples()}"
+        )
+    except Exception as e:
+        print(f"设置默认 QSurfaceFormat 失败: {e}")
+
+
 def main():
 
     # 覆盖安装会在旧进程存活时留下 <exe>.old，启动早期尝试清理一次；
@@ -222,6 +262,7 @@ def main():
         except ImportError:
             pass
 
+    _apply_macos_gl_trial_switches()
     app = QApplication(sys.argv)
     _warn_if_native_wayland(app)
 
