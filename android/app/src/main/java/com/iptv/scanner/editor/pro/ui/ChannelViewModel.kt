@@ -1062,8 +1062,21 @@ internal fun AppViewModel.preloadEpgForAllChannels() {
         .filter { !epgCache.containsKey(it) }
         .sortedBy { idx -> if (currentIdx >= 0) kotlin.math.abs(idx - currentIdx) else idx }
         .take(EPG_PRELOAD_LIMIT)
+    preloadEpgForChannels(uncachedIdxs)
+}
+
+/**
+ * 预加载指定频道的 EPG（增量重建时只补仍缺节目单的频道）。
+ * 单次仍受 [EPG_PRELOAD_LIMIT] 限制，避免一次拉太多。
+ */
+internal fun AppViewModel.preloadEpgForChannels(missingIdxs: List<Int>) {
+    val channels = _channels.value
+    if (channels.isEmpty()) return
+    val uncachedIdxs = missingIdxs
+        .filter { channels.getOrNull(it) != null && !epgCache.containsKey(it) }
+        .take(EPG_PRELOAD_LIMIT)
     if (uncachedIdxs.isEmpty()) return
-    Log.i(AppViewModel.TAG, "preloadEpgForAllChannels: ${uncachedIdxs.size} channels need EPG preload")
+    Log.i(AppViewModel.TAG, "preloadEpgForChannels: ${uncachedIdxs.size} channels need EPG preload")
     viewModelScope.launch {
         // 分批并发，每批 5 个；批次内全部完成后再自增一次版本号，
         // 避免每条成功都触发列表重组。

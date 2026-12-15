@@ -261,13 +261,19 @@ internal fun AppViewModel.startBackgroundStatusRefresh() {
                     // EPG 换了一份（启动期后台下载完成/手动重载）：Kotlin 侧的 epgCache
                     // 与 _currentEpg 是旧快照，不重建的话左侧列表和底栏会一直显示
                     // 「精彩节目」，而右侧节目单每次现取所以看起来正常。
+                    //
+                    // 多源 EPG 会每合并完一个源就发布一次快照（epg_loading 仍为 true）：
+                    // 这时只补还没有节目单的频道，用户先看到第一个源的节目单，
+                    // 又不会因为每次发布都整表重建而反复闪。
+                    _epgDataLoading.value = status.epgLoading
                     if (status.epgUpdatedAt != lastEpgUpdatedAt) {
                         Log.i(
                             AppViewModel.TAG,
-                            "EPG data updated: '$lastEpgUpdatedAt' → '${status.epgUpdatedAt}', rebuild epg state"
+                            "EPG data updated: '$lastEpgUpdatedAt' → '${status.epgUpdatedAt}', " +
+                                "rebuild epg state (loading=${status.epgLoading})"
                         )
                         lastEpgUpdatedAt = status.epgUpdatedAt
-                        onEpgDataRefreshed()
+                        onEpgDataRefreshed(partial = status.epgLoading)
                     }
                     // Android 端原本只在进程启动时检查一次 EPG 是否过期；电视长期不退出时，
                     // EPG 源只覆盖往后几天，过了窗口所有频道都匹配不到"当前节目"，

@@ -323,10 +323,26 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
  * `findCurrentProgram` 一律返回 null，左侧频道列表与底栏就永远停在占位文案
  * 「精彩节目」。右侧节目单每次展开都现取，所以看起来是正常的。
  */
-internal fun AppViewModel.onEpgDataRefreshed() {
+internal fun AppViewModel.onEpgDataRefreshed(partial: Boolean = false) {
     // 手动重载（reloadEpgSources）在自身流程末尾会重建，避免重复预载
     if (epgReloadJob?.isActive == true) return
-    rebuildEpgState()
+    if (partial) rebuildEpgStatePartial() else rebuildEpgState()
+}
+
+/**
+ * 增量重建：只补还没有节目单的频道。
+ *
+ * 多源 EPG 逐源发布时每个源都会更新一次版本号，整表重建会把已经拿到的节目单
+ * 全部丢掉重拉，频道多时既慢又会让列表反复闪；这里保留已有节目，
+ * 只把仍为空的频道补上，用户先看到第一个源的节目单。
+ */
+internal fun AppViewModel.rebuildEpgStatePartial() {
+    val missing = _channels.value.indices.filter { epgCache[it].isNullOrEmpty() }
+    _epgCacheVersion.value++
+    preloadEpgForChannels(missing)
+    if (_currentIdx.value >= 0 && _currentEpg.value.isEmpty()) fetchEpgForCurrent()
+    // 时间线行骨架持有的是旧查询结果：EPG 补进来后重建骨架才能拿到节目
+    if (_epgTimelineRows.value.isNotEmpty()) loadEpgTimeline()
 }
 
 /** 丢弃当前 EPG 快照并按最新数据重新预载频道列表、当前频道与节目时间线 */

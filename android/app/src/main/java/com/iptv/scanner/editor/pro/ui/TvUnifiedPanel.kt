@@ -145,6 +145,8 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
     // EPG 数据（使用焦点频道的 EPG，而非当前播放频道的 EPG）
     val focusedEpg by viewModel.focusedEpg.collectAsState()
     val focusedEpgLoading by viewModel.focusedEpgLoading.collectAsState()
+    // EPG 整体是否仍在下载/解析：用来区分「加载中」与「本来就没有节目单」
+    val epgDataLoading by viewModel.epgDataLoading.collectAsState()
     val controlsPinned by viewModel.controlsPinned.collectAsState()
     val epgCacheVersion by viewModel.epgCacheVersion.collectAsState()
     val osdHideChannelNum by viewModel.osdHideChannelNum.collectAsState()
@@ -434,6 +436,7 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                                         channel = focusedChannel,
                                         epg = focusedEpg,
                                         loading = focusedEpgLoading,
+                                        epgDataLoading = epgDataLoading,
                                         selectedProgram = selectedProgram,
                                         onProgramSelect = { program -> selectedProgram = program },
                                         onProgramClick = { program ->
@@ -1462,6 +1465,7 @@ private fun EpgListColumn(
     channel: IptvChannel,
     epg: List<IptvEpgProgram>,
     loading: Boolean,
+    epgDataLoading: Boolean,
     selectedProgram: IptvEpgProgram?,
     onProgramSelect: (IptvEpgProgram) -> Unit,
     onProgramClick: (IptvEpgProgram) -> Unit,
@@ -1522,7 +1526,12 @@ private fun EpgListColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("暂无节目单数据", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                        // 还在下载/解析时不能说成「暂无节目单」，否则用户会以为源没配好
+                        Text(
+                            if (epgDataLoading) "节目单加载中…" else "暂无节目单数据",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp
+                        )
                     }
                 }
                 else -> {

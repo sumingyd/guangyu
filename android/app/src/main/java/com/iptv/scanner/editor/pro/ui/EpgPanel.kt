@@ -141,6 +141,8 @@ private fun EpgPanelBody(viewModel: AppViewModel) {
         viewModel.getFullEpgForCurrent()
     }
     val loading by viewModel.epgLoading.collectAsState()
+    // EPG 整体是否仍在下载/解析：用来区分「加载中」与「该频道本来就没有节目单」
+    val epgDataLoading by viewModel.epgDataLoading.collectAsState()
     val currentIdx by viewModel.currentIdx.collectAsState()
 
     // EPG 日期切换（±7 天，0=今天）
@@ -208,7 +210,11 @@ private fun EpgPanelBody(viewModel: AppViewModel) {
                     }
                 }
                 epg.isEmpty() -> {
-                    EmptyState("暂无节目单数据\n请在主菜单 > 文件 > EPG 订阅源 添加")
+                    // 多源 EPG 还在逐个源发布时，空列表不代表「没有节目单」
+                    EmptyState(
+                        if (epgDataLoading) "节目单加载中，请稍候…"
+                        else "暂无节目单数据\n请在主菜单 > 文件 > EPG 订阅源 添加"
+                    )
                 }
                 else -> {
                     // 按日期过滤节目（±7 天范围）

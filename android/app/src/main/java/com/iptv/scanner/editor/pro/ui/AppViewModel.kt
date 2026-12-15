@@ -558,6 +558,13 @@ internal var switchPlayJob: Job? = null
     internal val _epgLoading = MutableStateFlow(false)
     val epgLoading: StateFlow<Boolean> = _epgLoading.asStateFlow()
 
+    /**
+     * Python 侧 EPG 是否仍在下载/解析（整体状态，不是单个频道的查询状态）。
+     * 为 true 时节目单区显示「加载中」，而不是「该频道暂无节目单」。
+     */
+    internal val _epgDataLoading = MutableStateFlow(false)
+    val epgDataLoading: StateFlow<Boolean> = _epgDataLoading.asStateFlow()
+
     /** TV 统一面板中焦点频道的 EPG（独立于当前播放频道的 EPG） */
     internal val _focusedEpg = MutableStateFlow<List<IptvEpgProgram>>(emptyList())
     val focusedEpg: StateFlow<List<IptvEpgProgram>> = _focusedEpg.asStateFlow()

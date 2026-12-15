@@ -31,6 +31,11 @@ data class IptvStatus(
     @SerialName("epg_age_seconds") val epgAgeSeconds: Long = -1,
     /** Python 侧当前是否有 EPG 数据。 */
     @SerialName("epg_has_data") val epgHasData: Boolean = false,
+    /**
+     * Python 侧 EPG 是否仍在下载/解析。
+     * 用来区分「节目单还在加载」与「这个频道本来就没有节目单」，避免两种情况都显示成空白。
+     */
+    @SerialName("epg_loading") val epgLoading: Boolean = false,
 )
 
 /** GitHub 加速代理配置（与 Python 端 config.ini [Network] 段共用同一份数据） */
