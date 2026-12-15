@@ -41,7 +41,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -967,6 +969,32 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel) {
                         selectedKey = currentHwdec,
                         onSelect = { viewModel.setPlayerHwdec(it) }
                     )
+                    // 与经典设置面板的「重试硬件解码」同一入口：只在有证据的黑名单生效时出现，
+                    // 点击同走 setPlayerHwdec，由 confirmHardwareDecodeSelection 清黑名单 + 清会话降级
+                    if (hwdecBlacklisted) {
+                        AptvRowDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvFocusBorder()
+                                .clickable { viewModel.setPlayerHwdec("mediacodec") }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "重试硬件解码",
+                                color = tvPalette.accentText,
+                                fontSize = 15.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = null,
+                                tint = tvPalette.accentText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                     AptvRowDivider()
                     val hwdecDesc = when (currentHwdec) {
                         "auto-copy" -> "自动选择硬件解码器，解码后拷贝到 CPU 内存再上传 GPU。兼容性好，支持视频滤镜（翻转/裁剪/360°）。4K HDR 可能卡顿"
