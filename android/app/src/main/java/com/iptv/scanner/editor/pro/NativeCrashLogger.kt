@@ -153,6 +153,8 @@ object NativeCrashLogger {
                 // 直接写 SharedPreferences：此时 UserPrefs 门面尚未 init
                 p.edit()
                     .putBoolean(PlayerSettingsStore.KEY_HWDEC_CRASH_BLACKLIST, true)
+                    // 记录证据来源：有证据的记录才会在默认路径迁移时被保留
+                    .putString(PlayerSettingsStore.KEY_HWDEC_CRASH_EVIDENCE, "native")
                     // 旧格式没有 vo=：不写组合，由 isHwdecComboBlacklisted 按遗留规则
                     // 只挡 gpu+auto-copy，避免历史 auto-copy 崩溃挡住新的直写 Surface 方案
                     .apply {
@@ -272,6 +274,7 @@ object NativeCrashLogger {
         p.edit()
             .putBoolean(PlayerSettingsStore.KEY_HWDEC_CRASH_BLACKLIST, false)
             .remove(PlayerSettingsStore.KEY_HWDEC_CRASH_COMBO)
+            .remove(PlayerSettingsStore.KEY_HWDEC_CRASH_EVIDENCE)
             .apply()
         Log.i(TAG, "legacy hwdec blacklist cleared: written before evidence-based rule")
     }

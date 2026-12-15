@@ -25,6 +25,7 @@ class PlayerSettingsStore(
     /** 获取持久化的 video output，未持久化时按设备类型给默认值 */
     fun getVo(): String {
         migrateRenderPathIfNeeded()
+        migrateTvDirectWriteIfNeeded()
         val vo = requestedVo()
         // 软解（含崩溃黑名单）时 mediacodec_embed 没有解码器直渲，必须退回 gpu
         if (vo == VO_MEDIACODEC_EMBED && getHwdec() == HWDEC_SOFTWARE) return DEFAULT_VO_VALUE
@@ -74,6 +75,7 @@ class PlayerSettingsStore(
      */
     fun getHwdec(): String {
         migrateRenderPathIfNeeded()
+        migrateTvDirectWriteIfNeeded()
         val requested = resolveRequestedHwdec()
         if (isHwdecComboBlacklisted(requestedVo(), requested)) return HWDEC_SOFTWARE
         return requested
@@ -124,20 +126,26 @@ class PlayerSettingsStore(
      * 旧默认当成用户显式选择，否则新默认永远不生效；但用户真选过就必须尊重。
      *
      * 判据：没有 [KEY_RENDER_USER_CHOSEN] 标记，且存的值等于旧默认才改写：
-     * - arm32 TV：gpu + no → 按芯片规则（非 MTK/Sony 改成 embed + mediacodec）
+     * - arm32 TV：gpu + no → embed + mediacodec（实测直写 Surface 可用，软解 4K50 不可用）
      * - arm64 手机：auto-copy/auto → mediacodec
      * - arm64 车机/平板大屏：auto-copy/auto → 软解（该类设备硬解实测不可用）
      *
-     * 同时清掉升级前留下的崩溃黑名单，让新默认真正跑一次；真崩了启动检测会重新拉黑。
+     * 同时清掉升级前留下的、没有崩溃证据的旧黑名单，让新默认真正跑一次；
+     * 有证据的黑名单（真崩溃 / 硬解初始化失败）保留，真崩了启动检测也会重新拉黑。
      */
     @Synchronized
     private fun migrateRenderPathIfNeeded() {
         if (prefs.getBoolean(KEY_RENDER_MIGRATED, false)) return
         prefs.edit().putBoolean(KEY_RENDER_MIGRATED, true).apply()
-        if (prefs.getBoolean(KEY_RENDER_USER_CHOSEN, false)) return
 
         val savedVo = prefs.getString(KEY_VO, null)?.takeIf { it.isNotEmpty() }
         val savedHwdec = prefs.getString(KEY_HWDEC, null)?.takeIf { it.isNotEmpty() }
+        val hasEvidence = hasBlacklistEvidence()
+
+        if (prefs.getBoolean(KEY_RENDER_USER_CHOSEN, false)) {
+            if (isTvDevice() && !hasEvidence) clearRenderBlacklist()
+            return
+        }
 
         val oldDefaultArm32 = isArm32Tv() &&
             (savedVo == null || savedVo == DEFAULT_VO_VALUE) && savedHwdec == HWDEC_SOFTWARE
@@ -145,7 +153,7 @@ class PlayerSettingsStore(
         val oldDefaultArm64 = isArm64Handheld() && (savedHwdec == "auto-copy" || savedHwdec == "auto")
         val oldDefaultArm64Car = isArm64NonTv() && !isArm64Handheld() &&
             (savedHwdec == "auto-copy" || savedHwdec == "auto")
-        val clearBlacklist = isArm64Handheld() || (isArm32Tv() && !isEmbedUnstableSoc())
+        val clearBlacklist = isArm64Handheld() || (isTvDevice() && !hasEvidence)
 
         if (!oldDefaultArm32 && !oldDefaultArm64 && !oldDefaultArm64Car) {
             if (clearBlacklist) clearRenderBlacklist()
@@ -164,12 +172,56 @@ class PlayerSettingsStore(
             if (clearBlacklist) {
                 putBoolean(KEY_HWDEC_CRASH_BLACKLIST, false)
                 remove(KEY_HWDEC_CRASH_COMBO)
+                remove(KEY_HWDEC_CRASH_EVIDENCE)
             }
         }.apply()
         android.util.Log.i(
             "PlayerSettingsStore",
             "render path migrated: vo=$targetVo hwdec=$targetHwdec " +
                 "(old: vo=$savedVo hwdec=$savedHwdec, arm32=$oldDefaultArm32, arm64=$oldDefaultArm64)"
+        )
+    }
+
+    /**
+     * 电视/盒子默认渲染路径迁移（一次性）。
+     *
+     * 旧版本在 Sony / MTK 的 arm32 电视上默认 gpu + 软解，依据是历史“直写会随机退出”的
+     * 没有崩溃证据的记录。实测（Sony BRAVIA，Android 12 / armeabi-v7a）直写
+     * mediacodec_embed + mediacodec 可用，而软解高码率 4K50 只有 2~3fps。
+     *
+     * 因此电视统一以直写硬解为默认，软解只在「有证据的黑名单」或「硬解初始化失败」时兜底：
+     * - 清掉没有证据来源的旧黑名单（历史误判、被 copy-back 污染的组合）；
+     * - 用户没有显式选过渲染方式时，把旧默认（软解 / 自动回退落盘的 gpu + no）改成直写；
+     * - 有证据的黑名单不覆盖，避免真崩溃设备回到崩溃循环。
+     *
+     * 只对电视布局生效：手机（gpu-next / gpu）与车机、平板大屏的默认值保持不变。
+     */
+    @Synchronized
+    private fun migrateTvDirectWriteIfNeeded() {
+        if (prefs.getBoolean(KEY_TV_DIRECT_WRITE_MIGRATED, false)) return
+        prefs.edit().putBoolean(KEY_TV_DIRECT_WRITE_MIGRATED, true).apply()
+        if (!isTvDevice()) return
+
+        if (!hasBlacklistEvidence()) clearRenderBlacklist()
+        // 有证据的黑名单仍然有效：保持软解，等待用户「重试硬件解码」
+        if (isHwdecComboBlacklisted(VO_MEDIACODEC_EMBED, HWDEC_MEDIACODEC)) return
+        if (prefs.getBoolean(KEY_RENDER_USER_CHOSEN, false)) return
+
+        val savedVo = prefs.getString(KEY_VO, null)?.takeIf { it.isNotEmpty() }
+        val savedHwdec = prefs.getString(KEY_HWDEC, null)?.takeIf { it.isNotEmpty() }
+        val oldSoftRenderPath = savedHwdec == null || savedHwdec == HWDEC_SOFTWARE
+        val autoFellBack = isVoAutoFallback()
+        if (!oldSoftRenderPath && !autoFellBack) return
+
+        prefs.edit()
+            .putString(KEY_VO, VO_MEDIACODEC_EMBED)
+            .putString(KEY_HWDEC, HWDEC_MEDIACODEC)
+            .putBoolean(KEY_VO_AUTO_FALLBACK, false)
+            .apply()
+        android.util.Log.i(
+            "PlayerSettingsStore",
+            "tv render path migrated to direct write: vo=$VO_MEDIACODEC_EMBED hwdec=$HWDEC_MEDIACODEC " +
+                "(old: vo=$savedVo hwdec=$savedHwdec, autoFallback=$autoFellBack)"
         )
     }
 
@@ -180,8 +232,16 @@ class PlayerSettingsStore(
 
     private fun clearRenderBlacklist() {
         if (!isHwdecBlacklisted() && !prefs.contains(KEY_HWDEC_CRASH_COMBO)) return
-        prefs.edit().putBoolean(KEY_HWDEC_CRASH_BLACKLIST, false).remove(KEY_HWDEC_CRASH_COMBO).apply()
+        prefs.edit()
+            .putBoolean(KEY_HWDEC_CRASH_BLACKLIST, false)
+            .remove(KEY_HWDEC_CRASH_COMBO)
+            .remove(KEY_HWDEC_CRASH_EVIDENCE)
+            .apply()
     }
+
+    /** 黑名单记录是否带崩溃证据（原生信号 / 硬解初始化失败），旧记录没有该标记 */
+    private fun hasBlacklistEvidence(): Boolean =
+        prefs.getString(KEY_HWDEC_CRASH_EVIDENCE, null)?.isNotEmpty() == true
 
     /** 是否处于「硬解导致崩溃」的设备黑名单（强制软解） */
     fun isHwdecBlacklisted(): Boolean = prefs.getBoolean(KEY_HWDEC_CRASH_BLACKLIST, false)
@@ -189,7 +249,10 @@ class PlayerSettingsStore(
     fun setHwdecBlacklisted(blacklisted: Boolean) {
         prefs.edit().apply {
             putBoolean(KEY_HWDEC_CRASH_BLACKLIST, blacklisted)
-            if (!blacklisted) remove(KEY_HWDEC_CRASH_COMBO)
+            if (!blacklisted) {
+                remove(KEY_HWDEC_CRASH_COMBO)
+                remove(KEY_HWDEC_CRASH_EVIDENCE)
+            }
         }.apply()
     }
 
@@ -214,6 +277,19 @@ class PlayerSettingsStore(
     }
 
     fun getHwdecCrashCombo(): String? = prefs.getString(KEY_HWDEC_CRASH_COMBO, null)
+
+    /**
+     * 黑名单证据来源：native=原生信号崩溃（NativeCrashLogger），init=硬解初始化失败
+     * （首帧超时 / embed configure 失败）。没有该标记的黑名单属于旧版本记录，可被迁移清掉。
+     */
+    fun setHwdecCrashEvidence(evidence: String?) {
+        prefs.edit().apply {
+            if (evidence.isNullOrEmpty()) remove(KEY_HWDEC_CRASH_EVIDENCE)
+            else putString(KEY_HWDEC_CRASH_EVIDENCE, evidence)
+        }.apply()
+    }
+
+    fun getHwdecCrashEvidence(): String? = prefs.getString(KEY_HWDEC_CRASH_EVIDENCE, null)
 
     /**
      * 开发者自检：强制杜比视界 profile（字符串型偏好 dv_profile_override）。
@@ -271,6 +347,7 @@ class PlayerSettingsStore(
             .putBoolean(KEY_EMBED_PENDING, false)
             .putBoolean(KEY_HWDEC_CRASH_BLACKLIST, true)
             .putString(KEY_HWDEC_CRASH_COMBO, combo)
+            .putString(KEY_HWDEC_CRASH_EVIDENCE, HWDEC_EVIDENCE_INIT)
             .putBoolean(KEY_VO_AUTO_FALLBACK, true)
             .putString(KEY_HWDEC, HWDEC_SOFTWARE)
             .putString(KEY_VO, DEFAULT_VO_VALUE)
@@ -607,8 +684,10 @@ class PlayerSettingsStore(
             .remove(KEY_VO_FALLBACK)
             .remove(KEY_VO_AUTO_FALLBACK)
             .remove(KEY_HWDEC_CRASH_COMBO)
+            .remove(KEY_HWDEC_CRASH_EVIDENCE)
             .remove(KEY_HWDEC_MIGRATED)
             .remove(KEY_RENDER_MIGRATED)
+            .remove(KEY_TV_DIRECT_WRITE_MIGRATED)
             .remove(KEY_RENDER_USER_CHOSEN)
             .remove(KEY_PLAYER_TYPE)
             .remove(KEY_HDR_MODE)
@@ -650,7 +729,15 @@ class PlayerSettingsStore(
         /** 硬解崩溃设备黑名单：置位后强制软解，用户手动切回硬解时解除 */
         internal const val KEY_HWDEC_CRASH_BLACKLIST = "player_hwdec_crash_blacklist"
 
+        /** 黑名单证据来源（native=原生信号崩溃，init=硬解初始化失败）；缺失=旧版本记录 */
+        internal const val KEY_HWDEC_CRASH_EVIDENCE = "player_hwdec_crash_evidence"
+
+        internal const val HWDEC_EVIDENCE_INIT = "init"
+
         internal const val HWDEC_SOFTWARE = "no"
+
+        /** 电视默认渲染路径已按「直写硬解优先」迁移过一次 */
+        private const val KEY_TV_DIRECT_WRITE_MIGRATED = "player_tv_direct_write_migrated"
         private const val KEY_PLAYER_TYPE = "player_type"
         private const val DEFAULT_PLAYER_TYPE = "MPV"
         private const val KEY_HDR_MODE = "hdr_output_mode"
@@ -750,7 +837,7 @@ class PlayerSettingsStore(
      * 是否为 arm64 电视/盒子。
      *
      * 这类设备默认走 vo=mediacodec_embed + hwdec=mediacodec（解码器直接写 Surface，
-     * 零拷贝、少一次 GPU 上传）。出错时由 MpvController 自动回退 gpu + auto-copy 一次。
+     * 零拷贝、少一次 GPU 上传）。出错时由 MpvController 自动回退 gpu + 软解一次。
      * 手机/平板/车机（非 TV 模式）不放开，避免非电视设备走未验证路径。
      */
     private fun isArm64Tv(): Boolean {
@@ -777,49 +864,32 @@ class PlayerSettingsStore(
     }
 
     private fun defaultVo(): String = when {
-        // arm32 电视/盒子：非 MTK/Sony 芯片默认直写 Surface（盒子实测出画且流畅）；
-        // MTK/Sony 上 mediacodec_embed 有随机静默退出历史，保持 gpu + 软解。
-        isArm32Tv() -> if (isEmbedUnstableSoc()) DEFAULT_VO_VALUE else VO_MEDIACODEC_EMBED
-        isArm64Tv() -> VO_MEDIACODEC_EMBED
+        // 电视/盒子默认直写 Surface（实测 Sony BRAVIA 上 4K 换台稳定、CPU 最低）；
+        // 软解只在真崩溃黑名单命中或硬解初始化失败时兜底（见 markEmbedComboUnusable）。
+        isTvDevice() -> VO_MEDIACODEC_EMBED
         isArm64Handheld() -> VO_GPU_NEXT
         else -> DEFAULT_VO_VALUE
     }
 
     private fun defaultHwdec(): String = when {
-        // arm32 TV：新默认 vo 是直写 Surface，必须配 mediacodec；MTK/Sony 仍默认软解
-        isArm32Tv() -> if (isEmbedUnstableSoc()) HWDEC_SOFTWARE else HWDEC_MEDIACODEC
-        // 默认 vo 是 mediacodec_embed 时，hwdec 必须配对 mediacodec（零拷贝直渲）
-        hasExplicitVo().not() && defaultVo() == VO_MEDIACODEC_EMBED -> HWDEC_MEDIACODEC
+        // 电视默认 vo 是 mediacodec_embed，hwdec 必须配对 mediacodec（零拷贝直渲）
+        isTvDevice() -> HWDEC_MEDIACODEC
         // arm64 手机：硬解更省电更流畅，失败由崩溃黑名单回退 gpu + 软解。
         // 车机/平板大屏（非手持）实测硬解不可用：mediacodec_embed 起播 SIGSEGV、
         // gpu-next + mediacodec 进程退出，保持软解默认，不再每次启动崩一次。
         isArm64Handheld() -> HWDEC_MEDIACODEC
-        // arm64 非手持（车机/平板大屏）：硬解在该类 U 上实测不可用
-        // （mediacodec_embed 起播 SIGSEGV、gpu-next + mediacodec 进程退出），
-        // 直接默认软解，不再靠崩溃黑名单在首启时崩一次才降级。
         isArm64NonTv() -> HWDEC_SOFTWARE
         else -> DEFAULT_HWDEC_VALUE
     }
+
+    /** 电视/盒子布局（arm32 或 arm64 的 Android TV） */
+    private fun isTvDevice(): Boolean = isArm32Tv() || isArm64Tv()
 
     /** arm64 且非 TV 布局（手机 / 平板 / 车机） */
     private fun isArm64NonTv(): Boolean {
         if (appContext == null) return false
         if (android.os.Build.SUPPORTED_ABIS.none { it == "arm64-v8a" }) return false
         return !isArm64Tv()
-    }
-
-    /**
-     * arm32 电视上 mediacodec_embed 已知不稳的芯片（MTK / Sony）。
-     * 判定沿用既有排除条件：厂商/品牌含 sony、型号含 bravia、
-     * HARDWARE/BOARD 含 mtk 或命中 mt\d{3,5}。
-     */
-    private fun isEmbedUnstableSoc(): Boolean {
-        val vendor = (android.os.Build.MANUFACTURER + " " + android.os.Build.BRAND).lowercase()
-        if (vendor.contains("sony")) return true
-        if (android.os.Build.MODEL.lowercase().contains("bravia")) return true
-        val board = (android.os.Build.HARDWARE + " " + android.os.Build.BOARD).lowercase()
-        if (board.contains("mtk")) return true
-        return Regex("mt\\d{3,5}").containsMatchIn(board)
     }
 }
 
