@@ -26,6 +26,7 @@ CI 下载 URL:
 "半新半旧" 的 native 库导致后续 Gradle 打包出损坏产物。
 """
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -195,6 +196,66 @@ def extract_avs_libs():
         shutil.rmtree(staging, ignore_errors=True)
 
 
+def library_version_tokens(path, prefix):
+    """从 .so 里取出某个库的符号版本节点号（如 LIBAVCODEC_63 → 63）。
+
+    ELF 的版本节点名就存放在 .dynstr 的明文字符串里，这里按字节扫描即可，
+    不需要 readelf（CI 与本地 Windows 都能跑）。
+    """
+    pattern = re.compile((prefix + r"_(\d+)").encode())
+    with open(path, "rb") as f:
+        data = f.read()
+    return {int(m.group(1)) for m in pattern.finditer(data)}
+
+
+# 引用方库 → 它依赖的 ffmpeg 库（版本节点必须由同 ABI 目录下那个 .so 提供）
+VERSION_PROVIDERS = {
+    "LIBAVCODEC": "libavcodec.so",
+    "LIBAVFORMAT": "libavformat.so",
+    "LIBAVUTIL": "libavutil.so",
+    "LIBAVFILTER": "libavfilter.so",
+    "LIBAVDEVICE": "libavdevice.so",
+    "LIBSWSCALE": "libswscale.so",
+    "LIBSWRESAMPLE": "libswresample.so",
+}
+# JNI 层（libplayer）与播放器核心（libmpv）会引用 ffmpeg 的符号版本，
+# 混装新旧库时 dlopen 直接报 cannot locate symbol，播放器完全不可用
+VERSION_CONSUMERS = ["libplayer.so", "libmpv.so"]
+
+
+def verify_abi_lib_versions():
+    """校验每个 ABI 目录里 libplayer/libmpv 引用的 ffmpeg 符号版本与随包的库一致。
+
+    历史事故：32 位包里 libplayer.so 是按 LIBAVCODEC_62 编的，包内 libavcodec.so
+    只导出 LIBAVCODEC_63，装到电视上 MPV 初始化直接 UnsatisfiedLinkError。
+    这类混装必须在提取阶段就拦住，不能等到设备上才发现。
+    """
+    problems = []
+    for arch in AVS_ARCHS:
+        arch_dir = os.path.join(JNILIBS_DIR, arch)
+        if not os.path.isdir(arch_dir):
+            continue
+        for consumer in VERSION_CONSUMERS:
+            consumer_path = os.path.join(arch_dir, consumer)
+            if not os.path.isfile(consumer_path):
+                continue
+            for prefix, provider_name in VERSION_PROVIDERS.items():
+                needed = library_version_tokens(consumer_path, prefix)
+                if not needed:
+                    continue
+                provider_path = os.path.join(arch_dir, provider_name)
+                if not os.path.isfile(provider_path):
+                    problems.append(f"[{arch}] {consumer} 需要 {prefix}_{sorted(needed)}，但缺少 {provider_name}")
+                    continue
+                provided = library_version_tokens(provider_path, prefix)
+                missing = needed - provided
+                if missing:
+                    problems.append(
+                        f"[{arch}] {consumer} 需要 {prefix}_{sorted(missing)}，"
+                        f"但 {provider_name} 只提供 {prefix}_{sorted(provided)}")
+    return problems
+
+
 def main():
     print("=" * 60)
     print("提取 mpv-android native 库到 jniLibs（官方基座 + AVS 支持版覆盖）")
@@ -213,6 +274,15 @@ def main():
     print("-" * 60)
     print("覆盖 AVS 支持版解码库（CAVS/AVS2/AVS3/AV3A）")
     avs_ok = extract_avs_libs()
+
+    version_problems = verify_abi_lib_versions() if avs_ok else []
+    if version_problems:
+        print()
+        print("错误: 原生库 ffmpeg 符号版本不配套，装到设备上播放器会直接加载失败：")
+        for p in version_problems:
+            print(f"  - {p}")
+        print("  32 位包出现该问题说明 AVS 包里的 libplayer.so 是旧 FFmpeg 编的，"
+              "请先重跑 build-libmpv-android.yml 生成配套 assets")
 
     shaders_ok = False
     if os.path.isdir(SHADERS_DIR):
@@ -245,7 +315,8 @@ def main():
         print(f"\n警告: {SHADERS_DIR} 中没有着色器文件，发布包所有 GLSL 预设将失效")
     print("=" * 60)
 
-    return 0 if (success_count == len(ARCHS) and avs_ok and shaders_ok) else 1
+    return 0 if (success_count == len(ARCHS) and avs_ok and shaders_ok
+                 and not version_problems) else 1
 
 
 if __name__ == "__main__":

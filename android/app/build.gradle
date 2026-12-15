@@ -388,6 +388,50 @@ tasks.register('checkRuntimeAssets') {
             logger.warn("警告: 缺少 ${modelFile}，AV3A/AVS3 音频解码将不可用；" +
                 "请先运行 python android/extract_mpv_native.py")
         }
+
+        /* ffmpeg 符号版本一致性：libplayer/libmpv 引用的 LIBAVCODEC_NN 等版本节点
+         * 必须由同 ABI 目录随包的 .so 提供。32 位包曾出现 libplayer 按
+         * LIBAVCODEC_62、libavcodec 按 LIBAVCODEC_63 编的混装，设备上 dlopen 直接报
+         * cannot locate symbol "av_jni_set_java_vm"，MPV 完全无法初始化（电视黑屏）。
+         * ELF 版本节点名在 .dynstr 里是明文，按字节扫描即可，无需 readelf。 */
+        def versionTokens = { File f, String prefix ->
+            def text = new String(f.bytes, 'ISO-8859-1')
+            (text =~ /${prefix}_(\d+)/).collect { it[1] as int } as Set
+        }
+        def versionProviders = [
+            'LIBAVCODEC'   : 'libavcodec.so',
+            'LIBAVFORMAT'  : 'libavformat.so',
+            'LIBAVUTIL'    : 'libavutil.so',
+            'LIBAVFILTER'  : 'libavfilter.so',
+            'LIBAVDEVICE'  : 'libavdevice.so',
+            'LIBSWSCALE'   : 'libswscale.so',
+            'LIBSWRESAMPLE': 'libswresample.so',
+        ]
+        def checkAbis = targetAbiProp != null
+            ? targetAbiProp.split(',').collect { it.trim() }
+            : ['arm64-v8a', 'armeabi-v7a']
+        checkAbis.each { abi ->
+            ['libplayer.so', 'libmpv.so'].each { consumer ->
+                def consumerFile = new File(jniLibsDir, "${abi}/${consumer}")
+                if (!consumerFile.exists()) return
+                versionProviders.each { prefix, providerName ->
+                    def needed = versionTokens(consumerFile, prefix)
+                    if (needed.isEmpty()) return
+                    def providerFile = new File(jniLibsDir, "${abi}/${providerName}")
+                    if (!providerFile.exists()) {
+                        throw new GradleException("${abi}/${consumer} 引用了 ${prefix}_${needed}，" +
+                            "但同目录缺少 ${providerName}；请重跑 python android/extract_mpv_native.py")
+                    }
+                    def missing = needed - versionTokens(providerFile, prefix)
+                    if (missing) {
+                        throw new GradleException("${abi}/${consumer} 需要 ${prefix}_${missing}，" +
+                            "但 ${providerName} 只提供 ${prefix}_${versionTokens(providerFile, prefix)}：" +
+                            "原生库混装了不同 FFmpeg 版本，装到设备上 MPV 会加载失败；" +
+                            "32 位包请先重跑 build-libmpv-android.yml 生成配套的 libplayer.so")
+                    }
+                }
+            }
+        }
     }
 }
 
