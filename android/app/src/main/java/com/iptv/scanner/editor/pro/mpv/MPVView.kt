@@ -65,6 +65,42 @@ class MPVView @JvmOverloads constructor(
     private var pendingVoUntilSize = false
 
     /**
+     * 布局 nudge：新建的 SurfaceView 要等窗口真正 layout 一次才会拿到 surface。
+     * 冷启动与深链换台时父容器可能已经"稳定"，不再触发 layout，surfaceCreated 就一直不来
+     * （表现为只有声音没画面）。这里按 100ms 间隔最多推 30 次 requestLayout + invalidate，
+     * surface 一到位就停。
+     */
+    private val nudgeHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var nudgeTries = 0
+    private val nudgeRunnable = object : Runnable {
+        override fun run() {
+            if (surfaceAttached || isSurfaceValid) {
+                Log.i(TAG, "surfaceNudge: surface 已就绪，停止（tries=$nudgeTries）")
+                return
+            }
+            if (nudgeTries >= SURFACE_NUDGE_MAX) {
+                Log.w(TAG, "surfaceNudge: ${SURFACE_NUDGE_MAX} 次后仍无 surface，等待系统回调")
+                return
+            }
+            nudgeTries++
+            requestLayout()
+            invalidate()
+            nudgeHandler.postDelayed(this, SURFACE_NUDGE_INTERVAL_MS)
+        }
+    }
+
+    private fun startSurfaceNudge(reason: String) {
+        nudgeHandler.removeCallbacks(nudgeRunnable)
+        nudgeTries = 0
+        Log.i(TAG, "surfaceNudge: start ($reason)")
+        nudgeHandler.post(nudgeRunnable)
+    }
+
+    private fun stopSurfaceNudge() {
+        nudgeHandler.removeCallbacks(nudgeRunnable)
+    }
+
+    /**
      * mpv 核心重建回调。当 ensureInstanceAlive() 重新创建 mpv 实例后调用，
      * 让外部（MpvController）能重新注册 observeProperty 和同步状态。
      */
@@ -146,6 +182,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             instanceState.nativeInstanceAlive = true
             holder.setFormat(PixelFormat.RGBA_8888)
             holder.addCallback(this)
+            startSurfaceNudge("reuse")
             return
         }
 
@@ -291,6 +328,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         holder.setFormat(PixelFormat.RGBA_8888)
         holder.addCallback(this)
         observeProperties()
+        startSurfaceNudge("create")
     }
 
     /**
@@ -318,6 +356,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
     }
 
     override fun destroy() {
+        stopSurfaceNudge()
         holder.removeCallback(this)
         if (myGeneration != instanceState.activeGeneration) {
             Log.i(TAG, "destroy: skipped (myGen=$myGeneration, activeGen=$instanceState.activeGeneration)")
@@ -549,6 +588,8 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
     // ---- SurfaceHolder.Callback ----
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        // surface 已到位，布局 nudge 不再需要
+        stopSurfaceNudge()
         if (!instanceState.nativeInstanceCreated || !instanceState.nativeInstanceAlive) {
             Log.w(TAG, "surfaceCreated: skipped, instanceState.nativeInstanceCreated=$instanceState.nativeInstanceCreated, instanceState.nativeInstanceAlive=$instanceState.nativeInstanceAlive")
             return
@@ -683,6 +724,10 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
 
         const val DEFAULT_VO = "gpu"
         const val DEFAULT_HWDEC = "auto-copy"
+
+        /** 布局 nudge：最多推 30 次、每次间隔 100ms（surface 到位即停） */
+        private const val SURFACE_NUDGE_MAX = 30
+        private const val SURFACE_NUDGE_INTERVAL_MS = 100L
 
         internal val sharedState = MpvInstanceState()
 
