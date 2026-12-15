@@ -26,6 +26,7 @@ class PlayerSettingsStore(
     fun getVo(): String {
         migrateRenderPathIfNeeded()
         migrateTvDirectWriteIfNeeded()
+        migrateRemovedCopybackIfNeeded()
         val vo = requestedVo()
         // 软解（含崩溃黑名单）时 mediacodec_embed 没有解码器直渲，必须退回 gpu
         if (vo == VO_MEDIACODEC_EMBED && getHwdec() == HWDEC_SOFTWARE) return DEFAULT_VO_VALUE
@@ -76,6 +77,7 @@ class PlayerSettingsStore(
     fun getHwdec(): String {
         migrateRenderPathIfNeeded()
         migrateTvDirectWriteIfNeeded()
+        migrateRemovedCopybackIfNeeded()
         val requested = resolveRequestedHwdec()
         if (isHwdecComboBlacklisted(requestedVo(), requested)) return HWDEC_SOFTWARE
         return requested
@@ -105,17 +107,32 @@ class PlayerSettingsStore(
     }
 
     /**
-     * 按设备纠正 hwdec：arm32 电视/盒子不再提供 copy-back（auto-copy / auto 会落到
-     * AImageReader/copy-back，实测起播即 SIGSEGV），统一改成直写 Surface 的 mediacodec。
+     * 按设备纠正 hwdec。
+     *
+     * - 已移除的 mediacodec-copy：实测在 Android 电视上只会回落软解，按设备改成可用值
+     *   （电视=直写 mediacodec，手机=AImageReader 直通 mediacodec，车机/平板=软解）。
+     * - arm32 电视/盒子不再提供 copy-back（auto-copy / auto 会落到 AImageReader/copy-back，
+     *   实测起播即 SIGSEGV），统一改成直写 Surface 的 mediacodec。
+     *
      * 频道级设置绕过持久化偏好，也需要走这里纠正。
      */
-    fun normalizeHwdecForDevice(hwdec: String): String =
-        if (isArm32Tv() && (hwdec == "auto-copy" || hwdec == "auto")) HWDEC_MEDIACODEC else hwdec
+    fun normalizeHwdecForDevice(hwdec: String): String {
+        val value = hwdec.trim().lowercase()
+        if (value == HWDEC_MEDIACODEC_COPY) {
+            return when {
+                isTvDevice() || isArm64Handheld() -> HWDEC_MEDIACODEC
+                else -> HWDEC_SOFTWARE
+            }
+        }
+        if (isArm32Tv() && (value == "auto-copy" || value == "auto")) return HWDEC_MEDIACODEC
+        return hwdec
+    }
 
     fun setHwdec(hwdec: String) {
         // 用户显式选择硬解即视为认可该设置，解除崩溃黑名单
         if (hwdec != HWDEC_SOFTWARE) setHwdecBlacklisted(false)
-        prefs.edit().putString(KEY_HWDEC, hwdec).apply()
+        val normalized = normalizeHwdecForDevice(hwdec)
+        prefs.edit().putString(KEY_HWDEC, normalized).apply()
     }
 
     /**
@@ -225,9 +242,44 @@ class PlayerSettingsStore(
         )
     }
 
+    /**
+     * 已移除组合 mediacodec-copy 的存量配置迁移（一次性）。
+     *
+     * 该组合在 Android 电视上实测只回落软解（ffmpeg 报
+     * `Error while decoding frame (hardware decoding)!`），还会污染崩溃黑名单与 vo，
+     * 因此不再作为可选项。迁移目标按设备换算成可用值，避免留下一个起播必失败的死值。
+     */
+    @Synchronized
+    private fun migrateRemovedCopybackIfNeeded() {
+        val saved = prefs.getString(KEY_HWDEC, null)?.trim()?.lowercase() ?: return
+        if (saved != HWDEC_MEDIACODEC_COPY) return
+
+        val targetHwdec = normalizeHwdecForDevice(saved)
+        prefs.edit().apply {
+            putString(KEY_HWDEC, targetHwdec)
+            // 电视的直写路径要求 vo=mediacodec_embed；手机保持原 vo（AImageReader 直通）
+            if (isTvDevice()) {
+                putString(KEY_VO, VO_MEDIACODEC_EMBED)
+                putBoolean(KEY_VO_AUTO_FALLBACK, false)
+            }
+            putBoolean(KEY_HWDEC_COPYBACK_NOTICE, true)
+        }.apply()
+        android.util.Log.i(
+            "PlayerSettingsStore",
+            "removed hwdec mediacodec-copy migrated to $targetHwdec (tv=${isTvDevice()})"
+        )
+    }
+
     /** 用户手动改过渲染方式：之后的默认值迁移不再覆盖 */
     fun markRenderPathUserChosen() {
         prefs.edit().putBoolean(KEY_RENDER_USER_CHOSEN, true).apply()
+    }
+
+    /** 一次性提示：存量 mediacodec-copy 已被迁移（UI 启动时展示后清除） */
+    fun consumeHwdecCopybackNotice(): Boolean {
+        if (!prefs.getBoolean(KEY_HWDEC_COPYBACK_NOTICE, false)) return false
+        prefs.edit().putBoolean(KEY_HWDEC_COPYBACK_NOTICE, false).apply()
+        return true
     }
 
     private fun clearRenderBlacklist() {
@@ -651,7 +703,9 @@ class PlayerSettingsStore(
             ChannelPlayerSettings(
                 playerType = obj.optString("player_type").takeIf { it.isNotEmpty() },
                 vo = obj.optString("vo").takeIf { it.isNotEmpty() },
-                hwdec = obj.optString("hwdec").takeIf { it.isNotEmpty() },
+                // 频道级设置可能来自旧备份：已移除的 mediacodec-copy 同样按设备纠正
+                hwdec = obj.optString("hwdec").takeIf { it.isNotEmpty() }
+                    ?.let { normalizeHwdecForDevice(it) },
                 hdrMode = obj.optString("hdr_mode").takeIf { it.isNotEmpty() },
                 hlgInferMode = obj.optString("hlg_infer_mode").takeIf { it.isNotEmpty() }
             )
@@ -662,7 +716,7 @@ class PlayerSettingsStore(
         val obj = JSONObject().apply {
             settings.playerType?.let { put("player_type", it) }
             settings.vo?.let { put("vo", it) }
-            settings.hwdec?.let { put("hwdec", it) }
+            settings.hwdec?.let { put("hwdec", normalizeHwdecForDevice(it)) }
             settings.hdrMode?.let { put("hdr_mode", it) }
             settings.hlgInferMode?.let { put("hlg_infer_mode", it) }
         }
@@ -685,6 +739,7 @@ class PlayerSettingsStore(
             .remove(KEY_VO_AUTO_FALLBACK)
             .remove(KEY_HWDEC_CRASH_COMBO)
             .remove(KEY_HWDEC_CRASH_EVIDENCE)
+            .remove(KEY_HWDEC_COPYBACK_NOTICE)
             .remove(KEY_HWDEC_MIGRATED)
             .remove(KEY_RENDER_MIGRATED)
             .remove(KEY_TV_DIRECT_WRITE_MIGRATED)
@@ -735,6 +790,12 @@ class PlayerSettingsStore(
         internal const val HWDEC_EVIDENCE_INIT = "init"
 
         internal const val HWDEC_SOFTWARE = "no"
+
+        /** 已从可选项移除的 copy-back 组合（实测 Android 电视上只会回落软解） */
+        internal const val HWDEC_MEDIACODEC_COPY = "mediacodec-copy"
+
+        /** 存量 mediacodec-copy 已迁移，待一次性提示 */
+        private const val KEY_HWDEC_COPYBACK_NOTICE = "player_hwdec_copyback_migrated_notice"
 
         /** 电视默认渲染路径已按「直写硬解优先」迁移过一次 */
         private const val KEY_TV_DIRECT_WRITE_MIGRATED = "player_tv_direct_write_migrated"

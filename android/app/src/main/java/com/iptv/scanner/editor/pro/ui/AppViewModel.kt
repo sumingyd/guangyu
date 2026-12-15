@@ -756,6 +756,10 @@ val logLevel: StateFlow<String> = _logLevel.asStateFlow()
     internal val _hardwareDecode = MutableStateFlow(userPrefs.getHwdec() != "no")
 
     init {
+// 存量配置里的 mediacodec-copy 已被移除并迁移（电视→直写硬解，手机→直通/软解），提示一次
+if (userPrefs.consumeHwdecCopybackNotice()) {
+    showOsd("解码方式已更新", "copy-back（mediacodec-copy）已移除，已改为当前设备可用的解码方式")
+}
 // 默认渲染路径（TV 的 mediacodec_embed / 手机的 gpu-next 直通）起播失败自动回退时，同步界面状态并提示用户
 mpvSingleton.onVoAutoFallback = { vo ->
     _currentVo.value = vo

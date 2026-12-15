@@ -942,8 +942,6 @@ private fun AppViewModel.buildFilterIssueMessage(
                 append("\n\n本机是 arm32 电视/盒子，没有可用的 copy-back 路径，无法启用${feature}。")
             hwdec == "no" ->
                 append("\n\n当前已是软解，滤镜仍未挂上，请检查滤镜参数或播放内容。")
-            hwdec == "mediacodec-copy" ->
-                append("\n\n当前已是 copy-back，滤镜仍未挂上，请检查滤镜参数或播放内容。")
             !issue.switchable -> {
                 val blocked = userPrefs.isHwdecComboBlacklisted(
                     if (vo == "mediacodec_embed") "gpu" else vo,

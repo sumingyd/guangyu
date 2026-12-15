@@ -160,6 +160,9 @@ class UserPrefs private constructor() {
     fun normalizeHwdecForDevice(hwdec: String): String =
         playerSettingsStore.normalizeHwdecForDevice(hwdec)
 
+    /** 存量 mediacodec-copy 已迁移的一次性提示（读取后即清除） */
+    fun consumeHwdecCopybackNotice(): Boolean = playerSettingsStore.consumeHwdecCopybackNotice()
+
     /** 是否为手机（arm64 手持设备，GPU 路径走 AImageReader 直通） */
     fun isHandheldDevice(): Boolean = playerSettingsStore.isHandheldDevice()
 
