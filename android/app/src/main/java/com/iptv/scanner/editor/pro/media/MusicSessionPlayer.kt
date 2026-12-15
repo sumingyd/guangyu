@@ -93,7 +93,10 @@ class MusicSessionPlayer(
         }
         builder.setPlaybackState(playbackState)
         builder.setPlayWhenReady(snapshot.playing, Player.PLAYBACK_SUPPRESSION_REASON_NONE)
-        builder.setIsLoading(snapshot.buffering)
+        // media3 的 State 断言：IDLE/ENDED 时 isLoading 必须为 false。
+        // 队列为空（本地音乐文件已被删除/缓存被清理）时状态是 IDLE，但 mpv 尚未加载文件，
+        // buffering 为 true；直接透传会让 MediaSession 构造期间抛 IllegalArgumentException 崩溃。
+        builder.setIsLoading(playbackState == Player.STATE_BUFFERING)
         builder.setContentPositionMs(snapshot.positionMs.coerceAtLeast(0L))
         builder.setSeekBackIncrementMs(10_000L)
         builder.setSeekForwardIncrementMs(10_000L)
