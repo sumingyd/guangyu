@@ -105,25 +105,54 @@ def test_wcg_config_converges_to_bt709():
 
 
 def test_hlg_manual_peak_is_clamped_to_panel():
-    """手选峰值高于面板时按面板上限下发，避免显示端再压一次导致偏重。"""
+    """手选峰值高于面板 EDID 峰值时按 EDID 峰值下发，避免显示端再压一次。
+
+    上限只认 EDID（面板自己声明的可实现峰值）：DXGI 的 MaxLuminance 常报得更高
+    （实测同一台面板 EDID 358.9nit、DXGI 570nit），拿它当上限等于不设上限。
+    """
 
     class _PeakFacade:
-        def __init__(self):
+        def __init__(self, peak=1000):
             self.logger = _Logger()
-            self._playback_settings = {'hlg_target_peak': 1000}
+            self._playback_settings = {'hlg_target_peak': peak}
 
-    hdr = MpvHdr(_PeakFacade())
-    hdr._panel_peak = lambda: 358.0
+    hdr = MpvHdr(_PeakFacade(1000))
+    hdr._panel_peak = lambda: 570.0
+    hdr._panel_peak_limit = lambda: 358.9
 
     target, source, panel = hdr._resolve_hlg_peak()
-    assert target == 358
-    assert source == '手动(限面板)'
-    assert panel == 358.0
+    assert target == 359
+    assert source == '手动(限EDID)'
+    assert panel == 570.0
 
+    # 面板峰值以内的手动值原样下发
     hdr._facade._playback_settings = {'hlg_target_peak': 300}
     target, source, _panel = hdr._resolve_hlg_peak()
     assert target == 300
     assert source == '手动'
+
+    # 取不到 EDID 时不做钳制（回退到面板值，不猜上限）
+    hdr._panel_peak_limit = lambda: None
+    hdr._facade._playback_settings = {'hlg_target_peak': 800}
+    target, source, _panel = hdr._resolve_hlg_peak()
+    assert target == 800
+    assert source == '手动'
+
+
+def test_hlg_auto_peak_uses_edid_bound_panel_value():
+    """自动档跟随面板峰值；面板峰值已由 EDID 优先给出，不再取 DXGI 的 570。"""
+    class _PeakFacade:
+        def __init__(self):
+            self.logger = _Logger()
+            self._playback_settings = {'hlg_target_peak': 0}
+
+    hdr = MpvHdr(_PeakFacade())
+    hdr._panel_peak = lambda: 358.9
+    hdr._panel_peak_limit = lambda: 358.9
+    target, source, panel = hdr._resolve_hlg_peak()
+    assert target == 359
+    assert source == '自动(面板)'
+    assert panel == 358.9
 
 
 def test_hlg_peak_refresh_requires_hdr_and_passthrough():

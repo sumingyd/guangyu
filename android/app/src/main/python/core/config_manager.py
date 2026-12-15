@@ -14,6 +14,7 @@ from core.stores.bookmark_store import BookmarkStore
 from core.stores.video_eq_store import VideoEqStore
 from core.stores.audio_eq_store import AudioEqStore
 from core.stores.local_playlist_store import LocalPlaylistStore
+from core.stores.music_queue_store import MusicQueueStore
 from core.stores.sync_settings_store import SyncSettingsStore
 
 
@@ -48,6 +49,9 @@ PLAYBACK_SETTINGS_DEFAULTS = {
     'hlg_infer_mode': 'auto',
     # 老配置的一次性迁移标记：旧版 off/strict 一律改成 auto，只执行一次
     'hlg_infer_auto_migrated': False,
+    # 手动 HLG 峰值的一次性迁移标记：旧版把 300 当成“面板上限”，比常见面板的
+    # EDID 峰值（约 359）低，实测整幅偏暗 8-9%，迁移后按 EDID 峰值口径继续使用。
+    'hlg_peak_edid_migrated': False,
     # 坏包后只解关键帧等恢复（默认关闭）：命中真解码失败时下发
     # vd-lavc-skipframe=nonkey，恢复或 5 秒兜底后回到默认解码。
     # 该选项带 UPDATE_VD，每次切换都会重建解码器，所以默认不开、只做统计。
@@ -100,6 +104,7 @@ class ConfigManager(Singleton):
         self._resume_cache: dict | None = None
         self._bookmark_file = os.path.join(config_dir, 'bookmarks.json')
         self._bookmark_cache: dict | None = None
+        self._music_queue_file = os.path.join(config_dir, 'music_queue.json')
         self._save_timer: threading.Timer | None = None
         self._save_timer_lock = threading.Lock()
         self._config_write_blocked = False
@@ -112,6 +117,7 @@ class ConfigManager(Singleton):
         self._video_eq_store = VideoEqStore(self)
         self._audio_eq_store = AudioEqStore(self)
         self._local_playlist_store = LocalPlaylistStore(self)
+        self._music_queue_store = MusicQueueStore(self, self._music_queue_file)
         self._sync_settings_store = SyncSettingsStore(self)
         self._initialized = True
 
@@ -772,6 +778,21 @@ class ConfigManager(Singleton):
             result['hlg_infer_auto_migrated'] = True
             missing_keys['hlg_infer_auto_migrated'] = 'True'
             need_save = True
+        # 手动 HLG 峰值的一次性迁移：300 是旧版写死的“面板上限”（比多数面板的
+        # EDID 峰值约 359 低，实测整幅偏暗 8-9%）。只迁移这一个历史默认值，
+        # 用户自己选的其他值保持不动；标记只置位一次，不会反复改写。
+        if not self._parse_bool(self.get_value('Playback', 'hlg_peak_edid_migrated')):
+            try:
+                legacy_peak = int(result.get('hlg_target_peak') or 0)
+            except (TypeError, ValueError):
+                legacy_peak = 0
+            if legacy_peak == 300:
+                result['hlg_target_peak'] = 359
+                missing_keys['hlg_target_peak'] = '359'
+                logger.info("HLG 峰值迁移: 手动 300nit → 359nit（对齐面板 EDID 峰值）")
+            result['hlg_peak_edid_migrated'] = True
+            missing_keys['hlg_peak_edid_migrated'] = 'True'
+            need_save = True
         # 批量写入缺失的键，避免逐个 set_value 时的重复锁争用
         if missing_keys:
             with self._lock:
@@ -830,6 +851,16 @@ class ConfigManager(Singleton):
 
     def clear_all_resume_positions(self):
         return self._resume_store.clear_all_resume_positions()
+
+    # ---------- 音乐队列结构（JSON 文件存储，播放秒数仍由断点续播负责）----------
+    def save_music_queue_state(self, state: dict) -> bool:
+        return self._music_queue_store.save_queue_state(state)
+
+    def load_music_queue_state(self) -> dict:
+        return self._music_queue_store.load_queue_state()
+
+    def clear_music_queue_state(self) -> bool:
+        return self._music_queue_store.clear_queue_state()
 
     # ---------- 书签管理（JSON 文件存储）----------
     # 一个 URL 可对应多个书签，每个书签结构：{position, name, created_at}

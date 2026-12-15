@@ -643,18 +643,28 @@ class MpvHdr:
                 f"来源={peak_source}, 面板峰值={panel or '未知'})")
 
     def _resolve_hlg_peak(self):
-        """返回 (target_peak, 来源, 面板峰值)：手动优先，否则自动取面板，最后回退 1000。"""
+        """返回 (target_peak, 来源, 面板峰值)：手动优先，否则自动取面板，最后回退 1000。
+
+        面板峰值以 EDID 声明为准（DXGI 的 MaxLuminance 常高于面板能力，只作兜底），
+        手动值超过 EDID 峰值时按 EDID 峰值下发并记一条日志：超出面板的部分显示器
+        还要再压一次，等于多压一遍，高饱和区域会显得发闷发重。
+        """
         panel = self._panel_peak()
+        limit = self._panel_peak_limit()
         manual = 0
         try:
             manual = int(self._facade._playback_settings.get('hlg_target_peak', 0) or 0)
         except (TypeError, ValueError):
             manual = 0
         if manual > 0:
-            # 手选峰值高于面板时仍按面板上限下发：超出面板的部分只能由显示器
-            # 再压一次，等于多压一遍，高饱和区域会显得发闷发重。
-            if panel and panel > 0 and manual > panel:
-                return int(round(panel)), '手动(限面板)', panel
+            # 比的是实际下发的整数值：EDID 常是 358.9 这类小数，换个 359 就要钳制
+            # 只会制造一条没有意义、每次起播都出现的钳制日志。
+            limit_int = int(round(limit)) if limit and limit > 0 else 0
+            if limit_int and manual > limit_int:
+                self._facade.logger.info(
+                    f"HLG 峰值被钳制: 手动 {manual}nit 超过面板 EDID 峰值 "
+                    f"{limit:.0f}nit，按 {limit_int}nit 下发")
+                return limit_int, '手动(限EDID)', panel
             return manual, '手动', panel
         if panel and panel > 0:
             return int(round(panel)), '自动(面板)', panel
@@ -693,7 +703,7 @@ class MpvHdr:
             return False
 
     def _panel_peak(self):
-        """播放窗口所在显示器的峰值亮度；非 Windows 或取不到返回 None。"""
+        """播放窗口所在显示器的峰值亮度（EDID 优先，DXGI 兜底）；取不到返回 None。"""
         if not is_windows():
             return None
         try:
@@ -701,6 +711,24 @@ class MpvHdr:
             return get_windows_display_peak_luminance(self._hdr_screen_name())
         except Exception as e:
             self._facade.logger.debug(f"读取面板峰值失败: {e}")
+            return None
+
+    def _panel_peak_limit(self):
+        """手动值可以采信的上限：面板 EDID 声明的峰值；取不到返回 None。
+
+        单独取这个值而不是用 _panel_peak()，是因为 DXGI 上报的 MaxLuminance
+        常高于面板实际能力（实测同一台面板 EDID 358.9nit、DXGI 570nit），
+        拿它当上限等于不设上限。
+        """
+        if not is_windows():
+            return None
+        try:
+            from utils.hdr_detect import get_windows_display_peak_sources
+            sources = get_windows_display_peak_sources(self._hdr_screen_name())
+            edid = sources.get('edid')
+            return float(edid) if edid and edid > 0 else None
+        except Exception as e:
+            self._facade.logger.debug(f"读取 EDID 峰值失败: {e}")
             return None
 
     def _apply_tonemap_config(self, is_hlg=False, system_hdr=None, force_sdr=True):
