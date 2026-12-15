@@ -20,7 +20,7 @@ import sys
 import os
 import ctypes
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QOpenGLContext, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
@@ -202,6 +202,19 @@ class MpvGLWidget(QOpenGLWidget):
         self._render_update_signal.connect(
             self._on_render_update_main, Qt.ConnectionType.QueuedConnection
         )
+
+        # 红屏模式下不调用 mpv 渲染，mpv 的重绘请求会随之停摆，
+        # paintGL 只会在控件首次创建时跑一次（且那时还不可见），
+        # 导致"屏幕没变红"无法区分是没画还是没上屏。
+        # 这里用定时器自己驱动重绘，保证可见状态下持续出帧。
+        self._diag_red_timer = None
+        if self._diag_red_test:
+            timer = QTimer(self)
+            timer.setInterval(33)
+            timer.timeout.connect(self.update)
+            timer.start()
+            self._diag_red_timer = timer
+            logger.info("[render-diag] 红屏模式自驱重绘已启动（30fps，不依赖 mpv 回调）")
 
         # 休眠唤醒/切换用户后 macOS 可能丢弃 GL 上下文，恢复前台时做一次上下文核对
         app = QGuiApplication.instance()
@@ -484,7 +497,7 @@ class MpvGLWidget(QOpenGLWidget):
         if self._diag_red_test:
             # 红屏切分实验：完全不碰 mpv，只清红，用来判断 GL 表面有没有被合成
             self._clear_to_red()
-            if not self._diag_red_logged:
+            if self._diag_red_logged is False or self._diag_paint_count % 30 == 0:
                 self._diag_red_logged = True
                 logger.info(
                     f"[render-diag] 红屏模式：paintGL 只 glClear(红)，不渲染 mpv "
