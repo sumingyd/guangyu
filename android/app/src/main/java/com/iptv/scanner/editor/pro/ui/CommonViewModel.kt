@@ -1444,11 +1444,26 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
         // 不再复制文件：content:// 交给播放内核用 fd 直接读，本地路径原样播。
         // 旧实现把整份文件拷进 cacheDir/local_media_*，大文件会占双倍空间，
         // 缓存被系统回收后频道条目还会永久失效（见 LocalMediaStreams）。
-        if (uri.startsWith("content://")) {
-            // 申请长期读权限：进程重启/设备重启后条目仍然可播
-            persistLocalMediaPermission(app, parsedUri)
-        }
+        // 外部打开（ACTION_VIEW）/本地打开优先于「启动恢复上次频道」：
+        // 冷启动时主线程被 Python 初始化占住，loadfile 会被排队，
+        // 若此时恢复上次频道就会把这次打开顶掉，因此记录时间戳供 restoreLastChannel 判断。
+        externalMediaOpenedAt = android.os.SystemClock.elapsedRealtime()
         val playUrl = uri.removePrefix("file://")
+        // 长期授权失败（通常是达到 ~128 条上限）时：本次会话仍可播，但不写入频道库，
+        // 否则重启后就是一条死链，用户会以为是应用弄丢了文件。
+        var persistableForLibrary = true
+        if (uri.startsWith("content://")) {
+            persistableForLibrary = persistLocalMediaPermission(app, parsedUri)
+            if (!persistableForLibrary) {
+                Log.w(AppViewModel.TAG, "playLocalVideo: persistable grant denied, not adding to library")
+                showOsd("未加入频道列表", LOCAL_MEDIA_PERSIST_FULL_HINT)
+                runCatching {
+                    android.widget.Toast.makeText(
+                        app, LOCAL_MEDIA_PERSIST_FULL_HINT, android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
         // 起播前确认来源真的可读：失效条目不写进频道库，也不进音乐队列。
         // 必须在改动播放状态之前判断，否则「文件已失效」会把正在播的音乐/频道顶掉。
         if (!ensureLocalMediaPlayable(playUrl)) {
@@ -1527,7 +1542,10 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
             try {
                 val fileName = displayName.ifBlank { playUrl.substringAfterLast('/') }
                 val existingIdx = _channels.value.indexOfFirst { it.url == playUrl }
-                if (existingIdx < 0) {
+                if (!persistableForLibrary) {
+                    // 没有长期授权：播完这次就好，不生成重启即失效的条目
+                    Log.i(AppViewModel.TAG, "playLocalVideo: skip addChannel (no persistable grant)")
+                } else if (existingIdx < 0) {
                     // 新文件：添加为本地频道（同步等待完成）
                     val addResult = repository.addChannel(playUrl, fileName, localGroup)
                     addResult.onSuccess { addedIdx ->

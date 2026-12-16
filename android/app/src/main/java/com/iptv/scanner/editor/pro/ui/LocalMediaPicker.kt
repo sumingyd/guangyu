@@ -50,17 +50,19 @@ internal class OpenDocumentPersistable :
  * Android 对每个应用的持久化授权有数量上限（约 128 条），选到上限后同样会抛异常；
  * 这里只记录日志，播放本身不受影响，但重启后该条目会被判为失效并提示重新选择。
  */
-internal fun persistLocalMediaPermission(context: Context, uri: Uri) {
-    if (uri.scheme != "content") return
+internal fun persistLocalMediaPermission(context: Context, uri: Uri): Boolean {
+    if (uri.scheme != "content") return false
     val resolver = context.contentResolver
     val already = resolver.persistedUriPermissions.any {
         it.uri == uri && it.isReadPermission
     }
-    if (already) return
-    try {
+    if (already) return true
+    return try {
         resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         Log.i(AppViewModel.TAG, "takePersistableUriPermission OK: $uri")
+        true
     } catch (e: Exception) {
         Log.w(AppViewModel.TAG, "takePersistableUriPermission failed: ${e.message}")
+        false
     }
 }
