@@ -9,7 +9,14 @@
   启用状态跟随每条源各自合并，多个源可以同时启用并聚合播放。
 
 空字符串不作为同步值写入，避免某台设备用「空名称」覆盖另一台设备已有的名称。
+
+指向本机的媒体条目（``content://`` URI、``file://``、绝对路径、历史遗留的
+``cache/local_media_*`` 副本）只在本机可播，同步到别的设备必然是死链，
+因此在同步边界上整体排除：收藏按键过滤、订阅源按地址过滤，两边都只保留本机条目。
 """
+
+import os
+import re
 
 from .hlc import hlc_key
 from .store import SyncStore
@@ -24,6 +31,28 @@ ENABLED_FIELD = 'enabled'
 
 _ENTITIES = (FAVORITE_ENTITY, PLAYLIST_ENTITY)
 
+# 本地媒体地址特征：SAF 持久化 URI、file://、Windows 盘符/UNC、历史 cache 副本
+_LOCAL_MEDIA_SCHEMES = ('content://', 'file://')
+_LOCAL_MEDIA_LEGACY_PREFIXES = ('cache/local_media_', 'cache/local_folder_media/')
+_LOCAL_WINDOWS_PATH_RE = re.compile(r'^(?:[a-zA-Z]:[\\/]|\\\\)')
+
+
+def is_local_media_url(url) -> bool:
+    """该地址是否指向本机媒体（别的设备上一定是死链）。
+
+    只按地址形态判断，不看分组/来源字段：本地导入的条目历史上可能落在
+    ``content://``、``file://``、绝对路径或 ``cache/local_media_*`` 任一形态。
+    """
+    text = str(url or '').strip()
+    if not text:
+        return False
+    lowered = text.lower()
+    if lowered.startswith(_LOCAL_MEDIA_SCHEMES):
+        return True
+    if lowered.startswith(_LOCAL_MEDIA_LEGACY_PREFIXES):
+        return True
+    return os.path.isabs(text) or bool(_LOCAL_WINDOWS_PATH_RE.match(text))
+
 
 class SyncEngine:
     def __init__(self, store: SyncStore, hlc, favorites_service=None,
@@ -37,7 +66,12 @@ class SyncEngine:
 
     # ------------------------------------------------------------- snapshot
     def snapshot(self):
-        return [row for row in self._store.records() if row['entity'] in _ENTITIES]
+        return [
+            row for row in self._store.records()
+            # 历史遗留的本地收藏记录仍可能留在 store 里，出口处一并屏蔽，避免继续外发
+            if row['entity'] in _ENTITIES
+            and not (row['entity'] == FAVORITE_ENTITY and is_local_media_url(row['key']))
+        ]
 
     # --------------------------------------------------------- local capture
     def capture_local(self) -> int:
@@ -71,7 +105,8 @@ class SyncEngine:
         local = {}
         for channel in self._favorites.get_favorites():
             url = str(channel.get('url') or '').strip()
-            if url:
+            # 本地媒体收藏只在本机有意义：不写记录，也不参与墓碑比较
+            if url and not is_local_media_url(url):
                 local[url] = channel
 
         present_map = {}
@@ -95,7 +130,8 @@ class SyncEngine:
                     writes.append(self._record(FAVORITE_ENTITY, url, field, value))
 
         for url, present_row in present_map.items():
-            if present_row['value'] is True and url not in local:
+            if present_row['value'] is True and url not in local \
+                    and not is_local_media_url(url):
                 writes.append(self._record(FAVORITE_ENTITY, url, PRESENT_FIELD, False))
         return writes
 
@@ -126,6 +162,10 @@ class SyncEngine:
             if not source_id:
                 continue
             local_ids.add(source_id)
+            # 地址指向本机的源（如本地 m3u 路径）：登记 id 以免被当成「已删除」写墓碑，
+            # 但不抓取任何字段，避免把死链推给对方
+            if is_local_media_url(source.get('url')):
+                continue
             current_meta = meta_map.get(source_id, {})
             meta_changed = False
             for field in PLAYLIST_META_FIELDS:
@@ -157,6 +197,10 @@ class SyncEngine:
             if not isinstance(record, dict):
                 continue
             if record.get('entity') not in _ENTITIES:
+                continue
+            # 对端把本地媒体收藏推过来时不入库：本机落地也只会是一条死链
+            if record.get('entity') == FAVORITE_ENTITY \
+                    and is_local_media_url(record.get('key')):
                 continue
             valid.append(record)
         if not valid:
@@ -191,12 +235,19 @@ class SyncEngine:
             elif field in META_FIELDS:
                 meta_map.setdefault(row['key'], {})[field] = row['value']
 
-        wanted = {url for url, row in present_map.items() if row['value'] is True}
+        wanted = {url for url, row in present_map.items()
+                  if row['value'] is True and not is_local_media_url(url)}
         current = self._favorites.get_favorites()
         desired = []
         seen = set()
         for channel in current:
             url = str(channel.get('url') or '').strip()
+            # 本地媒体收藏不参与合并，但必须原样保留，否则会被同步轮次顺手删掉
+            if is_local_media_url(url):
+                if url not in seen:
+                    desired.append(channel)
+                    seen.add(url)
+                continue
             if url in wanted and url not in seen:
                 desired.append(self._build_favorite(url, meta_map.get(url, {}), channel))
                 seen.add(url)
@@ -239,7 +290,8 @@ class SyncEngine:
         for source_id in wanted:
             url = str(meta_map.get(source_id, {}).get('url')
                       or (existing.get(source_id) or {}).get('url') or '').strip()
-            if not url:
+            # 地址落在本机的源不参与规范 ID 选举，避免把本地路径当成可同步源
+            if not url or is_local_media_url(url):
                 continue
             rank = (hlc_key(present_map[source_id]['hlc']), source_id)
             current = canonical.get(url)
@@ -255,6 +307,9 @@ class SyncEngine:
             if source_id in wanted_ids:
                 desired.append(self._build_source(source_id, meta_map.get(source_id, {}),
                                                   source))
+            elif is_local_media_url(source.get('url')):
+                # 本地路径的源只在本机可读：原样保留，既不合并也不因远端快照被删
+                desired.append(dict(source))
         # 远端新增的源按 present 的 HLC 排序追加，保持本机已有顺序不变
         for source_id in sorted(wanted_ids - set(existing),
                                 key=lambda item: hlc_key(present_map[item]['hlc'])):

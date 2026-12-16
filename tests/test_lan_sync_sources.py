@@ -16,6 +16,16 @@ from services.lan_sync.store import SyncStore
 URL1 = 'http://live/one.m3u'
 URL2 = 'http://live/two.m3u'
 
+# 订阅源里出现的本地地址（本地 m3u / SAF URI / 历史 cache 副本）
+LOCAL_SOURCES = (
+    ('ls-1', 'content://com.android.externalstorage.documents/tree/primary%3AMusic'),
+    ('ls-2', '/storage/emulated/0/Download/local.m3u'),
+    ('ls-3', 'D:\\lists\\local.m3u'),
+    ('ls-4', 'file:///home/u/local.m3u'),
+    ('ls-5', 'cache/local_media_1798765432'),
+    ('ls-6', 'cache/local_folder_media/local.m3u'),
+)
+
 
 class _FakeConfig:
     def __init__(self):
@@ -237,6 +247,59 @@ def test_enabled_field_merge_is_per_source_lww(tmp_path):
     assert _enabled_ids(config) == []
 
 
+# --------------------------------------------------------- 本地媒体源过滤
+
+def test_local_path_sources_are_not_captured_and_not_deleted(tmp_path):
+    sources = [_source(sid, url, sid, enabled=True) for sid, url in LOCAL_SOURCES]
+    sources.append(_source('id-net', URL1, '网络源', enabled=True))
+    config, engine = _device(tmp_path, 'aaa', sources)
+
+    engine.capture_local()
+    # 只有网络源进入同步记录
+    assert {row['key'] for row in engine.snapshot()} == {'id-net'}
+
+    # 写回一轮：本地路径的源原样留在本机，不会被同步逻辑删掉
+    engine.apply()
+    assert [s['source_id'] for s in config.load_playlist_sources()] == \
+        [sid for sid, _url in LOCAL_SOURCES] + ['id-net']
+
+
+def test_local_path_source_is_not_tombstoned(tmp_path):
+    # 修复前的老版本已经把本地路径源写进了 sync.db
+    local_id, local_url = LOCAL_SOURCES[0]
+    config, engine = _device(tmp_path, 'aaa', [_source(local_id, local_url, '本地', True)])
+    engine._store.merge_records([
+        {'entity': 'playlist_source', 'key': local_id, 'field': 'present',
+         'value': True, 'hlc': '0000000000001-0000-legacy'},
+        {'entity': 'playlist_source', 'key': local_id, 'field': 'url',
+         'value': local_url, 'hlc': '0000000000001-0000-legacy'},
+    ])
+
+    # 不抓取、也不因为「本机没抓到」而写 present=false 墓碑
+    assert engine.capture_local() == 0
+    present = [row for row in engine.snapshot()
+               if row['key'] == local_id and row['field'] == 'present']
+    assert present and present[0]['value'] is True
+
+    engine.apply()
+    assert [s['source_id'] for s in config.load_playlist_sources()] == [local_id]
+
+
+def test_remote_local_path_source_is_not_applied(tmp_path):
+    config, engine = _device(tmp_path, 'bbb', [])
+    engine.merge([
+        {'entity': 'playlist_source', 'key': 'r-1', 'field': 'url',
+         'value': LOCAL_SOURCES[1][1], 'hlc': '0000000000001-0000-devA'},
+        {'entity': 'playlist_source', 'key': 'r-1', 'field': 'enabled',
+         'value': True, 'hlc': '0000000000001-0000-devA'},
+        {'entity': 'playlist_source', 'key': 'r-1', 'field': 'present',
+         'value': True, 'hlc': '0000000000001-0000-devA'},
+    ])
+    # 对端把本地路径源推过来时不落地，避免本机多一条死链
+    assert engine.apply() == 0
+    assert config.load_playlist_sources() == []
+
+
 def _wait(predicate, timeout=40.0, retry=None):
     """轮询等待条件成立；条件未成立时可按需重新触发同步。
 
@@ -332,3 +395,46 @@ def test_two_managers_sync_sources_and_enabled_flags(tmp_path):
     finally:
         manager_a.stop()
         manager_b.stop()
+
+
+def test_two_managers_skip_local_media_entries(tmp_path):
+    """两端完整链路：本地媒体收藏与本地路径源只留在本机。"""
+    config_a = _FakeConfig()
+    config_a.sources = [
+        _source('id-net', URL1, '网络源', True),
+        _source('id-local', LOCAL_SOURCES[0][1], '本地列表', True),
+    ]
+    config_b = _FakeConfig()
+    config_b.sources = []
+
+    fav_a = FavoritesService(_FakeConfig())
+    fav_b = FavoritesService(_FakeConfig())
+    fav_a.set_favorite({'url': URL1, 'name': '直播一'}, True)
+    fav_a.set_favorite({'url': LOCAL_SOURCES[1][1], 'name': '本地视频'}, True)
+
+    manager_a = SyncManager(
+        fav_a, str(tmp_path / 'lsync_a_cfg'), str(tmp_path / 'lsync_a_data'),
+        port=0, sync_interval=30, config_manager=config_a)
+    manager_b = SyncManager(
+        fav_b, str(tmp_path / 'lsync_b_cfg'), str(tmp_path / 'lsync_b_data'),
+        port=0, sync_interval=30, config_manager=config_b)
+    manager_b.pair_confirm = lambda info, sas: True
+
+    try:
+        assert manager_a.start() and manager_b.start()
+        status_b = manager_b.status()
+        manager_a.pair('127.0.0.1', status_b['port'], timeout=20)
+        assert _wait(lambda: len(manager_b.list_peers()) == 1)
+        assert _wait_sync(manager_a, lambda: fav_b.get_favorite_urls() == [URL1])
+
+        # B 只拿到网络收藏与网络源，不会多出本地媒体死链
+        assert fav_b.get_favorite_urls() == [URL1]
+        assert [s['url'] for s in config_b.load_playlist_sources()] == [URL1]
+        # A 自己的本地收藏与本地路径源原样保留
+        assert fav_a.get_favorite_urls() == [URL1, LOCAL_SOURCES[1][1]]
+        assert [s['source_id'] for s in config_a.load_playlist_sources()] == \
+            ['id-net', 'id-local']
+    finally:
+        manager_a.stop()
+        manager_b.stop()
+
