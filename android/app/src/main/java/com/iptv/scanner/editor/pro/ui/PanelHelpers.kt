@@ -443,6 +443,9 @@ internal data class LocalFolderPending(
     val sourcePath: String? = null,
 )
 
+/** 本地音频的固定分组名：SAF 选中的 content:// 常常没有扩展名，靠它兜底判定为音频 */
+internal const val LOCAL_MUSIC_GROUP = "本地音乐"
+
 /** 按 URL / 文件名扩展名判断是否为音频（分类层统一入口） */
 internal fun isAudioUrl(url: String): Boolean {
     val path = url.substringBefore('?').substringBefore('#')

@@ -70,8 +70,11 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
             val doLoadFile: () -> Unit = {
                 setupProtocolOptions(url)
                 try {
-                    Log.i(TAG, "playFile: loadfile $url (surface=${host.getMpvView()?.isSurfaceValid})")
-                    MPVLib.command(arrayOf("loadfile", url))
+                    // SAF content:// → fd://（零拷贝）；其它 URL 原样交给 mpv。
+                    // 注意：loadingUrl/pendingLoadUrl 仍保留原始 URL，用于换台竞态与续播比较。
+                    val loadUrl = com.iptv.scanner.editor.pro.player.LocalMediaStreams.mpvUrl(url)
+                    Log.i(TAG, "playFile: loadfile $loadUrl (from $url, surface=${host.getMpvView()?.isSurfaceValid})")
+                    MPVLib.command(arrayOf("loadfile", loadUrl))
                     MPVLib.setPropertyBoolean("pause", false)
                 } catch (e: Throwable) {
                     Log.w(TAG, "playFile: loadfile failed: ${e.message}")

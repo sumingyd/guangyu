@@ -45,6 +45,31 @@ object AudioMetadataReader {
             runCatching { retriever.release() }
         }
     }
+
+    /** 读取 SAF content:// 音频的内嵌标签：直接用 Uri 作为数据源，不落盘拷贝 */
+    fun readUri(
+        context: android.content.Context,
+        uri: android.net.Uri,
+        includeCover: Boolean = false,
+    ): AudioFileMetadata? {
+        if (uri.scheme != "content") return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            AudioFileMetadata(
+                title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE).tagValue(),
+                artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).tagValue(),
+                album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).tagValue(),
+                durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull() ?: 0L,
+                embeddedCover = if (includeCover) retriever.embeddedPicture else null,
+            )
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
 }
 
 /** 内嵌标题优先，其次清洗后的文件名；都为空时用兜底文案。 */

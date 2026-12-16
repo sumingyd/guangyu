@@ -535,9 +535,20 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             onCoreUnavailable?.invoke()
             return
         }
+        // SAF content:// → 用文件描述符直接交给 mpv，不再整份复制到 cacheDir。
+        // fd 的关闭由 LocalMediaStreams 统一延迟处理；filePath 仍保存原始 URI，
+        // Surface 重建/旋转恢复时还能重新打开同一个来源。
+        val loadUrl = if (path.startsWith("content://")) {
+            com.iptv.scanner.editor.pro.player.LocalMediaStreams.open(context, path) ?: run {
+                Log.e(TAG, "playFile: openFileDescriptor failed, fallback to raw uri: $path")
+                path
+            }
+        } else {
+            path
+        }
         val s = holder.surface
         if (s != null && s.isValid) {
-            MPVLib.command(arrayOf("loadfile", path))
+            MPVLib.command(arrayOf("loadfile", loadUrl))
             MPVLib.setPropertyBoolean("pause", false)
         } else {
             filePath = path

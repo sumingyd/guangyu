@@ -1451,56 +1451,32 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
         _playbackState.value = PlaybackState(mode = PlayMode.LIVE)
         currentIsLocalFile = true
 
-        // content:// URI 需要拷贝到缓存文件；file:// 和绝对路径直接用
-        val playPath = withContext(Dispatchers.IO) {
-            if (uri.startsWith("content://")) {
-                try {
-                    val app = getApplication<Application>()
-                    val resolver = app.contentResolver
-                    val cacheDir = app.cacheDir
-                    // 从 MIME 类型推断扩展名（mpv 需要正确扩展名识别容器格式）
-                    val mime = sourceMime
-                    val ext = when {
-                        mime == null -> if (isAudioFile) ".mp3" else ".mp4"
-                        // 音频 MIME 必须先于通用的 mpeg/mp4 判断，否则 audio/mpeg 会被写成 .mpg
-                        mime.contains("audio/mpeg") -> ".mp3"
-                        mime.contains("flac") -> ".flac"
-                        mime.contains("wav") -> ".wav"
-                        mime.contains("ogg") -> ".ogg"
-                        mime.contains("opus") -> ".opus"
-                        mime.contains("aac") -> ".aac"
-                        mime.contains("matroska") -> ".mkv"
-                        mime.contains("mp4") -> if (isAudioFile) ".m4a" else ".mp4"
-                        mime.contains("webm") -> ".webm"
-                        mime.contains("mpeg") -> ".mpg"
-                        mime.contains("audio/") -> ".m4a"
-                        else -> if (isAudioFile) ".mp3" else ".mp4"
-                    }
-                    val tempFile = File(cacheDir, "local_media_${System.currentTimeMillis()}$ext")
-                    resolver.openInputStream(Uri.parse(uri))?.use { input ->
-                        tempFile.outputStream().use { input.copyTo(it) }
-                    } ?: return@withContext null
-                    tempFile.absolutePath
-                } catch (e: Exception) {
-                    Log.e(AppViewModel.TAG, "playLocalVideo copy content:// failed", e)
-                    null
-                }
-            } else {
-                // file:// 或绝对路径，去除 file:// 前缀
-                uri.removePrefix("file://")
-            }
+        // 不再复制文件：content:// 交给播放内核用 fd 直接读，本地路径原样播。
+        // 旧实现把整份文件拷进 cacheDir/local_media_*，大文件会占双倍空间，
+        // 缓存被系统回收后频道条目还会永久失效（见 LocalMediaStreams）。
+        if (uri.startsWith("content://")) {
+            // 申请长期读权限：进程重启/设备重启后条目仍然可播
+            persistLocalMediaPermission(app, parsedUri)
         }
-
-        if (playPath == null) {
-            showOsd("播放失败", "无法读取文件")
+        val playUrl = uri.removePrefix("file://")
+        // 起播前确认来源真的可读：失效条目不写进频道库，也不进音乐队列
+        if (!ensureLocalMediaPlayable(playUrl)) {
+            showOsd("播放失败", LOCAL_MEDIA_INVALID_HINT)
+            currentIsLocalFile = false
             return@launch
         }
 
-        // 续播位置：记录本地文件信息（用缓存文件路径，便于下次恢复）
+        // 续播位置：记录本地文件信息（用 content:// / 绝对路径本身，重新选择后仍能对上）
         // 分类结果直接写入播放 URL 入口：音频文件从这里开始就按音频路由
-        // 音频优先读内嵌标签；无标签时用清洗后的文件名，避免列表/播放页显示缓存名
+        // 音频优先读内嵌标签；无标签时用清洗后的文件名
         val audioMetadata = if (isAudioFile) {
-            withContext(Dispatchers.IO) { AudioMetadataReader.readLocal(playPath) }
+            withContext(Dispatchers.IO) {
+                if (playUrl.startsWith("content://")) {
+                    AudioMetadataReader.readUri(app, Uri.parse(playUrl))
+                } else {
+                    AudioMetadataReader.readLocal(playUrl)
+                }
+            }
         } else {
             null
         }
@@ -1515,32 +1491,32 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
             idx = -1,
             isLocal = true
         )
-        updateCurrentPlaybackUrl(playPath)
+        updateCurrentPlaybackUrl(playUrl)
         if (isAudioFile) markAudioPlayback()
         currentPlaybackName = displayName
         refreshCurrentBookmarks()
 
         try {
-            mpv.playFile(playPath)
+            mpv.playFile(playUrl)
             showOsd(if (isAudioFile) "本地音乐" else "本地文件", currentPlaybackName)
             closeAllPanels()
             _showHome.value = false  // 切换到播放器界面
 
             // 保存到历史记录和本地频道列表（source='' 标记为本地）
             try {
-                val fileName = displayName.ifBlank { playPath.substringAfterLast('/') }
-                val existingIdx = _channels.value.indexOfFirst { it.url == playPath }
+                val fileName = displayName.ifBlank { playUrl.substringAfterLast('/') }
+                val existingIdx = _channels.value.indexOfFirst { it.url == playUrl }
                 if (existingIdx < 0) {
                     // 新文件：添加为本地频道（同步等待完成）
-                    val addResult = repository.addChannel(playPath, fileName, localGroup)
+                    val addResult = repository.addChannel(playUrl, fileName, localGroup)
                     addResult.onSuccess { addedIdx ->
                         // 直接在当前频道列表中追加，不依赖异步 loadChannels
                         val newChannel = IptvChannel(
-                            name = fileName, url = playPath, group = localGroup,
+                            name = fileName, url = playUrl, group = localGroup,
                             source = ""
                         )
                         _channels.value = _channels.value + newChannel
-                        val newIdx = _channels.value.indexOfLast { it.url == playPath }
+                        val newIdx = _channels.value.indexOfLast { it.url == playUrl }
                         if (newIdx >= 0) {
                             _currentIdx.value = newIdx
                             _channelDisplayInfo.value = ChannelDisplayInfo(
@@ -1858,35 +1834,6 @@ private fun buildFolderEntry(url: String, displayName: String, mime: String?): L
         name = baseName,
         group = if (isAudio) "本地音乐" else "本地视频",
     )
-}
-
-/**
- * 播放本地 content:// URI 前先落到缓存文件：mpv 只能读文件路径。
- * 同一 URL 复用缓存，避免每次切歌重复拷贝。
- */
-internal suspend fun AppViewModel.resolveLocalPlayablePath(url: String): String {
-    if (!url.startsWith("content://")) return url
-    val app = getApplication<Application>()
-    val uri = Uri.parse(url)
-    val displayName = querySubtitleDisplayName(app.contentResolver, uri)
-        ?: uri.lastPathSegment ?: "media"
-    val ext = displayName.substringAfterLast('.', "").lowercase()
-    return withContext(Dispatchers.IO) {
-        try {
-            val dir = File(app.cacheDir, "local_folder_media")
-            if (!dir.exists() && !dir.mkdirs()) return@withContext url
-            val key = Integer.toHexString(url.hashCode())
-            val target = File(dir, if (ext.isNotEmpty()) "$key.$ext" else key)
-            if (target.exists() && target.length() > 0) return@withContext target.absolutePath
-            app.contentResolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { input.copyTo(it) }
-            } ?: return@withContext url
-            target.absolutePath
-        } catch (e: Exception) {
-            Log.w(AppViewModel.TAG, "resolveLocalPlayablePath failed: ${e.message}")
-            url
-        }
-    }
 }
 
 internal fun AppViewModel.playUrl(url: String) {

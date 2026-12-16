@@ -161,10 +161,13 @@ internal fun AppViewModel.ensureMusicSessionMetadata(url: String) {
     musicSessionMetaCache[url] = MusicSessionTrack(url = url, title = "")
     viewModelScope.launch(Dispatchers.IO) {
         val path = url.removePrefix("file://")
-        val meta = if (path.startsWith("/")) {
-            AudioMetadataReader.readLocal(path, includeCover = true)
-        } else {
-            null
+        // 本地音乐现在以 content:// 入列表（不再复制到私有目录），
+        // 标签/封面直接用 Uri 读取，绝对路径沿用原逻辑
+        val meta = when {
+            path.startsWith("content://") ->
+                AudioMetadataReader.readUri(getApplication(), android.net.Uri.parse(url), includeCover = true)
+            path.startsWith("/") -> AudioMetadataReader.readLocal(path, includeCover = true)
+            else -> null
         }
         val track = MusicSessionTrack(
             url = url,
