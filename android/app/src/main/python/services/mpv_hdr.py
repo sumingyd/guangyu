@@ -657,11 +657,14 @@ class MpvHdr:
         except (TypeError, ValueError):
             manual = 0
         if manual > 0:
-            if limit and limit > 0 and manual > limit:
+            # 比的是实际下发的整数值：EDID 常是 358.9 这类小数，换个 359 就要钳制
+            # 只会制造一条没有意义、每次起播都出现的钳制日志。
+            limit_int = int(round(limit)) if limit and limit > 0 else 0
+            if limit_int and manual > limit_int:
                 self._facade.logger.info(
                     f"HLG 峰值被钳制: 手动 {manual}nit 超过面板 EDID 峰值 "
-                    f"{limit:.0f}nit，按 {int(round(limit))}nit 下发")
-                return int(round(limit)), '手动(限EDID)', panel
+                    f"{limit:.0f}nit，按 {limit_int}nit 下发")
+                return limit_int, '手动(限EDID)', panel
             return manual, '手动', panel
         if panel and panel > 0:
             return int(round(panel)), '自动(面板)', panel
