@@ -781,6 +781,11 @@ class MainActivityCompose : ComponentActivity() {
             // 详情面板 → 弹窗/抽屉/EPG 面板 → 多画面 → 回看 → 返回首页 → 退出确认 分层实现）；
             // 没有可用回调时退回 Activity 的兜底链，避免按键被吞。
             if (kc == KeyEvent.KEYCODE_BACK) {
+                // 退出确认弹窗已打开：与弹窗内 BackHandler / onKeyDown 兜底保持一致，BACK = 立即退出
+                if (viewModel.exitConfirmOpen.value) {
+                    viewModel.exitAppNow(this)
+                    return true
+                }
                 if (onBackPressedDispatcher.hasEnabledCallbacks()) {
                     onBackPressedDispatcher.onBackPressed()
                     return true
