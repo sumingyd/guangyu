@@ -10,6 +10,7 @@ import com.iptv.scanner.editor.pro.data.ReminderItem
 import com.iptv.scanner.editor.pro.data.ResumeItem
 import com.iptv.scanner.editor.pro.data.ScanResult
 import com.iptv.scanner.editor.pro.data.SubtitleItem
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -301,6 +302,17 @@ fun OpenUrlPanelContent(viewModel: AppViewModel) {
         }
     }
 }
+
+/**
+ * 立即退出应用：关闭退出确认弹窗 → 停播（避免 Activity finish 后 mpv 在后台残留）→ 结束 Activity 栈。
+ * 「立即退出」选项与「弹窗内再按一次 BACK」共用，Activity 按键兜底也走这里。
+ */
+internal fun AppViewModel.exitAppNow(activity: android.app.Activity?) {
+    dismissExitConfirm()
+    stopPlay()
+    activity?.finishAffinity()
+}
+
 /**
  * 退出确认对话框：按 BACK 键退出时提示选择退出方式。
  * - 进入画中画：继续在小窗口中观看
@@ -328,10 +340,24 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
     // 电视端打开后焦点仍留在背后的播放页，遥控器无法确认/取消。
     val cancelFocusRequester = remember { FocusRequester() }
 
+    // 弹窗内再按一次 BACK 直接退出应用（替代点「立即退出」）。
+    // 延后一小段时间才武装：弹出弹窗的那一次 BACK 的「抬起」事件可能晚于弹窗窗口获得焦点，
+    // 若此时回调已就绪，会被误判成第二次返回而直接退出应用。
+    var backToExitArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(300)
+        backToExitArmed = true
+    }
     // iOS 风格玻璃退出弹窗：圆角玻璃卡片 + 居中标题 + 竖排选项（独立窗口走静态玻璃）
         val glass = LocalLiquidGlass.current &&
             com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()
-        Dialog(onDismissRequest = { viewModel.dismissExitConfirm() }) {
+        Dialog(
+            onDismissRequest = { viewModel.dismissExitConfirm() },
+            // BACK 在弹窗内改由下面的 BackHandler 处理（= 立即退出）：
+            // 关掉系统的「BACK 关闭弹窗」，否则弹出弹窗那一次的抬起事件会把弹窗顺手关掉
+            properties = DialogProperties(dismissOnBackPress = false)
+        ) {
+            BackHandler(enabled = backToExitArmed) { viewModel.exitAppNow(activity) }
             LaunchedEffect(Unit) {
                 kotlinx.coroutines.delay(50)
                 runCatching { cancelFocusRequester.requestFocus() }
@@ -395,10 +421,7 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                     // 立即退出（红色强调）
                     ExitOptionRow("立即退出", tint = if (isAptv) AptvAccentText else tvPalette.danger) {
-                        viewModel.dismissExitConfirm()
-                        // 先停止播放，避免 Activity finish 后 mpv 在后台继续播放
-                        viewModel.stopPlay()
-                        activity?.finishAffinity()
+                        viewModel.exitAppNow(activity)
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                     // 取消（加粗）

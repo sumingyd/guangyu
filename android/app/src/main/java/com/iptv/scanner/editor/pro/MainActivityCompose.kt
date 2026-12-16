@@ -842,6 +842,13 @@ class MainActivityCompose : ComponentActivity() {
 
         // BACK 键：先关闭面板 → 再收起底栏控制条 → 再退出多画面 → 再退出回看/时移 → 播放器模式返回首页 → 最后显示退出确认对话框
         if (keyCode == KeyEvent.KEYCODE_BACK) {
+            // 退出确认弹窗已打开时，BACK = 立即退出（等同点「立即退出」）：
+            // 弹窗窗口未拿到焦点时按键会落到 Activity，这里必须与弹窗内的 BackHandler 行为一致，
+            // 否则同一次返回在两种焦点状态下表现不同（一个退出、一个关弹窗）
+            if (viewModel.exitConfirmOpen.value) {
+                viewModel.exitAppNow(this)
+                return true
+            }
             // 主菜单内的「全屏底栏样式」选择弹窗打开时：BACK 仅关闭弹窗，保留主菜单
             // （按键分发下 Compose BackHandler 不生效，BACK 统一走此处）
             if (viewModel.stylePickerOpen.value) {
