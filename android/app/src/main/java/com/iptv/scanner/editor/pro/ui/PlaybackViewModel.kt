@@ -592,6 +592,18 @@ internal fun AppViewModel.restoreLastChannel(autoPlayFirstFallback: Boolean) {
         // 已经在播放（可能被其他逻辑触发），不重复恢复
         return
     }
+    // 刚通过 ACTION_VIEW/本地文件入口发起过播放：外部请求优先，
+    // 否则冷启动时这里会抢先把上次频道 loadfile，把用户点开的文件顶掉。
+    val externalAt = externalMediaOpenedAt
+    if (externalAt > 0 && android.os.SystemClock.elapsedRealtime() - externalAt < 20_000L) {
+        Log.i(
+            AppViewModel.TAG,
+            "restoreLastChannel: external local media opened ${
+                android.os.SystemClock.elapsedRealtime() - externalAt
+            }ms ago, skip restore"
+        )
+        return
+    }
     // 外部标志文件：如果存在则跳过自动播放（用于测试/调试）
     try {
         val app = getApplication<Application>()

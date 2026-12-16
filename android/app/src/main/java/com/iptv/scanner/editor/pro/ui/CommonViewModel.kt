@@ -1498,7 +1498,27 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
         refreshCurrentBookmarks()
 
         try {
-            mpv.playFile(playUrl)
+            // 冷启动时 MPVView 还没 attach，MpvController 会直接丢弃这次 playFile
+            // （日志 "MPVView not attached, skip command"），外部打开的文件就永远不会起播。
+            // 这里小步重试到 mpv 真的开始加载为止（最多 ~15s），一旦 path 有值立即停止，
+            // 不会反复 loadfile 打断已在进行的加载。
+            var retriedMs = 0
+            while (retriedMs < 15_000) {
+                mpv.playFile(playUrl)
+                kotlinx.coroutines.delay(300)
+                val loadedPath = (mpv as? com.iptv.scanner.editor.pro.mpv.MpvController)
+                    ?.getPath().orEmpty()
+                if (mpv.fileLoaded.value || loadedPath.isNotEmpty()) {
+                    if (retriedMs > 0) {
+                        Log.i(AppViewModel.TAG, "playLocalVideo: mpv ready after ${retriedMs}ms retry, path=$loadedPath")
+                    }
+                    break
+                }
+                retriedMs += 300
+            }
+            if (retriedMs >= 15_000) {
+                Log.w(AppViewModel.TAG, "playLocalVideo: mpv view still not ready after 15s, giving up load")
+            }
             showOsd(if (isAudioFile) "本地音乐" else "本地文件", currentPlaybackName)
             closeAllPanels()
             _showHome.value = false  // 切换到播放器界面
