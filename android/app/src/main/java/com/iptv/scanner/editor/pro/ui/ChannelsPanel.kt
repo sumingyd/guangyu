@@ -107,6 +107,8 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
     // 订阅源加载态：服务端状态 + 本地重载标志，任一为真即视为加载中
     val iptvStatus by viewModel.iptvStatus.collectAsState()
     val localSourceLoading by viewModel.sourceLoading.collectAsState()
+    // 已失效的本地条目（文件被删 / 授权被撤销）：列表里直接标出来，避免点进去才发现
+    val invalidLocalMedia by viewModel.localMediaInvalid.collectAsState()
 
     val closeFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -332,6 +334,7 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
                             onDelete = { pendingDeleteIdx = it },
                             focusSignal = listFocusSignal,
                             backToSearchFocus = if (!compact && !noSearch) searchFocusRequester else null,
+                            invalidUrls = invalidLocalMedia,
                             modifier = Modifier.weight(0.62f)
                         )
                     }
@@ -353,7 +356,8 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
                         canDelete = tab == ChannelTab.LOCAL,
                         onDelete = { pendingDeleteIdx = it },
                         focusSignal = listFocusSignal,
-                        backToSearchFocus = if (!compact && !noSearch) searchFocusRequester else null
+                        backToSearchFocus = if (!compact && !noSearch) searchFocusRequester else null,
+                        invalidUrls = invalidLocalMedia
                     )
                 }
             }
@@ -467,6 +471,8 @@ private fun ChannelListContent(
     focusSignal: Int = 0,
     /** 非空时列表按 BACK 把焦点交回搜索框（面板不关闭） */
     backToSearchFocus: FocusRequester? = null,
+    /** 已失效的本地条目 URL（文件被删 / 授权被撤销） */
+    invalidUrls: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     if (filteredChannels.isEmpty()) {
@@ -585,6 +591,7 @@ private fun ChannelListContent(
                     onToggleSelect = { onToggleSelect(idx) },
                     canDelete = canDelete,
                     onDelete = { onDelete(idx) },
+                    invalid = channel.url in invalidUrls,
                     onClick = { if (selectionMode) onToggleSelect(idx) else onPlay(idx) },
                     modifier = if (index == focusRowIndex) Modifier.focusRequester(rowFocusRequester) else Modifier
                 )
@@ -780,6 +787,7 @@ private fun ChannelListItem(
     onToggleSelect: () -> Unit = {},
     canDelete: Boolean = false,
     onDelete: () -> Unit = {},
+    invalid: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -827,6 +835,16 @@ private fun ChannelListItem(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+
+        // 失效标记：文件被删或 SAF 授权被撤销，条目仍在但播不了
+        if (invalid) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "已失效",
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 11.sp
+            )
         }
 
         // 收藏标记

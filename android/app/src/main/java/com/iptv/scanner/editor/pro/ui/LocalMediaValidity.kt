@@ -1,0 +1,171 @@
+package com.iptv.scanner.editor.pro.ui
+
+import android.app.Application
+import android.content.ContentResolver
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.viewModelScope
+import com.iptv.scanner.editor.pro.player.LocalMediaStreams
+import com.iptv.scanner.editor.pro.player.ProgressHelper
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 本地媒体条目的有效性状态。
+ *
+ * 失效原因只有两类：文件被删/被移动，或 SAF 授权被撤销（content:// 打不开）。
+ * 这里的结果只用于「提示 + 过滤」，不会删除用户的频道条目——
+ * 用户重新选择同一个文件后仍然是一条新条目，旧条目的去留由用户自己决定。
+ */
+private val _invalidLocalMedia = MutableStateFlow<Set<String>>(emptySet())
+
+/** UI 侧订阅：失效本地条目 URL 集合 */
+internal val AppViewModel.localMediaInvalid: StateFlow<Set<String>>
+    get() = _invalidLocalMedia
+
+private var localMediaValidateJob: Job? = null
+private var legacyCopySweepJob: Job? = null
+private var legacyCopySwept = false
+
+/** 该 URL 是否为本地媒体（content:// / file:// / 绝对路径），网络流一律返回 false */
+internal fun isLocalMediaUrl(url: String): Boolean =
+    url.isNotEmpty() && (url.startsWith("content://") ||
+        url.startsWith("file://") ||
+        url.startsWith("/")) && ProgressHelper.isLocalFile(url)
+
+internal fun AppViewModel.isLocalMediaInvalid(url: String): Boolean =
+    isLocalMediaMarkedInvalid(url)
+
+/** 无 ViewModel 接收者时的版本（音乐队列过滤等纯函数里用） */
+internal fun isLocalMediaMarkedInvalid(url: String): Boolean =
+    url in _invalidLocalMedia.value
+
+/** 播放前的同步快检：只有绝对路径能同步 stat，content:// 交给 probeLocalMedia 异步确认 */
+internal fun canOpenLocalMediaSync(url: String): Boolean {
+    if (!isLocalMediaUrl(url)) return true
+    if (url.startsWith("content://")) return true
+    return File(url.removePrefix("file://")).isFile
+}
+
+/**
+ * 真正探测一次是否可读。
+ * - 绝对路径/file:// → File.isFile
+ * - content:// → openFileDescriptor（能打开说明授权仍在、文件仍在）
+ */
+internal suspend fun probeLocalMedia(url: String, resolver: ContentResolver): Boolean {
+    if (!isLocalMediaUrl(url)) return true
+    return withContext(Dispatchers.IO) {
+        try {
+            if (url.startsWith("content://")) {
+                resolver.openFileDescriptor(Uri.parse(url), "r")?.use { true } ?: false
+            } else {
+                File(url.removePrefix("file://")).isFile
+            }
+        } catch (e: Exception) {
+            Log.w(AppViewModel.TAG, "probeLocalMedia failed: $url (${e.javaClass.simpleName})")
+            false
+        }
+    }
+}
+
+internal fun markLocalMediaInvalid(url: String, invalid: Boolean) {
+    if (url.isBlank()) return
+    val current = _invalidLocalMedia.value
+    _invalidLocalMedia.value = when {
+        invalid -> current + url
+        url in current -> current - url
+        else -> current
+    }
+}
+
+/** 失效条目的统一提示文案 */
+internal const val LOCAL_MEDIA_INVALID_HINT = "文件已失效，请重新选择"
+
+/**
+ * 启动后的后台批量校验：只扫本地频道，分批推进，任何一批都不阻塞 UI。
+ * 已判定失效的条目会被音乐队列/自动切歌排除，并在列表与详情里显示「已失效」。
+ */
+internal fun AppViewModel.validateLocalMediaChannels() {
+    localMediaValidateJob?.cancel()
+    localMediaValidateJob = viewModelScope.launch {
+        val resolver = getApplication<Application>().contentResolver
+        val targets = channels.value
+            .asSequence()
+            .map { it.url }
+            .filter { isLocalMediaUrl(it) }
+            .distinct()
+            .toList()
+        if (targets.isEmpty()) {
+            _invalidLocalMedia.value = emptySet()
+            return@launch
+        }
+        val snapshot = targets.toMutableSet()
+        var index = 0
+        while (index < targets.size && isActive) {
+            val chunk = targets.subList(index, minOf(index + 8, targets.size))
+            for (url in chunk) {
+                if (!isActive) break
+                val ok = probeLocalMedia(url, resolver)
+                if (ok) snapshot.remove(url) else snapshot.add(url)
+            }
+            _invalidLocalMedia.value = snapshot.toSet()
+            index += chunk.size
+        }
+        val invalidCount = snapshot.size
+        if (invalidCount > 0) {
+            Log.w(AppViewModel.TAG, "validateLocalMediaChannels: $invalidCount/${targets.size} 条本地条目失效")
+        } else {
+            Log.i(AppViewModel.TAG, "validateLocalMediaChannels: ${targets.size} 条本地条目全部有效")
+        }
+    }
+}
+
+/**
+ * 清理历史遗留的媒体副本（旧版本复制到 cacheDir 的那份）：
+ * - cache/local_folder_media/ 整个目录只服务于已删除的懒拷贝逻辑，且从来不是频道 URL，直接删；
+ * - cache/local_media_* 只有在没有任何频道引用时才删；
+ *   仍被频道引用的旧条目原样保留（文件还在就还能播），不静默改用户数据。
+ */
+internal fun AppViewModel.sweepLegacyLocalMediaCopies() {
+    if (legacyCopySwept) return
+    legacyCopySwept = true
+    if (legacyCopySweepJob?.isActive == true) return
+    legacyCopySweepJob = viewModelScope.launch(Dispatchers.IO) {
+        val app = getApplication<Application>()
+        val cacheDir = app.cacheDir ?: return@launch
+        val referenced = channels.value.mapTo(HashSet()) { it.url }
+        runCatching {
+            File(cacheDir, "local_folder_media").takeIf { it.isDirectory }?.deleteRecursively()
+        }.onFailure { Log.w(AppViewModel.TAG, "sweepLegacyLocalMediaCopies folder failed: ${it.message}") }
+        val removed = mutableListOf<String>()
+        cacheDir.listFiles { file -> file.isFile && file.name.startsWith("local_media_") }
+            ?.forEach { file ->
+                if (file.absolutePath !in referenced && file.delete()) removed += file.name
+            }
+        if (removed.isNotEmpty()) {
+            Log.i(AppViewModel.TAG, "sweepLegacyLocalMediaCopies: 删除 ${removed.size} 个无引用副本")
+        }
+    }
+}
+
+/**
+ * 播放前确认条目仍可读；失效则标记并给出提示。
+ * @return true 可继续播放
+ */
+internal suspend fun AppViewModel.ensureLocalMediaPlayable(url: String): Boolean {
+    if (!isLocalMediaUrl(url)) return true
+    if (probeLocalMedia(url, getApplication<Application>().contentResolver)) {
+        markLocalMediaInvalid(url, false)
+        return true
+    }
+    markLocalMediaInvalid(url, true)
+    // 正在播放的 fd 来源失效时立刻退役，避免 demuxer 继续读坏句柄
+    LocalMediaStreams.retireActive()
+    return false
+}

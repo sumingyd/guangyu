@@ -371,6 +371,9 @@ internal fun AppViewModel.loadChannels() {
             _groups.value = groupList
             // 本地音频优先显示内嵌标题：后台回填旧频道名，不阻塞列表展示
             refreshLocalAudioNames()
+            // 本地条目有效性：后台批量校验（不阻塞 UI），并顺手清掉旧版本遗留的媒体副本
+            validateLocalMediaChannels()
+            sweepLegacyLocalMediaCopies()
             Log.i(AppViewModel.TAG, "Loaded ${loaded.size} channels, ${groupList.size} groups")
             // 残留检测：历史版本删除订阅源时不清理频道缓存，分组列会残留已删源的分组。
             // 频道 source 不属于任何现有源 → 判定为残留，自动重载订阅源（桥端按现有源重建频道缓存）
@@ -731,6 +734,20 @@ internal fun AppViewModel.playChannel(
     origin: SwitchOrigin = SwitchOrigin.USER,
 ) {
     val channel = _channels.value.getOrNull(idx) ?: return
+    // 本地条目先做一次廉价校验：失效条目不进播放器，也不再触发 Media3/mpv 的空内容断言
+    if (isLocalMediaUrl(channel.url)) {
+        if (isLocalMediaInvalid(channel.url)) {
+            Log.w(AppViewModel.TAG, "playChannel: local media invalid, abort: ${channel.url}")
+            showOsd("无法播放", LOCAL_MEDIA_INVALID_HINT)
+            return
+        }
+        if (!canOpenLocalMediaSync(channel.url)) {
+            Log.w(AppViewModel.TAG, "playChannel: local file missing, abort: ${channel.url}")
+            markLocalMediaInvalid(channel.url, true)
+            showOsd("无法播放", LOCAL_MEDIA_INVALID_HINT)
+            return
+        }
+    }
     if (currentPlaybackUrl == channel.url && mpv.fileLoaded.value && _currentIdx.value == idx) {
         // 相同频道已在播：不重复起播，但要离开首页进入播放页
         // （此前直接 return 导致横屏首页点击正在播的频道时只停留在 Mini 播放条，
@@ -782,6 +799,9 @@ internal fun AppViewModel.playChannel(
     _playbackState.value = PlaybackState(mode = PlayMode.LIVE)
     _showHome.value = false
     updateCurrentPlaybackUrl(channel.url)
+    // content:// 本地音频常常没有扩展名：按分组名兜底保持音频路由，
+    // 否则从列表重播时会掉进视频页面、音乐会话也拿不到这一首
+    if (channel.group == LOCAL_MUSIC_GROUP) markAudioPlayback()
     currentPlaybackName = channel.name
     currentIsLocalFile = false
 
@@ -821,7 +841,16 @@ internal fun AppViewModel.playChannel(
         // 新一次换台重新获得一次完整探测预算：4K↔1080 反复切回同一个 URL 时，
         // 不能因为第一轮已经重探过就永久失去“探测失败自动重探”的机会
         (_player.value as? MpvController)?.resetProbeBudgetForSwitch()
-        mpv.playFile(resolveLocalPlayablePath(channel.url))
+        // 本地条目二次确认（content:// 的授权可能在列表加载后被撤销）；
+        // 失效时不再向播放器 loadfile，避免几轮无效重连后静默跳台
+        if (!ensureLocalMediaPlayable(channel.url)) {
+            Log.w(AppViewModel.TAG, "playChannel: local media not readable, abort load: ${channel.url}")
+            withContext(kotlinx.coroutines.Dispatchers.Main) {
+                showOsd("无法播放", LOCAL_MEDIA_INVALID_HINT)
+            }
+            return@launch
+        }
+        mpv.playFile(channel.url)
         (_player.value as? MpvController)?.releaseVoReloadSuppression()
         // 超时换源必须在等待加载前启动：加载成功后定时器到点检查
         // fileLoaded 为 true 自动空转；卡死时才能触发换源

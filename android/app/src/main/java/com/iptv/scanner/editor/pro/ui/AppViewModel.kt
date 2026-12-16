@@ -840,8 +840,13 @@ if (currentPlaybackUrl.isEmpty()) {
     Log.i(TAG, "onFileError: skipped, channel switch in progress (debounce job active)")
 } else {
     val mpvPath = try { mpvSingleton.getPath() } catch (_: Throwable) { "" }
-    if (mpvPath.isNotEmpty() && mpvPath != currentPlaybackUrl) {
-        Log.i(TAG, "onFileError: skipped, mpv path='$mpvPath' != currentUrl='$currentPlaybackUrl' (stale END_FILE from previous channel)")
+    // 本地 content:// 交给 mpv 后 path 是 fd://N，需映射回原始 URL 再比对，
+    // 否则每次本地文件加载失败都会被当成「上一个频道的陈旧事件」直接跳过，
+    // 失效条目就永远不会走到换台/提示逻辑。
+    val effectiveMpvUrl = com.iptv.scanner.editor.pro.player.LocalMediaStreams.sourceUrlOf(mpvPath)
+        ?: mpvPath
+    if (effectiveMpvUrl.isNotEmpty() && effectiveMpvUrl != currentPlaybackUrl) {
+        Log.i(TAG, "onFileError: skipped, mpv path='$mpvPath' ($effectiveMpvUrl) != currentUrl='$currentPlaybackUrl' (stale END_FILE from previous channel)")
     } else if (_playbackState.value.mode.isCatchup || _playbackState.value.mode.isTimeshift) {
 Log.w(TAG, "onFileError: in catchup/timeshift mode, skipping auto-switch")
 showOsd("回看失败", "该节目可能无法回看或已过期")

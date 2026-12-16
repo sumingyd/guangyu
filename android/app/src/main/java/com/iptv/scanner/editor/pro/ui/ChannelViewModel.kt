@@ -158,12 +158,8 @@ internal fun AppViewModel.prevChannel() {
     // 触屏（手机/车机）：到第一条就停住，不做首尾回绕 —— 回绕会让右侧频道列表
     // 从顶部瞬移到底部，用户分不清列表的头和尾；TV 遥控器保留回绕方便连续换台。
     val wrap = uiMode.value.isTV
-    val next = when {
-        cur > 0 -> cur - 1
-        wrap -> channels.lastIndex
-        else -> cur
-    }
-    if (next != cur && next >= 0 && next < channels.size) playChannelDebounced(next)
+    val next = stepPlayableChannelIdx(cur, -1, wrap)
+    if (next >= 0 && next != cur) playChannelDebounced(next)
 }
 
 internal fun AppViewModel.nextChannel() {
@@ -176,7 +172,8 @@ internal fun AppViewModel.nextChannel() {
     val all = _channels.value
     // 同上：未选台（停止后 idx=-1）时按“下一个”起播第一个频道，避免黑屏下按键看似失效
     if (cur < 0) {
-        if (all.isNotEmpty()) playChannelDebounced(0)
+        val first = stepPlayableChannelIdx(-1, 1, wrap = false)
+        if (first >= 0) playChannelDebounced(first)
         return
     }
     if (_shuffleMode.value) {
@@ -190,13 +187,31 @@ internal fun AppViewModel.nextChannel() {
         if (next in _channels.value.indices) playChannelDebounced(next)
         return
     }
-    val next = when {
-        cur < _channels.value.lastIndex -> cur + 1
-        // 同 prevChannel：只有 TV 遥控器保留首尾回绕
-        uiMode.value.isTV -> 0
-        else -> cur
+    val next = stepPlayableChannelIdx(cur, 1, wrap = uiMode.value.isTV)
+    if (next >= 0 && next != cur) playChannelDebounced(next)
+}
+
+/**
+ * 线性换台：从 [from] 出发按 [step] 找下一条可播放频道。
+ * 已判定失效的本地条目（文件被删 / content:// 授权被撤销）会被跳过，
+ * 全部失效时返回 -1，避免自动连播在死条目上反复重连。
+ */
+private fun AppViewModel.stepPlayableChannelIdx(from: Int, step: Int, wrap: Boolean): Int {
+    val all = _channels.value
+    if (all.isEmpty()) return -1
+    var idx = from
+    var guard = 0
+    while (guard <= all.size) {
+        idx += step
+        if (idx !in all.indices) {
+            if (!wrap) return from
+            idx = if (step > 0) 0 else all.lastIndex
+        }
+        val url = all[idx].url
+        if (!isLocalMediaInvalid(url) && canOpenLocalMediaSync(url)) return idx
+        guard++
     }
-    if (next != cur && next in _channels.value.indices) playChannelDebounced(next)
+    return -1
 }
 
 /**
@@ -209,14 +224,22 @@ internal fun AppViewModel.musicChannelIndices(): List<Int> {
     val all = _channels.value
     return all.indices.filter { idx ->
         val channel = all[idx]
-        isAudioUrl(channel.url) && isPlayableMusicChannel(channel)
+        // content:// 的 SAF URI 往往没有扩展名，isAudioUrl 会漏判；
+        // 起播时按 MIME 归到「本地音乐」分组的条目同样算音频
+        (isAudioUrl(channel.url) || channel.group == LOCAL_MUSIC_GROUP) &&
+            isPlayableMusicChannel(channel)
     }
 }
 
-/** 本地音频频道（source 为空且绝对路径）要求文件存在；网络频道直接放过 */
+/** 本地音频频道要求文件仍然可读；网络频道直接放过 */
 private fun isPlayableMusicChannel(channel: com.iptv.scanner.editor.pro.data.IptvChannel): Boolean {
     if (channel.source.isNotEmpty()) return true
     val url = channel.url
+    // 启动批量校验/播放前探测判定失效的条目，一律不进音乐队列
+    if (isLocalMediaMarkedInvalid(url)) return false
+    // content:// 的有效性由 openFileDescriptor 探测维护（见 LocalMediaValidity），
+    // 这里不做同步 IO；未探测过的先按有效处理
+    if (url.startsWith("content://")) return true
     if (!url.startsWith("/")) return true
     return try {
         java.io.File(url).exists()
@@ -351,6 +374,8 @@ internal fun AppViewModel.stopPlay() {
     // 先置 IDLE 再 stop：确保 mpv.stop() 触发的任何同步事件都能看到已停止状态
     _playbackState.value = PlaybackState(mode = PlayMode.IDLE)
     mpv.stop()
+    // 本地 fd 来源随播放停止退役，宽限期后关闭，避免反复开关泄漏 fd
+    com.iptv.scanner.editor.pro.player.LocalMediaStreams.releaseAll()
     _currentIdx.value = -1
     _currentEpg.value = emptyList()
     _currentEpgMeta.value = null

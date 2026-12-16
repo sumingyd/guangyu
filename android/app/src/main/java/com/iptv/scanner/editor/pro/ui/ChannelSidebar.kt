@@ -1053,6 +1053,8 @@ private fun ChannelListPanel(
     // 同名多路流（同一频道的高清/标清等不同码流）在名称后追加分辨率后缀，
     // 否则两条同名频道在列表里完全一样，看起来像少了一条
     val duplicateNames = remember(displayChannels) { duplicateChannelNames(displayChannels) }
+    // 已失效的本地条目（文件被删 / 授权被撤销）
+    val invalidLocalMedia by viewModel.localMediaInvalid.collectAsState()
     // 频道→原始下标映射，避免列表行重组时做 O(n) 查找
     val channelIndexMap = remember(channels) {
         HashMap<IptvChannel, Int>(channels.size * 2).apply {
@@ -1209,6 +1211,12 @@ private fun ChannelListPanel(
                                     Surface(color = AptvAccent.copy(alpha = 0.15f), shape = RoundedCornerShape(4.dp)) {
                                         Text(badge, color = tvPalette.accentText, fontSize = 9.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                                     }
+                                }
+                            }
+                            if (channel.url in invalidLocalMedia) {
+                                // 文件被删 / SAF 授权被撤销：条目保留但播不了，列表直接标出来
+                                Surface(color = tvPalette.danger.copy(alpha = 0.15f), shape = RoundedCornerShape(4.dp)) {
+                                    Text("已失效", color = tvPalette.danger, fontSize = 9.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                                 }
                             }
                             if (canCatchup) {

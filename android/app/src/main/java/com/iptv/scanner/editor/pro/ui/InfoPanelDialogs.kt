@@ -385,6 +385,8 @@ internal fun ReminderPopup(
 internal fun ChannelInfoDialog(viewModel: AppViewModel) {
     val currentChannel by viewModel.currentChannel.collectAsState()
     val displayInfo by viewModel.channelDisplayInfo.collectAsState()
+    // 本地条目失效（文件被删 / SAF 授权被撤销）时在详情里显式提示
+    val invalidLocalMedia by viewModel.localMediaInvalid.collectAsState()
     val mpv = viewModel.mpv
     val videoWidth by mpv.videoWidth.collectAsState()
     val videoHeight by mpv.videoHeight.collectAsState()
@@ -401,6 +403,7 @@ internal fun ChannelInfoDialog(viewModel: AppViewModel) {
         currentChannel?.let { ch ->
             add("频道名" to ch.name)
             if (ch.group.isNotEmpty()) add("分类" to ch.group)
+            if (ch.url in invalidLocalMedia) add("本地文件" to "已失效，请重新选择")
             // EPG 匹配来源：这个频道的节目单来自哪个 EPG 源、哪个 epg 频道、走哪一级命中。
             // 未匹配的频道明确显示"未匹配"，不留空。
             val meta = epgMeta
