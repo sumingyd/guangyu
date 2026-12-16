@@ -701,14 +701,15 @@ object MenuCatalog {
             MenuEntryModel(
                 id = "files:open-local",
                 title = "打开本地文件",
-                subtitle = "播放视频/音频文件",
+                // 单行副标题：持久化授权有数量上限，整库导入走下面的「打开本地文件夹」
+                subtitle = "逐条选择上限约 128 个",
                 icon = Icons.Default.Movie,
                 action = MenuAction(MenuActionId.OPEN_LOCAL_VIDEO)
             ),
             MenuEntryModel(
                 id = "files:open-folder",
                 title = "打开本地文件夹",
-                subtitle = "播放全部或添加到播放列表",
+                subtitle = "大库用这个入口：一次授权整目录",
                 icon = Icons.Default.Folder,
                 action = MenuAction(MenuActionId.OPEN_LOCAL_FOLDER)
             ),

@@ -88,6 +88,21 @@ internal fun markLocalMediaInvalid(url: String, invalid: Boolean) {
 internal const val LOCAL_MEDIA_INVALID_HINT = "文件已失效，请重新选择"
 
 /**
+ * 本地媒体导入引导：逐个选文件走的是「持久化 URI 授权」，
+ * Android 对每个应用的持久化授权有数量上限（约 128 条），
+ * 超过后旧授权会被回收，条目会在重启后变成失效。
+ * 整库导入应使用「打开本地文件夹」（一个 tree 授权覆盖整棵目录）。
+ */
+internal const val LOCAL_MEDIA_IMPORT_HINT = "逐条上限约 128 个；大库请用「打开本地文件夹」"
+
+/** 持久化授权申请失败（通常是达到 ~128 条上限）时的即时提示 */
+internal const val LOCAL_MEDIA_PERSIST_FULL_HINT =
+    "未能保存长期访问权限（可能已达 128 条上限），未加入列表；请改用「打开本地文件夹」"
+
+/** 来源不可 seek（管道型 fd）时的一次性提示 */
+internal const val LOCAL_MEDIA_UNSEEKABLE_HINT = "该来源不支持拖动进度，只能顺序播放"
+
+/**
  * 失效提示的兜底通道。
  * OSD 只画在播放器图层上，从频道列表/面板里点失效条目时会被面板盖住，
  * 用户看起来像“点了没反应”，所以这里补一条 Toast。

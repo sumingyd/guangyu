@@ -663,7 +663,7 @@ internal fun PortraitToolsScreen(
         // 文件分组（原工具功能保留，入口移到此处）
         AptvSectionHeader(stringResource(R.string.tools_file))
         AptvGroupCard {
-            AptvRow(Icons.Default.VideoLibrary, stringResource(R.string.tools_open_local_file), stringResource(R.string.tools_open_local_file_desc)) {
+            AptvRow(Icons.Default.VideoLibrary, stringResource(R.string.tools_open_local_file), subtitle = LOCAL_MEDIA_IMPORT_HINT) {
                 if (!viewModel.isSafAvailable()) viewModel.showMediaFileBrowser()
                 else videoLauncher.launch(arrayOf("video/*", "audio/*", "application/x-matroska", "application/octet-stream"))
             }

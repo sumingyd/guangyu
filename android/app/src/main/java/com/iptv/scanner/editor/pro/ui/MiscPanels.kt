@@ -657,7 +657,7 @@ fun ToolsPanel(viewModel: AppViewModel) {
                     ))
                 }
             },
-            ToolEntry("打开本地文件", "播放设备上的视频/音频文件", Icons.Default.Movie) {
+            ToolEntry("打开本地文件", LOCAL_MEDIA_IMPORT_HINT, Icons.Default.Movie) {
                 viewModel.toggleToolsPanel()
                 if (!viewModel.isSafAvailable()) {
                     viewModel.showMediaFileBrowser()

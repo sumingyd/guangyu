@@ -748,6 +748,13 @@ internal fun PortraitListScreen(
                 }
                 Spacer(modifier = Modifier.height(24.dp))
                 Text("暂无本地文件\n点击下方按钮打开本地视频/音乐", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    LOCAL_MEDIA_IMPORT_HINT,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    fontSize = 12.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
                 Spacer(modifier = Modifier.height(8.dp))
                 TextButton(onClick = {
                     if (!viewModel.isSafAvailable()) viewModel.showMediaFileBrowser()

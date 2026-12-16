@@ -308,6 +308,8 @@ internal fun AptvRow(
     icon: ImageVector,
     title: String,
     value: String = "",
+    /** 标题下方的补充说明（小于一行宽时自动换行，最多两行） */
+    subtitle: String = "",
     disabled: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -341,12 +343,23 @@ internal fun AptvRow(
             Icon(icon, contentDescription = null, tint = tvPalette.accentOn, modifier = Modifier.size(16.dp))
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = title,
-            color = if (disabled) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f) else MaterialTheme.colorScheme.onSurface,
-            fontSize = 15.sp,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = if (disabled) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f) else MaterialTheme.colorScheme.onSurface,
+                fontSize = 15.sp,
+            )
+            if (subtitle.isNotEmpty()) {
+                Text(
+                    text = subtitle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (value.isNotEmpty()) {
             Text(
                 text = value,
