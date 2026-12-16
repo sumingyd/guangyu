@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import kotlinx.coroutines.flow.asSharedFlow
 
 /**
  * 本地 content:// 媒体的文件描述符池。
@@ -46,6 +47,12 @@ object LocalMediaStreams {
     private var active: Slot? = null
     private val retired = ArrayList<Slot>()
     private val handler = Handler(Looper.getMainLooper())
+
+    /** 打开到不可 seek 的 fd（管道型 provider）时发一次，UI 据此提示「只能顺序播放」 */
+    private val _unseekableEvents =
+        kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val unseekableEvents: kotlinx.coroutines.flow.SharedFlow<String> =
+        _unseekableEvents.asSharedFlow()
 
     @Volatile
     private var appContext: Context? = null
@@ -115,6 +122,7 @@ object LocalMediaStreams {
             TAG,
             "open fd=$fd seekable=$seekable size=${stat?.st_size ?: -1L} url=$url"
         )
+        if (!seekable) _unseekableEvents.tryEmit(url)
         schedulePurge()
         return "fd://$fd"
     }

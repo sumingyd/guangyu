@@ -806,6 +806,21 @@ val logLevel: StateFlow<String> = _logLevel.asStateFlow()
     internal val _hardwareDecode = MutableStateFlow(userPrefs.getHwdec() != "no")
 
     init {
+// 管道型 content:// 来源（少数云盘 provider）fd 不可 seek：只提示一次，不阻止顺序播放
+viewModelScope.launch {
+    com.iptv.scanner.editor.pro.player.LocalMediaStreams.unseekableEvents.collect { url ->
+        if (url != unseekableHintedUrl) {
+            unseekableHintedUrl = url
+            Log.w(TAG, "local media unseekable: $url")
+            showOsd("提示", LOCAL_MEDIA_UNSEEKABLE_HINT)
+            runCatching {
+                android.widget.Toast.makeText(
+                    getApplication(), LOCAL_MEDIA_UNSEEKABLE_HINT, android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+}
 // 存量配置里的 mediacodec-copy 已被移除并迁移（电视→直写硬解，手机→直通/软解），提示一次
 if (userPrefs.consumeHwdecCopybackNotice()) {
     showOsd("解码方式已更新", "copy-back（mediacodec-copy）已移除，已改为当前设备可用的解码方式")
@@ -1196,6 +1211,17 @@ internal var _channelInputJob: kotlinx.coroutines.Job? = null
 /** 当前正在播放的 URL（用于自动保存） */
 internal var currentPlaybackUrl: String = ""
 internal var currentPlaybackName: String = ""
+/**
+ * 最近一次「打开本地媒体」的时间戳（SystemClock.elapsedRealtime）。
+ * 冷启动经 ACTION_VIEW 打开文件时，主线程还在跑 Python 初始化，loadfile 会被排队；
+ * 若此时启动恢复逻辑去播上次频道，就会把外部打开顶掉。restoreLastChannel 用这个
+ * 时间戳跳过恢复，保证外部传入的媒体真正起播。
+ */
+@Volatile
+internal var externalMediaOpenedAt: Long = 0L
+
+/** 已经提示过「不可拖动进度」的来源，避免每次 seek 都弹 */
+private var unseekableHintedUrl: String = ""
 /** 当前播放是否为本地视频文件（UI 据此显示暂停按钮等） */
 internal val _isLocalVideoPlaying = MutableStateFlow(false)
 val isLocalVideoPlaying: StateFlow<Boolean> = _isLocalVideoPlaying.asStateFlow()
