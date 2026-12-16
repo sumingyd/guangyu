@@ -1441,6 +1441,21 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
     }
 
     viewModelScope.launch {
+        // 不再复制文件：content:// 交给播放内核用 fd 直接读，本地路径原样播。
+        // 旧实现把整份文件拷进 cacheDir/local_media_*，大文件会占双倍空间，
+        // 缓存被系统回收后频道条目还会永久失效（见 LocalMediaStreams）。
+        if (uri.startsWith("content://")) {
+            // 申请长期读权限：进程重启/设备重启后条目仍然可播
+            persistLocalMediaPermission(app, parsedUri)
+        }
+        val playUrl = uri.removePrefix("file://")
+        // 起播前确认来源真的可读：失效条目不写进频道库，也不进音乐队列。
+        // 必须在改动播放状态之前判断，否则「文件已失效」会把正在播的音乐/频道顶掉。
+        if (!ensureLocalMediaPlayable(playUrl)) {
+            showOsd("播放失败", LOCAL_MEDIA_INVALID_HINT)
+            return@launch
+        }
+
         _currentIdx.value = -1
         _channelDisplayInfo.value = ChannelDisplayInfo(
             name = cleanMediaTitle(sourceName).ifBlank { localGroup },
@@ -1450,21 +1465,6 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
         )
         _playbackState.value = PlaybackState(mode = PlayMode.LIVE)
         currentIsLocalFile = true
-
-        // 不再复制文件：content:// 交给播放内核用 fd 直接读，本地路径原样播。
-        // 旧实现把整份文件拷进 cacheDir/local_media_*，大文件会占双倍空间，
-        // 缓存被系统回收后频道条目还会永久失效（见 LocalMediaStreams）。
-        if (uri.startsWith("content://")) {
-            // 申请长期读权限：进程重启/设备重启后条目仍然可播
-            persistLocalMediaPermission(app, parsedUri)
-        }
-        val playUrl = uri.removePrefix("file://")
-        // 起播前确认来源真的可读：失效条目不写进频道库，也不进音乐队列
-        if (!ensureLocalMediaPlayable(playUrl)) {
-            showOsd("播放失败", LOCAL_MEDIA_INVALID_HINT)
-            currentIsLocalFile = false
-            return@launch
-        }
 
         // 续播位置：记录本地文件信息（用 content:// / 绝对路径本身，重新选择后仍能对上）
         // 分类结果直接写入播放 URL 入口：音频文件从这里开始就按音频路由
