@@ -739,12 +739,14 @@ internal fun AppViewModel.playChannel(
         if (isLocalMediaInvalid(channel.url)) {
             Log.w(AppViewModel.TAG, "playChannel: local media invalid, abort: ${channel.url}")
             showOsd("无法播放", LOCAL_MEDIA_INVALID_HINT)
+            toastLocalMediaInvalid()
             return
         }
         if (!canOpenLocalMediaSync(channel.url)) {
             Log.w(AppViewModel.TAG, "playChannel: local file missing, abort: ${channel.url}")
             markLocalMediaInvalid(channel.url, true)
             showOsd("无法播放", LOCAL_MEDIA_INVALID_HINT)
+            toastLocalMediaInvalid()
             return
         }
     }

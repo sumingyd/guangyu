@@ -88,6 +88,21 @@ internal fun markLocalMediaInvalid(url: String, invalid: Boolean) {
 internal const val LOCAL_MEDIA_INVALID_HINT = "文件已失效，请重新选择"
 
 /**
+ * 失效提示的兜底通道。
+ * OSD 只画在播放器图层上，从频道列表/面板里点失效条目时会被面板盖住，
+ * 用户看起来像“点了没反应”，所以这里补一条 Toast。
+ */
+internal fun AppViewModel.toastLocalMediaInvalid() {
+    runCatching {
+        android.widget.Toast.makeText(
+            getApplication(),
+            LOCAL_MEDIA_INVALID_HINT,
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
+}
+
+/**
  * 启动后的后台批量校验：只扫本地频道，分批推进，任何一批都不阻塞 UI。
  * 已判定失效的条目会被音乐队列/自动切歌排除，并在列表与详情里显示「已失效」。
  */

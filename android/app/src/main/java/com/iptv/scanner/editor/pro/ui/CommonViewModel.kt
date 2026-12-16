@@ -1453,6 +1453,7 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
         // 必须在改动播放状态之前判断，否则「文件已失效」会把正在播的音乐/频道顶掉。
         if (!ensureLocalMediaPlayable(playUrl)) {
             showOsd("播放失败", LOCAL_MEDIA_INVALID_HINT)
+            toastLocalMediaInvalid()
             return@launch
         }
 

@@ -1350,6 +1350,8 @@ internal fun ChannelThumbnailPanel(
                 remember(epgCacheVersion, idx) { viewModel.getCachedCurrentProgram(idx) }
             } else null
             val channelGroup = channel.group.ifEmpty { "未分组" }
+            // 失效本地条目集合（文件被删 / 授权被撤销）
+            val invalidLocalMedia by viewModel.localMediaInvalid.collectAsState()
 
             // 宫格卡：圆角玻璃卡片（磨砂+光斑+描边），当前播放卡叠加品牌色高亮
             com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
@@ -1514,6 +1516,12 @@ internal fun ChannelThumbnailPanel(
                                         Surface(color = AptvAccent.copy(alpha = 0.15f), shape = RoundedCornerShape(3.dp)) {
                                             Text(badge, color = tvPalette.accentText, fontSize = 8.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
                                         }
+                                    }
+                                }
+                                if (channel.url in invalidLocalMedia) {
+                                    // 宫格卡同样标出失效条目（文件被删 / SAF 授权被撤销）
+                                    Surface(color = tvPalette.danger.copy(alpha = 0.15f), shape = RoundedCornerShape(3.dp)) {
+                                        Text("已失效", color = tvPalette.danger, fontSize = 8.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
                                     }
                                 }
                                 if (canCatchup) {
