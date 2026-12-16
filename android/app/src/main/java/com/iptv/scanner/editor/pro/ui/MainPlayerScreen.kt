@@ -364,9 +364,9 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
         if (uri != null) viewModel.importPlaylist(uri)
     }
 
-    // SAF 文件选择器 —— 打开本地视频/音频
+    // SAF 文件选择器 —— 打开本地视频/音频（持久化授权，避免重启后条目失效）
     val videoLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
+        OpenDocumentPersistable()
     ) { uri: Uri? ->
         if (uri != null) viewModel.playLocalVideo(uri.toString())
     }

@@ -217,8 +217,9 @@ fun MainMenuPanel(viewModel: AppViewModel) {
         if (uri != null) viewModel.importPlaylist(uri)
     }
 
+    // 本地音视频：必须用可持久化授权的 contract，否则重启后 content:// 条目全部失效
     val videoLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
+        OpenDocumentPersistable()
     ) { uri: Uri? ->
         if (uri != null) viewModel.playLocalVideo(uri.toString())
     }

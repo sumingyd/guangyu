@@ -281,8 +281,9 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
     ) { uri: Uri? ->
         if (uri != null) viewModel.importPlaylist(uri)
     }
+    // 本地音视频：持久化授权，避免重启后 content:// 条目失效
     val videoLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
+        OpenDocumentPersistable()
     ) { uri: Uri? ->
         if (uri != null) viewModel.playLocalVideo(uri.toString())
     }
