@@ -1515,24 +1515,27 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
         try {
             // 冷启动时 MPVView 还没 attach，MpvController 会直接丢弃这次 playFile
             // （日志 "MPVView not attached, skip command"），外部打开的文件就永远不会起播。
-            // 这里小步重试到 mpv 真的开始加载为止（最多 ~15s），一旦 path 有值立即停止，
-            // 不会反复 loadfile 打断已在进行的加载。
-            var retriedMs = 0
-            while (retriedMs < 15_000) {
+            // 只等到 View attach 再发一次 loadfile：attach 与 MPVLib.create/init 在
+            // MainPlayerScreen 的同一个主线程构造块里完成，此时原生句柄一定可用。
+            // 不能在这里轮询 getPath()：libmpv 未初始化时该原生查询会让进程直接退出。
+            val mpvController = mpv as? com.iptv.scanner.editor.pro.mpv.MpvController
+            if (mpvController == null) {
+                // EXO 内核不依赖 MPVView，直接起播
                 mpv.playFile(playUrl)
-                kotlinx.coroutines.delay(300)
-                val loadedPath = (mpv as? com.iptv.scanner.editor.pro.mpv.MpvController)
-                    ?.getPath().orEmpty()
-                if (mpv.fileLoaded.value || loadedPath.isNotEmpty()) {
-                    if (retriedMs > 0) {
-                        Log.i(AppViewModel.TAG, "playLocalVideo: mpv ready after ${retriedMs}ms retry, path=$loadedPath")
-                    }
-                    break
+            } else {
+                var waitedMs = 0
+                while (waitedMs < 15_000 && mpvController.getMpvView() == null) {
+                    kotlinx.coroutines.delay(300)
+                    waitedMs += 300
                 }
-                retriedMs += 300
-            }
-            if (retriedMs >= 15_000) {
-                Log.w(AppViewModel.TAG, "playLocalVideo: mpv view still not ready after 15s, giving up load")
+                if (mpvController.getMpvView() == null) {
+                    Log.w(AppViewModel.TAG, "playLocalVideo: mpv view still not ready after 15s, giving up load")
+                } else {
+                    mpv.playFile(playUrl)
+                    if (waitedMs > 0) {
+                        Log.i(AppViewModel.TAG, "playLocalVideo: mpv view ready after ${waitedMs}ms, load $playUrl")
+                    }
+                }
             }
             showOsd(if (isAudioFile) "本地音乐" else "本地文件", currentPlaybackName)
             closeAllPanels()
