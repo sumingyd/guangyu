@@ -19,6 +19,7 @@ from tests.qt_stub import ensure_qt_available
 ensure_qt_available()
 
 from core.application_state import app_state  # noqa: E402
+from core.stores.channel_store import ChannelStore  # noqa: E402
 from controllers.subscription_controller import SubscriptionController  # noqa: E402
 from mixins.channel_mixin import ChannelMixin  # noqa: E402
 from models.channel_model import ChannelListModel  # noqa: E402
@@ -161,3 +162,21 @@ def test_rebuild_is_idempotent_for_same_blocks():
     assert [c['name'] for c in first] == ['L1', 'S1']
     assert [c['name'] for c in second] == ['L1', 'S1']
     assert _aggregate_names() == ['L1', 'S1']
+
+
+def test_bound_model_is_read_only_view_of_store():
+    store = ChannelStore()
+    model = ChannelListModel()
+    model.bind_store(store)
+    store.replace('local', [_local('http://l/1', 'L1')])
+    store.rebuild()
+
+    assert [c['name'] for c in model.channels] == ['L1']
+
+    # store 变化后模型立即读到新聚合表，不需要再复制一份
+    store.append('local', _local('http://l/2', 'L2'))
+    store.rebuild()
+    assert [c['name'] for c in model.channels] == ['L1', 'L2']
+
+    with pytest.raises(RuntimeError):
+        model.channels = []

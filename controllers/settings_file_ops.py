@@ -4275,13 +4275,12 @@ class SettingsFileOperations:
         try:
             content = load_m3u_file(file_path)
 
-            header_attrs = {}
-            if self.window.channel_model and self.window.channel_model.load_from_file(content):
-                channels = self.window.channel_model.channels
-                header_attrs = getattr(self.window.channel_model, '_last_header_attrs', None) or {}
-                self.window.channel_model._source_file_path = file_path
-            else:
-                channels = []
+            from services.m3u_parser import parse_m3u_content
+            channels, header_attrs = parse_m3u_content(content)
+            model = getattr(self.window, 'channel_model', None)
+            if model is not None:
+                model._source_file_path = file_path
+                model._last_header_attrs = header_attrs
 
             self.window._apply_local_block(
                 channels, file_path, header_attrs=header_attrs, silent=silent)

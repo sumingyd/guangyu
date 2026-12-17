@@ -95,21 +95,7 @@ class ChannelMixin:
         model = getattr(self, 'channel_model', None)
         if model is None:
             return
-        try:
-            model.beginResetModel()
-            model.channels = [dict(ch) for ch in channels]
-            if hasattr(model, '_name_cache'):
-                model._name_cache = {c.get('name') for c in channels if c.get('name')}
-            if hasattr(model, '_group_cache'):
-                groups = set()
-                for c in channels:
-                    for g in (c.get('_groups') or [c.get('group', '')]):
-                        if g:
-                            groups.add(g)
-                model._group_cache = groups
-            model.endResetModel()
-        except Exception as e:
-            logger.warning(f"同步频道模型失败: {e}")
+        model.reload(channels)
 
     def _apply_local_block(self, channels, file_path, header_attrs=None,
                            silent=False, record=True):

@@ -103,7 +103,10 @@ class ChannelListModel(QtCore.QAbstractTableModel):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.channels: List[Dict[str, Any]] = []
+        # 未绑定 store 时模型自己持有数据（扫描对话框等独立使用场景）；
+        # 绑定后 channels 改为 ChannelStore 聚合表的只读视图。
+        self._channels: List[Dict[str, Any]] = []
+        self._channel_store = None
         self.headers = [
             "序号", "频道名称", "分辨率", "URL", "分组",
             "Logo地址", "状态", "延迟(ms)", "TVG-ID",
@@ -153,6 +156,40 @@ class ChannelListModel(QtCore.QAbstractTableModel):
         # 排序状态
         self._sort_column = -1  # 当前排序列
         self._sort_order = QtCore.Qt.SortOrder.AscendingOrder  # 排序顺序
+
+    @property
+    def channels(self) -> List[Dict[str, Any]]:
+        """绑定 store 后是聚合表的只读视图，否则是模型自己的行数据。"""
+        if self._channel_store is not None:
+            return self._channel_store.channels
+        return self._channels
+
+    @channels.setter
+    def channels(self, value: List[Dict[str, Any]]):
+        if self._channel_store is not None:
+            raise RuntimeError("频道模型已绑定 ChannelStore，请通过 store 修改频道")
+        self._channels = value
+
+    def bind_store(self, store) -> None:
+        """绑定唯一存储：模型只负责渲染 store 的聚合表。"""
+        self._channel_store = store
+        self.reload()
+
+    def reload(self, channels=None) -> None:
+        """按 store 聚合表（或传入快照）整体重置模型与自动补全缓存。"""
+        self.beginResetModel()
+        try:
+            if self._channel_store is None and channels is not None:
+                self._channels = [dict(ch) for ch in channels]
+            self._name_cache = {c.get('name') for c in self.channels if c.get('name')}
+            groups = set()
+            for c in self.channels:
+                for g in (c.get('_groups') or [c.get('group', '')]):
+                    if g:
+                        groups.add(g)
+            self._group_cache = groups
+        finally:
+            self.endResetModel()
 
     def set_language_manager(self, language_manager):
         """设置语言管理器"""

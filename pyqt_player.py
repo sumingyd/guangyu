@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional  # noqa: E402
 
 
 from core.play_state import PlayStateManager  # noqa: E402
+from core.application_state import app_state  # noqa: E402
 from core.panel_visibility import PanelVisibilityManager  # noqa: E402
 from controllers.main_window_protocol import CatchupProgram  # noqa: E402
 from controllers.progress_controller import ProgressController  # noqa: E402
@@ -581,6 +582,7 @@ class IPTVPlayer(
         self.panel_vis = PanelVisibilityManager(self)
         self.progress_ctrl = ProgressController(self)
         self.channel_model = ChannelListModel()
+        self.channel_model.bind_store(app_state.channels_store)
         self.current_channel = None
         self.original_channel: Optional[Dict[str, Any]] = None
 

@@ -91,10 +91,13 @@ class FileOpsMixin:
         _unnamed = tr('unnamed', '未命名')
         _uncategorized = tr('uncategorized', '未分类')
         try:
-            if self.channel_model.load_from_file(content):
+            from services.m3u_parser import parse_m3u_content
+            channels, header_attrs = parse_m3u_content(content)
+            if channels:
                 self.channel_model._source_file_path = file_path
+                self.channel_model._last_header_attrs = header_attrs
                 new_channels = []
-                for i, ch in enumerate(self.channel_model.channels):
+                for i, ch in enumerate(channels):
                     new_channels.append({
                         "id": i + 1,
                         "name": ch.get('name', _unnamed),
