@@ -20,6 +20,11 @@ on:
 permissions:
   contents: write
 
+# 同一个 release tag 的 libmpv 构建串行执行，避免并发上传互相覆盖资产
+concurrency:
+  group: libmpv-other-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
 jobs:
   build-macos-arm64:
     name: Build libmpv for macOS ARM64
@@ -33,7 +38,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install build dependencies
         run: |
@@ -409,7 +414,7 @@ jobs:
           otool -l "$STAGING"/libmpv.*.dylib 2>/dev/null | grep -A 2 LC_RPATH | head -20
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: libmpv-cavs-macos-arm64
           path: release/libmpv-cavs-macos-arm64.tar.gz
@@ -460,7 +465,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install MacPorts and build dependencies
         # 不能用 Homebrew：Intel macOS 已没有任何预编译包，libass/libplacebo/luajit 会全部源码编译，
@@ -825,7 +830,7 @@ jobs:
           otool -l "$STAGING"/libmpv.*.dylib 2>/dev/null | grep -A 2 LC_RPATH | head -20
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: libmpv-cavs-macos-x86_64
           path: release/libmpv-cavs-macos-x86_64.tar.gz
@@ -874,7 +879,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install build dependencies
         # 不通过 apt 安装 meson（版本太旧）和 libplacebo-dev（6.338.2 太旧，mpv 要求 >= 7.360.1），
@@ -1189,7 +1194,7 @@ jobs:
           fi
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: libmpv-cavs-linux-x86_64
           path: release/libmpv-cavs-linux-x86_64.tar.gz
@@ -1238,7 +1243,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install build dependencies
         # 不通过 apt 安装 meson（版本太旧）和 libplacebo-dev（6.338.2 太旧，mpv 要求 >= 7.360.1），
@@ -1553,7 +1558,7 @@ jobs:
           fi
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: libmpv-cavs-linux-arm64
           path: release/libmpv-cavs-linux-arm64.tar.gz

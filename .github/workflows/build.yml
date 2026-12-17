@@ -23,6 +23,11 @@ on:
 permissions:
   contents: write
 
+# 同一个 release tag 的构建串行执行：并发重跑会争抢同一批 release 资产
+concurrency:
+  group: build-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: utf-8
@@ -62,7 +67,7 @@ jobs:
       app_name: ${{ steps.version.outputs.app_name }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # 构建输入必须是指定 tag 的提交，而不是触发工作流时所在分支的头
           ref: ${{ inputs.release_tag }}
@@ -239,7 +244,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.release_tag }}
 
@@ -252,7 +257,7 @@ jobs:
             liblua5.1-0 libxpresent1
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
           cache: "pip"
@@ -282,7 +287,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.release_tag }}
 
@@ -342,7 +347,7 @@ jobs:
           dir ./ffmpeg
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
           cache: "pip"
@@ -387,7 +392,7 @@ jobs:
           }
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-release
           if-no-files-found: error
@@ -410,7 +415,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.release_tag }}
 
@@ -447,7 +452,7 @@ jobs:
           ls -la mpv/
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
           cache: "pip"
@@ -528,7 +533,7 @@ jobs:
           shasum -a 256 "${APP_NAME}-macOS-ARM64.zip" | awk -v name="${APP_NAME}-macOS-ARM64.zip" '{print $1"  "name}' > "${APP_NAME}-macOS-ARM64.zip.sha256"
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos-release
           if-no-files-found: error
@@ -553,7 +558,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.release_tag }}
 
@@ -728,7 +733,7 @@ jobs:
           fi
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
           cache: "pip"
@@ -821,7 +826,7 @@ jobs:
           shasum -a 256 "${APP_NAME}-macOS-x86_64.zip" | awk -v name="${APP_NAME}-macOS-x86_64.zip" '{print $1"  "name}' > "${APP_NAME}-macOS-x86_64.zip.sha256"
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos-x86_64-release
           if-no-files-found: error
@@ -840,7 +845,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.release_tag }}
 
@@ -895,7 +900,7 @@ jobs:
           ls -la ffmpeg/
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
           cache: "pip"
@@ -928,7 +933,7 @@ jobs:
           sha256sum "${APP_NAME}-Linux-x86_64.tar.gz" > "${APP_NAME}-Linux-x86_64.tar.gz.sha256"
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-x86_64-release
           if-no-files-found: error
@@ -947,7 +952,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.release_tag }}
 
@@ -1000,7 +1005,7 @@ jobs:
           ls -la ffmpeg/
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
           cache: "pip"
@@ -1033,7 +1038,7 @@ jobs:
           sha256sum "${APP_NAME}-Linux-ARM64.tar.gz" > "${APP_NAME}-Linux-ARM64.tar.gz.sha256"
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-arm64-release
           if-no-files-found: error
@@ -1055,23 +1060,23 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.release_tag }}
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Set up Python 3.11 (for Chaquopy)
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
         # 2026-09 起 runner 预装 sdkmanager 版本变更触发 action 下载 cmdline-tools 16.0，
         # 其内部 "sdkmanager --licenses" 交互确认在 CI 无 stdin 环境下失败（exit 1）。
         # 此时 SDK 工具本身已安装完成，故容忍该失败，由下一步显式接受许可。
@@ -1257,7 +1262,7 @@ jobs:
           ls -la
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android-release
           if-no-files-found: error
@@ -1329,12 +1334,12 @@ jobs:
           PY
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.release_tag }}
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-assets
           merge-multiple: true
@@ -1434,7 +1439,7 @@ jobs:
 
       - name: Create draft release (full run)
         if: inputs.only_platform == ''
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ inputs.release_tag }}
           # 正文统一取自 release-notes/<版本>.md（validate-version 已校验结构与有效条目）
@@ -1448,7 +1453,7 @@ jobs:
         # 单平台补发已由 publish_partial 显式确认；直接更新已存在的 release，
         # 不再把公开 release 切回 draft，避免 GitHub 不允许已发布 release 回到 draft
         if: inputs.only_platform != ''
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ inputs.release_tag }}
           body_path: ${{ needs.validate-version.outputs.notes_path }}
