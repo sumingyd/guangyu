@@ -58,13 +58,18 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
             return
         }
         switchGeneration++
+        val gen = switchGeneration
         clearPendingEndFileError()
         loadingUrl = url
         pendingLoadUrl = url
         switchingChannel = true
         host.postOnUiThread {
-            if (pendingLoadUrl != url) {
-                Log.i(TAG, "playFile: skipped, superseded (pending=$pendingLoadUrl, this=$url)")
+            // 以代次判断「是否已被更新的请求取代」，不能比对 pendingLoadUrl：
+            // 上一路的 MPV_EVENT_FILE_LOADED 会把 pendingLoadUrl 清空（事件线程与
+            // 主线程存在先后交错），从而把本轮新请求误判成被取代、直接丢弃 loadfile，
+            // 界面就停在上一路画面上（见 2026-12-17 06:57 的 skipped, superseded 日志）。
+            if (switchGeneration != gen) {
+                Log.i(TAG, "playFile: skipped, superseded (gen=$gen, now=$switchGeneration, this=$url)")
                 return@postOnUiThread
             }
             val doLoadFile: () -> Unit = {
@@ -259,12 +264,32 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
     /** 由 event() 在 FILE_LOADED 事件中调用，更新 lastLoadedUrl */
     fun onFileLoaded(url: String) {
         lastLoadedUrl = url
+        // 只有「刚加载完成的文件」就是当前待加载目标时，才清空换台状态。
+        // 上一路的 FILE_LOADED 可能晚于新一轮 playFile 到达（事件线程与主线程交错），
+        // 若无条件清空，会把新请求的 pendingLoadUrl 抹掉，START_FILE 拿不到归属 URL，
+        // 甚至让新请求被误判成「被取代」而丢加载。
+        if (pendingLoadUrl.isNotEmpty() && !loadedMatchesPending(url)) {
+            Log.i(TAG, "FILE_LOADED for previous load ($url), keep pending=$pendingLoadUrl")
+            return
+        }
         loadingUrl = ""
         switchingChannel = false
-        // 本次换台已落地：待加载 URL 的使命结束，避免残留值被后续 START_FILE 误用
         pendingLoadUrl = ""
         // FILE_LOADED 已到：取消 300ms 断流误报检查
         clearPendingEndFileError()
+    }
+
+    /**
+     * FILE_LOADED 里的 path 是 mpv 实际加载的地址：content:// 来源会变成 fd://N，
+     * 需要映射回原始 URL 再与 pendingLoadUrl 比较。
+     */
+    private fun loadedMatchesPending(loadedUrl: String): Boolean {
+        val pending = pendingLoadUrl
+        if (pending.isEmpty()) return true
+        if (loadedUrl.isEmpty()) return false
+        if (loadedUrl == pending) return true
+        val source = com.iptv.scanner.editor.pro.player.LocalMediaStreams.sourceUrlOf(loadedUrl)
+        return source != null && source == pending
     }
 
     /** 由 event() 在 START_FILE 事件中调用 */
