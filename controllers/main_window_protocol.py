@@ -287,7 +287,6 @@ class ChannelProtocol(UiProtocol):
 
     # === 频道状态（只读视图，写入走 channel_store） ===
     channel_store: Any
-    channels: Optional[List[Dict[str, Any]]]
     _local_channels: Sequence[Dict[str, Any]]
     _sub_channels: Sequence[Dict[str, Any]]
     _local_channels_dirty: bool

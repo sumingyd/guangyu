@@ -295,7 +295,6 @@ class IPTVPlayer(
     config_manager = None
     language_manager = None
     channel_model = None
-    channels: Optional[List[Dict[str, Any]]] = None
     current_channel: Optional[Dict[str, Any]] = None
     original_channel: Optional[Dict[str, Any]] = None
     epg_parser = None
