@@ -130,7 +130,7 @@ class FileOpsMixin:
                     self.playlist_tab.setCurrentIndex(1)
                 self.populate_channel_list(source='local')
                 # 文件头 epg_url 登记为补充源（已配置同地址源时跳过）
-                self.settings_ops._apply_header_epg_url(schedule_populate=False)
+                self.settings_ops._apply_header_epg_url()
                 try:
                     # 立刻刷新顶部当前节目与节目单面板，避免停留在上一个频道
                     if app_state.channel_count > 0:

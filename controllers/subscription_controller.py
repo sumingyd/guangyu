@@ -714,6 +714,34 @@ class SubscriptionController:
         """
         self._local_header_epg_urls = [url] if url else []
 
+    def load_local_header_epg_async(self, epg_url: str) -> bool:
+        """在后台线程补充加载本地播放列表文件头的 EPG 地址。
+
+        下载与解析都放在后台：带文件头 EPG 的播放列表在界面上打开时不再
+        阻塞主线程。加载成功后由管理器已注册的更新回调
+        `_on_epg_snapshot_published` 刷新节目单显示。
+        """
+        if not epg_url:
+            return False
+        worker = SubscriptionWorker(
+            lambda: global_subscription_manager.load_single_epg(epg_url), self.window)
+        worker.finished.connect(
+            lambda ok, w=worker: self._on_header_epg_worker_done(w, ok, epg_url))
+        worker.error.connect(
+            lambda err, w=worker: self._on_header_epg_worker_error(w, err, epg_url))
+        self._workers.append(worker)
+        worker.start()
+        return True
+
+    def _on_header_epg_worker_done(self, worker, ok, epg_url):
+        self._cleanup_worker(worker)
+        if not ok:
+            logger.warning(f"从本地文件头加载EPG失败: {epg_url[:80]}")
+
+    def _on_header_epg_worker_error(self, worker, err, epg_url):
+        self._cleanup_worker(worker)
+        logger.warning(f"从本地文件头加载EPG失败: {epg_url[:80]} - {err}")
+
     def _all_header_epg_urls(self) -> list:
         urls = list(getattr(self, '_last_header_epg_urls', None) or [])
         urls += list(getattr(self, '_local_header_epg_urls', None) or [])

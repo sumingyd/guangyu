@@ -4286,7 +4286,7 @@ class SettingsFileOperations:
             self.window._apply_local_block(
                 channels, file_path, header_attrs=header_attrs, silent=silent)
 
-            self._apply_header_epg_url(schedule_populate=not silent)
+            self._apply_header_epg_url()
 
             if not silent and self.window.playlist_tab:
                 self.window._switch_playlist_tab(1) if hasattr(
@@ -4311,11 +4311,12 @@ class SettingsFileOperations:
                 tr("open_file_error", "Failed to load channel list. Please check the file format and try again.")
             )
 
-    def _apply_header_epg_url(self, schedule_populate: bool = True) -> bool:
-        """按 M3U 文件头 epg_url 登记并补充加载 EPG。
+    def _apply_header_epg_url(self) -> bool:
+        """按 M3U 文件头 epg_url 登记并在后台补充加载 EPG。
 
         文件头地址作为「补充源」登记到订阅控制器：即使已配置 EPG 源，
         只要地址不同也会补充加载，最后按聚合频道表过滤；已配置的同地址源跳过。
+        下载在后台线程执行，不阻塞界面；加载完成后由 EPG 更新回调刷新节目单。
         """
         model = getattr(self.window, 'channel_model', None)
         attrs = getattr(model, '_last_header_attrs', None) or {}
@@ -4333,18 +4334,11 @@ class SettingsFileOperations:
         }
         if epg_url in configured:
             return False
-        logger.info(f"本地文件头发现EPG地址，作为补充源加载: {epg_url[:80]}")
-        try:
-            if not global_subscription_manager.load_single_epg(epg_url):
-                logger.warning(f"从本地文件头加载EPG失败: {epg_url[:80]}")
-                return False
-            if schedule_populate and hasattr(self.window, '_populate_epg_list') \
-                    and callable(self.window._populate_epg_list):
-                QTimer.singleShot(DelayMs.OSD_FADE, self.window._populate_epg_list)
-            return True
-        except Exception as epg_err:
-            logger.warning(f"从本地文件头加载EPG失败: {epg_err}")
+        load_async = getattr(ctrl, 'load_local_header_epg_async', None)
+        if not callable(load_async):
             return False
+        logger.info(f"本地文件头发现EPG地址，作为补充源后台加载: {epg_url[:80]}")
+        return load_async(epg_url)
 
     def _ensure_epg_for_playlist_channels(self):
         """频道表换成新播放列表后，确保 EPG 是按这份频道表解析的。
@@ -4440,7 +4434,7 @@ class SettingsFileOperations:
                 model._last_header_attrs = header_attrs
             self.window._apply_local_block(
                 channels, path, header_attrs=header_attrs, silent=True)
-            self._apply_header_epg_url(schedule_populate=False)
+            self._apply_header_epg_url()
             self._ensure_epg_for_playlist_channels()
             logger.info(f"启动自动打开上次播放列表: {path}, {len(channels)} 个频道")
         elif status == 'empty':
