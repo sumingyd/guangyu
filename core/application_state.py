@@ -22,16 +22,12 @@ class ApplicationState(Singleton):
         # 频道状态唯一存储：两个来源块与聚合表都由它持有
         self.channels_store = ChannelStore()
 
-        # 频道列表（默认为空，需要用户打开播放列表文件）
-        self._channels: List[Dict[str, Any]] = []
-
         # 频道分组（从实际数据中提取，初始为空）
         self._channel_groups: List[str] = [_all_channels_text()]
 
         # EPG 节目单数据（初始为空字典）
         self._epg_data: Dict[str, Any] = {}
 
-        self._channels_lock = threading.Lock()
         self._groups_lock = threading.Lock()
         self._epg_lock = threading.Lock()
 
@@ -39,29 +35,22 @@ class ApplicationState(Singleton):
 
     @property
     def channels(self) -> List[Dict[str, Any]]:
-        with self._channels_lock:
-            return copy.deepcopy(self._channels)
+        """聚合表（本地块在前、订阅块在后、已去重）的深拷贝。"""
+        return self.channels_store.snapshot()
 
     @channels.setter
     def channels(self, value: List[Dict[str, Any]]):
-        with self._channels_lock:
-            self._channels = value
-
-    def replace_channels(self, new_channels: List[Dict[str, Any]]):
-        with self._channels_lock:
-            self._channels = list(new_channels)
+        """整表替换：写入唯一存储并立即重建聚合表。"""
+        self.channels_store.replace_all(value or [])
+        self.channels_store.rebuild()
 
     def get_channel_by_index(self, idx: int) -> Dict[str, Any] | None:
         """获取频道的深拷贝，修改返回值不会影响原始数据"""
-        with self._channels_lock:
-            if 0 <= idx < len(self._channels):
-                return copy.deepcopy(self._channels[idx])
-            return None
+        return self.channels_store.get_channel_by_index(idx)
 
     @property
     def channel_count(self) -> int:
-        with self._channels_lock:
-            return len(self._channels)
+        return self.channels_store.count()
 
     @property
     def channel_groups(self) -> List[str]:
@@ -103,8 +92,7 @@ class ApplicationState(Singleton):
             return (sample_channel, sample_date)
 
     def clear_all(self):
-        with self._channels_lock:
-            self._channels.clear()
+        self.channels_store.clear()
         with self._groups_lock:
             self._channel_groups = [_all_channels_text()]
         with self._epg_lock:

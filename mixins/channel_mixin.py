@@ -81,16 +81,10 @@ class ChannelMixin:
     def _rebuild_channel_aggregation(self):
         """重建聚合表：本地块在前、订阅块在后，按归一化播放地址去重。
 
-        聚合表写入 app_state.channels，供播放、EPG 过滤、搜索、服务端与续播使用；
+        聚合表由 channel_store 派生，供播放、EPG 过滤、搜索、服务端与续播使用；
         页签仍按各自的来源块渲染。
         """
-        from services.channel_dedup_service import merge_channel_blocks
-
-        aggregated = merge_channel_blocks(
-            list(self.channel_store.local_channels),
-            list(self.channel_store.subscription_channels),
-        )
-        app_state.replace_channels(aggregated)
+        aggregated = self.channel_store.rebuild()
         self._sync_channel_model(aggregated)
         if hasattr(self, '_update_playlist_tab_counts'):
             self._update_playlist_tab_counts()
