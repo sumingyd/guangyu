@@ -81,6 +81,9 @@ FFT_SIZE = 4096
 SAMPLE_RATE = 44100
 AUDIO_CHANNELS = 2
 NUM_BARS = 64
+# 预解码上限：只保留前 10 分钟 PCM（44.1kHz 立体声 float32 约 212MB）。
+# 没有上限时，一首整轨 FLAC 或长录音会把整段 PCM 常驻内存，几个 GB 起步。
+MAX_PCM_SECONDS = 600
 
 # numpy 不可用时可视化整体禁用，这里只保留类型占位，数组永远不会被消费
 _F32 = np.float32 if NUMPY_AVAILABLE else None
@@ -105,6 +108,7 @@ class AudioPCMProvider:
         self._time_pos = 0.0
         self._loading = False
         self._decode_generation = 0
+        self._proc = None
 
     def start(self, file_path):
         with self._lock:
@@ -116,6 +120,10 @@ class AudioPCMProvider:
             self._duration = 0.0
             self._time_pos = 0.0
             self._loading = True
+            old_proc = self._proc
+            self._proc = None
+        # 换曲时旧 ffmpeg 不会自己退出，必须显式结束，否则进程累积
+        self._terminate_proc(old_proc)
         threading.Thread(target=self._decode_file, args=(file_path, my_gen), daemon=True).start()
 
     def stop(self):
@@ -124,6 +132,26 @@ class AudioPCMProvider:
             self._pcm_left = _zeros(0, _F32)
             self._pcm_right = _zeros(0, _F32)
             self._duration = 0.0
+            self._loading = False
+            proc = self._proc
+            self._proc = None
+        self._terminate_proc(proc)
+
+    @staticmethod
+    def _terminate_proc(proc):
+        """结束 ffmpeg 并回收，避免取消解码后进程/管道残留。"""
+        if proc is None:
+            return
+        try:
+            proc.kill()
+        except Exception as e:
+            if logger:
+                logger.debug(f"AudioPCMProvider: 结束 ffmpeg 失败: {e}")
+        try:
+            proc.wait(timeout=5)
+        except Exception as e:
+            if logger:
+                logger.debug(f"AudioPCMProvider: 回收 ffmpeg 失败: {e}")
 
     def update_time_pos(self, time_pos):
         self._time_pos = max(0.0, time_pos)
@@ -135,6 +163,10 @@ class AudioPCMProvider:
             if len(self._pcm_mono) == 0:
                 return _zeros(count, _F32)
             idx = int(self._time_pos * self._sample_rate)
+            # 超出已解码范围（长音频被 MAX_PCM_SECONDS 截断）按静音处理，
+            # 否则会一直重复最后一段采样，看起来像画面卡住
+            if idx >= len(self._pcm_mono):
+                return _zeros(count, _F32)
             start = max(0, idx - count)
             end = start + count
             if end > len(self._pcm_mono):
@@ -154,6 +186,8 @@ class AudioPCMProvider:
             if len(self._pcm_left) == 0:
                 return _zeros(count, _F32), _zeros(count, _F32)
             idx = int(self._time_pos * self._sample_rate)
+            if idx >= len(self._pcm_left):
+                return _zeros(count, _F32), _zeros(count, _F32)
             start = max(0, idx - count)
             end = start + count
             left = self._pcm_left[start:end].copy()
@@ -185,45 +219,64 @@ class AudioPCMProvider:
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
             )
-            chunks = []
+            with self._lock:
+                if my_gen != self._decode_generation:
+                    stale = True
+                else:
+                    self._proc = proc
+                    stale = False
+            if stale:
+                # 已被新的 start()/stop() 取代，交给 finally 回收进程
+                return
+            left_chunks = []
+            right_chunks = []
+            decoded_frames = 0
+            max_frames = MAX_PCM_SECONDS * SAMPLE_RATE
             deadline = time.time() + 60
-            while time.time() < deadline:
+            while time.time() < deadline and decoded_frames < max_frames:
                 raw = proc.stdout.read(SAMPLE_RATE * AUDIO_CHANNELS * 2)
                 if not raw:
                     break
                 samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-                chunks.append(samples)
+                # 分声道暂存：避免先拼接整段交错 PCM 再切分，内存峰值翻倍
+                left_chunks.append(samples[0::2].copy())
+                right_chunks.append(samples[1::2].copy())
+                decoded_frames += len(samples) // AUDIO_CHANNELS
+            truncated = decoded_frames >= max_frames
+            if truncated:
+                _log.info(f"音频可视化: 预解码达到 {MAX_PCM_SECONDS}s 上限，停止转码")
+                self._terminate_proc(proc)
             stderr_out = proc.stderr.read().decode('utf-8', errors='ignore') if proc.stderr else ''
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
-            if chunks:
-                all_samples = np.concatenate(chunks)
+            if left_chunks:
+                left = np.concatenate(left_chunks)
+                right = np.concatenate(right_chunks)
+                mono = (left + right) / 2.0
                 with self._lock:
                     if my_gen != self._decode_generation:
                         return
-                    self._pcm_left = all_samples[0::2].copy()
-                    self._pcm_right = all_samples[1::2].copy()
-                    self._pcm_mono = (self._pcm_left + self._pcm_right) / 2.0
-                    self._duration = len(self._pcm_mono) / self._sample_rate
-                _log.info(f"音频可视化: 预解码完成, {self._duration:.1f}s, {len(self._pcm_mono)} samples")
+                    self._pcm_left = left
+                    self._pcm_right = right
+                    self._pcm_mono = mono
+                    self._duration = len(mono) / self._sample_rate
+                _log.info(f"音频可视化: 预解码完成, {self._duration:.1f}s, {len(mono)} samples")
             else:
                 _log.warning(f"音频可视化: 预解码无数据, stderr={stderr_out[:500]}")
         except Exception as e:
             _log.error(f"音频可视化: 预解码失败 {e}")
         finally:
-            self._loading = False
             if proc is not None:
-                try:
-                    proc.kill()
-                except Exception as e:
-                    logger.debug(f"_decode_file: {e}")
-                try:
-                    proc.wait(timeout=5)
-                except Exception as e:
-                    logger.debug(f"_decode_file: {e}")
+                self._terminate_proc(proc)
+                with self._lock:
+                    if self._proc is proc:
+                        self._proc = None
+            with self._lock:
+                if my_gen == self._decode_generation:
+                    self._loading = False
 
 
 def compute_spectrum(samples, fft_size=FFT_SIZE, num_bars=NUM_BARS):
