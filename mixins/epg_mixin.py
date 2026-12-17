@@ -161,21 +161,25 @@ class EpgMixin:
         return channel_name, tvg_id, tvg_name, comma_name
 
     def _is_local_file(self, channel=None):
+        """判断频道是否为本地媒体。
+
+        只看协议不看扩展名：``file://``、``content://`` 与不带协议的本地路径算本地媒体，
+        其余带流媒体协议的地址一律按网络流处理。http(s) 上以 .ts 结尾的频道地址也是网络流，
+        不能靠扩展名判定，否则这类频道会被跳过节目单刷新。
+        """
         ch = channel if channel is not None else self.current_channel
         if not isinstance(ch, dict):
             return False
-        url = ch.get('url', '')
+        url = str(ch.get('url') or '').strip()
         if not url:
             return False
-        if url.lower().startswith('file://'):
+        low = url.lower()
+        if low.startswith(('file://', 'content://')):
             return True
-        if url.split('?')[0].lower().endswith(
-            ('.mp4', '.mkv', '.avi', '.mov', '.flv', '.wmv', '.ts', '.webm', '.mp3', '.wav', '.flac')
-        ):
-            return True
-        if not url.startswith(('http://', 'https://', 'rtmp://', 'rtsp://', 'rtp://', 'udp://', 'srt://', 'rist://', 'hls://', 'dash://')):
-            return True
-        return False
+        return not low.startswith((
+            'http://', 'https://', 'rtmp://', 'rtsp://', 'rtp://', 'udp://',
+            'srt://', 'rist://', 'hls://', 'dash://',
+        ))
 
     def toggle_epg(self, checked=None):
         if self.panel_vis.is_auto_hidden:

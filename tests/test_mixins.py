@@ -777,6 +777,18 @@ class TestEpgMixin:
         self.host.current_channel = {'url': 'file:///videos/test.mp4'}
         assert self.host._is_local_file() is True
 
+    def test_is_local_file_http_ts_is_network(self):
+        self.host.current_channel = {'url': 'http://x.com/live/ch1.ts'}
+        assert self.host._is_local_file() is False
+
+    def test_is_local_file_local_ts_is_local(self):
+        self.host.current_channel = {'url': '/videos/record.ts'}
+        assert self.host._is_local_file() is True
+
+    def test_is_local_file_content_protocol(self):
+        self.host.current_channel = {'url': 'content://com.android.externalstorage/media/1.ts'}
+        assert self.host._is_local_file() is True
+
     def test_update_epg_date_display(self):
         self.host.update_epg_date_display()
         self.host.epg_ctrl.update_epg_date_display.assert_called_once()
