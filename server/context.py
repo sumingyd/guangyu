@@ -7,6 +7,7 @@ import logging
 from typing import Optional, List, Dict
 
 from core.config_manager import ConfigManager
+from core.subscription_manager import normalize_epg_url
 from services.stream_protocols import is_validatable_stream_url
 from services.m3u_parser import load_m3u_from_url_data, parse_m3u_content, extract_tvg_url_from_header
 from services.channel_dedup_service import normalize_stream_url
@@ -590,7 +591,11 @@ class StandaloneScanner:
                             config = self._ctx.get_config()
                             if config:
                                 epg_sources = config.load_epg_sources() or []
-                                if not any(s.get('url') == epg_url for s in epg_sources):
+                                # 同一份 EPG 的直链与代理前缀写法视为同一个源
+                                if not any(
+                                    normalize_epg_url(s.get('url', '')) == normalize_epg_url(epg_url)
+                                    for s in epg_sources
+                                ):
                                     epg_sources.append({'url': epg_url, 'name': 'M3U 内嵌 EPG', 'enabled': True})
                                     config.save_epg_sources(epg_sources)
                                     logger.info(f'自动添加 M3U 内嵌 EPG 源: {redact_url(epg_url)}')
@@ -1086,8 +1091,28 @@ class ServerContext:
                     'channels': 0, 'message': f'异常: {e}'}
 
     def _load_m3u_epg_async(self, epg_urls: List[str]):
-        """后台加载 M3U 内嵌 EPG（不阻塞订阅源加载完成状态）"""
+        """后台加载 M3U 内嵌 EPG（不阻塞订阅源加载完成状态）
+
+        已配置的同一地址（归一化后相同，如直链与代理前缀）直接跳过，
+        避免同一份 EPG 被配置源和文件头各下载一次。
+        """
+        seen = set()
+        try:
+            parser = getattr(self, '_epg_parser', None)
+            sources = parser.get_epg_sources() if parser is not None else []
+            configured = {
+                normalize_epg_url(s.get('url', '')) for s in (sources or []) if s.get('url')
+            }
+        except Exception as e:
+            logger.debug(f"读取已配置 EPG 源失败，文件头 EPG 照常加载: {e}")
+            configured = set()
         for epg_url in epg_urls:
+            url_key = normalize_epg_url(epg_url)
+            if url_key and (url_key in configured or url_key in seen):
+                logger.info(f"M3U 内嵌 EPG 与已配置源相同，跳过重复下载: {redact_url(epg_url)}")
+                continue
+            if url_key:
+                seen.add(url_key)
             try:
                 if hasattr(self, '_epg_parser') and self._epg_parser:
                     self._epg_parser.load_single_epg(epg_url)

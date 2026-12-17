@@ -1678,6 +1678,12 @@ def add_epg_source(url, name=''):
         if config is None:
             return _err('no config')
         sources = config.load_epg_sources() or []
+        from core.subscription_manager import normalize_epg_url
+        target = normalize_epg_url(url)
+        if target and any(normalize_epg_url(s.get('url', '')) == target for s in sources):
+            # 直链与代理前缀写法指向同一份 EPG，不再重复登记，避免各下载一次
+            _log(f'add_epg_source: 地址归一化后已存在，跳过重复添加: {url}')
+            return _ok({'ok': True, 'count': len(sources)})
         sources.append({
             'url': str(url),
             'name': str(name or f'EPG Source {len(sources) + 1}'),

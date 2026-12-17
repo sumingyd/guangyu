@@ -2,6 +2,7 @@ import os
 import time as _time
 import threading
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit, urlunsplit
 from .log_manager import global_logger as logger
 from .config_manager import ConfigManager
 from utils.singleton import Singleton
@@ -20,6 +21,43 @@ EPG_DOWNLOAD_REUSE_SECONDS = 60
 # 早期版本在 EPG 为空时被 UI 查询过，负缓存会污染随后的频道表过滤，
 # 把 CCTV-1 等频道错误地排除出缓存，必须让旧缓存重下一次。
 EPG_CACHE_VERSION = 2
+
+
+def normalize_epg_url(url: str) -> str:
+    """归一化 EPG 地址，用于判断两个地址是否指向同一份节目单。
+
+    同一份 EPG 常以「直链」与「GitHub 加速代理前缀」两种写法出现
+    （如 https://gh-proxy.org/https://example.com/epg.xml.gz），
+    内容相同却不归一化就会被当成两个源各下载一次。
+
+    只做不改变内容的归一化：
+    - 去掉首尾空白；
+    - 剥掉「代理域名/协议前缀」包装（路径本身以 http:// 或 https:// 开头）；
+    - 协议与主机名小写、去掉 URL 片段；
+    路径与查询参数原样保留：它们决定地址指向的内容，改了就不是同一份。
+    """
+    u = str(url or '').strip()
+    if not u:
+        return ''
+    # 代理包装形如 https://gh-proxy.org/https://example.com/epg.xml.gz，
+    # 解析后真实地址落在 path 里，剥掉包装才能和直链对上（允许嵌套多层）。
+    for _ in range(3):
+        try:
+            parts = urlsplit(u)
+        except ValueError:
+            return u.lower()
+        inner = parts.path.lstrip('/')
+        if not inner.lower().startswith(('http://', 'https://')):
+            break
+        u = inner + (f'?{parts.query}' if parts.query else '')
+    try:
+        parts = urlsplit(u)
+    except ValueError:
+        return u.lower()
+    if not parts.scheme or not parts.netloc:
+        return u.lower()
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path,
+                       parts.query, ''))
 
 
 class SubscriptionManager(Singleton):
@@ -339,14 +377,22 @@ class SubscriptionManager(Singleton):
     def add_epg_source(self, url: str, name: str | None = None) -> int:
         """添加新的EPG源
 
+        已有地址归一化后相同的源时不再重复添加，直接返回已有索引
+        （代理前缀不同但指向同一份 EPG 的地址视为同一个源）。
+
         Args:
             url: EPG源URL
             name: EPG源名称（可选）
 
         Returns:
-            新添加的源索引
+            新添加的源索引（重复时为已有源索引）
         """
         sources = self.get_epg_sources()
+        target = normalize_epg_url(url)
+        for index, source in enumerate(sources):
+            if target and normalize_epg_url(source.get('url', '')) == target:
+                logger.info(f"EPG源已存在（地址归一化后相同），跳过重复添加: {url}")
+                return index
         
         if not name:
             name = f"EPG {len(sources) + 1}"
@@ -478,6 +524,8 @@ class SubscriptionManager(Singleton):
         total_sources = len(sources)
         failed_sources = 0
         failed_reasons = []
+        # 归一化地址去重：配置里同一份 EPG 以直链和代理前缀各存一条时只下载一次
+        seen_urls = set()
         # 本轮重新收集台标；全部源失败时恢复旧台标，避免网络抖动把可用台标清空
         with self._epg_lock:
             old_icons = dict(self._epg_channel_icons)
@@ -485,6 +533,15 @@ class SubscriptionManager(Singleton):
 
         try:
             for i, source in enumerate(sources):
+                url_key = normalize_epg_url(source.get('url', ''))
+                if url_key and url_key in seen_urls:
+                    logger.info(
+                        f"EPG源地址归一化后重复，跳过重复下载: "
+                        f"{source.get('name', '')} ({source.get('url', '')[:80]})"
+                    )
+                    continue
+                if url_key:
+                    seen_urls.add(url_key)
                 if status_callback:
                     status_callback(f"正在加载EPG源 {i+1}/{total_sources}: {source.get('name', '')}")
 
@@ -496,7 +553,7 @@ class SubscriptionManager(Singleton):
                         new_channels = 0
                         source_info = {
                             'name': source.get('name', '') or source['url'],
-                            'url': source['url'],
+                            'url': url_key or source['url'],
                         }
                         for channel_id, programs in data.items():
                             if channel_id not in merged_data:
@@ -549,7 +606,9 @@ class SubscriptionManager(Singleton):
         finally:
             self._set_epg_loading(False)
             # 已删除的源不再占用复用表
-            configured = {s.get('url') for s in sources if s.get('url')}
+            configured = {
+                normalize_epg_url(s.get('url', '')) for s in sources if s.get('url')
+            }
             with self._epg_lock:
                 if isinstance(getattr(self, '_epg_source_data', None), dict):
                     self._epg_source_data = {
@@ -593,7 +652,7 @@ class SubscriptionManager(Singleton):
                 new_channels = 0
                 source_info = {
                     'name': source.get('name', '') or source.get('url', ''),
-                    'url': source.get('url', ''),
+                    'url': normalize_epg_url(source.get('url', '')) or source.get('url', ''),
                 }
                 for channel_id, programs in data.items():
                     if channel_id not in self._epg_data:
@@ -655,7 +714,10 @@ class SubscriptionManager(Singleton):
             if data:
                 with self._epg_lock:
                     new_channels = 0
-                    source_info = {'name': epg_url, 'url': epg_url}
+                    source_info = {
+                        'name': epg_url,
+                        'url': normalize_epg_url(epg_url) or epg_url,
+                    }
                     for channel_id, programs in data.items():
                         if channel_id not in self._epg_data:
                             self._epg_data[channel_id] = programs
@@ -717,11 +779,14 @@ class SubscriptionManager(Singleton):
             self._last_epg_error = '未配置EPG地址'
             return {}
 
+        # 单飞/复用表与条件请求指纹都按归一化地址做键：直链与代理前缀写法
+        # 指向同一份内容，必须共用一条在途任务和一份 ETag。
+        url_key = normalize_epg_url(epg_url) or epg_url
         with self._epg_download_guard:
-            entry = self._epg_download_entries.get(epg_url)
+            entry = self._epg_download_entries.get(url_key)
             if entry is None:
                 entry = {'lock': threading.Lock(), 'ts': 0.0, 'data': None}
-                self._epg_download_entries[epg_url] = entry
+                self._epg_download_entries[url_key] = entry
 
         lock = entry['lock']
         if not lock.acquire(blocking=False):
@@ -739,8 +804,9 @@ class SubscriptionManager(Singleton):
                 return dict(entry['data'])
             # 有可复用的解析结果时才发条件请求，避免收到 304 却没有内容可用
             signature = self.current_channel_table_signature()
-            reusable = self._epg_reusable_snapshot(epg_url, signature)
-            data = self._download_single_epg(epg_url, reusable=reusable, signature=signature)
+            reusable = self._epg_reusable_snapshot(url_key, signature)
+            data = self._download_single_epg(epg_url, reusable=reusable,
+                                             signature=signature, cache_key=url_key)
             if data:
                 entry['data'] = data
                 entry['ts'] = _time.time()
@@ -749,16 +815,17 @@ class SubscriptionManager(Singleton):
             lock.release()
 
     def _download_single_epg(self, epg_url: str, reusable: dict | None = None,
-                             signature: str = '') -> dict:
+                             signature: str = '', cache_key: str = '') -> dict:
         """实际执行单个 EPG 源的下载与解析（调用方需持该 URL 的单飞锁）
 
         落盘的 ETag / Last-Modified 会作为条件请求头发出去：服务端回 304 时
         直接返回 reusable（上次的解析结果），跳过下载与解析。
 
         Args:
-            epg_url: EPG源URL
+            epg_url: EPG源URL（实际请求用的地址，保留用户写的代理前缀）
             reusable: 304 时可复用的解析结果；为 None 时不发条件请求
             signature: reusable 对应的频道表指纹
+            cache_key: 缓存与指纹使用的归一化地址，缺省按 epg_url 归一化
         """
         if not epg_url:
             self._last_epg_error = '未配置EPG地址'
@@ -766,6 +833,7 @@ class SubscriptionManager(Singleton):
 
         if not signature:
             signature = self.current_channel_table_signature()
+        cache_key = cache_key or normalize_epg_url(epg_url) or epg_url
 
         import requests
         from utils import http_cache
@@ -776,7 +844,7 @@ class SubscriptionManager(Singleton):
             'Accept': '*/*'
         }
 
-        meta_path = self._epg_validators_path(epg_url)
+        meta_path = self._epg_validators_path(cache_key)
         validators = http_cache.read_meta(meta_path) if reusable else {}
         conditional = http_cache.conditional_headers(validators)
 
@@ -865,7 +933,7 @@ class SubscriptionManager(Singleton):
                     self._last_epg_error = ''
                     # 校验信息与解析结果一起留着：下次刷新收到 304 时直接复用
                     http_cache.write_meta(meta_path, response)
-                    self._remember_epg_source_data(epg_url, signature, parsed)
+                    self._remember_epg_source_data(cache_key, signature, parsed)
                 return parsed
 
             except requests.exceptions.HTTPError as e:

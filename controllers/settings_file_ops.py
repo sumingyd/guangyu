@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 
 from core.log_manager import global_logger as logger
 from core.config_manager import ConfigManager
-from core.subscription_manager import global_subscription_manager
+from core.subscription_manager import global_subscription_manager, normalize_epg_url
 from core.application_state import app_state
 from ui.styles import AppStyles
 from ui.floating_dialog import FloatingDialog
@@ -4329,10 +4329,10 @@ class SettingsFileOperations:
         if not epg_url:
             return False
         configured = {
-            src.get('url', '')
+            normalize_epg_url(src.get('url', ''))
             for src in (global_subscription_manager.get_epg_sources() or [])
         }
-        if epg_url in configured:
+        if normalize_epg_url(epg_url) in configured:
             return False
         load_async = getattr(ctrl, 'load_local_header_epg_async', None)
         if not callable(load_async):

@@ -9,7 +9,7 @@ import requests
 
 import core.subscription_manager as sm_module
 from core.application_state import app_state
-from core.subscription_manager import SubscriptionManager
+from core.subscription_manager import SubscriptionManager, normalize_epg_url
 
 
 XMLTV = (
@@ -182,6 +182,92 @@ def test_load_all_surfaces_failure_reason(manager):
 
     assert manager.load_all_epg_data(messages.append) is False
     assert any("解压后120.0MB" in m for m in messages)
+
+
+# ---------- 地址归一化 / 去重 ----------
+
+def test_normalize_epg_url_strips_proxy_prefix():
+    """代理前缀写法要与直链归一化成同一个地址。"""
+    assert normalize_epg_url(
+        "https://gh-proxy.org/https://example.com/epg.xml.gz"
+    ) == "https://example.com/epg.xml.gz"
+    assert normalize_epg_url(
+        "https://gh-proxy.com/http://example.com/epg.xml?x=1"
+    ) == "http://example.com/epg.xml?x=1"
+    # 嵌套多层代理也要剥干净
+    assert normalize_epg_url(
+        "https://ghfast.top/https://gh-proxy.com/https://example.com/epg.xml.gz"
+    ) == "https://example.com/epg.xml.gz"
+
+
+def test_normalize_epg_url_keeps_content_identity():
+    """只归一化协议/主机大小写与片段，路径和查询参数参与内容身份。"""
+    assert normalize_epg_url(" HTTPS://Example.COM/EPG.xml.gz#frag ") == \
+        "https://example.com/EPG.xml.gz"
+    assert normalize_epg_url("https://example.com/epg.xml?token=1") == \
+        "https://example.com/epg.xml?token=1"
+    assert normalize_epg_url("https://example.com/a/epg.xml") != \
+        normalize_epg_url("https://example.com/b/epg.xml")
+    assert normalize_epg_url("") == ""
+
+
+def test_load_all_skips_proxy_duplicate_sources(manager):
+    """同一份 EPG 的直链与代理写法只下载一次。"""
+    manager.get_epg_sources = lambda: [
+        {"url": "https://example.com/epg.xml.gz", "name": "直链"},
+        {"url": "https://gh-proxy.org/https://example.com/epg.xml.gz", "name": "代理"},
+    ]
+    manager._set_epg_loading = lambda _loading: None
+    manager.has_epg_data = lambda: True
+    manager._publish_epg_snapshot = lambda *a, **k: None
+    manager.update_epg_source_last_update = lambda *a, **k: None
+    manager._record_epg_filter_signature = lambda: None
+    manager._save_epg_cache = lambda _data: None
+    calls = []
+
+    def fake_load(url, force_download=False):
+        calls.append(url)
+        return {"C1": [{"title": "节目"}]}
+
+    manager._load_single_epg = fake_load
+
+    assert manager.load_all_epg_data() is True
+    assert calls == ["https://example.com/epg.xml.gz"]
+
+
+def test_load_single_epg_shares_result_between_proxy_variants(manager):
+    """直链与代理写法共用一条在途任务与一份解析结果。"""
+    calls = []
+
+    def fake_download(url, reusable=None, signature='', cache_key=''):
+        calls.append(cache_key)
+        return {"C1": [{"title": "节目"}]}
+
+    manager._download_single_epg = fake_download
+    manager.current_channel_table_signature = lambda: "sig"
+    manager._epg_reusable_snapshot = lambda _url, _sig: None
+
+    manager._load_single_epg("https://example.com/epg.xml.gz")
+    manager._load_single_epg("https://gh-proxy.org/https://example.com/epg.xml.gz")
+
+    assert calls == ["https://example.com/epg.xml.gz"]
+
+
+def test_add_epg_source_skips_normalized_duplicate():
+    """添加与已有源归一化地址相同的源时不重复入库。"""
+    obj = object.__new__(SubscriptionManager)
+    saved = []
+    obj.get_epg_sources = lambda: [
+        {"url": "https://example.com/epg.xml.gz", "name": "已有源"}
+    ]
+    obj._config = type("_Cfg", (), {
+        "save_epg_sources": staticmethod(lambda sources: saved.append(sources)),
+    })()
+
+    index = obj.add_epg_source("https://gh-proxy.org/https://example.com/epg.xml.gz", "代理源")
+
+    assert index == 0
+    assert saved == []
 
 
 # ---------- 流式解析 / 频道过滤 ----------

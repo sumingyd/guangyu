@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication
 
 from core.log_manager import global_logger as logger
 from core.config_manager import ConfigManager
-from core.subscription_manager import global_subscription_manager
+from core.subscription_manager import global_subscription_manager, normalize_epg_url
 from utils.general_utils import get_display_channel_name
 from controllers.main_window_protocol import EpgProtocol
 
@@ -745,19 +745,26 @@ class SubscriptionController:
     def _all_header_epg_urls(self) -> list:
         urls = list(getattr(self, '_last_header_epg_urls', None) or [])
         urls += list(getattr(self, '_local_header_epg_urls', None) or [])
-        return list(dict.fromkeys(u for u in urls if u))
+        # 直链与代理前缀写法指向同一份 EPG，归一化后只保留最先出现的写法
+        unique = {}
+        for url in urls:
+            if not url:
+                continue
+            unique.setdefault(normalize_epg_url(url) or url, url)
+        return list(unique.values())
 
     def _load_header_epg_urls(self, status_callback=None):
-        """补充加载 M3U 文件头里的 EPG 地址（已配置的源跳过）"""
+        """补充加载 M3U 文件头里的 EPG 地址（已配置的同一地址跳过）"""
         urls = self._all_header_epg_urls()
         if not urls:
             return
         from core.application_state import app_state
         configured = {
-            src.get('url', '') for src in (global_subscription_manager.get_epg_sources() or [])
+            normalize_epg_url(src.get('url', ''))
+            for src in (global_subscription_manager.get_epg_sources() or [])
         }
         for url in urls:
-            if not url or url in configured:
+            if not url or normalize_epg_url(url) in configured:
                 continue
             logger.info(f"补充加载M3U文件头EPG: {url[:80]}")
             try:
