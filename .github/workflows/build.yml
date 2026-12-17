@@ -375,23 +375,11 @@ jobs:
           }
           Move-Item "dist/${env:APP_NAME}.exe" "dist/${env:APP_NAME}-Windows-x86_64.exe" -Force
 
-      - name: Package fallback assets
-        shell: pwsh
-        run: |
-          # onefile 解压目录可能被杀软清理；把 exe 同级的 mpv/ 与 ffmpeg/ 一并发布，
-          # 用户可解压到 exe 旁边恢复播放/探测能力
-          if (-not (Test-Path "dist/mpv") -or -not (Test-Path "dist/ffmpeg")) {
-            throw "Fallback mpv/ffmpeg directories were not generated"
-          }
-          Compress-Archive -Path "dist/mpv", "dist/ffmpeg" `
-            -DestinationPath "dist/${env:APP_NAME}-Windows-x86_64-fallback.zip" -Force
-
       - name: Generate checksums
         shell: pwsh
         run: |
           foreach ($file in @(
-            "dist/${env:APP_NAME}-Windows-x86_64.exe",
-            "dist/${env:APP_NAME}-Windows-x86_64-fallback.zip"
+            "dist/${env:APP_NAME}-Windows-x86_64.exe"
           )) {
             $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
             $name = Split-Path $file -Leaf
@@ -407,8 +395,6 @@ jobs:
           path: |
             dist/${{ env.APP_NAME }}-Windows-x86_64.exe
             dist/${{ env.APP_NAME }}-Windows-x86_64.exe.sha256
-            dist/${{ env.APP_NAME }}-Windows-x86_64-fallback.zip
-            dist/${{ env.APP_NAME }}-Windows-x86_64-fallback.zip.sha256
             dist/LICENSE
             dist/THIRD-PARTY-NOTICES
 
@@ -1369,8 +1355,6 @@ jobs:
               "windows": [
                   f"{app}-Windows-x86_64.exe",
                   f"{app}-Windows-x86_64.exe.sha256",
-                  f"{app}-Windows-x86_64-fallback.zip",
-                  f"{app}-Windows-x86_64-fallback.zip.sha256",
                   "LICENSE",
                   "THIRD-PARTY-NOTICES",
               ],
