@@ -78,6 +78,12 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                     // SAF content:// → fd://（零拷贝）；其它 URL 原样交给 mpv。
                     // 注意：loadingUrl/pendingLoadUrl 仍保留原始 URL，用于换台竞态与续播比较。
                     val loadUrl = com.iptv.scanner.editor.pro.player.LocalMediaStreams.mpvUrl(url)
+                    if (!url.startsWith("content://")) {
+                        // 切到本地路径/网络流时上一路的 SAF fd 已不再需要：
+                        // 退役并延迟关闭（8s 宽限，mpv 已 finish 用旧 fd），
+                        // 否则这个 fd 会一直挂到下次打开 content:// 或 stop 才释放。
+                        com.iptv.scanner.editor.pro.player.LocalMediaStreams.retireActive()
+                    }
                     Log.i(TAG, "playFile: loadfile $loadUrl (from $url, surface=${host.getMpvView()?.isSurfaceValid})")
                     MPVLib.command(arrayOf("loadfile", loadUrl))
                     MPVLib.setPropertyBoolean("pause", false)
