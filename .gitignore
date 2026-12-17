@@ -304,3 +304,10 @@ android/.kotlin/
 _ui_*.xml
 *_theme_audit.md
 测试报告-*.md
+
+# docs 下的一次性本地产物（设置页预览截图、代码审查等生成报告、独立性 HTML 报告）；
+# docs 正文只跟踪 index.html 与各 .md 分析/根因文档
+docs/settings-ui-preview/
+docs/code-audit/
+docs/*.html
+!docs/index.html
