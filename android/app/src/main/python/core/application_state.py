@@ -1,6 +1,7 @@
 import copy
 import threading
 from typing import List, Dict, Any
+from core.stores.channel_store import ChannelStore
 from utils.singleton import Singleton
 
 
@@ -17,6 +18,9 @@ class ApplicationState(Singleton):
     def __init__(self):
         if self._initialized:
             return
+
+        # 频道状态唯一存储：两个来源块与聚合表都由它持有
+        self.channels_store = ChannelStore()
 
         # 频道列表（默认为空，需要用户打开播放列表文件）
         self._channels: List[Dict[str, Any]] = []

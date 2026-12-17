@@ -12,6 +12,29 @@ from utils.thread_safety import safe_single_shot
 class ChannelMixin:
     """从 IPTVPlayer 提取的频道列表/选择/搜索/分组职责"""
 
+    @property
+    def channel_store(self):
+        """频道状态唯一存储（两个来源块 + 聚合表）。"""
+        return app_state.channels_store
+
+    @property
+    def _local_channels(self):
+        """本地来源块的只读视图；写入请走 channel_store。"""
+        return self.channel_store.local_channels
+
+    @_local_channels.setter
+    def _local_channels(self, value):
+        self.channel_store.replace('local', value or [])
+
+    @property
+    def _sub_channels(self):
+        """订阅来源块的只读视图；写入请走 channel_store。"""
+        return self.channel_store.subscription_channels
+
+    @_sub_channels.setter
+    def _sub_channels(self, value):
+        self.channel_store.replace('subscription', value or [])
+
     def update_channel_groups(self):
         self.subscription_ctrl.update_channel_groups()
 
@@ -64,8 +87,8 @@ class ChannelMixin:
         from services.channel_dedup_service import merge_channel_blocks
 
         aggregated = merge_channel_blocks(
-            list(getattr(self, '_local_channels', []) or []),
-            list(getattr(self, '_sub_channels', []) or []),
+            list(self.channel_store.local_channels),
+            list(self.channel_store.subscription_channels),
         )
         app_state.replace_channels(aggregated)
         self._sync_channel_model(aggregated)
@@ -108,7 +131,7 @@ class ChannelMixin:
         # 本地文件内部也按播放地址去重，避免页签出现同地址重复项
         from services.channel_dedup_service import ChannelDedupService
         new_channels = ChannelDedupService().deduplicate(new_channels)
-        self._local_channels = new_channels
+        self.channel_store.replace('local', new_channels)
         self._local_channels_dirty = True
         self._local_playlist_path = file_path or ''
         model = getattr(self, 'channel_model', None)

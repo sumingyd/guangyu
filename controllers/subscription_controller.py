@@ -587,11 +587,11 @@ class SubscriptionController:
         """
         from services.channel_dedup_service import ChannelDedupService, carry_over_channel_state
 
-        prev = list(getattr(self.window, '_sub_channels', []) or [])
+        prev = list(self.window.channel_store.subscription_channels)
         sub = carry_over_channel_state(list(channels), prev)
         # 多个订阅源之间也要按播放地址去重，页签显示和聚合表口径保持一致
         sub = ChannelDedupService().deduplicate(sub)
-        self.window._sub_channels = sub
+        self.window.channel_store.replace('subscription', sub)
         rebuild = getattr(self.window, '_rebuild_channel_aggregation', None)
         if callable(rebuild):
             rebuild()

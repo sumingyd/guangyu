@@ -456,8 +456,6 @@ class IPTVPlayer(
     _epg_add_btn = None
 
     # 频道数据
-    _local_channels: Optional[List[Dict[str, Any]]] = None
-    _sub_channels: Optional[List[Dict[str, Any]]] = None
     _local_channels_dirty = False
 
     # 进度/时移状态

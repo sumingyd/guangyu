@@ -13,6 +13,7 @@ except ImportError:
     _shiboken_isvalid = None
 
 from core.log_manager import global_logger as logger
+from core.application_state import app_state
 from ui.styles import AppStyles
 from ui.empty_state import EmptyStateLabel
 from ui.elided_label import ElidedLabel
@@ -258,8 +259,8 @@ class PlaylistPanelMixin:
         self._pending_click_item = None
         self._pending_click_source = None
 
-        self._sub_channels = []
-        self._local_channels = []
+        # 面板重建时频道状态从唯一存储整体重置
+        app_state.channels_store.clear()
         self._local_channels_dirty = False
         self._sub_groups = [tr("all_channels", "All Channels")]
         self._local_groups = [tr("all_channels", "All Channels")]

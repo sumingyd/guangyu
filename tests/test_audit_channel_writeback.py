@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import server.routes as routes
 import utils.thread_safety as thread_safety
+from core.stores.channel_store import ChannelStore
 from models.channel_model import ChannelListModel
 from services.channel_dedup_service import merge_channel_blocks_with_origin
 
@@ -34,9 +35,18 @@ class _FakeCtx:
 
 class _FakeMW:
     def __init__(self, local, sub):
-        self._local_channels = local
-        self._sub_channels = sub
+        self.channel_store = ChannelStore()
+        self.channel_store.replace('local', local)
+        self.channel_store.replace('subscription', sub)
         self.rebuilt = 0
+
+    @property
+    def _local_channels(self):
+        return self.channel_store.local_channels
+
+    @property
+    def _sub_channels(self):
+        return self.channel_store.subscription_channels
 
     def _rebuild_channel_aggregation(self):
         self.rebuilt += 1
@@ -84,7 +94,7 @@ def test_delete_uses_aggregate_origin_when_subscription_block_has_duplicates(mon
     resp = asyncio.run(routes.handle_channel_delete(_Req(match={'id': '2'})))
 
     assert resp.status == 200
-    assert [c['name'] for c in sub] == ['B', 'C']
+    assert [c['name'] for c in mw.channel_store.subscription_channels] == ['B', 'C']
     assert mw.rebuilt == 1
 
 
@@ -121,8 +131,8 @@ def test_import_writes_to_desktop_local_block(monkeypatch):
     resp = asyncio.run(routes.handle_channels_import(_Req(body={'content': content})))
 
     assert resp.status == 200
-    assert len(local) == 1
-    assert local[0]['url'] == 'http://a/1'
+    assert len(mw.channel_store.local_channels) == 1
+    assert mw.channel_store.local_channels[0]['url'] == 'http://a/1'
     assert mw.rebuilt == 1
 
 

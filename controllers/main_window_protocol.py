@@ -8,7 +8,7 @@
 MainWindowProtocol 继承全部窄协议，保持对外 API 兼容。
 """
 
-from typing import Protocol, Any, Optional, List, Dict, TypedDict, Deque, Set, runtime_checkable, TYPE_CHECKING
+from typing import Protocol, Any, Optional, List, Dict, Sequence, TypedDict, Deque, Set, runtime_checkable, TYPE_CHECKING
 from datetime import datetime, date
 
 from PySide6.QtWidgets import QStatusBar, QWidget, QSlider, QPushButton, QLabel, QListWidget, QComboBox, QTabWidget, QProgressBar, QLineEdit, QToolBar, QMenu
@@ -285,10 +285,11 @@ class ChannelProtocol(UiProtocol):
     history_channel_list: Any
     history_empty_label: Any
 
-    # === 频道状态 ===
+    # === 频道状态（只读视图，写入走 channel_store） ===
+    channel_store: Any
     channels: Optional[List[Dict[str, Any]]]
-    _local_channels: Optional[List[Dict[str, Any]]]
-    _sub_channels: Optional[List[Dict[str, Any]]]
+    _local_channels: Sequence[Dict[str, Any]]
+    _sub_channels: Sequence[Dict[str, Any]]
     _local_channels_dirty: bool
     _icon_load_set: Optional[Set[Any]]
     _icon_load_queue: Optional[Deque[Any]]

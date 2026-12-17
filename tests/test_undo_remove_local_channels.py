@@ -9,15 +9,27 @@
 
 import os
 import sys
-from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from core.stores.channel_store import ChannelStore  # noqa: E402
 from services.undo_stack import (  # noqa: E402
     RemoveChannelCommand,
     RemoveLocalChannelsCommand,
     UndoStack,
 )
+
+
+class _LocalWindow:
+    """带 ChannelStore 的最小窗口：_local_channels 是 store 的只读视图。"""
+
+    def __init__(self, channels):
+        self.channel_store = ChannelStore()
+        self.channel_store.replace('local', list(channels))
+
+    @property
+    def _local_channels(self):
+        return self.channel_store.local_channels
 
 
 class _Model:
@@ -45,7 +57,7 @@ def test_remove_channel_undo_restores_original_position():
 
 
 def test_remove_local_channels_command_round_trip():
-    window = SimpleNamespace(_local_channels=[
+    window = _LocalWindow([
         {'name': 'A', 'url': 'a'},
         {'name': 'B', 'url': 'b'},
         {'name': 'C', 'url': 'c'},
@@ -65,7 +77,7 @@ def test_remove_local_channels_command_round_trip():
 
 
 def test_push_applied_does_not_execute_again():
-    window = SimpleNamespace(_local_channels=[
+    window = _LocalWindow([
         {'name': 'A', 'url': 'a'},
         {'name': 'B', 'url': 'b'},
     ])

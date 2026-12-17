@@ -242,7 +242,7 @@ class RemoveChannelCommand(Command):
 class RemoveLocalChannelsCommand(Command):
     """删除本地频道块中的一条或多条频道，可撤销。
 
-    界面删除直接作用在 window._local_channels（本地块），而不是聚合后的
+    界面删除直接作用在 window.channel_store 的本地块，而不是聚合后的
     channel_model 行号；聚合表会按 URL 去重，两者的下标并不等价。
     """
 
@@ -262,7 +262,7 @@ class RemoveLocalChannelsCommand(Command):
         super().__init__(text)
 
     def _channels(self):
-        return getattr(self._window, '_local_channels', None)
+        return self._window.channel_store.local_channels
 
     @staticmethod
     def _find_position(channels, channel, preferred: int):
@@ -276,24 +276,24 @@ class RemoveLocalChannelsCommand(Command):
         return None
 
     def execute(self) -> bool:
-        channels = self._channels()
-        if channels is None:
-            return False
+        store = self._window.channel_store
+        channels = store.local_channels
         for idx, channel in sorted(self._removed, key=lambda x: x[0], reverse=True):
             pos = self._find_position(channels, channel, idx)
             if pos is not None:
-                channels.pop(pos)
+                store.remove_at('local', pos)
+                channels = store.local_channels
         self._notify()
         return True
 
     def undo(self) -> bool:
-        channels = self._channels()
-        if channels is None:
-            return False
+        store = self._window.channel_store
+        channels = store.local_channels
         for idx, channel in sorted(self._removed, key=lambda x: x[0]):
             if any(item.get('url') == channel.get('url') for item in channels):
                 continue
-            channels.insert(max(0, min(idx, len(channels))), dict(channel))
+            store.insert('local', max(0, min(idx, len(channels))), dict(channel))
+            channels = store.local_channels
         self._notify()
         return True
 

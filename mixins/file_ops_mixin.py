@@ -329,7 +329,7 @@ class FileOpsMixin:
                 continue
             item = copy.deepcopy(ch)
             item.setdefault('source', '')
-            self._local_channels.append(item)
+            self.channel_store.append('local', item)
             existing.add(url)
             appended.append(item)
 
@@ -398,7 +398,7 @@ class FileOpsMixin:
     def _add_to_local_list(self, channel):
         item = copy.deepcopy(channel)
         item.setdefault('source', '')
-        self._local_channels.append(item)
+        self.channel_store.append('local', item)
         self._local_channels_dirty = True
         rebuild = getattr(self, '_rebuild_channel_aggregation', None)
         if callable(rebuild):

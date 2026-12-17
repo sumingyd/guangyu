@@ -4784,7 +4784,7 @@ class SettingsFileOperations:
                     import copy
                     w.playlist_tab.setCurrentIndex(1)
                     for ch in channels:
-                        w._local_channels.append(copy.deepcopy(ch))
+                        w.channel_store.append('local', copy.deepcopy(ch))
                     w._local_channels_dirty = True
                     w._update_groups_for('local')
                     # 显式切换到"全部频道"，确保新添加的频道能全部显示
