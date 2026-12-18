@@ -8,9 +8,9 @@ import os
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtGui import QIcon
 
-from ui.styles import AppStyles
 from models.channel_model import ChannelListModel
 from ui.quality_bar import QualityBarDelegate
+from ui.styles import AppStyles
 from .scan_dialog_widgets import UrlRangeInputWidget
 
 

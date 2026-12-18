@@ -4,9 +4,11 @@
 """
 
 
-from utils.logging_helper import log_config_error
-from utils.logging_helper import log_config_info
 from utils.config_notifier import register_config_observer
+from utils.logging_helper import (
+    log_config_error,
+    log_config_info,
+)
 
 
 class ScanDialogSettingsMixin:
