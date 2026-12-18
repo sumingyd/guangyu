@@ -27,6 +27,55 @@ from .context_mixin import PlayerContextMixin
 class WindowShellMixin(PlayerContextMixin):
     """窗口外壳：窗口几何/浮层定位/全屏 + 面板显隐 + Qt 事件覆写。"""
 
+    # ---- 本域持有的窗口部件、浮层 Dock、菜单动作与拖拽/全屏状态 ----
+    AUTO_HIDE_INTERVAL_MS = 5000
+    video_frame = None
+    video_widget = None
+    video_placeholder = None
+    central_widget = None
+    epg_panel = None
+    playlist_panel = None
+    floating_panel = None
+    top_layout = None
+    main_layout = None
+    content_layout = None
+    epg_dock = None
+    playlist_dock = None
+    floating_dock = None
+    _video_overlay_label = None
+    recent_menu = None
+    _global_search_shortcut = None
+    _hide_floating_action = None
+    _server_action = None
+    _osd_menu_action = None
+    _pip_menu_action = None
+    _epg_menu_action = None
+    _playlist_menu_action = None
+    _floating_menu_action = None
+    _fullscreen_menu_action = None
+    _title_bar = None
+    _title_label = None
+    _title_icon_label = None
+    _stay_on_top_btn = None
+    _minimize_btn = None
+    _maximize_btn = None
+    _close_btn = None
+    _custom_menu_bar = None
+    _main_container = None
+    update_timer = None
+    _idle_render = None
+    _screensaver_widget = None
+    screensaver_controller = None
+    is_fullscreen = False
+    _initial_position_fixed: bool = False
+    _floating_hidden: bool = False
+    _osd_visible: bool = False
+    _dragging = False
+    _drag_offset = None
+    _last_mouse_pos = None
+    _scan_dialog = None
+    scan_window = None
+
     # ---------------------------------------------------------------
     # 窗口几何、浮层定位与全屏
     # ---------------------------------------------------------------

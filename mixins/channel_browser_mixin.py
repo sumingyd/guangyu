@@ -28,6 +28,24 @@ from .context_mixin import PlayerContextMixin
 class ChannelBrowserMixin(PlayerContextMixin):
     """频道浏览：频道数据/列表渲染/导入/台标缩略图。"""
 
+    # ---- 本域持有的频道来源标志、列表控件、分组下拉与台标加载队列 ----
+    CHANNEL_CLICK_DELAY_MS = 300
+    _local_channels_dirty = False
+    sub_channel_list = None
+    local_channel_list = None
+    fav_channel_list = None
+    fav_empty_label = None
+    history_channel_list = None
+    history_empty_label = None
+    sub_group_combo = None
+    local_group_combo = None
+    channel_list = None
+    group_combo = None
+    _icon_load_set = None
+    _icon_load_queue = None
+    _icon_load_timer = None
+    _thumbnail_service = None
+
     # ---------------------------------------------------------------
     # 频道双来源块、列表填充、搜索、分组与选中
     # ---------------------------------------------------------------

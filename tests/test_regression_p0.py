@@ -171,7 +171,7 @@ class TestP0_2_DeadButtonCleanup:
         host._create_panel = MagicMock()
 
         host._create_bottom_panel()
-        assert not hasattr(host, 'audio_track_button'), \
+        assert getattr(host, 'audio_track_button', None) is None, \
             "audio_track_button should not be created (dead button removed in T1.2)"
 
     def test_no_sub_track_button(self):
@@ -189,7 +189,7 @@ class TestP0_2_DeadButtonCleanup:
         host._create_panel = MagicMock()
 
         host._create_bottom_panel()
-        assert not hasattr(host, 'sub_track_button'), \
+        assert getattr(host, 'sub_track_button', None) is None, \
             "sub_track_button should not be created (dead button removed in T1.2)"
 
     def test_no_pip_button(self):
@@ -207,7 +207,7 @@ class TestP0_2_DeadButtonCleanup:
         host._create_panel = MagicMock()
 
         host._create_bottom_panel()
-        assert not hasattr(host, 'pip_button'), \
+        assert getattr(host, 'pip_button', None) is None, \
             "pip_button should not be created (dead button removed in T1.2)"
 
 

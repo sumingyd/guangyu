@@ -35,6 +35,58 @@ from .context_mixin import PlayerContextMixin
 class DockPanelMixin(PlayerContextMixin):
     """面板域：底栏控制台 + EPG/频道列表侧栏的构建与度量。"""
 
+    # ---- 本域持有的面板尺寸基线、底栏控件、EPG/频道面板控件与编辑态下标 ----
+    PROGRAM_DESC_HEIGHT = 48
+    CHANNEL_LOGO_WIDTH = 100
+    CHANNEL_LOGO_HEIGHT = 36
+    CTRL_BUTTON_WIDTH = 30
+    CTRL_BUTTON_HEIGHT = 26
+    channel_name = None
+    channel_logo = None
+    video_info = None
+    audio_info = None
+    network_info = None
+    buffer_info = None
+    current_program = None
+    program_desc = None
+    time_label = None
+    remain_label = None
+    catchup_indicator = None
+    program_progress = None
+    progress_start = None
+    progress_end = None
+    play_button = None
+    volume_slider = None
+    volume_button = None
+    speed_button = None
+    exit_catchup_button = None
+    audio_track_button = None
+    sub_track_button = None
+    aspect_button = None
+    pip_button = None
+    fullscreen_button = None
+    stop_button = None
+    prev_ch_button = None
+    next_ch_button = None
+    epg_content = None
+    epg_empty_label = None
+    epg_date_label = None
+    epg_title = None
+    epg_prev_day = None
+    epg_next_day = None
+    playlist_title = None
+    playlist_tab = None
+    playlist_list_widget = None
+    epg_list_widget = None
+    playlist_new_url_edit = None
+    playlist_new_name_edit = None
+    epg_new_url_edit = None
+    epg_new_name_edit = None
+    _playlist_add_btn = None
+    _epg_add_btn = None
+    _editing_playlist_index = -1
+    _editing_epg_index = -1
+
     # ---------------------------------------------------------------
     # 底部控制台：媒体徽章、节目信息与控制行
     # ---------------------------------------------------------------
