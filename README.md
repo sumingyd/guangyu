@@ -841,26 +841,17 @@ python main.py
 
 ```
 guangyu/
-├── pyqt_player.py              # 主窗口 & 播放器核心（约1200行，15个Mixin + QMainWindow）
+├── pyqt_player.py              # 主窗口 & 播放器核心（5个域Mixin + QMainWindow）
 ├── build.py                    # PyInstaller 打包脚本
 ├── requirements.txt            # Python 依赖
-├── mixins/                     # Mixin 模块（从 IPTVPlayer 拆分的职责）
+├── mixins/                     # 按职责聚合的 5 个域 Mixin（从 IPTVPlayer 拆分的职责）
 │   ├── __init__.py             # Mixin 导出
-│   ├── server_mixin.py         # Server启停/设置
-│   ├── tray_mixin.py           # 系统托盘
-│   ├── update_mixin.py         # 更新检查
-│   ├── thumbnail_mixin.py      # 缩略图/Logo回调
-│   ├── file_ops_mixin.py       # 文件操作/本地视频
-│   ├── panel_mixin.py          # 面板可见性/订阅/EPG回调
-│   ├── progress_mixin.py       # 进度条/Seek
-│   ├── playback_mixin.py       # 播放控制/OSD/窗口调整
-│   ├── epg_mixin.py            # EPG/回看/本地文件判断
-│   ├── channel_mixin.py        # 频道列表/选择/搜索/分组
-│   ├── settings_mixin.py       # 设置/主题/语言
-│   ├── window_mixin.py         # 窗口事件/定位/全屏/覆盖层
-│   ├── control_panel_mixin.py  # 底部控制面板UI构建
-│   ├── playlist_panel_mixin.py # 播放列表面板/EPG面板UI构建
-│   └── event_mixin.py          # Qt事件覆写/拖放修复
+│   ├── context_mixin.py        # 共享基类：跨域协作对象、状态与公共能力
+│   ├── app_services_mixin.py   # 应用集成：服务/托盘/更新/设置入口
+│   ├── window_shell_mixin.py   # 窗口外壳：几何/浮层定位/全屏/面板显隐/事件覆写
+│   ├── channel_browser_mixin.py# 频道浏览：频道数据/列表渲染/导入/台标缩略图
+│   ├── playback_view_mixin.py  # 播放呈现：播放控制/进度Seek/EPG节目信息
+│   └── dock_panel_mixin.py     # 面板：底部控制台 + EPG/频道列表侧栏
 ├── tests/                      # 单元测试（27 个测试文件）
 │   ├── conftest.py             # MockMainWindow 基类
 │   ├── qt_stub.py              # 无 Qt 环境下的 PySide6 桩
