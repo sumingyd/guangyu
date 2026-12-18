@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.content.SharedPreferences
 import com.iptv.scanner.editor.pro.data.ChannelPlayerSettings
 import com.iptv.scanner.editor.pro.data.SpeedConfig
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import org.json.JSONObject
 
 /**
@@ -732,7 +733,14 @@ class PlayerSettingsStore(
                 hdrMode = obj.optString("hdr_mode").takeIf { it.isNotEmpty() },
                 hlgInferMode = obj.optString("hlg_infer_mode").takeIf { it.isNotEmpty() }
             )
-        } catch (e: Exception) { null }
+        } catch (e: Exception) {
+            // 频道级设置解析失败会静默回落到全局设置，表现为"这个台的解码/HDR 设置自己变了"
+            TraceLog.warnThrottled(
+                "settings", "parse:channel_settings:$idx",
+                "频道级播放器设置解析失败，已回退全局设置 idx=$idx: ${e.javaClass.simpleName}: ${e.message?.take(200)}"
+            )
+            null
+        }
     }
 
     fun setChannelSettings(idx: Int, settings: ChannelPlayerSettings) {
