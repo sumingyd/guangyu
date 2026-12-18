@@ -559,6 +559,14 @@ internal fun AppViewModel.stopRemoteCommandPolling() {
     stopPlayerStatusReport()
 }
 
+/** 播放状态上报所需的 mpv 快照：在后台线程读完，主线程只组装 JSON。 */
+private data class PlayerReportSnapshot(
+    val mediaInfo: Map<String, String?>,
+    val hdrInfo: String,
+    val fps: String,
+    val hasDovi: Boolean,
+)
+
 internal fun AppViewModel.startPlayerStatusReport() {
     playerStatusJob?.cancel()
     playerStatusJob = viewModelScope.launch {
@@ -594,36 +602,46 @@ internal suspend fun AppViewModel.reportPlayerStatus() {
     val channel = currentChannel.value
     val state = _playbackState.value
     val prog = getCurrentProgram()
-    val mediaInfo = mpv.getMediaInfo()
-    // HDR 信息：与 PC/Web 端 detect_hdr_type 逻辑统一对齐
-    val hdrGamma = (mpv.getPropertyString("video-params/gamma") ?: "").lowercase()
-    val hdrPrim = (mpv.getPropertyString("video-params/primaries") ?: "").lowercase()
-    val hdrCm = (mpv.getPropertyString("video-params/colormatrix") ?: "").lowercase()
-    val hdrVf = (mpv.getPropertyString("video-format") ?: "").lowercase()
-    val hdrPeak = mpv.getPropertyDouble("video-params/sig-peak") ?: 0.0
-    val hasDovi = hdrVf.contains("dovi") || hdrVf.contains("dolbyvision") ||
-        hdrVf.contains("dvhe") || hdrVf.contains("dvh1") || hdrVf.contains("dav1") ||
-        // mpv 实际把 DV 片源的 colormatrix 报成 dolbyvision，video-format 仍是解码器名（hevc）
-        hdrCm.contains("dolbyvision") || hdrCm.contains("dovi")
-    val verdict = detectColorVerdict(hdrCm, hdrGamma, hdrPeak, hdrPrim)
-    val hdrInfo = when {
-        hasDovi || verdict.hdrType == "DV" -> "DV (基础层)"
-        verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" -> "HDR10"
-        com.iptv.scanner.editor.pro.player.ColorInferenceState.active -> "HLG (推断)"
-        verdict.hdrType == "HLG" -> "HLG"
-        verdict.hdrType == "WCG" -> "WCG"
-        else -> ""
-    }
-    // 帧率：使用 container-fps（mpv-android 不支持 estimated-vfps）
-    val fpsStr = mediaInfo["fps"] ?: ""
-    val fps = when {
-        fpsStr.isNotEmpty() && fpsStr != "0" && fpsStr != "0.0" -> fpsStr
-        else -> {
-            val cf = mpv.getPropertyString("container-fps") ?: ""
-            val cfNum = cf.toDoubleOrNull() ?: 0.0
-            if (cfNum > 0) String.format("%.1f", cfNum) else ""
+    // 本函数由 viewModelScope 每 2 秒调用一次（Main 线程）。getMediaInfo 一次同步读
+    // 27 个 mpv 属性，再加 5 个 HDR 属性，全部在主线程等待 mpv 核心锁；4K 解码持锁
+    // 时这一段就能把点击事件卡住。整段属性读取放到 Default，主线程只组装上报 JSON。
+    val snapshot = withContext(Dispatchers.Default) {
+        val mediaInfo = mpv.getMediaInfo()
+        // HDR 信息：与 PC/Web 端 detect_hdr_type 逻辑统一对齐
+        val hdrGamma = (mpv.getPropertyString("video-params/gamma") ?: "").lowercase()
+        val hdrPrim = (mpv.getPropertyString("video-params/primaries") ?: "").lowercase()
+        val hdrCm = (mpv.getPropertyString("video-params/colormatrix") ?: "").lowercase()
+        val hdrVf = (mpv.getPropertyString("video-format") ?: "").lowercase()
+        val hdrPeak = mpv.getPropertyDouble("video-params/sig-peak") ?: 0.0
+        val hasDovi = hdrVf.contains("dovi") || hdrVf.contains("dolbyvision") ||
+            hdrVf.contains("dvhe") || hdrVf.contains("dvh1") || hdrVf.contains("dav1") ||
+            // mpv 实际把 DV 片源的 colormatrix 报成 dolbyvision，video-format 仍是解码器名（hevc）
+            hdrCm.contains("dolbyvision") || hdrCm.contains("dovi")
+        val verdict = detectColorVerdict(hdrCm, hdrGamma, hdrPeak, hdrPrim)
+        val hdrInfo = when {
+            hasDovi || verdict.hdrType == "DV" -> "DV (基础层)"
+            verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" -> "HDR10"
+            com.iptv.scanner.editor.pro.player.ColorInferenceState.active -> "HLG (推断)"
+            verdict.hdrType == "HLG" -> "HLG"
+            verdict.hdrType == "WCG" -> "WCG"
+            else -> ""
         }
+        // 帧率：使用 container-fps（mpv-android 不支持 estimated-vfps）
+        val fpsStr = mediaInfo["fps"] ?: ""
+        val fps = when {
+            fpsStr.isNotEmpty() && fpsStr != "0" && fpsStr != "0.0" -> fpsStr
+            else -> {
+                val cf = mpv.getPropertyString("container-fps") ?: ""
+                val cfNum = cf.toDoubleOrNull() ?: 0.0
+                if (cfNum > 0) String.format("%.1f", cfNum) else ""
+            }
+        }
+        PlayerReportSnapshot(mediaInfo = mediaInfo, hdrInfo = hdrInfo, fps = fps, hasDovi = hasDovi)
     }
+    val mediaInfo = snapshot.mediaInfo
+    val hdrInfo = snapshot.hdrInfo
+    val fps = snapshot.fps
+    val hasDovi = snapshot.hasDovi
     val statusJson = buildJsonObject {
         put("channel_name", JsonPrimitive(channel?.name ?: ""))
         put("channel_group", JsonPrimitive(channel?.group ?: ""))
@@ -878,11 +896,17 @@ internal fun AppViewModel.startAvSyncSampling() {
         while (isActive) {
             // 仅 MPV 播放器支持属性读取
             val mpv = mpvSingleton
-            // A/V 同步偏移的正确 mpv 属性是 total-avsync-change（"avdiff" 不存在，恒返回 0）
-            val avdiff = mpv.getPropertyDouble("total-avsync-change") ?: 0.0
-            val aPts = mpv.getPropertyDouble("audio-pts") ?: 0.0
-            val vPts = mpv.getPropertyDouble("video-pts") ?: 0.0
-            val aDelay = mpv.getPropertyDouble("audio-delay") ?: 0.0
+            // A/V 同步偏移的正确 mpv 属性是 total-avsync-change（"avdiff" 不存在，恒返回 0）。
+            // 采样循环 100ms 一次且跑在 Main：4 个同步 JNI 读取必须放到 Default，
+            // 否则 A/V 同步面板一打开就持续占着主线程等 mpv 核心锁。
+            val (avdiff, aPts, vPts, aDelay) = withContext(Dispatchers.Default) {
+                listOf(
+                    mpv.getPropertyDouble("total-avsync-change") ?: 0.0,
+                    mpv.getPropertyDouble("audio-pts") ?: 0.0,
+                    mpv.getPropertyDouble("video-pts") ?: 0.0,
+                    mpv.getPropertyDouble("audio-delay") ?: 0.0,
+                )
+            }
             _avDiff.value = avdiff
             _audioPts.value = aPts
             _videoPts.value = vPts
@@ -956,8 +980,12 @@ internal fun AppViewModel.startSubSync() {
                         val gain = 0.30f
                         val delta = avg * gain
                         val mpv = mpvSingleton
-                        val currentSubDelay = mpv.getPropertyDouble("sub-delay") ?: 0.0
-                        mpv.setSubDelay(currentSubDelay + delta)
+                        // 读写都在 Default：本循环 500ms 一次且跑在 Main，
+                        // 自动字幕同步开启后不能持续阻塞 UI。
+                        withContext(Dispatchers.Default) {
+                            val currentSubDelay = mpv.getPropertyDouble("sub-delay") ?: 0.0
+                            mpv.setSubDelay(currentSubDelay + delta)
+                        }
                     }
                 }
             }
