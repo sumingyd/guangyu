@@ -12,6 +12,29 @@ from utils.thread_safety import safe_single_shot
 class ChannelMixin:
     """从 IPTVPlayer 提取的频道列表/选择/搜索/分组职责"""
 
+    @property
+    def channel_store(self):
+        """频道状态唯一存储（两个来源块 + 聚合表）。"""
+        return app_state.channels_store
+
+    @property
+    def _local_channels(self):
+        """本地来源块的只读视图；写入请走 channel_store。"""
+        return self.channel_store.local_channels
+
+    @_local_channels.setter
+    def _local_channels(self, value):
+        self.channel_store.replace('local', value or [])
+
+    @property
+    def _sub_channels(self):
+        """订阅来源块的只读视图；写入请走 channel_store。"""
+        return self.channel_store.subscription_channels
+
+    @_sub_channels.setter
+    def _sub_channels(self, value):
+        self.channel_store.replace('subscription', value or [])
+
     def update_channel_groups(self):
         self.subscription_ctrl.update_channel_groups()
 
@@ -58,16 +81,10 @@ class ChannelMixin:
     def _rebuild_channel_aggregation(self):
         """重建聚合表：本地块在前、订阅块在后，按归一化播放地址去重。
 
-        聚合表写入 app_state.channels，供播放、EPG 过滤、搜索、服务端与续播使用；
+        聚合表由 channel_store 派生，供播放、EPG 过滤、搜索、服务端与续播使用；
         页签仍按各自的来源块渲染。
         """
-        from services.channel_dedup_service import merge_channel_blocks
-
-        aggregated = merge_channel_blocks(
-            list(getattr(self, '_local_channels', []) or []),
-            list(getattr(self, '_sub_channels', []) or []),
-        )
-        app_state.replace_channels(aggregated)
+        aggregated = self.channel_store.rebuild()
         self._sync_channel_model(aggregated)
         if hasattr(self, '_update_playlist_tab_counts'):
             self._update_playlist_tab_counts()
@@ -78,21 +95,7 @@ class ChannelMixin:
         model = getattr(self, 'channel_model', None)
         if model is None:
             return
-        try:
-            model.beginResetModel()
-            model.channels = [dict(ch) for ch in channels]
-            if hasattr(model, '_name_cache'):
-                model._name_cache = {c.get('name') for c in channels if c.get('name')}
-            if hasattr(model, '_group_cache'):
-                groups = set()
-                for c in channels:
-                    for g in (c.get('_groups') or [c.get('group', '')]):
-                        if g:
-                            groups.add(g)
-                model._group_cache = groups
-            model.endResetModel()
-        except Exception as e:
-            logger.warning(f"同步频道模型失败: {e}")
+        model.reload(channels)
 
     def _apply_local_block(self, channels, file_path, header_attrs=None,
                            silent=False, record=True):
@@ -108,7 +111,7 @@ class ChannelMixin:
         # 本地文件内部也按播放地址去重，避免页签出现同地址重复项
         from services.channel_dedup_service import ChannelDedupService
         new_channels = ChannelDedupService().deduplicate(new_channels)
-        self._local_channels = new_channels
+        self.channel_store.replace('local', new_channels)
         self._local_channels_dirty = True
         self._local_playlist_path = file_path or ''
         model = getattr(self, 'channel_model', None)

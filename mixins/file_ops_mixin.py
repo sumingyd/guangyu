@@ -91,10 +91,13 @@ class FileOpsMixin:
         _unnamed = tr('unnamed', '未命名')
         _uncategorized = tr('uncategorized', '未分类')
         try:
-            if self.channel_model.load_from_file(content):
+            from services.m3u_parser import parse_m3u_content
+            channels, header_attrs = parse_m3u_content(content)
+            if channels:
                 self.channel_model._source_file_path = file_path
+                self.channel_model._last_header_attrs = header_attrs
                 new_channels = []
-                for i, ch in enumerate(self.channel_model.channels):
+                for i, ch in enumerate(channels):
                     new_channels.append({
                         "id": i + 1,
                         "name": ch.get('name', _unnamed),
@@ -329,7 +332,7 @@ class FileOpsMixin:
                 continue
             item = copy.deepcopy(ch)
             item.setdefault('source', '')
-            self._local_channels.append(item)
+            self.channel_store.append('local', item)
             existing.add(url)
             appended.append(item)
 
@@ -398,7 +401,7 @@ class FileOpsMixin:
     def _add_to_local_list(self, channel):
         item = copy.deepcopy(channel)
         item.setdefault('source', '')
-        self._local_channels.append(item)
+        self.channel_store.append('local', item)
         self._local_channels_dirty = True
         rebuild = getattr(self, '_rebuild_channel_aggregation', None)
         if callable(rebuild):

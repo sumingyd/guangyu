@@ -571,7 +571,8 @@ class EpgTimelineDialog(FloatingDialog):
         target = channel if channel.get('url') else None
         if target is None:
             name = channel.get('name', '')
-            channels = getattr(w, '_sub_channels', []) + getattr(w, '_local_channels', [])
+            channels = list(getattr(w, '_sub_channels', []) or []) + list(
+                getattr(w, '_local_channels', []) or [])
             for ch in channels:
                 if ch.get('name', '') == name:
                     target = ch

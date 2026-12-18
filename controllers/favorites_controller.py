@@ -431,14 +431,15 @@ class FavoritesController:
         channel['name'] = new_name
         channel['url'] = new_url
         if source == 'subscription':
-            channels = getattr(w, '_sub_channels', None) or []
+            scope = 'subscription'
         else:
-            channels = getattr(w, '_local_channels', None) or []
-        if 0 <= idx < len(channels):
-            channels[idx] = channel
-        if hasattr(w, 'channel_model'):
-            w.channel_model.channels = channels
-            w.channel_model.refresh()
+            scope = 'local'
+        store = w.channel_store
+        if 0 <= idx < len(store.block(scope)):
+            store.set_at(scope, idx, channel)
+        rebuild = getattr(w, '_rebuild_channel_aggregation', None)
+        if callable(rebuild):
+            rebuild()
         logger.info(f"编辑频道: {new_name}")
 
     def _move_channel_to_group(self, channel, idx, list_widget):
@@ -458,11 +459,12 @@ class FavoritesController:
             choice = ''
         channel['group'] = choice
         channel['_groups'] = [choice] if choice else []
-        if 0 <= idx < len(channels):
-            channels[idx] = channel
-        if hasattr(w, 'channel_model'):
-            w.channel_model.channels = channels
-            w.channel_model.refresh()
+        store = w.channel_store
+        if 0 <= idx < len(store.block('local')):
+            store.set_at('local', idx, channel)
+        rebuild = getattr(w, '_rebuild_channel_aggregation', None)
+        if callable(rebuild):
+            rebuild()
         logger.info(f"移动频道到分组: {choice}")
 
     def show_favorites_context_menu(self, pos):
@@ -642,7 +644,8 @@ class FavoritesController:
         连带删除白名单目录内的对应媒体文件，越界文件跳过。
         """
         w = self.window
-        channels = getattr(w, '_local_channels', None) or []
+        store = w.channel_store
+        channels = store.local_channels
         valid = sorted(
             {i for i in indices if isinstance(i, int) and 0 <= i < len(channels)},
             reverse=True,
@@ -688,7 +691,7 @@ class FavoritesController:
                     files_deleted += 1
 
         for i in valid:
-            channels.pop(i)
+            store.remove_at('local', i)
         # 删除频道时清掉该 URL 的按频道播放设置，避免以后重新添加同地址频道时继承旧偏好
         ctrl = getattr(w, 'playback_settings_ctrl', None)
         if ctrl is not None:
@@ -715,7 +718,8 @@ class FavoritesController:
     def _do_clear_local_channels(self):
         """清空本地列表全部条目（不可恢复，需确认）。"""
         w = self.window
-        channels = getattr(w, '_local_channels', None) or []
+        store = w.channel_store
+        channels = store.local_channels
         if not channels:
             return
         tr = w.language_manager.tr
@@ -747,7 +751,7 @@ class FavoritesController:
                     files_deleted += 1
 
         removed = list(channels)
-        channels.clear()
+        store.clear('local')
         ctrl = getattr(w, 'playback_settings_ctrl', None)
         if ctrl is not None:
             for ch in removed:
@@ -880,7 +884,7 @@ class FavoritesController:
         if ok and url.strip():
             ch = {'name': url.strip().split('/')[-1] or url.strip(), 'url': url.strip(),
                   'group': tr('uncategorized', '未分类'), 'valid': None, 'source': ''}
-            self.window._local_channels.append(ch)
+            self.window.channel_store.append('local', ch)
             self.window._local_channels_dirty = True
             self.window._update_groups_for('local')
             self.window._populate_channel_list_for(
@@ -910,7 +914,7 @@ class FavoritesController:
     def _add_to_local_from_channel(self, channel):
         """从频道信息添加到本地列表"""
         ch = {**channel, 'source': ''}
-        self.window._local_channels.append(ch)
+        self.window.channel_store.append('local', ch)
         self.window._local_channels_dirty = True
         self.window._update_groups_for('local')
         self.window._populate_channel_list_for(

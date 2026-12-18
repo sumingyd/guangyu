@@ -17,6 +17,7 @@ from mixins.tray_mixin import TrayMixin  # noqa: E402
 from mixins.update_mixin import UpdateMixin  # noqa: E402
 from mixins.thumbnail_mixin import ThumbnailMixin  # noqa: E402
 from mixins.file_ops_mixin import FileOpsMixin  # noqa: E402
+from mixins.channel_mixin import ChannelMixin  # noqa: E402
 from mixins.panel_mixin import PanelMixin  # noqa: E402
 from mixins.progress_mixin import ProgressMixin  # noqa: E402
 from mixins.playback_mixin import PlaybackMixin  # noqa: E402
@@ -40,7 +41,7 @@ class _ThumbnailTestHost(MockMainWindow, ThumbnailMixin):
     pass
 
 
-class _FileOpsTestHost(MockMainWindow, FileOpsMixin):
+class _FileOpsTestHost(MockMainWindow, FileOpsMixin, ChannelMixin):
     pass
 
 

@@ -274,25 +274,19 @@ def _get_all_channels():
 def _get_desktop_channel_origin(mw, aggregate_index: int):
     """把聚合表下标解析为桌面端真实块位置。
 
-    返回 (块名, 块列表, 块内下标)；越界或非桌面窗口返回 None。
+    返回 (块名, 块内下标)；越界或非桌面窗口返回 None。
     只计算顺序、不复制/不修改频道对象，避免在请求线程里产生副作用。
     """
     if mw is None:
         return None
-    # 必须保留原列表引用：删除操作要直接从 _local_channels/_sub_channels 中移除
-    local = getattr(mw, '_local_channels', None)
-    if not isinstance(local, list):
-        local = []
-    sub = getattr(mw, '_sub_channels', None)
-    if not isinstance(sub, list):
-        sub = []
+    # 频道的结构修改统一走 channel_store，这里只读取两个来源块的顺序
+    local = getattr(mw, '_local_channels', None) or []
+    sub = getattr(mw, '_sub_channels', None) or []
     from services.channel_dedup_service import merge_channel_blocks_with_origin
     _, origins = merge_channel_blocks_with_origin(local, sub, fill_missing=False)
     if not (0 <= aggregate_index < len(origins)):
         return None
-    block, block_index = origins[aggregate_index]
-    block_list = local if block == 'local' else sub
-    return block, block_list, block_index
+    return origins[aggregate_index]
 
 
 def _schedule_desktop_rebuild(mw):
@@ -1099,8 +1093,8 @@ async def handle_channel_update(request):
             resolved = _get_desktop_channel_origin(mw, idx)
             if resolved is None:
                 return
-            _, block_list, block_index = resolved
-            block_list[block_index].update(data)
+            scope, block_index = resolved
+            mw.channel_store.update_at(scope, block_index, data)
             _schedule_desktop_rebuild(mw)
         if not _call_model_on_qt_thread(mw, _apply_update):
             return _json_error('更新失败', 500)
@@ -1132,8 +1126,8 @@ async def handle_channel_delete(request):
             resolved = _get_desktop_channel_origin(mw, idx)
             if resolved is None:
                 return
-            _, block_list, block_index = resolved
-            block_list.pop(block_index)
+            scope, block_index = resolved
+            mw.channel_store.remove_at(scope, block_index)
             _schedule_desktop_rebuild(mw)
         if not _call_model_on_qt_thread(mw, _apply_delete):
             return _json_error('删除失败', 500)
@@ -1172,7 +1166,7 @@ async def handle_channel_add(request):
     if mw is not None and hasattr(mw, '_local_channels'):
         # 桌面端：手动添加进入本地块，再重建聚合表
         def _apply_add():
-            mw._local_channels.append(dict(data))
+            mw.channel_store.append('local', dict(data))
             rebuild = getattr(mw, '_rebuild_channel_aggregation', None)
             if callable(rebuild):
                 rebuild()
@@ -1209,7 +1203,7 @@ async def handle_channels_import(request):
                 c.setdefault('id', base_id + i + 1)
 
             def _apply_import():
-                mw._local_channels.extend(dict(c) for c in channels)
+                mw.channel_store.extend('local', (dict(c) for c in channels))
                 _schedule_desktop_rebuild(mw)
             if not _call_model_on_qt_thread(mw, _apply_import):
                 return _json_error('导入失败', 500)
@@ -1278,14 +1272,12 @@ async def handle_channels_batch(request):
                     resolved = _get_desktop_channel_origin(mw, i)
                     if resolved is None:
                         continue
-                    _, block_list, block_index = resolved
-                    block_list[block_index].update(fields)
+                    scope, block_index = resolved
+                    mw.channel_store.update_at(scope, block_index, fields)
                 if sort_key is not None:
                     # 聚合表由「本地块 + 订阅块」拼成，排序必须落到两个块本身才能保存
-                    for attr in ('_local_channels', '_sub_channels'):
-                        block = getattr(mw, attr, None)
-                        if isinstance(block, list):
-                            block[:] = sorted(block, key=sort_key)
+                    mw.channel_store.sort('local', sort_key)
+                    mw.channel_store.sort('subscription', sort_key)
                 _schedule_desktop_rebuild(mw)
 
             _call_model_on_qt_thread(mw, _apply_batch)

@@ -19,6 +19,30 @@ ensure_qt_available()
 
 import controllers.favorites_controller as favorites_controller  # noqa: E402
 from controllers.settings_file_ops import SettingsFileOperations  # noqa: E402
+from core.stores.channel_store import ChannelStore  # noqa: E402
+
+
+class _Window:
+    """带 ChannelStore 的最小窗口：_local_channels 是 store 的只读视图。"""
+
+    def __init__(self, channels, path, header_attrs=None):
+        self.channel_store = ChannelStore()
+        self.channel_store.replace('local', list(channels))
+        self._local_playlist_path = path
+        self.settings_ops = _fake_ops()
+        self.channel_model = types.SimpleNamespace(
+            _last_header_attrs=header_attrs or {})
+        self.language_manager = types.SimpleNamespace(
+            tr=lambda key, default='': default)
+        self.playback_settings_ctrl = None
+        self.local_channel_list = MagicMock()
+        self.local_group_combo = MagicMock()
+        self.local_group_combo.currentText.return_value = ''
+        self.status_bar_show_message = MagicMock()
+
+    @property
+    def _local_channels(self):
+        return self.channel_store.local_channels
 
 
 def _fake_ops():
@@ -30,17 +54,7 @@ def _fake_ops():
 
 
 def _make_window(channels, path, header_attrs=None):
-    window = MagicMock()
-    window._local_channels = list(channels)
-    window._local_playlist_path = path
-    window.settings_ops = _fake_ops()
-    window.channel_model = types.SimpleNamespace(_last_header_attrs=header_attrs or {})
-    window.language_manager.tr = lambda key, default='': default
-    window.playback_settings_ctrl = None
-    window.local_channel_list = MagicMock()
-    window.local_group_combo = MagicMock()
-    window.local_group_combo.currentText.return_value = ''
-    return window
+    return _Window(channels, path, header_attrs)
 
 
 def _confirm_all(monkeypatch):
