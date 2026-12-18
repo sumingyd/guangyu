@@ -8,8 +8,10 @@ from core.log_manager import global_logger as logger
 from core.application_state import app_state
 from utils.general_utils import qt_object_alive
 
+from .context_mixin import PlayerContextMixin
 
-class FileOpsMixin:
+
+class FileOpsMixin(PlayerContextMixin):
     """从 IPTVPlayer 提取的文件操作/本地视频职责"""
 
     def _find_recent_files_menu(self):

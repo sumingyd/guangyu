@@ -4,8 +4,10 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon, QDialog
 from core.log_manager import global_logger as logger
 from utils.platform_utils import is_macos, is_android
 
+from .context_mixin import PlayerContextMixin
 
-class TrayMixin:
+
+class TrayMixin(PlayerContextMixin):
 
     def _setup_system_tray(self):
         if is_macos():

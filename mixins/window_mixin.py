@@ -8,8 +8,10 @@ from ui.styles import AppStyles
 from utils.platform_utils import is_macos, wayland_move, wayland_set_geometry, get_ui_scale
 from utils.thread_safety import safe_single_shot
 
+from .context_mixin import PlayerContextMixin
 
-class WindowMixin:
+
+class WindowMixin(PlayerContextMixin):
     """从 IPTVPlayer 提取的窗口事件/定位/全屏/覆盖层职责"""
 
     def eventFilter(self, obj, event):

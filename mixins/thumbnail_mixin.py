@@ -4,8 +4,10 @@ from PySide6.QtWidgets import QListWidget
 
 from core.log_manager import global_logger as logger
 
+from .context_mixin import PlayerContextMixin
 
-class ThumbnailMixin:
+
+class ThumbnailMixin(PlayerContextMixin):
     """从 IPTVPlayer 提取的缩略图/Logo 回调职责"""
 
     def _on_logo_cache_loaded(self, url, pixmap):

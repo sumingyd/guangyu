@@ -14,9 +14,10 @@ from ui.styles import AppStyles
 from ui.volume_slider import VolumeSlider
 from utils.platform_utils import is_android
 
+from .context_mixin import PlayerContextMixin
 
 
-class ControlPanelMixin:
+class ControlPanelMixin(PlayerContextMixin):
     """从 IPTVPlayer 提取的底部控制面板UI构建职责"""
 
     def _create_bottom_panel(self, show=True):
@@ -449,11 +450,6 @@ class ControlPanelMixin:
         else:
             btn.setToolTip(tr("panel_fullscreen", "全屏"))
 
-
-    def _switch_channel_safe(self, direction: int):
-        eh = getattr(self, 'event_handler', None)
-        if eh:
-            eh._switch_channel(direction)
 
     def _create_more_menu(self):
         """创建“更多”菜单：收纳次级控制按钮（倍速/比例/音轨/字幕/画中画/退出回看）"""

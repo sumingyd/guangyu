@@ -1,7 +1,9 @@
 from core.log_manager import global_logger as logger
 
+from .context_mixin import PlayerContextMixin
 
-class ServerMixin:
+
+class ServerMixin(PlayerContextMixin):
     """从 IPTVPlayer 提取的 Server 管理职责"""
 
     def _auto_start_server(self):

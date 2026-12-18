@@ -3,8 +3,10 @@ from datetime import datetime, timedelta
 
 from core.log_manager import global_logger as logger
 
+from .context_mixin import PlayerContextMixin
 
-class ProgressMixin:
+
+class ProgressMixin(PlayerContextMixin):
     """从 IPTVPlayer 提取的进度条/Seek 职责"""
 
     def _map_slider_to_stream_position(self, slider_seconds, seek_range):

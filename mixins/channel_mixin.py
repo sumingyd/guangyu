@@ -8,8 +8,10 @@ from core.log_manager import global_logger as logger
 from core.application_state import app_state
 from utils.thread_safety import safe_single_shot
 
+from .context_mixin import PlayerContextMixin
 
-class ChannelMixin:
+
+class ChannelMixin(PlayerContextMixin):
     """从 IPTVPlayer 提取的频道列表/选择/搜索/分组职责"""
 
     @property
