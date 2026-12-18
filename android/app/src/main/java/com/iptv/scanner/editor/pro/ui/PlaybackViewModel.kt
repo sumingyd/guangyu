@@ -1757,6 +1757,84 @@ internal fun AppViewModel.stopBufferWatch() {
     lastBufferingEventAtMs = 0L
 }
 
+/** 一次缓冲采样结果：由后台线程读取 mpv 属性后回传，主线程只做判定。 */
+private data class BufferSampleState(
+    val buffering: Boolean,
+    val paused: Boolean,
+    val pos: Double,
+    val advancing: Boolean,
+    val bufferSec: Double,
+    val bufferKnown: Boolean,
+    val arrivalBps: Double,
+    val bitrateBps: Double,
+    val decoderDrops: Double,
+    val damage: Boolean,
+)
+
+/** mpv 侧采样：全部 getProperty* 在 Default 线程执行，避免主线程等 mpv 核心锁。 */
+private suspend fun AppViewModel.sampleMpvBufferState(
+    player: MpvController,
+    lastPos: Double,
+    lastDecoderDrops: Double,
+): BufferSampleState = withContext(Dispatchers.Default) {
+    var buffering = player.getPropertyBoolean("paused-for-cache") == true
+    val paused = player.paused.value
+    val pos = player.getPropertyDouble("time-pos") ?: player.timePos.value
+    val advancing = paused || pos > lastPos + 0.001
+
+    val bufferSec = player.getPropertyDouble("demuxer-cache-duration") ?: 0.0
+    val bufferKnown = bufferSec > 0.0 || buffering
+    // cache-speed 是字节/秒，健康统计统一用 bit/s
+    val arrivalBps = (player.getPropertyDouble("cache-speed") ?: 0.0) * 8
+    val bitrateBps = (player.getPropertyDouble("video-bitrate") ?: 0.0) +
+        (player.getPropertyDouble("audio-bitrate") ?: 0.0)
+    // 0-100 缓存填充百分比；0=当前无缓存，1~99 才算未填满
+    val fill = player.getPropertyDouble("cache-buffering-state") ?: 100.0
+    if (fill > 0 && fill < 100) buffering = true
+    // 坏包近似信号：Android 侧拿不到解码日志，用“解码器丢帧计数增长且画面没有前进”
+    // 做代理——单纯掉帧不代表解码失败，只有连画面都推不动时才值得只解关键帧。
+    val drops = (player.getPropertyDouble("decoder-frame-drop-count") ?: 0.0) +
+        (player.getPropertyDouble("mistimed-frame-count") ?: 0.0)
+    val damage = drops > lastDecoderDrops + 0.5 && !paused && !advancing
+
+    BufferSampleState(
+        buffering = buffering,
+        paused = paused,
+        pos = pos,
+        advancing = advancing,
+        bufferSec = bufferSec,
+        bufferKnown = bufferKnown,
+        arrivalBps = arrivalBps,
+        bitrateBps = bitrateBps,
+        decoderDrops = drops,
+        damage = damage,
+    )
+}
+
+/** ExoPlayer 侧采样：getter 必须在播放器所在线程（主线程）调用，不做线程切换。 */
+private fun AppViewModel.sampleExoBufferState(
+    player: Player,
+    lastPos: Double,
+    lastDecoderDrops: Double,
+): BufferSampleState {
+    val paused = player.paused.value
+    val pos = player.timePos.value
+    val advancing = paused || pos > lastPos + 0.001
+    val exo = player as? ExoPlayerWrapper
+    return BufferSampleState(
+        buffering = exo?.buffering?.value ?: false,
+        paused = paused,
+        pos = pos,
+        advancing = advancing,
+        bufferSec = exo?.bufferedSeconds() ?: 0.0,
+        bufferKnown = exo != null,
+        arrivalBps = exo?.bandwidthEstimateBps() ?: 0.0,
+        bitrateBps = exo?.currentBitrateBps() ?: 0.0,
+        decoderDrops = lastDecoderDrops,
+        damage = false,
+    )
+}
+
 /**
  * 持续缓冲观测（第 5 条）：起播窗口后每 500ms 采样一次，交给共享 BufferGate 判定。
  * 闸门内部做双水位滞回（进入 1s / 退出 3s）、8 秒起播宽限与 5 秒无出帧断流判定，
@@ -1778,56 +1856,28 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
 
             val player = _player.value
             if (player == null) continue
-            val bufferingNow = isBufferingNow()
-            var buffering = bufferingNow
-            val paused = player.paused.value
-            val pos = when (player) {
-                is MpvController -> player.getPropertyDouble("time-pos") ?: player.timePos.value
-                else -> player.timePos.value
+            // mpv 的属性读取放到 Default 线程：本循环跑在 viewModelScope（Main），
+            // 原来每 500ms 在主线程同步读 9 个 mpv 属性（time-pos / cache-duration /
+            // cache-speed / bitrate / 丢帧计数…）。4K 起播或解码持锁时这些 JNI 调用
+            // 会一起排队，点击事件 5 秒派发不出去即 ANR。
+            // ExoPlayer 的 getter 有线程约束（必须在其创建线程），仍留在主线程读。
+            val sample = if (player is MpvController) {
+                sampleMpvBufferState(player, lastPos, lastDecoderDrops)
+            } else {
+                sampleExoBufferState(player, lastPos, lastDecoderDrops)
             }
-            val advancing = paused || pos > lastPos + 0.001
-            lastPos = pos
-
-            val bufferSec: Double
-            val bufferKnown: Boolean
-            val arrivalBps: Double
-            val bitrateBps: Double
+            lastPos = sample.pos
+            lastDecoderDrops = sample.decoderDrops
+            val buffering = sample.buffering
+            val paused = sample.paused
+            val advancing = sample.advancing
+            val bufferSec = sample.bufferSec
+            val bufferKnown = sample.bufferKnown
+            val arrivalBps = sample.arrivalBps
+            val bitrateBps = sample.bitrateBps
             // 坏包近似信号：Android 侧拿不到 mpv 日志，用解码器丢帧计数增长做代理，
             // 真实判定（含 5 秒兜底）在共享的 core/stream_health.py 里
-            var damage = false
-            when (player) {
-                is MpvController -> {
-                    bufferSec = player.getPropertyDouble("demuxer-cache-duration") ?: 0.0
-                    bufferKnown = bufferSec > 0.0 || buffering
-                    // cache-speed 是字节/秒，健康统计统一用 bit/s
-                    arrivalBps = (player.getPropertyDouble("cache-speed") ?: 0.0) * 8
-                    bitrateBps = (player.getPropertyDouble("video-bitrate") ?: 0.0) +
-                        (player.getPropertyDouble("audio-bitrate") ?: 0.0)
-                    // 0-100 缓存填充百分比；0=当前无缓存，1~99 才算未填满
-                    val fill = player.getPropertyDouble("cache-buffering-state") ?: 100.0
-                    if (fill > 0 && fill < 100) buffering = true
-                    // 坏包近似信号：Android 侧拿不到解码日志，用“解码器丢帧计数增长
-                    // 且画面没有前进”做代理——单纯掉帧不代表解码失败，只有连画面都
-                    // 推不动时才值得只解关键帧。真实判定（含门槛/5 秒兜底）在共享的
-                    // core/stream_health.py 里。
-                    val drops = (player.getPropertyDouble("decoder-frame-drop-count") ?: 0.0) +
-                        (player.getPropertyDouble("mistimed-frame-count") ?: 0.0)
-                    if (drops > lastDecoderDrops + 0.5 && !paused && !advancing) damage = true
-                    lastDecoderDrops = drops
-                }
-                is ExoPlayerWrapper -> {
-                    bufferSec = player.bufferedSeconds()
-                    bufferKnown = true
-                    arrivalBps = player.bandwidthEstimateBps()
-                    bitrateBps = player.currentBitrateBps()
-                }
-                else -> {
-                    bufferSec = 0.0
-                    bufferKnown = false
-                    arrivalBps = 0.0
-                    bitrateBps = 0.0
-                }
-            }
+            val damage = sample.damage
 
             val skipNonkeyEnabled = packetLossSkipNonkey.value
             val decision = withContext(Dispatchers.IO) {
