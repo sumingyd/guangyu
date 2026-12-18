@@ -651,44 +651,38 @@ class IPTVPlayer(
         self.updateGeometry()
 
     def _init_controllers(self):
-        """初始化所有业务控制器"""
-        logger.debug("初始化业务控制器...")
-        _init_errors = []
+        """初始化所有业务控制器
 
-        def _safe_init(attr_name, cls, *args):
+        控制器缺失会让对应功能在运行期一点提示都没有地失效，因此初始化失败直接抛出，
+        不把异常吞掉后留下 None 继续跑。
+        """
+        logger.debug("初始化业务控制器...")
+
+        def _init(attr_name, cls):
             try:
                 setattr(self, attr_name, cls(self))
             except Exception as e:
-                logger.error(f"初始化 {attr_name} 失败: {e}")
-                setattr(self, attr_name, None)
-                _init_errors.append(attr_name)
+                logger.error(f"初始化 {attr_name} 失败: {e}", exc_info=True)
+                raise RuntimeError(f"控制器 {attr_name} ({cls.__name__}) 初始化失败: {e}") from e
 
-        _safe_init('window_ctrl', WindowController)
-        _safe_init('playback_ctrl', PlaybackController)
-        _safe_init('epg_ctrl', EPGController)
-        _safe_init('channel_ctrl', ChannelController)
-        _safe_init('settings_ops', SettingsFileOperations)
-        _safe_init('event_handler', EventHandler)
-        _safe_init('ui_ctrl', UIController)
-        _safe_init('subscription_ctrl', SubscriptionController)
-        _safe_init('subscription_ui_ctrl', SubscriptionUIController)
-        _safe_init('catchup_ctrl', CatchupController)
-        _safe_init('pip_ctrl', PipController)
-        _safe_init('media_ctrl', MediaController)
-        _safe_init('update_ctrl', UpdateController)
-        try:
-            from controllers.multi_screen_controller import MultiScreenController
-            self.multi_screen_ctrl = MultiScreenController(self)
-        except Exception as e:
-            logger.error(f"初始化多画面控制器失败: {e}")
-            self.multi_screen_ctrl = None
-            _init_errors.append("多画面")
-        _safe_init('favorites_ctrl', FavoritesController)
-        _safe_init('epg_reminder_ctrl', EpgReminderController)
+        _init('window_ctrl', WindowController)
+        _init('playback_ctrl', PlaybackController)
+        _init('epg_ctrl', EPGController)
+        _init('channel_ctrl', ChannelController)
+        _init('settings_ops', SettingsFileOperations)
+        _init('event_handler', EventHandler)
+        _init('ui_ctrl', UIController)
+        _init('subscription_ctrl', SubscriptionController)
+        _init('subscription_ui_ctrl', SubscriptionUIController)
+        _init('catchup_ctrl', CatchupController)
+        _init('pip_ctrl', PipController)
+        _init('media_ctrl', MediaController)
+        _init('update_ctrl', UpdateController)
+        from controllers.multi_screen_controller import MultiScreenController
+        _init('multi_screen_ctrl', MultiScreenController)
+        _init('favorites_ctrl', FavoritesController)
+        _init('epg_reminder_ctrl', EpgReminderController)
 
-        if _init_errors:
-            failed_names = "、".join(_init_errors)
-            logger.warning(f"部分控制器初始化失败: {failed_names}")
         logger.debug("业务控制器初始化完成")
 
     def _init_basic_ui(self):

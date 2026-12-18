@@ -261,6 +261,8 @@ chaquopy {
             // requests, urllib3, certifi, charset_normalizer, idna,
             // aiohttp(3.6.2纯Python), chardet, async_timeout, attrs,
             // multidict(纯Python回退), yarl(纯Python回退)
+            // 共享业务包（core/models/server/services/utils）不在此列：
+            // 它们由下面的 syncSharedPython 在构建前从仓库根目录生成到 src/main/python
         }
         extractPackages "server"
     }
@@ -459,4 +461,29 @@ tasks.matching {
     it.name == 'preBuild' || (it.name.startsWith('merge') && it.name.endsWith('Assets'))
 }.configureEach {
     dependsOn 'syncLegalNotices'
+}
+
+/* 共享 Python 包（core/models/server/services/utils）只有仓库根目录一份源码：
+ * 构建前由 scripts/sync_android_python.py 整目录镜像到 src/main/python，
+ * 供 Chaquopy 打包；Android 侧不再保存手工维护的副本（已从版本库移除）。
+ * 本任务不声明 outputs，每次构建都重新生成，不会把旧文件带进 APK。 */
+def syncSharedPythonTask = tasks.register('syncSharedPython', Exec) {
+    description = '把根目录共享 Python 包同步到 src/main/python（Chaquopy 打包源）'
+    group = 'build'
+    def defaultPython = System.getProperty('os.name').toLowerCase().contains('windows') ? 'python' : 'python3'
+    // local.properties 的 chaquopy.buildPython 与 Chaquopy 共用同一个解释器
+    def pythonExe = buildPythonPath ?: defaultPython
+    workingDir rootProject.projectDir.parentFile
+    commandLine(pythonExe.tokenize(' ') + ['scripts/sync_android_python.py'])
+}
+
+// Chaquopy 的 Python 资源任务读取 src/main/python，必须在同步完成后运行
+tasks.configureEach { task ->
+    if (task.name != syncSharedPythonTask.name && task.name.toLowerCase().contains('python')) {
+        task.dependsOn syncSharedPythonTask
+    }
+}
+
+tasks.matching { it.name == 'preBuild' }.configureEach {
+    dependsOn syncSharedPythonTask
 }
