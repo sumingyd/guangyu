@@ -9,7 +9,7 @@ from tests.qt_stub import ensure_qt_available
 ensure_qt_available()
 
 from mixins.channel_browser_mixin import ChannelBrowserMixin  # noqa: E402
-from mixins.settings_mixin import SettingsMixin  # noqa: E402
+from mixins.app_services_mixin import AppServicesMixin  # noqa: E402
 from mixins.window_shell_mixin import WindowShellMixin  # noqa: E402
 from tests.conftest import MockMainWindow  # noqa: E402
 
@@ -18,7 +18,7 @@ class _ChannelTestHost(MockMainWindow, ChannelBrowserMixin):
     pass
 
 
-class _SettingsTestHost(MockMainWindow, SettingsMixin):
+class _SettingsTestHost(MockMainWindow, AppServicesMixin):
     pass
 
 
