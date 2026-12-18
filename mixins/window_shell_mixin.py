@@ -1,8 +1,21 @@
-from PySide6.QtWidgets import QDialog
-from PySide6.QtCore import Qt, QEvent
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QCheckBox, QMessageBox, QToolButton
+"""窗口外壳域：窗口几何、浮层定位、全屏、面板可见性与 Qt 事件覆写。
 
+原先由 WindowMixin / PanelMixin / EventMixin 三个类分摊，但它们共用同一组状态
+（is_fullscreen、panel_vis、三块浮层几何、_fs_menu_btn、自动隐藏定时器），
+且互相直接调用：事件覆写里调用面板唤出与全屏切换，窗口重排里调用面板同步。
+合并为一个协作对象后，域内调用不再跨类，外部仍只看到同一批方法名。
+"""
+
+import os
+import sys
+
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Slot
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QDialog, QMessageBox, QToolButton,
+)
+
+from core.application_state import app_state
 from core.log_manager import global_logger as logger
 from ui.styles import AppStyles
 from utils.platform_utils import is_macos, wayland_move, wayland_set_geometry, get_ui_scale
@@ -11,8 +24,13 @@ from utils.thread_safety import safe_single_shot
 from .context_mixin import PlayerContextMixin
 
 
-class WindowMixin(PlayerContextMixin):
-    """从 IPTVPlayer 提取的窗口事件/定位/全屏/覆盖层职责"""
+class WindowShellMixin(PlayerContextMixin):
+    """窗口外壳：窗口几何/浮层定位/全屏 + 面板显隐 + Qt 事件覆写。"""
+
+    # ---------------------------------------------------------------
+    # 窗口几何、浮层定位与全屏
+    # ---------------------------------------------------------------
+
 
     def eventFilter(self, obj, event):
         # 底栏实际高度会随字号/内容异步变化（布局在首帧后才定型）；
@@ -664,3 +682,445 @@ class WindowMixin(PlayerContextMixin):
             self.event_handler.closeEvent(event)
         else:
             super().closeEvent(event)
+
+
+    # ---------------------------------------------------------------
+    # 面板可见性、自动隐藏与订阅刷新槽
+    # ---------------------------------------------------------------
+
+
+    def toggle_playlist(self, checked=None):
+        if self.panel_vis.is_auto_hidden:
+            self._auto_restore_panels()
+            return
+        if checked is None:
+            self.playlist_visible = not self.playlist_panel.isVisible()
+        else:
+            self.playlist_visible = checked
+        self._sync_panel_actions()
+
+    def toggle_floating_panel(self, checked=None):
+        if self.panel_vis.is_auto_hidden:
+            self._auto_restore_panels()
+            return
+        if checked is None:
+            self.floating_panel_visible = not self.floating_panel.isVisible()
+        else:
+            self.floating_panel_visible = checked
+        self._sync_panel_actions()
+
+    def toggle_hide_floating(self, checked=None):
+        if self.panel_vis.manually_hidden:
+            is_local = self._is_local_file() if hasattr(self, '_is_local_file') else False
+            self.panel_vis.restore_from_manual_hide(is_local_file=is_local)
+        else:
+            if self.panel_vis.is_auto_hidden:
+                _ = self.panel_vis.snapshot_auto_hide_saved()
+                self.panel_vis.set_auto_hide_visible()
+            self.panel_vis.hide_all()
+        self._sync_panel_actions()
+
+    def _show_floating_panels_on_enter(self):
+        if self.panel_vis.manually_hidden:
+            return
+        if getattr(self, 'is_fullscreen', False):
+            return
+        if getattr(self, '_pip_mode', False):
+            return
+        # 多画面期间浮层会遮挡网格，鼠标移入也不自动唤出
+        ms = getattr(self, 'multi_screen_ctrl', None)
+        if ms is not None and getattr(ms, 'is_active', False):
+            return
+        if not self.panel_vis.is_auto_hidden:
+            return
+        # 主窗口不是活动窗口时不显示悬浮面板：
+        # 否则鼠标扫过主窗口区域会把非焦点的主窗口抬到其它窗口（如扫描整理窗口）之上
+        if not self.isActiveWindow():
+            return
+
+        is_local = self._is_local_file() if hasattr(self, '_is_local_file') else False
+        self.panel_vis.restore_auto_hide_state(is_local_file=is_local)
+        self._sync_panel_actions()
+        self.raise_()
+        if hasattr(self, '_raise_floating_panels'):
+            self._raise_floating_panels()
+        self._raise_child_dialogs()
+
+    def _delayed_hide_floating_panels(self):
+        if self.panel_vis.manually_hidden:
+            return
+        if getattr(self, 'is_fullscreen', False):
+            return
+        if getattr(self, '_pip_mode', False):
+            return
+        if not self.panel_vis.is_auto_hide_visible:
+            return
+        cursor_pos = self.cursor().pos()
+        if self.rect().contains(self.mapFromGlobal(cursor_pos)):
+            return
+        if hasattr(self, 'epg_panel') and self.epg_panel.isVisible() and self.epg_panel.geometry().contains(cursor_pos):
+            return
+        if hasattr(self, 'playlist_panel') and self.playlist_panel.isVisible() and self.playlist_panel.geometry().contains(cursor_pos):
+            return
+        if hasattr(self, 'floating_panel') and self.floating_panel.isVisible() and self.floating_panel.geometry().contains(cursor_pos):
+            return
+
+        self.panel_vis.auto_hide_all()
+        self._sync_panel_actions()
+
+    def _is_pointer_on_floating_widgets(self):
+        """判断鼠标是否停在任意浮动面板/全屏菜单按钮上。"""
+        try:
+            cursor_pos = self.cursor().pos()
+        except RuntimeError:
+            return False
+        for attr in ('epg_dock', 'playlist_dock', 'floating_dock',
+                     'epg_panel', 'playlist_panel', 'floating_panel', '_fs_menu_btn'):
+            widget = getattr(self, attr, None)
+            if widget is None:
+                continue
+            try:
+                if not widget.isVisible():
+                    continue
+                rect = widget.rect()
+                rect.moveTopLeft(widget.mapToGlobal(QPoint(0, 0)))
+                if rect.contains(cursor_pos):
+                    return True
+            except RuntimeError:
+                continue
+        return False
+
+    def _is_playback_holding_panels(self) -> bool:
+        """暂停、缓冲或键盘长按 seek 预览期间，底栏应保持可见。"""
+        if getattr(self, '_seek_preview_active', False):
+            return True
+        pc = getattr(self, 'player_controller', None)
+        if pc is None:
+            return False
+        try:
+            if getattr(pc, 'is_paused', False):
+                return True
+            if not getattr(pc, 'is_playing', False):
+                return False
+            state = pc.get_buffer_state() or {}
+            return bool(state.get('buffering'))
+        except Exception:
+            return False
+
+    def _auto_hide_panels(self):
+        if not getattr(self, 'is_fullscreen', False):
+            return
+        if self.panel_vis.manually_hidden:
+            return
+        if not self.panel_vis.is_auto_hide_visible:
+            return
+
+        # 弹出菜单/模态对话框打开期间不隐藏面板，否则用户正在操作的控件会突然消失
+        app = QApplication.instance()
+        if app is not None and (app.activePopupWidget() is not None or app.activeModalWidget() is not None):
+            self._restart_auto_hide_timer()
+            return
+        # 鼠标停留在浮动面板或全屏菜单按钮上时同样保持显示
+        if self._is_pointer_on_floating_widgets():
+            self._restart_auto_hide_timer()
+            return
+        # 暂停/缓冲中、拖动进度条时、方向键长按 seek 预览时保持显示
+        if self._is_playback_holding_panels():
+            self._restart_auto_hide_timer()
+            return
+        slider = getattr(self, 'program_progress', None)
+        if slider is not None:
+            try:
+                if slider.isSliderDown():
+                    self._restart_auto_hide_timer()
+                    return
+            except RuntimeError:
+                pass
+
+        self.panel_vis.auto_hide_all()
+        self.setCursor(Qt.CursorShape.BlankCursor)
+        self._hide_fullscreen_menu_button_soft()
+        self._sync_panel_actions()
+
+    def _hide_fullscreen_menu_button_soft(self):
+        btn = getattr(self, '_fs_menu_btn', None)
+        if btn is not None:
+            try:
+                btn.hide()
+            except RuntimeError:
+                pass
+
+    def _auto_restore_panels(self):
+        if not getattr(self, 'is_fullscreen', False):
+            if not self.panel_vis.manually_hidden:
+                self._show_floating_panels_on_enter()
+            return
+        if not self.panel_vis.is_auto_hidden:
+            return
+        if self.panel_vis.manually_hidden:
+            return
+
+        is_local = self._is_local_file() if hasattr(self, '_is_local_file') else False
+        self.panel_vis.restore_auto_hide_state(is_local_file=is_local)
+        self.unsetCursor()
+        btn = getattr(self, '_fs_menu_btn', None)
+        if btn is not None:
+            try:
+                btn.show()
+                btn.raise_()
+            except RuntimeError:
+                pass
+        self._sync_panel_actions()
+        self._restart_auto_hide_timer()
+        self._raise_child_dialogs()
+
+    def _restart_auto_hide_timer(self):
+        if getattr(self, 'is_fullscreen', False) and not self.panel_vis.manually_hidden:
+            if not hasattr(self, '_auto_hide_timer'):
+                self._auto_hide_timer = QTimer(self)
+                self._auto_hide_timer.setSingleShot(True)
+                self._auto_hide_timer.setInterval(self.AUTO_HIDE_INTERVAL_MS)
+                self._auto_hide_timer.timeout.connect(self._auto_hide_panels)
+            if self.panel_vis.is_auto_hide_visible:
+                self._auto_hide_timer.start()
+
+    def _stop_auto_hide_timer(self):
+        if hasattr(self, '_auto_hide_timer') and self._auto_hide_timer:
+            self._auto_hide_timer.stop()
+
+    def _on_mouse_activity(self):
+        if getattr(self, 'is_fullscreen', False) and not self.panel_vis.manually_hidden:
+            if self.panel_vis.is_auto_hidden:
+                self._auto_restore_panels()
+            elif self.panel_vis.is_auto_hide_visible:
+                self._restart_auto_hide_timer()
+
+    def _sync_panel_actions(self):
+        for attr, visible in [
+            ('_epg_menu_action', self.epg_visible),
+            ('_playlist_menu_action', self.playlist_visible),
+            ('_floating_menu_action', self.floating_panel_visible),
+            ('_osd_menu_action', self._osd_visible),
+            ('_fullscreen_menu_action', getattr(self, 'is_fullscreen', False)),
+            ('_pip_menu_action', self.pip_ctrl.is_active if hasattr(self, 'pip_ctrl') else False),
+        ]:
+            action = getattr(self, attr, None)
+            if action:
+                action.blockSignals(True)
+                action.setChecked(visible)
+                action.blockSignals(False)
+
+    def _handle_playlist_subscription(self, need_update, playlist_url, source_index=None):
+        self.subscription_ctrl.handle_playlist_subscription(need_update, playlist_url, source_index)
+
+    def start_subscription_timers(self):
+        logger.debug("start_subscription_timers: 开始")
+        self.subscription_ctrl.start_subscription_timers()
+        logger.debug("start_subscription_timers: 完成")
+
+    def reload_subscription(self, url: str = ''):
+        if self.subscription_ctrl:
+            self.subscription_ctrl.reload_subscription(url)
+
+    def restart_refresh_timers(self):
+        """按最新配置重建订阅 / EPG 刷新定时器"""
+        if self.subscription_ctrl:
+            self.subscription_ctrl.restart_refresh_timers()
+
+    def update_playlist_subscription(self, source_index=None):
+        self.subscription_ctrl.update_playlist_subscription(source_index)
+
+    @Slot()
+    def _do_on_playlist_updated_in_main_thread(self):
+        try:
+            message = getattr(self, '_pending_update_message', '')
+            self._pending_update_message = None
+            logger.info(f"_do_on_playlist_updated_in_main_thread: 开始更新UI, CHANNELS数量={app_state.channel_count}")
+            try:
+                self.populate_channel_list(source='subscription')
+            except Exception as ex:
+                logger.error(f"populate_channel_list失败: {ex}")
+            # 订阅刷新不再无条件切回订阅页：用户停在本地页时保持不动；
+            # 仅在当前页签变空且另一页签有数据时切换，避免停在空列表上。
+            try:
+                if hasattr(self, '_ensure_playlist_tab_has_content'):
+                    self._ensure_playlist_tab_has_content()
+            except Exception as ex:
+                logger.error(f"同步播放列表页签失败: {ex}")
+            try:
+                self._populate_epg_list()
+            except Exception as ex:
+                logger.error(f"_populate_epg_list失败: {ex}")
+            if hasattr(self, 'update_floating_position'):
+                self.update_floating_position()
+            self.status_bar.showMessage(message)
+            logger.info("_do_on_playlist_updated_in_main_thread: UI更新完成")
+        except Exception as ex:
+            logger.error(f"在主线程更新UI失败: {ex}")
+
+    @Slot()
+    def _do_show_status_bar_message(self):
+        msg = getattr(self, '_pending_status_bar_msg', '')
+        self._pending_status_bar_msg = None
+        self.status_bar_show_message(msg)
+
+    @Slot()
+    def _do_on_epg_cache(self):
+        self.epg_list_updated.emit()
+        self.status_bar_show_message(self.language_manager.tr("epg_using_cache", "Using cached EPG data"))
+
+    @Slot()
+    def _do_on_epg_success(self):
+        self.epg_list_updated.emit()
+        self.status_bar_show_message(self.language_manager.tr("epg_sub_updated", "EPG subscription updated"))
+
+    def raise_floating_panels(self):
+        self.raise_()
+        self.update_floating_position()
+        if hasattr(self, 'epg_panel') and self.epg_panel and self.epg_visible:
+            if not self.epg_panel.isVisible():
+                self.epg_panel.show()
+            self.epg_panel.raise_()
+        if hasattr(self, 'playlist_panel') and self.playlist_panel and self.playlist_visible:
+            if not self.playlist_panel.isVisible():
+                self.playlist_panel.show()
+            self.playlist_panel.raise_()
+        if hasattr(self, 'floating_panel') and self.floating_panel and self.floating_panel_visible:
+            if not self.floating_panel.isVisible():
+                self.floating_panel.show()
+            self.floating_panel.raise_()
+        self._raise_child_dialogs()
+
+    def _reapply_side_panel_styles(self):
+        self.ui_ctrl._reapply_side_panel_styles()
+
+    def _reapply_floating_panel_styles(self):
+        self.ui_ctrl._reapply_floating_panel_styles()
+
+
+    # ---------------------------------------------------------------
+    # Qt 鼠标 / 拖放 / 滚轮事件覆写
+    # ---------------------------------------------------------------
+
+
+    def mousePressEvent(self, event):
+        """鼠标按下事件"""
+        if getattr(self, 'is_fullscreen', False):
+            self._on_mouse_activity()
+        if self.pip_mode:
+            if self.pip_ctrl.handle_mouse_press(event):
+                return
+        if not self.window_ctrl.handle_mouse_press_event(event):
+            self.update_floating_position()
+            super().mousePressEvent(event)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                path = url.toLocalFile()
+                if path and (os.path.isdir(path) or path.lower().endswith(self.ALL_DROP_EXTENSIONS)):
+                    event.acceptProposedAction()
+                    return
+        event.ignore()
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        has_media = False
+        for url in event.mimeData().urls():
+            path = url.toLocalFile()
+            if not path:
+                continue
+            if os.path.isdir(path):
+                self._open_video_path(path)
+                event.acceptProposedAction()
+                return
+            if path.lower().endswith(self.PLAYLIST_EXTENSIONS):
+                if hasattr(self, 'settings_ops'):
+                    self.settings_ops.open_specific_file(path)
+                event.acceptProposedAction()
+                return
+            elif path.lower().endswith(self.VIDEO_EXTENSIONS + self.AUDIO_EXTENSIONS):
+                self._add_local_video_and_track(path)
+                logger.info(f"拖放打开视频文件: {path}")
+                has_media = True
+        if has_media:
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def _fix_win32_drag_drop(self):
+
+        if sys.platform != 'win32':
+            return
+        try:
+            import ctypes
+            ole32 = ctypes.windll.ole32
+            ole32.OleInitialize(None)
+        except Exception:
+            pass
+
+    def mouseMoveEvent(self, event):
+        """鼠标移动事件"""
+        if getattr(self, 'is_fullscreen', False):
+            self._on_mouse_activity()
+        if self.pip_mode:
+            if self.pip_ctrl.handle_mouse_move(event):
+                return
+        if not self.window_ctrl.handle_mouse_move_event(event):
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        """鼠标释放事件"""
+        if self.pip_mode:
+            if self.pip_ctrl.handle_mouse_release(event):
+                return
+        self.window_ctrl.handle_mouse_release_event(event)
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        """鼠标双击事件 - 视频区域双击切换全屏，标题栏双击最大化"""
+        if self.pip_mode:
+            return
+        if not self.window_ctrl.handle_mouse_double_click_event(event):
+            if hasattr(self, 'video_widget') and self.video_widget:
+                gpos = event.globalPosition().toPoint()
+                vw_geo = self.video_widget.geometry()
+                vw_global = self.video_widget.mapToGlobal(vw_geo.topLeft())
+                if (vw_global.x() <= gpos.x() <= vw_global.x() + vw_geo.width() and
+                        vw_global.y() <= gpos.y() <= vw_global.y() + vw_geo.height()):
+                    self.toggle_fullscreen()
+                    event.accept()
+                    return
+            super().mouseDoubleClickEvent(event)
+
+    def wheelEvent(self, event):
+        """滚轮事件 - 调节音量"""
+        if self.pip_mode:
+            return
+        if getattr(self, 'is_fullscreen', False):
+            self._on_mouse_activity()
+        delta = event.angleDelta().y()
+        if delta != 0 and hasattr(self, 'event_handler'):
+            step = 5
+            self.event_handler._adjust_volume(step if delta > 0 else -step)
+
+    def enterEvent(self, event):
+        """鼠标进入窗口"""
+        if self.pip_mode:
+            self.pip_ctrl.show_overlay()
+        elif not getattr(self, '_floating_hidden', False) and not getattr(self, 'is_fullscreen', False):
+            self._show_floating_panels_on_enter()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        """鼠标离开窗口"""
+        if self.pip_mode:
+            safe_single_shot(50, self, self.pip_ctrl.delayed_hide_overlay)
+        elif not getattr(self, '_floating_hidden', False) and not getattr(self, 'is_fullscreen', False):
+            safe_single_shot(50, self, self._delayed_hide_floating_panels)
+        super().leaveEvent(event)

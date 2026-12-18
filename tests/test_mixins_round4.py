@@ -10,7 +10,7 @@ ensure_qt_available()
 
 from mixins.channel_mixin import ChannelMixin  # noqa: E402
 from mixins.settings_mixin import SettingsMixin  # noqa: E402
-from mixins.window_mixin import WindowMixin  # noqa: E402
+from mixins.window_shell_mixin import WindowShellMixin  # noqa: E402
 from tests.conftest import MockMainWindow  # noqa: E402
 
 
@@ -22,7 +22,7 @@ class _SettingsTestHost(MockMainWindow, SettingsMixin):
     pass
 
 
-class _WindowTestHost(MockMainWindow, WindowMixin):
+class _WindowTestHost(MockMainWindow, WindowShellMixin):
     pass
 
 
