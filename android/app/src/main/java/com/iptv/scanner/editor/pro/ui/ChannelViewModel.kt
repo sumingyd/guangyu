@@ -1442,9 +1442,22 @@ internal fun AppViewModel.closeAnyPanel(): Boolean {
 
 internal fun AppViewModel.generateMissingThumbnails(channelsToGen: List<IptvChannel>) {
     val existingPaths = _thumbnailPaths.value
-    val missing = channelsToGen.filter { ch ->
-        ch.url.isNotEmpty() && existingPaths[ch.url]?.let { !java.io.File(it).exists() } ?: true
+    // 逐频道 File.exists() 是磁盘 stat：频道多时是数千次主线程 I/O（点“生成缩略图”
+    // 会直接卡住），放到 IO 线程筛完再进入生成流程。
+    viewModelScope.launch {
+        val missing = withContext(Dispatchers.IO) {
+            channelsToGen.filter { ch ->
+                ch.url.isNotEmpty() && existingPaths[ch.url]?.let { !java.io.File(it).exists() } ?: true
+            }
+        }
+        startThumbnailGeneration(channelsToGen, missing)
     }
+}
+
+private fun AppViewModel.startThumbnailGeneration(
+    channelsToGen: List<IptvChannel>,
+    missing: List<IptvChannel>,
+) {
     if (missing.isEmpty()) {
         Log.i(AppViewModel.TAG, "generateMissingThumbnails: no missing thumbnails")
         // 即使没有缺失缩略图，也获取媒体信息
@@ -1495,8 +1508,11 @@ internal fun AppViewModel.generateMissingThumbnails(channelsToGen: List<IptvChan
                 }
                 if (bitmap != null) {
                     val thumbFile = java.io.File(thumbDir, "${ch.url.hashCode()}.png")
-                    java.io.FileOutputStream(thumbFile).use { fos ->
-                        bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 80, fos)
+                    // PNG 编码 + 落盘是 CPU/磁盘操作，不能放在 Main（本协程跑在 viewModelScope）
+                    withContext(Dispatchers.IO) {
+                        java.io.FileOutputStream(thumbFile).use { fos ->
+                            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 80, fos)
+                        }
                     }
                     bitmap.recycle()
                     _thumbnailPaths.value = _thumbnailPaths.value.toMutableMap().apply {
@@ -1608,22 +1624,24 @@ internal fun AppViewModel.loadThumbnailPaths() {
     if (urls.isEmpty()) return
     viewModelScope.launch {
         try {
-            // 先扫描本地缓存的缩略图
-            val app = getApplication<Application>()
-            val thumbDir = java.io.File(app.cacheDir, "thumbnails")
-            val localPaths = mutableMapOf<String, String>()
-            if (thumbDir.exists()) {
-                thumbDir.listFiles()?.forEach { file ->
-                    if (file.isFile && file.name.endsWith(".png")) {
-                        // 文件名是 url.hashCode().png，需要匹配频道
-                        val hashPart = file.nameWithoutExtension
-                        urls.forEach { url ->
-                            if (url.hashCode().toString() == hashPart) {
-                                localPaths[url] = file.absolutePath
+            // 本地缩略图扫描是磁盘 I/O + O(文件数×频道数) 匹配：放到 IO 线程，
+            // 避免打开频道列表时在主线程 listFiles/逐文件 stat。
+            val localPaths = withContext(Dispatchers.IO) {
+                val app = getApplication<Application>()
+                val thumbDir = java.io.File(app.cacheDir, "thumbnails")
+                val local = mutableMapOf<String, String>()
+                if (thumbDir.exists()) {
+                    // 文件名是 url.hashCode().png：先建映射，避免双重循环
+                    val byHash = urls.associateBy { it.hashCode().toString() }
+                    thumbDir.listFiles()?.forEach { file ->
+                        if (file.isFile && file.name.endsWith(".png")) {
+                            byHash[file.nameWithoutExtension]?.let { url ->
+                                local[url] = file.absolutePath
                             }
                         }
                     }
                 }
+                local
             }
             // 再从服务器加载
             val result = repository.getThumbnailPaths(urls)
@@ -1649,10 +1667,13 @@ internal fun AppViewModel.playChannelAndShowEpg(idx: Int) {
 
 internal fun AppViewModel.clearAllThumbnails() {
     viewModelScope.launch {
-        val app = getApplication<Application>()
-        val thumbDir = java.io.File(app.cacheDir, "thumbnails")
-        if (thumbDir.exists()) {
-            thumbDir.listFiles()?.forEach { it.delete() }
+        // 删除缩略图目录是磁盘 I/O，放到 IO 线程
+        withContext(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val thumbDir = java.io.File(app.cacheDir, "thumbnails")
+            if (thumbDir.exists()) {
+                thumbDir.listFiles()?.forEach { it.delete() }
+            }
         }
         _thumbnailPaths.value = emptyMap()
         _thumbnailEnabled.value = false
@@ -1663,11 +1684,13 @@ internal fun AppViewModel.clearAllThumbnails() {
 internal fun AppViewModel.refreshMissingThumbnails() {
     val channels = _channels.value
     viewModelScope.launch {
-        // 清除本地缓存的缩略图文件
-        val app = getApplication<Application>()
-        val thumbDir = java.io.File(app.cacheDir, "thumbnails")
-        if (thumbDir.exists()) {
-            thumbDir.listFiles()?.forEach { it.delete() }
+        // 清除本地缓存的缩略图文件（磁盘 I/O，放 IO 线程）
+        withContext(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val thumbDir = java.io.File(app.cacheDir, "thumbnails")
+            if (thumbDir.exists()) {
+                thumbDir.listFiles()?.forEach { it.delete() }
+            }
         }
         _thumbnailPaths.value = emptyMap()
         // 清除媒体信息和延迟缓存，强制重新获取

@@ -42,8 +42,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
@@ -125,15 +128,18 @@ fun FileBrowserPanel(viewModel: AppViewModel) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val items = remember(currentPath) {
-        try {
-            val dir = File(currentPath)
-            val files = dir.listFiles()?.toMutableList() ?: mutableListOf()
-            // 目录在前，文件在后；各自按名称排序
-            files.sortWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
-            files
-        } catch (e: Exception) {
-            emptyList()
+    // 目录列举是磁盘 I/O：原来在 remember 里跑，等于每次打开面板/切换目录都在
+    // 主线程做 listFiles + isDirectory stat，目录大时直接卡住点击。改到 IO 线程。
+    val items by produceState(initialValue = emptyList<File>(), currentPath) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                val files = File(currentPath).listFiles()?.toMutableList() ?: mutableListOf()
+                // 目录在前，文件在后；各自按名称排序
+                files.sortWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
+                files
+            } catch (e: Exception) {
+                emptyList<File>()
+            }
         }
     }
 
