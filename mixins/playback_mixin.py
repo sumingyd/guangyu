@@ -5,8 +5,10 @@ from core.log_manager import global_logger as logger
 from utils.platform_utils import wayland_set_geometry
 from utils.thread_safety import safe_single_shot
 
+from .context_mixin import PlayerContextMixin
 
-class PlaybackMixin:
+
+class PlaybackMixin(PlayerContextMixin):
     """从 IPTVPlayer 提取的播放控制职责"""
 
     def toggle_osd(self, checked=None):

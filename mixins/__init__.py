@@ -1,3 +1,4 @@
+from .context_mixin import PlayerContextMixin
 from .server_mixin import ServerMixin
 from .tray_mixin import TrayMixin
 from .update_mixin import UpdateMixin
@@ -14,7 +15,7 @@ from .control_panel_mixin import ControlPanelMixin
 from .playlist_panel_mixin import PlaylistPanelMixin
 from .event_mixin import EventMixin
 
-__all__ = ['ServerMixin', 'TrayMixin', 'UpdateMixin', 'ThumbnailMixin',
+__all__ = ['PlayerContextMixin', 'ServerMixin', 'TrayMixin', 'UpdateMixin', 'ThumbnailMixin',
            'FileOpsMixin', 'PanelMixin', 'ProgressMixin', 'PlaybackMixin', 'EpgMixin',
            'ChannelMixin', 'SettingsMixin', 'WindowMixin',
            'ControlPanelMixin', 'PlaylistPanelMixin', 'EventMixin']

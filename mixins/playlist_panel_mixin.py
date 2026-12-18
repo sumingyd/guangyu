@@ -19,9 +19,10 @@ from ui.empty_state import EmptyStateLabel
 from ui.elided_label import ElidedLabel
 from utils.delay_constants import DelayMs
 
+from .context_mixin import PlayerContextMixin
 
 
-class PlaylistPanelMixin:
+class PlaylistPanelMixin(PlayerContextMixin):
     """从 IPTVPlayer 提取的播放列表面板和EPG面板UI构建职责"""
 
     # 页签按钮除图标与文字外的固定开销，与 AppStyles.tab_button_style 一一对应：

@@ -1,7 +1,9 @@
 from PySide6.QtCore import QThread, Slot
 
+from .context_mixin import PlayerContextMixin
 
-class UpdateMixin:
+
+class UpdateMixin(PlayerContextMixin):
     """从 IPTVPlayer 提取的更新检查职责"""
 
     def _check_for_updates_async(self):

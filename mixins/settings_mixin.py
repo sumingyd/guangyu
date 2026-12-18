@@ -3,8 +3,10 @@ from core.log_manager import global_logger as logger
 from services.stream_protocols import is_network_stream_url
 from ui.styles import AppStyles
 
+from .context_mixin import PlayerContextMixin
 
-class SettingsMixin:
+
+class SettingsMixin(PlayerContextMixin):
     """从 IPTVPlayer 提取的设置/主题/语言/对话框职责"""
 
     def set_language(self, language: str):

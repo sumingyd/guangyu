@@ -4,8 +4,10 @@ from PySide6.QtWidgets import QApplication
 from core.log_manager import global_logger as logger
 from core.application_state import app_state
 
+from .context_mixin import PlayerContextMixin
 
-class PanelMixin:
+
+class PanelMixin(PlayerContextMixin):
     """从 IPTVPlayer 提取的面板可见性/自动隐藏职责"""
 
     def toggle_playlist(self, checked=None):
