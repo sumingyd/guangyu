@@ -258,6 +258,12 @@ android/app/.cxx/
 android/apk-output/
 # 由 extract_mpv_native.py / CI 下载解压生成的 native 库
 android/app/src/main/jniLibs/
+# Android 内嵌 Python 共享包：构建时由 scripts/sync_android_python.py 从根目录生成，不入库
+android/app/src/main/python/core/
+android/app/src/main/python/models/
+android/app/src/main/python/server/
+android/app/src/main/python/services/
+android/app/src/main/python/utils/
 # 校验/排查时解压出来的临时目录
 apk_check/
 android/mpv_check/
