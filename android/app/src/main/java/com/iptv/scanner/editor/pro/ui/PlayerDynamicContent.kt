@@ -1269,15 +1269,21 @@ internal fun PortraitPlayerInfoPanel(
     // 关键指标块（替代原频谱）：分辨率+扫描 / 编码 / 码率 / 解码方式。
     // 全部取自 libmpv 属性，取不到的一律显示「—」，不做推断或写死。
     // video-frame-info/interlaced 是 flag 类型，用字符串读回（"yes"/"no"）最稳。
-    val videoInterlaced: Boolean? = remember(tick) {
-        when (player.getPropertyString("video-frame-info/interlaced")) {
-            "yes", "1", "true" -> true
-            "no", "0", "false" -> false
-            else -> null
+    // 属性读取放后台线程：4K 起播时 mpv 核心锁可能被解码链长时间持有，
+    // 在组合线程同步读会把点「信息」页签的输入事件卡到 ANR。
+    val videoInterlaced: Boolean? by produceState<Boolean?>(initialValue = null, tick) {
+        value = withContext(Dispatchers.Default) {
+            when (player.getPropertyString("video-frame-info/interlaced")) {
+                "yes", "1", "true" -> true
+                "no", "0", "false" -> false
+                else -> null
+            }
         }
     }
     // video-bitrate 是 int64 属性，直接按 int 读；与分屏徽标同一数据源，避免显示不一致
-    val liveBitrate: Int? = remember(tick) { player.getPropertyInt("video-bitrate") }
+    val liveBitrate: Int? by produceState<Int?>(initialValue = null, tick) {
+        value = withContext(Dispatchers.Default) { player.getPropertyInt("video-bitrate") }
+    }
 
     // ---- 值格式化 ----
     val fmtBitrate: (String?) -> String? = { v ->

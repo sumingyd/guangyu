@@ -1205,10 +1205,9 @@ internal fun AppViewModel.toggleFavoriteChannel(idx: Int): Boolean {
     val channel = _channels.value.getOrNull(idx) ?: return false
     // 首次升级：先把本地存量收藏迁入 Python 真源，再执行本次切换，
     // 否则本次切换会让 Python 出现非空收藏，导致后续收敛把本地存量当成过期数据丢掉。
-    if (!ensureFavoritesMigrated()) {
-        showOsd("收藏失败", "本地收藏迁移失败，请重试")
-        return false
-    }
+    // 注意：迁移里的 readFavoriteUrlsSync/replaceFavoriteUrlsSync 是阻塞的 Chaquopy
+    // 调用，必须在 IO 线程执行。之前放在 launch 之前会在主线程同步跑，首次启动
+    // Python 正忙于加载频道/EPG 时点收藏会把 UI 卡到 ANR。
     val target = !userPrefs.isFavoriteUrl(channel.url)
     // Chaquopy 调用是同步阻塞的：放到 IO 线程执行，避免点收藏时卡住主线程
     // （Python 正在扫描/解析时可到数百毫秒甚至数秒）。

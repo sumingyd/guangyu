@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +57,8 @@ import com.iptv.scanner.editor.pro.R
 import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusLayoutScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 播放器设置面板（全屏覆盖）。
@@ -630,25 +633,33 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
     Spacer(modifier = Modifier.height(6.dp))
 
     // 颜色管线诊断：用户反馈过曝/发灰时直接看这行对号（不依赖信息弹窗里新增字段）
-    val colorDiag = remember(colorCompatMode, actualVo) {
-        runCatching {
-            val p = viewModel.mpv
-            val tm = p.getPropertyString("tone-mapping") ?: "-"
-            val levels = p.getPropertyString("video-output-levels") ?: "-"
-            val gamma = p.getPropertyString("video-params/gamma") ?: "-"
-            // mpv 的源范围属性是 colorlevels；color-range 不是标准子属性，
-            // 旧版本/旧构建若只认旧键，保留兜底避免诊断行整行失效
-            val range = p.getPropertyString("video-params/colorlevels")
-                ?: p.getPropertyString("video-params/color-range")
-                ?: "-"
-            val prim = p.getPropertyString("video-params/primaries") ?: "-"
-            val vo = p.getPropertyString("vo") ?: "-"
-            val hwdec = p.getPropertyString("hwdec-current") ?: "-"
-            val targetPrim = p.getPropertyString("target-prim") ?: "-"
-            val targetTrc = p.getPropertyString("target-trc") ?: "-"
-            "当前画面：vo=$vo · 解码=$hwdec · 传输=$gamma · 色域=$prim · 色彩范围=$range · " +
-                "色调映射=$tm · 输出范围=$levels · 目标原色=$targetPrim · 目标传输=$targetTrc"
-        }.getOrDefault("当前画面：未开始播放")
+    // 属性读取放后台线程：设置面板常在 4K 起播窗口内打开，同步读 10 个 mpv 属性
+    // 会把主线程卡在核心锁上（点按钮无响应 → ANR）。
+    val colorDiag by produceState(
+        initialValue = "当前画面：读取中…",
+        colorCompatMode,
+        actualVo,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            runCatching {
+                val p = viewModel.mpv
+                val tm = p.getPropertyString("tone-mapping") ?: "-"
+                val levels = p.getPropertyString("video-output-levels") ?: "-"
+                val gamma = p.getPropertyString("video-params/gamma") ?: "-"
+                // mpv 的源范围属性是 colorlevels；color-range 不是标准子属性，
+                // 旧版本/旧构建若只认旧键，保留兜底避免诊断行整行失效
+                val range = p.getPropertyString("video-params/colorlevels")
+                    ?: p.getPropertyString("video-params/color-range")
+                    ?: "-"
+                val prim = p.getPropertyString("video-params/primaries") ?: "-"
+                val vo = p.getPropertyString("vo") ?: "-"
+                val hwdec = p.getPropertyString("hwdec-current") ?: "-"
+                val targetPrim = p.getPropertyString("target-prim") ?: "-"
+                val targetTrc = p.getPropertyString("target-trc") ?: "-"
+                "当前画面：vo=$vo · 解码=$hwdec · 传输=$gamma · 色域=$prim · 色彩范围=$range · " +
+                    "色调映射=$tm · 输出范围=$levels · 目标原色=$targetPrim · 目标传输=$targetTrc"
+            }.getOrDefault("当前画面：未开始播放")
+        }
     }
     Text(
         text = colorDiag,

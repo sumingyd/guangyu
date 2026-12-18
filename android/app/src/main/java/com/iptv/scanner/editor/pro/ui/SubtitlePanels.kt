@@ -90,6 +90,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -141,18 +143,49 @@ fun SubtitleSettingsPanel(viewModel: AppViewModel) {
     // 字幕轨列表
     val subTracks = remember(trackListJson) { parseTracks(trackListJson, "sub") }
     var currentSid by remember { mutableStateOf(0) }
-    var subVisible by remember { mutableStateOf(mpv.getPropertyBoolean("sub-visibility") ?: true) }
-    var subDelay by remember { mutableStateOf(mpv.getPropertyDouble("sub-delay") ?: 0.0) }
-    var subScale by remember { mutableStateOf(mpv.getPropertyDouble("sub-scale") ?: 1.0) }
-    var subPos by remember { mutableStateOf(mpv.getPropertyInt("sub-pos") ?: 0) }
+    // 属性读取放后台线程：这些 getProperty* 是同步 JNI，4K 起播窗口内主线程
+    // 连续读 12 个属性会等 mpv 核心锁，打开面板时表现为整页无响应。
+    var subVisible by remember { mutableStateOf(true) }
+    var subDelay by remember { mutableStateOf(0.0) }
+    var subScale by remember { mutableStateOf(1.0) }
+    var subPos by remember { mutableStateOf(0) }
     // 字幕样式（与 PC 端 SubtitleStyleDialog 对齐）
-    var subFontSize by remember { mutableStateOf((mpv.getPropertyInt("sub-font-size") ?: 55)) }
-    var subColor by remember { mutableStateOf(mpv.getPropertyString("sub-color") ?: "#FFFFFFFF") }
-    var subBorderColor by remember { mutableStateOf(mpv.getPropertyString("sub-border-color") ?: "#FF000000") }
-    var subBorderSize by remember { mutableStateOf((mpv.getPropertyDouble("sub-border-size") ?: 2.5)) }
-    var subShadowOffset by remember { mutableStateOf((mpv.getPropertyDouble("sub-shadow-offset") ?: 0.0)) }
-    var subBold by remember { mutableStateOf((mpv.getPropertyInt("sub-bold") ?: 1) == 1) }
-    var subItalic by remember { mutableStateOf((mpv.getPropertyInt("sub-italic") ?: 0) == 1) }
+    var subFontSize by remember { mutableStateOf(55) }
+    var subColor by remember { mutableStateOf("#FFFFFFFF") }
+    var subBorderColor by remember { mutableStateOf("#FF000000") }
+    var subBorderSize by remember { mutableStateOf(2.5) }
+    var subShadowOffset by remember { mutableStateOf(0.0) }
+    var subBold by remember { mutableStateOf(true) }
+    var subItalic by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val snapshot = withContext(Dispatchers.Default) {
+            listOf(
+                mpv.getPropertyBoolean("sub-visibility") ?: true,
+                mpv.getPropertyDouble("sub-delay") ?: 0.0,
+                mpv.getPropertyDouble("sub-scale") ?: 1.0,
+                mpv.getPropertyInt("sub-pos") ?: 0,
+                mpv.getPropertyInt("sub-font-size") ?: 55,
+                mpv.getPropertyString("sub-color") ?: "#FFFFFFFF",
+                mpv.getPropertyString("sub-border-color") ?: "#FF000000",
+                mpv.getPropertyDouble("sub-border-size") ?: 2.5,
+                mpv.getPropertyDouble("sub-shadow-offset") ?: 0.0,
+                (mpv.getPropertyInt("sub-bold") ?: 1) == 1,
+                (mpv.getPropertyInt("sub-italic") ?: 0) == 1,
+            )
+        }
+        subVisible = snapshot[0] as Boolean
+        subDelay = snapshot[1] as Double
+        subScale = snapshot[2] as Double
+        subPos = snapshot[3] as Int
+        subFontSize = snapshot[4] as Int
+        subColor = snapshot[5] as String
+        subBorderColor = snapshot[6] as String
+        subBorderSize = snapshot[7] as Double
+        subShadowOffset = snapshot[8] as Double
+        subBold = snapshot[9] as Boolean
+        subItalic = snapshot[10] as Boolean
+    }
 
     // 文件选择器（加载外挂字幕）
     val subLauncher = rememberLauncherForActivityResult(
@@ -162,7 +195,7 @@ fun SubtitleSettingsPanel(viewModel: AppViewModel) {
     }
 
     LaunchedEffect(trackListJson) {
-        currentSid = mpv.getPropertyInt("sid") ?: 0
+        currentSid = withContext(Dispatchers.Default) { mpv.getPropertyInt("sid") ?: 0 }
     }
 
     PanelScaffold(
