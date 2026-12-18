@@ -1,0 +1,53 @@
+name: CI
+
+# PR/主干门禁：只跑测试，不发布、不写仓库。
+# 发布链路仍在 build.yml（其中 test 作业与本工作流保持同一套依赖与 --forked 策略）。
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一 PR/分支只保留最新一次运行，推送新提交时取消上一轮
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Run test suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install system dependencies
+        # 与 build.yml 的 test 作业一致：PySide6 需要 EGL/xcb，后端测试需要 ffmpeg 工具链
+        run: |
+          sudo apt update
+          sudo apt install -y ffmpeg libxcb-cursor0 libass-dev zlib1g-dev libjpeg-dev \
+            libegl1 libgl1 libxkbcommon-x11-0 libva2 libva-drm2 libva-x11-2 libvdpau1 \
+            liblua5.1-0 libxpresent1
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest-forked
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        # 无头 Qt 在 CI 上整场跑会偶发段错误，--forked 让每个测试独占子进程
+        run: python -m pytest -q --forked

@@ -215,12 +215,14 @@ class MpvPlayback:
                 return
 
             def _do_screenshot():
-                with self._facade._lock:
-                    if self._facade._terminated or self._facade.mpv_handle is not handle:
-                        return
+                # 校验与调用必须在同一把锁内完成：terminate() 也在锁内销毁句柄，
+                # 否则“校验通过→出锁→句柄被销毁→调用”会踩到已释放的 mpv 实例
                 try:
                     from services.mpv_common import send_command as _async_send
-                    _async_send(handle, ['screenshot-to-file', filepath, 'video'])
+                    with self._facade._lock:
+                        if self._facade._terminated or self._facade.mpv_handle is not handle:
+                            return
+                        _async_send(handle, ['screenshot-to-file', filepath, 'video'])
                 except Exception as _e:
                     logger.debug(f"unexpected error: {_e}")
             threading.Thread(target=_do_screenshot, daemon=True).start()
@@ -1231,7 +1233,12 @@ class MpvPlayback:
                 f'guangyu-render-diag-{int(time.time() * 1000)}.png',
             )
             from services.mpv_common import send_command
-            send_command(handle, ['screenshot-to-file', path, 'video'])
+            # 与缩略图线程同样的约束：句柄身份校验和调用放在同一把锁内，
+            # terminate() 在锁内销毁句柄，出锁后再调就会 UAF
+            with facade._lock:
+                if facade._terminated or facade.mpv_handle is not handle:
+                    return
+                send_command(handle, ['screenshot-to-file', path, 'video'])
             # 等 mpv 把文件写出来（最多 3 秒）
             for _ in range(30):
                 time.sleep(0.1)
@@ -2841,10 +2848,14 @@ class MpvPlayback:
                 except Exception as _e:
                     logger.debug(f"终止前处理挂起事件失败: {_e}")
 
-                try:
-                    terminate_destroy_mpv(handle)
-                except Exception as e:
-                    self._facade.logger.debug(f"销毁mpv handle失败: {e}")
+                # 销毁必须回到 _lock 内：缩略图/诊断线程的“校验句柄→调用 mpv API”
+                # 都在同一把锁里完成，锁内销毁才能保证不会有调用落在已释放的实例上。
+                # processEvents 不能放在锁内（会重入 Qt 事件循环），所以只包住销毁本身。
+                with self._facade._lock:
+                    try:
+                        terminate_destroy_mpv(handle)
+                    except Exception as e:
+                        self._facade.logger.debug(f"销毁mpv handle失败: {e}")
 
             self._facade.is_playing = False
             self._facade.is_paused = False

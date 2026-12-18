@@ -18,6 +18,25 @@ _manager = None
 _parent_widget = None
 _bridge = None
 _lock = threading.RLock()
+# 启停同步服务最多各等 8~10 秒，必须放到后台串行执行，不能占 UI 线程
+_lifecycle_lock = threading.Lock()
+
+
+def _run_lifecycle(task_name, task):
+    """把同步服务的启动/停止/重启丢到后台线程，调用方立即返回。"""
+    def _runner():
+        with _lifecycle_lock:
+            try:
+                task()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"{task_name}失败: {exc}")
+
+    threading.Thread(target=_runner, daemon=True, name='sync-lifecycle').start()
+
+
+def _start_manager(manager):
+    if not manager.start():
+        logger.error(f"局域网同步服务自动启动失败: {manager.start_error}")
 
 
 def _ensure_bridge():
@@ -134,8 +153,8 @@ def init_sync_service(config_manager, favorites_service, parent_widget=None):
         atexit.register(shutdown_sync_service)
 
     if settings.get('enabled'):
-        if not manager.start():
-            logger.error(f"局域网同步服务自动启动失败: {manager.start_error}")
+        # 启动要等监听端口/自动发现就绪，放到后台，避免卡住主窗口初始化
+        _run_lifecycle('局域网同步服务自动启动', lambda: _start_manager(manager))
     return manager
 
 
@@ -144,19 +163,26 @@ def get_sync_service():
 
 
 def apply_sync_settings(config_manager):
-    """设置页保存后立即生效；关闭时停止监听与后台同步。"""
+    """设置页保存后异步生效；关闭时停止监听与后台同步。
+
+    启停/端口变更重启都要等后台事件循环就绪（单次 8~10 秒），这里只排进
+    后台队列立即返回，避免设置页“保存”按钮把 UI 冻住。
+    """
     manager = _manager
     if manager is None:
         return
     settings = config_manager.load_sync_settings()
     if not settings.get('enabled'):
-        manager.stop()
+        _run_lifecycle('关闭局域网同步服务', manager.stop)
         return
-    if not manager.configure(
-            enabled=True,
-            port=int(settings.get('port') or 8787),
-            device_name=str(settings.get('device_name') or '')):
-        logger.warning(f"局域网同步服务启动失败: {manager.start_error}")
+    port = int(settings.get('port') or 8787)
+    device_name = str(settings.get('device_name') or '')
+
+    def _apply():
+        if not manager.configure(enabled=True, port=port, device_name=device_name):
+            logger.warning(f"局域网同步服务启动失败: {manager.start_error}")
+
+    _run_lifecycle('应用局域网同步设置', _apply)
 
 
 def shutdown_sync_service():
@@ -164,6 +190,8 @@ def shutdown_sync_service():
     if manager is None:
         return
     try:
-        manager.stop()
+        # 退出时先等排队中的启停任务跑完，避免 stop 与 start 交错
+        with _lifecycle_lock:
+            manager.stop()
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"关闭局域网同步服务失败: {exc}")
