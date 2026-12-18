@@ -146,9 +146,9 @@ class _TrayHost(QMainWindow):
 
 
 def test_tray_hides_and_restores_non_modal_dialogs(qapp, monkeypatch):
-    from mixins.tray_mixin import TrayMixin
+    from mixins.app_services_mixin import AppServicesMixin
 
-    class _Host(TrayMixin, _TrayHost):
+    class _Host(AppServicesMixin, _TrayHost):
         pass
 
     host = _Host()

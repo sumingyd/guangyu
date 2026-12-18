@@ -12,24 +12,22 @@ ensure_qt_available()
 
 from PySide6.QtWidgets import QListWidget  # noqa: E402
 
-from mixins.server_mixin import ServerMixin  # noqa: E402
-from mixins.tray_mixin import TrayMixin  # noqa: E402
-from mixins.update_mixin import UpdateMixin  # noqa: E402
+from mixins.app_services_mixin import AppServicesMixin  # noqa: E402
 from mixins.channel_browser_mixin import ChannelBrowserMixin  # noqa: E402
 from mixins.window_shell_mixin import WindowShellMixin  # noqa: E402
 from mixins.playback_view_mixin import PlaybackViewMixin  # noqa: E402
 from tests.conftest import MockMainWindow  # noqa: E402
 
 
-class _ServerTestHost(MockMainWindow, ServerMixin):
+class _ServerTestHost(MockMainWindow, AppServicesMixin):
     pass
 
 
-class _TrayTestHost(MockMainWindow, TrayMixin):
+class _TrayTestHost(MockMainWindow, AppServicesMixin):
     pass
 
 
-class _UpdateTestHost(MockMainWindow, UpdateMixin):
+class _UpdateTestHost(MockMainWindow, AppServicesMixin):
     pass
 
 
@@ -61,7 +59,7 @@ class TestServerMixin:
     def setup_method(self):
         self.host = _ServerTestHost()
 
-    @patch('mixins.server_mixin.logger')
+    @patch('mixins.app_services_mixin.logger')
     def test_auto_start_server_disabled(self, mock_logger):
         self.host.config.load_server_settings.return_value = {'auto_start': False}
         with patch('server.app.set_main_window') as mock_set, \
@@ -70,7 +68,7 @@ class TestServerMixin:
             mock_set.assert_called_once_with(self.host)
             mock_start.assert_not_called()
 
-    @patch('mixins.server_mixin.logger')
+    @patch('mixins.app_services_mixin.logger')
     def test_auto_start_server_default_off_when_key_missing(self, mock_logger):
         """Settings 里没有 auto_start 键（新用户）时不得启动服务，且需记日志。"""
         self.host.config.load_server_settings.return_value = {}
@@ -80,7 +78,7 @@ class TestServerMixin:
             mock_start.assert_not_called()
         mock_logger.info.assert_called()
 
-    @patch('mixins.server_mixin.logger')
+    @patch('mixins.app_services_mixin.logger')
     def test_auto_start_server_syncs_menu_action(self, mock_logger):
         """按用户设置启动后，菜单项文案需与实际运行状态一致。"""
         self.host.config.load_server_settings.return_value = {
@@ -95,7 +93,7 @@ class TestServerMixin:
             self.host._auto_start_server()
         self.host._server_action.setText.assert_called_once()
 
-    @patch('mixins.server_mixin.logger')
+    @patch('mixins.app_services_mixin.logger')
     def test_auto_start_server_enabled(self, mock_logger):
         self.host.config.load_server_settings.return_value = {
             'auto_start': True, 'port': 9090, 'host': '0.0.0.0'
@@ -108,13 +106,13 @@ class TestServerMixin:
             self.host._auto_start_server()
             mock_start.assert_called_once_with(host='0.0.0.0', port=9090)
 
-    @patch('mixins.server_mixin.logger')
+    @patch('mixins.app_services_mixin.logger')
     def test_auto_start_server_exception(self, mock_logger):
         self.host.config.load_server_settings.side_effect = Exception("test error")
         self.host._auto_start_server()
         mock_logger.error.assert_called_once()
 
-    @patch('mixins.server_mixin.logger')
+    @patch('mixins.app_services_mixin.logger')
     def test_toggle_server_running(self, mock_logger):
         mock_server = MagicMock()
         mock_server.is_running.return_value = True
@@ -125,7 +123,7 @@ class TestServerMixin:
             mock_stop.assert_called_once()
             self.host._server_action.setText.assert_called_once()
 
-    @patch('mixins.server_mixin.logger')
+    @patch('mixins.app_services_mixin.logger')
     def test_toggle_server_not_running(self, mock_logger):
         mock_server = MagicMock()
         mock_server.is_running.return_value = False
@@ -144,7 +142,7 @@ class TestServerMixin:
         self.host._show_server_settings()
         self.host.player_settings.assert_called_once_with('network')
 
-    @patch('mixins.server_mixin.logger')
+    @patch('mixins.app_services_mixin.logger')
     def test_open_server_api(self, mock_logger):
         mock_server = MagicMock()
         mock_server.port = 8080
@@ -155,7 +153,7 @@ class TestServerMixin:
             self.host._open_server_api()
             mock_open.assert_called_once_with('http://localhost:8080/?token=tok123')
 
-    @patch('mixins.server_mixin.logger')
+    @patch('mixins.app_services_mixin.logger')
     def test_open_server_api_when_not_running(self, mock_logger):
         """服务默认关闭时打开 API 只提示用户开启，不得打开无效链接。"""
         mock_server = MagicMock()
@@ -166,7 +164,7 @@ class TestServerMixin:
             mock_open.assert_not_called()
         self.host.status_bar.showMessage.assert_called_once()
 
-    @patch('mixins.server_mixin.logger')
+    @patch('mixins.app_services_mixin.logger')
     def test_open_server_api_exception(self, mock_logger):
         with patch('server.app.get_server', side_effect=Exception("test")):
             self.host._open_server_api()

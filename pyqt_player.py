@@ -55,14 +55,11 @@ from controllers import (  # noqa: E402
 )
 
 from utils.general_utils import calculate_adaptive_delay  # noqa: E402
-from mixins.server_mixin import ServerMixin  # noqa: E402
-from mixins.tray_mixin import TrayMixin  # noqa: E402
-from mixins.update_mixin import UpdateMixin  # noqa: E402
+from mixins.app_services_mixin import AppServicesMixin  # noqa: E402
 from mixins.channel_browser_mixin import ChannelBrowserMixin  # noqa: E402
 from mixins.window_shell_mixin import WindowShellMixin  # noqa: E402
 from mixins.playback_view_mixin import PlaybackViewMixin  # noqa: E402
 from mixins.dock_panel_mixin import DockPanelMixin  # noqa: E402
-from mixins.settings_mixin import SettingsMixin  # noqa: E402
 
 
 class _RoundedContainer(QWidget):
@@ -263,9 +260,8 @@ from services.mpv_player_service import MpvPlayerController  # noqa: E402
 
 
 class IPTVPlayer(
-    ServerMixin, TrayMixin, UpdateMixin, ChannelBrowserMixin,
-    WindowShellMixin, PlaybackViewMixin, DockPanelMixin, SettingsMixin,
-    QMainWindow
+    AppServicesMixin, ChannelBrowserMixin, WindowShellMixin,
+    PlaybackViewMixin, DockPanelMixin, QMainWindow
 ):
     epg_status_signal = Signal(str)
     channel_list_updated = Signal()
