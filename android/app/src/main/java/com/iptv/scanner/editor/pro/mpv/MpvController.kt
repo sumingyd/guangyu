@@ -901,7 +901,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
             if (frames > 0) return@Runnable
             val videoFormat = try { MPVLib.getPropertyString("video-format") ?: "" } catch (_: Throwable) { "" }
             val audioBitrate = try { MPVLib.getPropertyDouble("audio-bitrate") ?: 0.0 } catch (_: Throwable) { 0.0 }
-            val pausedForCache = try { MPVLib.getPropertyBoolean("paused-for-cache") } catch (_: Throwable) { false }
+            val pausedForCache = try { MPVLib.getPropertyBoolean("paused-for-cache") ?: false } catch (_: Throwable) { false }
             val sizeKnown = videoSizeKnown()
             val tracks = trackTypeSummary()
             postOnUiThread {

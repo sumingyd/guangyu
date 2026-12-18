@@ -486,7 +486,9 @@ private fun TvNetSpeed(modifier: Modifier = Modifier, mpv: com.iptv.scanner.edit
     val speedText by produceState<String?>(initialValue = null, tick) {
         value = withContext(Dispatchers.Default) { tvBarNetSpeedText(mpv) }
     }
-    if (speedText != null) {
+    // 委托属性无法 smart cast，先取到局部变量再判空
+    val currentSpeed = speedText
+    if (currentSpeed != null) {
         Surface(
             color = TIME_BG,
             shape = RoundedCornerShape(4.dp),
@@ -494,7 +496,7 @@ private fun TvNetSpeed(modifier: Modifier = Modifier, mpv: com.iptv.scanner.edit
             modifier = modifier.padding(bottom = 24.dp, end = 28.dp)
         ) {
             Text(
-                text = speedText,
+                text = currentSpeed,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 11.sp,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
