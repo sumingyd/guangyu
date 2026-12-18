@@ -11,11 +11,11 @@ ensure_qt_available()
 from mixins.control_panel_mixin import ControlPanelMixin
 from mixins.playlist_panel_mixin import PlaylistPanelMixin
 from mixins.window_shell_mixin import WindowShellMixin
-from mixins.progress_mixin import ProgressMixin
+from mixins.playback_view_mixin import PlaybackViewMixin
 from tests.conftest import MockMainWindow
 
 
-class _ControlPanelTestHost(MockMainWindow, ControlPanelMixin, ProgressMixin):
+class _ControlPanelTestHost(MockMainWindow, ControlPanelMixin, PlaybackViewMixin):
     pass
 
 
