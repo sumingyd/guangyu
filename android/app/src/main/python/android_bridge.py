@@ -33,6 +33,54 @@ def _log(msg, level='I'):
     _ab_logger.log(py_level, msg)
 
 
+def _install_exception_hooks():
+    """把 Python 侧未捕获异常写入 app.log。
+
+    背景：Chaquopy 调用只把结果/异常转成字符串回传给 Kotlin，Python 线程或
+    回调里漏出去的异常默认只打到 stderr（logcat 的 python 标签），用户导出的
+    app.log 里完全看不到栈。这里接管两类未捕获异常，保证现场日志自带 traceback：
+    - 主线程/直接调用：sys.excepthook
+    - 后台线程：threading.excepthook（Python 3.8+）
+    装完仍会调用原 hook，不改变原有崩溃行为。
+    """
+    def _record(exc_type, exc, tb, where):
+        try:
+            _ab_logger.critical(
+                f'未捕获异常（{where}）: {exc_type.__name__}: {exc}',
+                exc_info=(exc_type, exc, tb),
+            )
+        except Exception:
+            pass
+
+    def _sys_hook(exc_type, exc, tb):
+        _record(exc_type, exc, tb, 'main')
+        sys.__excepthook__(exc_type, exc, tb)
+
+    try:
+        sys.excepthook = _sys_hook
+    except Exception as e:
+        _log(f'install sys.excepthook failed: {e}', 'W')
+
+    try:
+        import threading
+
+        previous_thread_hook = getattr(threading, 'excepthook', None)
+
+        def _thread_hook(args):
+            name = getattr(getattr(args, 'thread', None), 'name', '?')
+            _record(args.exc_type, args.exc_value, args.exc_traceback, f'thread={name}')
+            if previous_thread_hook is not None:
+                previous_thread_hook(args)
+
+        if previous_thread_hook is not None:
+            threading.excepthook = _thread_hook
+    except Exception as e:
+        _log(f'install threading.excepthook failed: {e}', 'W')
+
+
+_install_exception_hooks()
+
+
 def _setup_android_paths(ext_files_dir='', files_dir='', native_lib_dir='',
                          public_root='', private_root=''):
     """设置 Android 数据根目录（IPTV_DATA_DIR 环境变量）与子目录布局。
