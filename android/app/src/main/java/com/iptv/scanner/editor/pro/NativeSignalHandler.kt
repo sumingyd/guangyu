@@ -2,6 +2,7 @@ package com.iptv.scanner.editor.pro
 
 import android.content.Context
 import android.util.Log
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import java.io.File
 
 /**
@@ -38,9 +39,12 @@ object NativeSignalHandler {
             installed = nativeInstall(dir.absolutePath, extDir?.absolutePath ?: "")
             Log.i(TAG, "native signal handler installed=$installed, dir=${dir.absolutePath}, " +
                 "externalDir=${extDir?.absolutePath ?: "unavailable"}")
+            TraceLog.event("native", "信号处理器安装结果 installed=$installed dir=${dir.absolutePath}")
         } catch (e: Throwable) {
             // 该 ABI 没有打进 libcrashhandler（如模拟器 x86）时静默跳过，不影响启动
             Log.w(TAG, "native signal handler unavailable: ${e.message}")
+            // 容器里 so 加载失败很常见：必须让现场日志知道「native 崩溃没有取证能力」
+            TraceLog.warn("native", "信号处理器不可用（native 崩溃将缺少 backtrace）: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
