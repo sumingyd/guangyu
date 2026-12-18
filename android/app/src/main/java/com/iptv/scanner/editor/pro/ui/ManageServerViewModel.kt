@@ -147,7 +147,12 @@ internal fun AppViewModel.showControlsAutoHide() {
             // 暂停或缓冲中保持显示：用户暂停后底栏突然消失会找不到继续播放入口
             val current = mpv
             if (current.paused.value) return@launch
-            if ((current as? MpvSpecificPlayer)?.getPropertyBoolean("paused-for-cache") == true) return@launch
+            // paused-for-cache 是同步 JNI：自动隐藏定时器跑在 Main，
+            // 放到 Default 读，避免底栏自动收起时和 4K 解码抢主线程。
+            val pausedForCache = withContext(Dispatchers.Default) {
+                (current as? MpvSpecificPlayer)?.getPropertyBoolean("paused-for-cache") == true
+            }
+            if (pausedForCache) return@launch
             _controlsVisible.value = false
             // 进度模式与底栏一起收起，下次唤醒回到常规底栏
             _tvProgressOnly.value = false

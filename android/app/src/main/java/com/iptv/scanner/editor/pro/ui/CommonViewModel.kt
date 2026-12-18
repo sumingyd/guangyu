@@ -219,9 +219,10 @@ internal fun AppViewModel.autoLoadLyricsForCurrentFile() {
     }
     // mpv 还没切到这首时，metadata 要么仍是上一首、要么刚被清空，
     // 此时只清空显示，不占已读标记，等 FILE_LOADED 后的下一次调用再读。
-    if (!isMpvLoadedUrl(url)) return
     viewModelScope.launch {
         val text = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            // path 检查也放 IO：isMpvLoadedUrl 内部是同步 JNI getPropertyString
+            if (!isMpvLoadedUrl(url)) return@withContext null
             readEmbeddedLyrics(url) ?: readSiblingLrc(url)
         }
         // 读取期间又换曲：丢弃过期结果
