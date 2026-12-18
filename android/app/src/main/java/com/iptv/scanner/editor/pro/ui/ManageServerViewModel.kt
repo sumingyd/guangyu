@@ -38,6 +38,7 @@ import com.iptv.scanner.editor.pro.data.ScanResult
 import com.iptv.scanner.editor.pro.data.ScanStatus
 import com.iptv.scanner.editor.pro.data.SubtitleItem
 import com.iptv.scanner.editor.pro.data.UserPrefs
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import com.iptv.scanner.editor.pro.mpv.MpvController
 import com.iptv.scanner.editor.pro.player.CatchupHelper
 import com.iptv.scanner.editor.pro.player.CatchupProgram
@@ -269,7 +270,12 @@ internal fun AppViewModel.toggleAboutPanel() {
 /** 读取 Python 端解析出的真实数据目录（设置/关于页展示用） */
 internal fun AppViewModel.refreshStorageInfo() {
     viewModelScope.launch {
-        repository.getStorageInfo().onSuccess { _storageInfo.value = it }
+        repository.getStorageInfo()
+            .onSuccess { _storageInfo.value = it }
+            .onFailure {
+                // 存储路径解析失败会让用户看到错误的目录/权限状态，必须留痕
+                TraceLog.warn("storage", "读取存储信息失败: ${it.javaClass.simpleName}: ${it.message?.take(200)}")
+            }
     }
 }
 
@@ -480,6 +486,8 @@ internal fun AppViewModel.downloadAndInstallApk(url: String, digest: String?) {
                         DownloadManager.STATUS_FAILED -> {
                             val reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
                             Log.e(AppViewModel.TAG, "downloadAndInstallApk: download failed, reason=$reason")
+                            // 更新下载失败是用户会主动反馈的问题：错误码要能落到 app.log
+                            TraceLog.error("update", "APK 下载失败 reason=$reason target=${apkFile.absolutePath}")
                             _apkDownloadState.value = ApkDownloadState.Error("下载失败（错误码 $reason）")
                             unregisterApkDownloadReceiver(app)
                             apkDownloadId = -1L
@@ -517,6 +525,7 @@ internal fun AppViewModel.installDownloadedApk() {
             AppViewModel.TAG,
             "installDownloadedApk: digest mismatch, expected=$expected actual=$actual"
         )
+        TraceLog.error("update", "APK 摘要校验失败，安装中止 expected=${expected.take(16)}... actual=${actual.take(16)}...")
         _apkDownloadState.value = ApkDownloadState.Error("APK 校验失败，安装已中止")
         return
     }

@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import com.chaquo.python.Python
 import com.iptv.scanner.editor.pro.MainActivityCompose
 import com.iptv.scanner.editor.pro.R
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 
 /**
  * 局域网同步前台服务。
@@ -39,6 +40,7 @@ class SyncService : Service() {
         } catch (e: Throwable) {
             // Android 14+ 在后台或权限不足时可能拒绝 dataSync 前台服务
             Log.e(TAG, "startForeground failed", e)
+            TraceLog.error("lan_sync", "前台服务启动失败（系统拒绝 dataSync？）: ${e.javaClass.simpleName}: ${e.message?.take(200)}")
             stopSelf()
             return
         }
@@ -49,16 +51,23 @@ class SyncService : Service() {
                 setReferenceCounted(false)
                 acquire()
             }
+            if (multicastLock == null) {
+                // 没有多播锁时设备发现会静默失效，表现为"搜不到对方"
+                TraceLog.warn("lan_sync", "多播锁不可用（WifiManager 为空），局域网发现可能收不到广播")
+            }
         } catch (e: Throwable) {
             Log.w(TAG, "acquire multicast lock failed", e)
+            TraceLog.warn("lan_sync", "多播锁申请失败，局域网发现可能收不到广播: ${e.javaClass.simpleName}: ${e.message?.take(200)}")
         }
         // Chaquopy 调用是阻塞的，不能占用主线程
         Thread {
             try {
                 Python.getInstance().getModule("android_bridge").callAttr("start_lan_sync")
+                TraceLog.event("lan_sync", "局域网同步已启动")
             } catch (e: Throwable) {
                 // 启动失败不能继续挂着“正在同步”的前台通知：停服务并撤通知。
                 Log.e(TAG, "start_lan_sync failed, stopping service", e)
+                TraceLog.error("lan_sync", "start_lan_sync 失败，已停止前台服务: ${e.javaClass.simpleName}: ${e.message?.take(300)}")
                 stopSelf()
             }
         }.start()
@@ -82,6 +91,7 @@ class SyncService : Service() {
                 Python.getInstance().getModule("android_bridge").callAttr("stop_lan_sync")
             } catch (e: Throwable) {
                 Log.e(TAG, "stop_lan_sync failed", e)
+                TraceLog.warn("lan_sync", "stop_lan_sync 失败（进程可能残留监听端口）: ${e.javaClass.simpleName}: ${e.message?.take(200)}")
             }
         }.start()
         stopForeground(Service.STOP_FOREGROUND_REMOVE)

@@ -106,7 +106,11 @@ internal fun AppViewModel.loadSources() {
     viewModelScope.launch {
         val result = withContext(Dispatchers.IO) { repository.getSources() }
         result.onSuccess { _sources.value = it }
-            .onFailure { showOsd("加载订阅源失败", it.message ?: "") }
+            .onFailure {
+                // 之前只弹 OSD：用户反馈"订阅源列表空了"时日志里没有任何线索
+                TraceLog.error("subscription", "加载订阅源失败: ${it.javaClass.simpleName}: ${it.message?.take(300)}")
+                showOsd("加载订阅源失败", it.message ?: "")
+            }
     }
 }
 
@@ -114,7 +118,10 @@ internal fun AppViewModel.loadEpgSources() {
     viewModelScope.launch {
         val result = withContext(Dispatchers.IO) { repository.getEpgSources() }
         result.onSuccess { _epgSources.value = it }
-            .onFailure { showOsd("加载 EPG 源失败", it.message ?: "") }
+            .onFailure {
+                TraceLog.error("epg", "加载 EPG 源失败: ${it.javaClass.simpleName}: ${it.message?.take(300)}")
+                showOsd("加载 EPG 源失败", it.message ?: "")
+            }
     }
 }
 
@@ -266,10 +273,13 @@ internal fun AppViewModel.reloadSources(auto: Boolean = false) {
                 pollSourceStatus(auto = auto)
             } else {
                 _sourceLoading.value = false
+                // 桥端返回"未启动"没有任何错误信息：必须记录，否则只剩一句 OSD
+                TraceLog.error("subscription", "订阅源重载未启动（auto=$auto，Python 返回 false）")
                 if (!auto) showOsd("订阅源重载失败")
             }
         }.onFailure {
             _sourceLoading.value = false
+            TraceLog.error("subscription", "订阅源重载请求失败: ${it.javaClass.simpleName}: ${it.message?.take(300)}")
             if (!auto) showOsd("重载失败", it.message ?: "")
         }
     }
@@ -297,6 +307,7 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
             val startTime = System.currentTimeMillis()
             while (isActive) {
                 if (System.currentTimeMillis() - startTime > 120_000L) {
+                    TraceLog.warn("epg", "EPG 重载超时(120s)，lastUpdate 未落盘")
                     if (notify) showOsd("EPG 解析超时", "请检查 EPG 源地址是否可达")
                     loadEpgSources()
                     return@launch
@@ -311,7 +322,10 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
             rebuildEpgState()
             loadEpgSources()
         }
-            .onFailure { if (notify) showOsd("EPG 重载失败", it.message ?: "") }
+            .onFailure {
+                TraceLog.error("epg", "EPG 重载失败: ${it.javaClass.simpleName}: ${it.message?.take(300)}")
+                if (notify) showOsd("EPG 重载失败", it.message ?: "")
+            }
     }
 }
 
