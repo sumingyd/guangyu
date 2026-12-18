@@ -17,9 +17,7 @@ from mixins.tray_mixin import TrayMixin  # noqa: E402
 from mixins.update_mixin import UpdateMixin  # noqa: E402
 from mixins.channel_browser_mixin import ChannelBrowserMixin  # noqa: E402
 from mixins.window_shell_mixin import WindowShellMixin  # noqa: E402
-from mixins.progress_mixin import ProgressMixin  # noqa: E402
-from mixins.playback_mixin import PlaybackMixin  # noqa: E402
-from mixins.epg_mixin import EpgMixin  # noqa: E402
+from mixins.playback_view_mixin import PlaybackViewMixin  # noqa: E402
 from tests.conftest import MockMainWindow  # noqa: E402
 
 
@@ -47,15 +45,15 @@ class _PanelTestHost(MockMainWindow, WindowShellMixin):
     pass
 
 
-class _ProgressTestHost(MockMainWindow, ProgressMixin):
+class _ProgressTestHost(MockMainWindow, PlaybackViewMixin):
     pass
 
 
-class _PlaybackTestHost(MockMainWindow, PlaybackMixin):
+class _PlaybackTestHost(MockMainWindow, PlaybackViewMixin):
     pass
 
 
-class _EpgTestHost(MockMainWindow, EpgMixin):
+class _EpgTestHost(MockMainWindow, PlaybackViewMixin):
     pass
 
 
