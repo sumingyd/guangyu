@@ -18,6 +18,8 @@ import com.chaquo.python.android.PyApplication
 import com.iptv.scanner.editor.pro.data.GithubProxy
 import com.iptv.scanner.editor.pro.data.GithubProxyRuntime
 import com.iptv.scanner.editor.pro.data.LogoFailureReporter
+import com.iptv.scanner.editor.pro.diagnostics.DeviceProfile
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import org.acra.ACRA
 import org.acra.config.CoreConfigurationBuilder
 import org.acra.data.StringFormat
@@ -61,6 +63,9 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
 
+        // 关键事件落盘（app.log）：必须在其他初始化之前，后续任何一步失败都能留下记录
+        TraceLog.init(this)
+
         // 本地 content:// 媒体以 fd 直接交给 mpv（零拷贝），需要进程级 Context
         com.iptv.scanner.editor.pro.player.LocalMediaStreams.init(this)
 
@@ -78,7 +83,11 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
             Log.i(TAG, "ACRA initialized")
         } catch (e: Exception) {
             Log.e(TAG, "ACRA initialization failed", e)
+            TraceLog.warn("startup", "ACRA 初始化失败: ${e.javaClass.simpleName}: ${e.message}")
         }
+
+        // Java 未捕获异常也要进 app.log：ACRA 只写自己的报告目录，用户导出的日志里看不到
+        installUncaughtExceptionTracer()
 
         // 初始化原生崩溃日志收集（SIGSEGV 等）
         try {
@@ -110,6 +119,29 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
 
         // 检查上次崩溃报告
         checkLastCrashReport()
+
+        // 设备能力快照（异步、每次进程一次）：机型/ABI/GLES/硬解能力，用于判断
+        // 「容器或转译层缺能力」与「代码问题」，避免现场日志里没有设备信息
+        DeviceProfile.logOnce(this)
+    }
+
+    /**
+     * 包装默认未捕获异常处理器：先同步写一条 app.log，再交给原处理器（ACRA）。
+     * 用同步写，保证进程被杀前日志已经落盘。
+     */
+    private fun installUncaughtExceptionTracer() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                TraceLog.errorBlocking(
+                    "crash",
+                    "Java 未捕获异常 thread=${thread.name}",
+                    throwable
+                )
+            } catch (_: Throwable) {
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
     }
 
     // -----------------------------------------------------------------
@@ -139,10 +171,12 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
                 throw java.io.IOException("rename model.bin.tmp failed")
             }
             Log.i(TAG, "AV3A model.bin copied to filesDir (${model.length()} bytes)")
+            TraceLog.event("dependency", "AV3A model.bin 就绪 bytes=${model.length()}")
         } catch (e: Exception) {
             // assets 中无 model.bin（旧版构建流程）或拷贝失败：
             // 仅影响 AV3A 音频解码，不阻塞应用启动
             Log.w(TAG, "copyAv3aModelIfNeeded failed (AV3A audio unavailable)", e)
+            TraceLog.warn("dependency", "AV3A model.bin 不可用: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
@@ -262,6 +296,7 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
                 val loader = applicationContext.imageLoader
                 loader.memoryCache?.clear()
                 Log.w(TAG, "onTrimMemory: cleared Coil memory cache (RUNNING_CRITICAL)")
+                TraceLog.warn("memory", "系统内存紧张（RUNNING_CRITICAL），已清空内存缓存")
             }
             TRIM_MEMORY_MODERATE, TRIM_MEMORY_COMPLETE -> {
                 // 应用在后台且系统需要回收内存：只清内存缓存。清磁盘缓存会导致
@@ -272,6 +307,8 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
                 // 后台低内存回收不是硬解崩溃：先标记非播放中，
                 // 避免下次启动把系统回收误判成 MediaCodec 崩溃而拉黑硬解。
                 NativeCrashLogger.setPlaybackActive(this, false)
+                // 容器/低内存设备上进程常在这里被回收：留一条记录区分「被杀」与「崩溃」
+                TraceLog.warn("memory", "后台内存回收回调 level=$level（播放标记已置为未播放）")
             }
         }
 

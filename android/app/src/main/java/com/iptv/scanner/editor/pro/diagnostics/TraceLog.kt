@@ -1,0 +1,158 @@
+package com.iptv.scanner.editor.pro.diagnostics
+
+import android.content.Context
+import android.util.Log
+import com.iptv.scanner.editor.pro.data.AppStorage
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+/**
+ * 关键事件落盘（写入与 Python 共用的 app.log）。
+ *
+ * 背景：Android 端播放链路（libmpv / MediaCodec / VO）的日志原本只走 logcat，
+ * 而用户能导出的只有 Python 侧的 app.log，导致「播放中闪退」在现场日志里看不到
+ * 任何起播/首帧/解码初始化信息。这里把少量关键节点直接追加到 app.log，
+ * 位置与 Python 的 `utils.app_paths.get_log_dir()` 一致（AppStorage.logFile）。
+ *
+ * 使用约定（控制噪音）：
+ * - 只记录「状态变化」：起播、换台、首帧、回退降档、初始化结果、失败原因；
+ * - 不要放进循环、属性回调、每帧回调里；
+ * - 播放地址统一经 [redactUrl] 脱敏后再落盘。
+ *
+ * 写盘异步（单线程 + 有界队列），不会阻塞播放线程；崩溃取证场景用
+ * [errorBlocking] 同步写，保证进程被杀前日志已经落到文件。
+ */
+object TraceLog {
+    private const val TAG = "TraceLog"
+
+    /** 与 Python logging 的 `%(name)s` 对齐，便于一眼区分 Kotlin 侧事件 */
+    private const val LOGGER_NAME = "playback"
+
+    private const val QUEUE_CAPACITY = 64
+
+    /** 单行最大长度，避免超大异常栈把 app.log 撑爆（Python 侧 5MB 轮转） */
+    private const val MAX_MESSAGE_CHARS = 4000
+
+    private val writeLock = Any()
+
+    private val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+
+    private val executor = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(QUEUE_CAPACITY),
+        { r -> Thread(r, "trace-log").apply { isDaemon = true } },
+        // 队列满时丢最旧的：宁可少记几条事件，也不能阻塞播放线程
+        ThreadPoolExecutor.DiscardOldestPolicy()
+    )
+
+    @Volatile
+    private var logFile: File? = null
+
+    @Volatile
+    private var appendErrorLogged = false
+
+    /** 在 Application.onCreate 里调用一次；之后所有事件写入同一个 app.log */
+    fun init(context: Context) {
+        if (logFile != null) return
+        val file = try {
+            AppStorage.logFile(context.applicationContext)
+        } catch (t: Throwable) {
+            Log.w(TAG, "resolve app.log failed: ${t.message}")
+            null
+        }
+        logFile = file
+        event("trace", "TraceLog 就绪 file=${file?.absolutePath ?: "unavailable"}")
+    }
+
+    fun event(tag: String, message: String, url: String = "") =
+        write('I', tag, message, url, blocking = false)
+
+    fun warn(tag: String, message: String, url: String = "") =
+        write('W', tag, message, url, blocking = false)
+
+    fun error(tag: String, message: String, url: String = "") =
+        write('E', tag, message, url, blocking = false)
+
+    /**
+     * 同步写入（不走队列）。仅用于进程即将终止的场景：
+     * Java 未捕获异常、native 信号取证后的收尾等。
+     */
+    fun errorBlocking(tag: String, message: String, throwable: Throwable? = null) {
+        val detail = if (throwable == null) {
+            message
+        } else {
+            "$message\n${throwable.javaClass.name}: ${throwable.message}\n${throwable.stackTraceToString()}"
+        }
+        write('E', tag, detail, url = "", blocking = true)
+    }
+
+    private fun write(level: Char, tag: String, message: String, url: String, blocking: Boolean) {
+        val file = logFile ?: return
+        val raw = buildString {
+            append('[').append(tag).append("] ").append(message)
+            if (url.isNotEmpty()) {
+                append(" url=").append(redactUrl(url))
+            }
+        }
+        // 超长时保留尾部：崩溃/错误原因通常在末尾
+        val text = if (raw.length > MAX_MESSAGE_CHARS) {
+            "...(truncated)...\n" + raw.substring(raw.length - MAX_MESSAGE_CHARS)
+        } else {
+            raw
+        }
+        val line = "${timestamp()} - $LOGGER_NAME - ${levelName(level)} - $text\n"
+        if (blocking) {
+            append(file, line)
+        } else {
+            executor.execute { append(file, line) }
+        }
+    }
+
+    private fun levelName(level: Char): String = when (level) {
+        'E' -> "ERROR"
+        'W' -> "WARNING"
+        'D' -> "DEBUG"
+        else -> "INFO"
+    }
+
+    /** SimpleDateFormat 非线程安全：调用方可能来自播放、UI、信号收尾等多个线程 */
+    private fun timestamp(): String = synchronized(timeFormat) { timeFormat.format(Date()) }
+
+    private fun append(file: File, line: String) {
+        try {
+            synchronized(writeLock) {
+                file.parentFile?.mkdirs()
+                file.appendText(line, Charsets.UTF_8)
+            }
+        } catch (t: Throwable) {
+            if (!appendErrorLogged) {
+                appendErrorLogged = true
+                Log.w(TAG, "append app.log failed: ${t.message}")
+            }
+        }
+    }
+
+    /**
+     * 播放地址脱敏，规则与 Python 的 `utils.general_utils.redact_url` 一致：
+     * 带账号/密码的 URL 只保留 scheme://host[:port]/path，丢掉 userinfo 与查询串。
+     */
+    fun redactUrl(raw: String): String {
+        if (raw.isEmpty()) return raw
+        return try {
+            val uri = java.net.URI(raw)
+            if (uri.userInfo == null) {
+                raw
+            } else {
+                val port = if (uri.port > 0) ":${uri.port}" else ""
+                "${uri.scheme}://${uri.host ?: ""}$port${uri.rawPath ?: ""}"
+            }
+        } catch (_: Throwable) {
+            raw
+        }
+    }
+}

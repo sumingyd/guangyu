@@ -8,6 +8,7 @@ import android.os.Build
 import android.util.Log
 import com.iptv.scanner.editor.pro.data.UserPrefs
 import com.iptv.scanner.editor.pro.data.store.PlayerSettingsStore
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -129,10 +130,24 @@ object NativeCrashLogger {
             }
             val sessionStart = content.substringAfter("start=", "")
                 .substringBefore("|").trim().toLongOrNull() ?: 0L
+            val lastHwdec = content.substringAfter("hwdec=", "").substringBefore("|").trim()
+            val lastVo = content.substringAfter("vo=", "").substringBefore("|").trim()
+
+            // 先落一条「上次没有正常退出」的现场：即使后续拿不到原生证据，
+            // 也能从 app.log 区分「播放中进程消失」与「用户正常退出」
+            TraceLog.warn(
+                "session",
+                "上次会话未正常退出 playing=$playingFlag vo=${lastVo.ifEmpty { "?" }} " +
+                    "hwdec=${lastHwdec.ifEmpty { "?" }} start=$sessionStart"
+            )
 
             if (!hasNativeSignalEvidence(context, sessionStart)) {
                 Log.i(TAG, "previous session ended without native signal evidence " +
                     "(playing=$playingFlag), skip crash report and hwdec blacklist")
+                TraceLog.warn(
+                    "session",
+                    "无原生信号证据（非 native crash：可能是 ANR 后被关闭、容器/系统回收或 Java 异常），跳过崩溃报告与硬解黑名单"
+                )
                 return
             }
 
@@ -142,13 +157,14 @@ object NativeCrashLogger {
             if (playingFlag == "0") {
                 // 崩溃时并不在播放：硬解没有参与，拉黑硬解没有依据
                 Log.i(TAG, "native crash happened while idle, keep crash report but skip hwdec blacklist")
+                TraceLog.error("crash", "native 崩溃发生在未播放状态，已保留报告但不拉黑硬解")
                 return
             }
 
             // 上次会话是硬解：说明该 vo+hwdec 组合导致原生崩溃，
             // 加入设备黑名单（按组合记录），本次会话强制软解（用户手动切回硬解时解除）
-            val crashedHwdec = content.substringAfter("hwdec=", "").substringBefore("|").trim()
-            val crashedVo = content.substringAfter("vo=", "").substringBefore("|").trim()
+            val crashedHwdec = lastHwdec
+            val crashedVo = lastVo
             if (crashedHwdec.isNotEmpty() && crashedHwdec != "no") {
                 // 直接写 SharedPreferences：此时 UserPrefs 门面尚未 init
                 p.edit()
@@ -170,6 +186,10 @@ object NativeCrashLogger {
                     .apply()
                 Log.w(TAG, "previous session crashed with vo=${crashedVo.ifEmpty { "?" }} " +
                     "hwdec=$crashedHwdec, this combo blacklisted for this device")
+                TraceLog.warn(
+                    "crash",
+                    "已按原生崩溃证据拉黑硬解组合 vo=${crashedVo.ifEmpty { "?" }} hwdec=$crashedHwdec（本次会话起强制软解）"
+                )
             }
         } catch (e: Exception) {
             Log.w(TAG, "checkPreviousCrash failed: ${e.message}")
@@ -320,6 +340,7 @@ object NativeCrashLogger {
 
             crashFile.writeText(report)
             Log.i(TAG, "Crash report saved: ${crashFile.absolutePath}")
+            TraceLog.error("crash", "native 崩溃报告已保存: ${crashFile.absolutePath}")
 
             // 镜像一份到外部私有目录：设备无 root 时 getFilesDir() 读不到，
             // 外部目录可以直接 `adb pull /sdcard/Android/data/<包名>/files/crash-reports/`
@@ -551,6 +572,8 @@ object NativeCrashLogger {
     fun markCleanExit(context: Context) {
         try {
             File(context.filesDir, SESSION_FILE).writeText("false")
+            // 正常退出也留一条：下次启动看到「未正常退出但没有本条」才能确定是异常终止
+            TraceLog.event("session", "会话正常退出")
         } catch (e: Exception) {
             Log.w(TAG, "markCleanExit failed: ${e.message}")
         }
