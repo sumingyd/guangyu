@@ -77,9 +77,48 @@ def test_degrade_switches_once_and_notifies():
     ctrl._degrade_on_buffering(current)
     ctrl._degrade_on_buffering(current)
 
-    ctrl.play_channel.assert_called_once_with(backup)
+    ctrl.play_channel.assert_called_once_with(backup, auto=True)
     assert ctrl._auto_degraded_urls == {'http://a'}
     assert any('更低码率' in m for m in host.messages)
+
+
+def test_user_replay_of_degraded_url_rearms_degrade():
+    """用户显式点回已自动降级的 1080P 线路后，必须重新评估降级。"""
+    current = _channel('CCTV1', 'http://a', '1920x1080')
+    backup = _channel('CCTV1', 'http://b', '720x576')
+    ctrl, _ = _make([current, backup])
+    ctrl._do_play_channel = MagicMock()
+    # 上一轮已经自动降级到 576P：进程级记忆同时记住了“已降级”和“已试过”
+    ctrl.current_channel = backup
+    ctrl._auto_degraded_urls = {'http://a'}
+    ctrl._tried_urls = {'http://a', 'http://b'}
+
+    ctrl.play_channel(current)
+
+    # 用户主动重播：清空上一轮记忆，允许新一轮再次判定
+    assert ctrl._auto_degraded_urls == set()
+    assert ctrl._tried_urls == set()
+
+    # 模拟本轮再次持续缓冲：应重新降级（修复前这里会被记忆挡住）
+    ctrl._is_switching = False
+    ctrl._degrade_on_buffering(current)
+    ctrl._do_play_channel.assert_called_with(backup)
+
+
+def test_auto_degrade_switch_does_not_reset_own_memory():
+    """自动降级自身触发的换线不能被当成“用户重播”而清掉记录（否则会来回循环）。"""
+    current = _channel('CCTV1', 'http://a', '1920x1080')
+    backup = _channel('CCTV1', 'http://b', '720x576')
+    ctrl, _ = _make([current, backup])
+    ctrl._do_play_channel = MagicMock()
+    ctrl.current_channel = current
+    ctrl._auto_degraded_urls = {'http://a'}
+    ctrl._tried_urls = {'http://a'}
+
+    ctrl.play_channel(backup, auto=True)
+
+    assert ctrl._auto_degraded_urls == {'http://a'}
+    assert 'http://b' not in ctrl._tried_urls
 
 
 def test_sustained_buffering_triggers_degrade(monkeypatch):
@@ -105,4 +144,4 @@ def test_sustained_buffering_triggers_degrade(monkeypatch):
     clock['now'] = 120.0
     ctrl._tick_buffer_watch()
     assert ctrl.play_channel.call_count == 1
-    ctrl.play_channel.assert_called_once_with(backup)
+    ctrl.play_channel.assert_called_once_with(backup, auto=True)
