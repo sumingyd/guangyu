@@ -40,6 +40,11 @@ object TraceLog {
 
     private val writeLock = Any()
 
+    /** 限流时间戳：key -> 上次落盘时刻（毫秒） */
+    private val throttleMarks = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private const val THROTTLE_WINDOW_MS = 60_000L
+
     private val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
 
     private val executor = ThreadPoolExecutor(
@@ -77,6 +82,28 @@ object TraceLog {
 
     fun error(tag: String, message: String, url: String = "") =
         write('E', tag, message, url, blocking = false)
+
+    fun warnThrottled(tag: String, key: String, message: String) =
+        writeThrottled('W', tag, key, message)
+
+    fun errorThrottled(tag: String, key: String, message: String) =
+        writeThrottled('E', tag, key, message)
+
+    /**
+     * 同一 [key] 在 [THROTTLE_WINDOW_MS] 内只落一条。
+     *
+     * 用于可能被分页/轮询/重试反复触发的失败路径（例如每次 getChannels 都失败）：
+     * 首次失败完整记录，后续同 key 失败合并，既不丢现场也不刷满 app.log。
+     */
+    private fun writeThrottled(level: Char, tag: String, key: String, message: String) {
+        val now = System.currentTimeMillis()
+        val lastLogged = throttleMarks[key]
+        if (lastLogged != null && now - lastLogged < THROTTLE_WINDOW_MS) return
+        throttleMarks[key] = now
+        // key 按入口函数/存储键生成，数量有限；超阈值时清空，避免无界增长
+        if (throttleMarks.size > 128) throttleMarks.clear()
+        write(level, tag, message, url = "", blocking = false)
+    }
 
     /**
      * 同步写入（不走队列）。仅用于进程即将终止的场景：

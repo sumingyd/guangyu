@@ -1,6 +1,7 @@
 package com.iptv.scanner.editor.pro.data.store
 
 import android.content.SharedPreferences
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import org.json.JSONArray
 
 /**
@@ -40,7 +41,13 @@ class FavoriteStore(private val prefs: SharedPreferences) {
     // 批量恢复用 commit()（同步写入）保证一致性，避免恢复过程中崩溃丢失数据
     fun setFavorites(favorites: Set<Int>) {
         synchronized(this) {
-            prefs.edit().putString(KEY_FAVORITES, JSONArray(favorites.toList()).toString()).commit()
+            val ok = prefs.edit()
+                .putString(KEY_FAVORITES, JSONArray(favorites.toList()).toString())
+                .commit()
+            if (!ok) {
+                // commit 同步写失败：本次收藏会在重启后丢失，必须留痕
+                TraceLog.error("store", "收藏写入失败 favorites: SharedPreferences.commit=false, size=${favorites.size}")
+            }
             favoritesCache = favorites.toMutableSet()
         }
     }
@@ -96,6 +103,11 @@ class FavoriteStore(private val prefs: SharedPreferences) {
                 arr.optString(idx, "").takeIf { it.isNotEmpty() }
             }
         } catch (e: Exception) {
+            // 数据被写坏时原先静默返回空集：界面表现为"收藏全没了"却查不到原因
+            TraceLog.warnThrottled(
+                "store", "parse:favorites_urls",
+                "收藏(URL)解析失败，按空集处理: ${e.javaClass.simpleName}: ${e.message?.take(200)}"
+            )
             emptyList()
         }
     }
@@ -108,6 +120,10 @@ class FavoriteStore(private val prefs: SharedPreferences) {
                 arr.optInt(idx, -1).takeIf { it >= 0 }
             }
         } catch (e: Exception) {
+            TraceLog.warnThrottled(
+                "store", "parse:favorites",
+                "收藏(idx)解析失败，按空集处理: ${e.javaClass.simpleName}: ${e.message?.take(200)}"
+            )
             emptyList()
         }
     }

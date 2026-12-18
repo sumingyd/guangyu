@@ -1,6 +1,7 @@
 package com.iptv.scanner.editor.pro.data.store
 
 import android.content.SharedPreferences
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -48,6 +49,10 @@ class MusicQueueStore(private val prefs: SharedPreferences) {
                 positionMs = obj.optLong("position_ms", 0L).coerceAtLeast(0L),
             )
         } catch (_: Throwable) {
+            TraceLog.warnThrottled(
+                "store", "parse:music_queue",
+                "音乐队列快照解析失败，按无快照处理"
+            )
             null
         }
     }
@@ -63,7 +68,12 @@ class MusicQueueStore(private val prefs: SharedPreferences) {
                 .put("position_ms", snapshot.positionMs)
                 .put("updated_at", System.currentTimeMillis())
             prefs.edit().putString(KEY_STATE, obj.toString()).apply()
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            // 原先完全静默：队列保存失败时用户只看到"下次启动队列没了"
+            TraceLog.warnThrottled(
+                "store", "save:music_queue",
+                "音乐队列保存失败: ${e.javaClass.simpleName}: ${e.message?.take(200)}"
+            )
         }
     }
 

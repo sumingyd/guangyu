@@ -2,6 +2,7 @@ package com.iptv.scanner.editor.pro.data.store
 
 import android.content.SharedPreferences
 import com.iptv.scanner.editor.pro.data.BookmarkItem
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -122,6 +123,10 @@ class BookmarkStore(private val prefs: SharedPreferences) {
                 }
             }
         } catch (e: Exception) {
+            TraceLog.warnThrottled(
+                "store", "parse:bookmarks",
+                "书签解析失败，按空表处理: ${e.javaClass.simpleName}: ${e.message?.take(200)}"
+            )
             emptyMap()
         }
     }

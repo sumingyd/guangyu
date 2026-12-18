@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import android.util.Log
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import java.io.File
 
 /**
@@ -70,12 +71,22 @@ object AppStorage {
     /** 目录是否真实可写（权限声明与实际挂载可能不一致，必须写探针验证） */
     fun isWritable(dir: File): Boolean {
         return try {
-            if (!dir.exists() && !dir.mkdirs()) return false
+            if (!dir.exists() && !dir.mkdirs()) {
+                TraceLog.warnThrottled(
+                    "storage", "mkdir:${dir.absolutePath}",
+                    "创建目录失败（权限/只读挂载？）: ${dir.absolutePath}"
+                )
+                return false
+            }
             val probe = File(dir, ".write_probe")
             probe.writeText("")
             probe.delete()
             true
         } catch (e: Exception) {
+            TraceLog.warnThrottled(
+                "storage", "writable:${dir.absolutePath}",
+                "写探针失败 ${dir.absolutePath}: ${e.javaClass.simpleName}: ${e.message?.take(200)}"
+            )
             false
         }
     }
@@ -83,7 +94,20 @@ object AppStorage {
     /** 当前实际使用的根目录：共享目录可写则用共享，否则用私有目录 */
     fun activeRoot(context: Context): File {
         val public = publicRoot()
-        if (hasStoragePermission(context) && isWritable(public)) return public
+        val granted = hasStoragePermission(context)
+        if (granted && isWritable(public)) return public
+        // 数据目录回退是"设置写到哪"的根因：不记录就只能看到"配置没保存"
+        if (!granted) {
+            TraceLog.warnThrottled(
+                "storage", "permission",
+                "未授予共享存储权限，数据目录回退到应用私有目录: ${privateRoot(context).absolutePath}"
+            )
+        } else {
+            TraceLog.warnThrottled(
+                "storage", "fallback:${public.absolutePath}",
+                "共享目录不可写，数据目录回退到应用私有目录: ${privateRoot(context).absolutePath}"
+            )
+        }
         return privateRoot(context)
     }
 

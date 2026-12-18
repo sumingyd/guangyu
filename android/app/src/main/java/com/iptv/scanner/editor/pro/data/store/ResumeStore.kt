@@ -2,6 +2,7 @@ package com.iptv.scanner.editor.pro.data.store
 
 import android.content.SharedPreferences
 import com.iptv.scanner.editor.pro.data.ResumeItem
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -93,6 +94,10 @@ class ResumeStore(private val prefs: SharedPreferences) {
                 )
             }
         } catch (e: Exception) {
+            TraceLog.warnThrottled(
+                "store", "parse:resume",
+                "续播位置解析失败，按空列表处理: ${e.javaClass.simpleName}: ${e.message?.take(200)}"
+            )
             emptyList()
         }
     }
