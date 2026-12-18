@@ -116,7 +116,7 @@ class _Config:
 
 def _dialog(**attrs):
     """不跑 __init__ 直接构造：被测方法只用到显式注入的属性。"""
-    dialog = object.__new__(ScanChannelDialog)
+    dialog = ScanChannelDialog.__new__(ScanChannelDialog)
     dialog.logger = _Logger()
     for key, value in attrs.items():
         setattr(dialog, key, value)
