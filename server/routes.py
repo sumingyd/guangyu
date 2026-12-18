@@ -7,7 +7,7 @@ import re
 import secrets as _secrets_mod
 from datetime import datetime, timezone, timedelta
 from aiohttp import web
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from server.app import get_channel_model, get_config, get_main_window, get_server, get_context
 from services.stream_protocols import PROXYABLE_SCHEMES, ROUTABLE_SCHEMES
@@ -2033,6 +2033,35 @@ async def handle_epg(request):
     return _json_success(channels=[])
 
 
+# 流代理重定向：aiohttp 默认自动跟随，公网 302 可跳到内网或云元数据地址；
+# 统一关闭自动跟随，逐跳校验目标地址后再继续。
+_STREAM_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+_MAX_STREAM_REDIRECT_HOPS = 5
+
+
+class _StreamRedirectRejected(Exception):
+    """流代理重定向目标未通过 SSRF 校验"""
+
+
+async def _open_stream_upstream(session, url):
+    """打开流代理上游连接：不自动跟随重定向，每一跳先做 SSRF 校验。"""
+    current = url
+    for _ in range(_MAX_STREAM_REDIRECT_HOPS + 1):
+        resp = await session.get(current, allow_redirects=False)
+        if resp.status not in _STREAM_REDIRECT_STATUSES:
+            return resp
+        location = (resp.headers.get('Location') or '').strip()
+        resp.release()
+        if not location:
+            raise _StreamRedirectRejected('重定向缺少 Location')
+        target = urljoin(current, location)
+        is_safe, reject_reason = await asyncio.to_thread(_is_safe_stream_url, target)
+        if not is_safe:
+            raise _StreamRedirectRejected(f'重定向目标被拒绝: {reject_reason}')
+        current = target
+    raise _StreamRedirectRejected('重定向次数过多')
+
+
 async def handle_stream_proxy(request):
     all_channels = _get_all_channels()
     if not all_channels:
@@ -2060,7 +2089,8 @@ async def handle_stream_proxy(request):
     session = await _get_stream_session()
     prepared = False
     try:
-        async with session.get(stream_url) as resp:
+        resp = await _open_stream_upstream(session, stream_url)
+        try:
             if resp.status >= 400:
                 logger.warning(
                     f'流代理上游返回 {resp.status}: {redact_url(stream_url)}')
@@ -2076,8 +2106,13 @@ async def handle_stream_proxy(request):
                 await response.write(chunk)
             await response.write_eof()
             return response
+        finally:
+            resp.release()
     except asyncio.CancelledError:
         raise
+    except _StreamRedirectRejected as e:
+        logger.warning(f'流代理重定向被拒绝: {redact_url(stream_url)} - {e}')
+        return _json_error(f'流代理重定向被拒绝: {e}', 403)
     except ConnectionResetError:
         # 客户端断开连接，正常终止
         if prepared:
