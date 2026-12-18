@@ -8,18 +8,17 @@ from tests.qt_stub import ensure_qt_available
 
 ensure_qt_available()
 
-from mixins.control_panel_mixin import ControlPanelMixin
-from mixins.playlist_panel_mixin import PlaylistPanelMixin
+from mixins.dock_panel_mixin import DockPanelMixin
 from mixins.window_shell_mixin import WindowShellMixin
 from mixins.playback_view_mixin import PlaybackViewMixin
 from tests.conftest import MockMainWindow
 
 
-class _ControlPanelTestHost(MockMainWindow, ControlPanelMixin, PlaybackViewMixin):
+class _ControlPanelTestHost(MockMainWindow, DockPanelMixin, PlaybackViewMixin):
     pass
 
 
-class _PlaylistPanelTestHost(MockMainWindow, PlaylistPanelMixin):
+class _PlaylistPanelTestHost(MockMainWindow, DockPanelMixin):
     pass
 
 
@@ -51,32 +50,32 @@ class TestControlPanelMixin:
 
     def test_create_media_row_calls_info_row(self):
         self.host._create_info_row = MagicMock()
-        with patch('mixins.control_panel_mixin.QHBoxLayout', return_value=MagicMock()), \
-             patch('mixins.control_panel_mixin.QLabel', return_value=MagicMock()), \
-             patch('mixins.control_panel_mixin.MediaChips', return_value=MagicMock()), \
-             patch('mixins.control_panel_mixin.QFrame') as mock_frame:
+        with patch('mixins.dock_panel_mixin.QHBoxLayout', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.QLabel', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.MediaChips', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.QFrame') as mock_frame:
             mock_frame.return_value = MagicMock()
-            with patch('mixins.control_panel_mixin.AppStyles.player_line_style', return_value=''):
+            with patch('mixins.dock_panel_mixin.AppStyles.player_line_style', return_value=''):
                 self.host._create_media_row()
         self.host._create_info_row.assert_called_once()
 
     def test_create_info_row_calls_control_row(self):
         self.host._create_control_row = MagicMock()
-        with patch('mixins.control_panel_mixin.QHBoxLayout', return_value=MagicMock()), \
-             patch('mixins.control_panel_mixin.QVBoxLayout', return_value=MagicMock()), \
-             patch('mixins.control_panel_mixin.QLabel', return_value=MagicMock()), \
-             patch('mixins.control_panel_mixin.ElidedLabel', return_value=MagicMock()), \
-             patch('mixins.control_panel_mixin.QWidget', return_value=MagicMock()), \
-             patch('mixins.control_panel_mixin.QFrame') as mock_frame:
+        with patch('mixins.dock_panel_mixin.QHBoxLayout', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.QVBoxLayout', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.QLabel', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.ElidedLabel', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.QWidget', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.QFrame') as mock_frame:
             mock_frame.return_value = MagicMock()
-            with patch('mixins.control_panel_mixin.AppStyles.player_channel_logo_style', return_value=''), \
-                 patch('mixins.control_panel_mixin.AppStyles.player_channel_name_style', return_value=''), \
-                 patch('mixins.control_panel_mixin.AppStyles.player_program_style', return_value=''), \
-                 patch('mixins.control_panel_mixin.AppStyles.player_time_badge_style', return_value=''), \
-                 patch('mixins.control_panel_mixin.AppStyles.player_catchup_indicator_style', return_value=''), \
-                 patch('mixins.control_panel_mixin.AppStyles.player_status_badge_style', return_value=''), \
-                 patch('mixins.control_panel_mixin.AppStyles.player_program_desc_style', return_value=''), \
-                 patch('mixins.control_panel_mixin.AppStyles.player_line_style', return_value=''), \
+            with patch('mixins.dock_panel_mixin.AppStyles.player_channel_logo_style', return_value=''), \
+                 patch('mixins.dock_panel_mixin.AppStyles.player_channel_name_style', return_value=''), \
+                 patch('mixins.dock_panel_mixin.AppStyles.player_program_style', return_value=''), \
+                 patch('mixins.dock_panel_mixin.AppStyles.player_time_badge_style', return_value=''), \
+                 patch('mixins.dock_panel_mixin.AppStyles.player_catchup_indicator_style', return_value=''), \
+                 patch('mixins.dock_panel_mixin.AppStyles.player_status_badge_style', return_value=''), \
+                 patch('mixins.dock_panel_mixin.AppStyles.player_program_desc_style', return_value=''), \
+                 patch('mixins.dock_panel_mixin.AppStyles.player_line_style', return_value=''), \
                  patch('utils.general_utils.set_default_channel_logo'):
                 self.host._create_info_row()
         self.host._create_control_row.assert_called_once()
@@ -94,22 +93,22 @@ class TestControlPanelMixin:
         self.host.media_ctrl = MagicMock()
         self.host.pip_ctrl = MagicMock()
         self.host.toggle_fullscreen = MagicMock()
-        with patch('mixins.control_panel_mixin.QHBoxLayout', return_value=MagicMock()), \
-             patch('mixins.control_panel_mixin.QToolButton') as mock_btn, \
-             patch('mixins.control_panel_mixin.QLabel', return_value=MagicMock()), \
-             patch('mixins.control_panel_mixin.VolumeSlider') as mock_slider, \
-             patch('mixins.control_panel_mixin.QSize'), \
-             patch('mixins.control_panel_mixin.QIcon'), \
+        with patch('mixins.dock_panel_mixin.QHBoxLayout', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.QToolButton') as mock_btn, \
+             patch('mixins.dock_panel_mixin.QLabel', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.VolumeSlider') as mock_slider, \
+             patch('mixins.dock_panel_mixin.QSize'), \
+             patch('mixins.dock_panel_mixin.QIcon'), \
              patch('ui.cache_progress_slider.CacheProgressSlider') as mock_cps, \
-             patch('mixins.control_panel_mixin.AppStyles._get_colors', return_value={'player_panel_text': '#fff', 'player_cache_bar': 'rgba(0,0,0,0)'}), \
-             patch('mixins.control_panel_mixin.AppStyles._safe_fallback', return_value='#fff'), \
-             patch('mixins.control_panel_mixin.AppStyles.get_icon', return_value='/fake/icon.png'), \
-             patch('mixins.control_panel_mixin.AppStyles.player_button_style', return_value=''), \
-             patch('mixins.control_panel_mixin.AppStyles.player_progress_label_style', return_value=''), \
-             patch('mixins.control_panel_mixin.AppStyles.player_slider_style', return_value=''), \
-             patch('mixins.control_panel_mixin.AppStyles.player_volume_slider_style', return_value=''), \
-             patch('mixins.control_panel_mixin.AppStyles.player_menu_bar_style', return_value=''), \
-             patch('mixins.control_panel_mixin.QMenu'):
+             patch('mixins.dock_panel_mixin.AppStyles._get_colors', return_value={'player_panel_text': '#fff', 'player_cache_bar': 'rgba(0,0,0,0)'}), \
+             patch('mixins.dock_panel_mixin.AppStyles._safe_fallback', return_value='#fff'), \
+             patch('mixins.dock_panel_mixin.AppStyles.get_icon', return_value='/fake/icon.png'), \
+             patch('mixins.dock_panel_mixin.AppStyles.player_button_style', return_value=''), \
+             patch('mixins.dock_panel_mixin.AppStyles.player_progress_label_style', return_value=''), \
+             patch('mixins.dock_panel_mixin.AppStyles.player_slider_style', return_value=''), \
+             patch('mixins.dock_panel_mixin.AppStyles.player_volume_slider_style', return_value=''), \
+             patch('mixins.dock_panel_mixin.AppStyles.player_menu_bar_style', return_value=''), \
+             patch('mixins.dock_panel_mixin.QMenu'):
             mock_btn.return_value = MagicMock()
             mock_slider.return_value = MagicMock()
             mock_cps.return_value = MagicMock()
@@ -135,7 +134,7 @@ class TestPlaylistPanelMixin:
         self.host._deferred_single_click = MagicMock()
 
     def test_create_channel_list_widget(self):
-        with patch('mixins.playlist_panel_mixin.AppStyles.player_list_style', return_value=''), \
+        with patch('mixins.dock_panel_mixin.AppStyles.player_list_style', return_value=''), \
              patch('ui.multi_screen_widget.DraggableChannelListWidget') as mock_widget:
             mock_widget.return_value = MagicMock()
             widget = self.host._create_channel_list_widget()
@@ -145,7 +144,7 @@ class TestPlaylistPanelMixin:
         on_click = MagicMock()
         on_dbl = MagicMock()
         on_ctx = MagicMock()
-        with patch('mixins.playlist_panel_mixin.AppStyles.player_list_style', return_value=''), \
+        with patch('mixins.dock_panel_mixin.AppStyles.player_list_style', return_value=''), \
              patch('ui.multi_screen_widget.DraggableChannelListWidget') as mock_widget:
             mock_widget.return_value = MagicMock()
             widget = self.host._create_channel_list_widget(
@@ -154,13 +153,13 @@ class TestPlaylistPanelMixin:
         assert widget is not None
 
     def test_create_channel_search_row(self):
-        with patch('mixins.playlist_panel_mixin.QHBoxLayout', return_value=MagicMock()), \
-             patch('mixins.playlist_panel_mixin.QLineEdit', return_value=MagicMock()), \
-             patch('mixins.playlist_panel_mixin.QToolButton', return_value=MagicMock()), \
-             patch('mixins.playlist_panel_mixin.QButtonGroup', return_value=MagicMock()), \
-             patch('mixins.playlist_panel_mixin.AppStyles.player_search_input_style', return_value=''), \
-             patch('mixins.playlist_panel_mixin.AppStyles.player_button_style', return_value=''), \
-             patch('mixins.playlist_panel_mixin.AppStyles.get_icon', return_value='/fake/icon.png'):
+        with patch('mixins.dock_panel_mixin.QHBoxLayout', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.QLineEdit', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.QToolButton', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.QButtonGroup', return_value=MagicMock()), \
+             patch('mixins.dock_panel_mixin.AppStyles.player_search_input_style', return_value=''), \
+             patch('mixins.dock_panel_mixin.AppStyles.player_button_style', return_value=''), \
+             patch('mixins.dock_panel_mixin.AppStyles.get_icon', return_value='/fake/icon.png'):
             result = self.host._create_channel_search_row(
                 self.host.language_manager.tr, '#fff', MagicMock(), 'sub'
             )

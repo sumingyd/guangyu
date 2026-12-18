@@ -158,8 +158,8 @@ class TestP0_2_DeadButtonCleanup:
 
     def test_no_audio_track_button(self):
         """不创建 audio_track_button"""
-        from mixins.control_panel_mixin import ControlPanelMixin
-        host = type('H', (MockMainWindow, ControlPanelMixin), {})()
+        from mixins.dock_panel_mixin import DockPanelMixin
+        host = type('H', (MockMainWindow, DockPanelMixin), {})()
         host.language_manager = MagicMock()
         host.language_manager.tr = lambda k, d='': d
         host.floating_layout = MagicMock()
@@ -176,8 +176,8 @@ class TestP0_2_DeadButtonCleanup:
 
     def test_no_sub_track_button(self):
         """不创建 sub_track_button"""
-        from mixins.control_panel_mixin import ControlPanelMixin
-        host = type('H', (MockMainWindow, ControlPanelMixin), {})()
+        from mixins.dock_panel_mixin import DockPanelMixin
+        host = type('H', (MockMainWindow, DockPanelMixin), {})()
         host.language_manager = MagicMock()
         host.language_manager.tr = lambda k, d='': d
         host.floating_layout = MagicMock()
@@ -194,8 +194,8 @@ class TestP0_2_DeadButtonCleanup:
 
     def test_no_pip_button(self):
         """不创建 pip_button"""
-        from mixins.control_panel_mixin import ControlPanelMixin
-        host = type('H', (MockMainWindow, ControlPanelMixin), {})()
+        from mixins.dock_panel_mixin import DockPanelMixin
+        host = type('H', (MockMainWindow, DockPanelMixin), {})()
         host.language_manager = MagicMock()
         host.language_manager.tr = lambda k, d='': d
         host.floating_layout = MagicMock()

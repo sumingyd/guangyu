@@ -61,9 +61,8 @@ from mixins.update_mixin import UpdateMixin  # noqa: E402
 from mixins.channel_browser_mixin import ChannelBrowserMixin  # noqa: E402
 from mixins.window_shell_mixin import WindowShellMixin  # noqa: E402
 from mixins.playback_view_mixin import PlaybackViewMixin  # noqa: E402
+from mixins.dock_panel_mixin import DockPanelMixin  # noqa: E402
 from mixins.settings_mixin import SettingsMixin  # noqa: E402
-from mixins.control_panel_mixin import ControlPanelMixin  # noqa: E402
-from mixins.playlist_panel_mixin import PlaylistPanelMixin  # noqa: E402
 
 
 class _RoundedContainer(QWidget):
@@ -265,8 +264,7 @@ from services.mpv_player_service import MpvPlayerController  # noqa: E402
 
 class IPTVPlayer(
     ServerMixin, TrayMixin, UpdateMixin, ChannelBrowserMixin,
-    WindowShellMixin, PlaybackViewMixin,
-    SettingsMixin, ControlPanelMixin, PlaylistPanelMixin,
+    WindowShellMixin, PlaybackViewMixin, DockPanelMixin, SettingsMixin,
     QMainWindow
 ):
     epg_status_signal = Signal(str)
