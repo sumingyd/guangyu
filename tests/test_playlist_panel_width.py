@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QApplication, QDockWidget, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
-from mixins.playlist_panel_mixin import PlaylistPanelMixin
+from mixins.dock_panel_mixin import DockPanelMixin
 
 _APP_REF = QApplication.instance() or QApplication([])
 
@@ -30,7 +30,7 @@ QToolButton {
 """
 
 
-class _Host(PlaylistPanelMixin):
+class _Host(DockPanelMixin):
     """只借用宽度计算，不需要完整的播放器窗口。"""
 
 
@@ -53,8 +53,8 @@ def _buttons(labels, counts=()):
 def test_tab_row_width_ignores_channel_counts():
     """条目数只是辅助信息，不能让面板最小宽度跟着涨。"""
     labels = ["订阅", "本地", "收藏", "历史"]
-    plain = PlaylistPanelMixin._playlist_tab_row_width(_Host(), _buttons(labels))
-    counted = PlaylistPanelMixin._playlist_tab_row_width(
+    plain = DockPanelMixin._playlist_tab_row_width(_Host(), _buttons(labels))
+    counted = DockPanelMixin._playlist_tab_row_width(
         _Host(), _buttons(labels, counts=(3200, 1288, 46, 512)))
     assert plain == counted
 
@@ -62,14 +62,14 @@ def test_tab_row_width_ignores_channel_counts():
 def test_tab_row_width_does_not_use_style_size_hint():
     """计算结果必须明显小于 QToolButton.sizeHint() 之和（后者含平台样式内边距）。"""
     buttons = _buttons(["订阅", "本地", "收藏", "历史"])
-    row_width = PlaylistPanelMixin._playlist_tab_row_width(_Host(), buttons)
+    row_width = DockPanelMixin._playlist_tab_row_width(_Host(), buttons)
     hint_width = sum(button.sizeHint().width() for button in buttons) + 3 * 2
     assert row_width < hint_width
     # 四个两字页签在标准字号下不应超过默认面板宽度，否则又会被撑宽
     assert row_width + 16 < 280
 
 
-class _PanelHost(QWidget, PlaylistPanelMixin):
+class _PanelHost(QWidget, DockPanelMixin):
     """跑真实的页签构建与宽度逻辑，不需要完整的播放器窗口。"""
 
     def __init__(self):
