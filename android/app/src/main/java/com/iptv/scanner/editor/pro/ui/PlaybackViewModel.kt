@@ -28,6 +28,7 @@ import com.iptv.scanner.editor.pro.data.IptvStatus
 import com.iptv.scanner.editor.pro.data.MappingEntry
 import com.iptv.scanner.editor.pro.data.ReminderItem
 import com.iptv.scanner.editor.pro.data.RecentEntry
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import com.iptv.scanner.editor.pro.data.ResumeItem
 import com.iptv.scanner.editor.pro.data.BookmarkItem
 import com.iptv.scanner.editor.pro.data.ChannelPlayerSettings
@@ -165,9 +166,11 @@ internal fun AppViewModel.startInitialization() {
                 val msg = initResult.exceptionOrNull()?.message ?: "初始化失败"
                 Log.e(AppViewModel.TAG, "initContext failed: $msg")
                 _initState.value = InitState.Failed(msg)
+                TraceLog.error("startup", "Python/ServerContext 初始化失败: $msg")
                 return@launch
             }
             Log.i(AppViewModel.TAG, "initContext OK, start polling status")
+            TraceLog.event("startup", "Python/ServerContext 初始化完成")
 
             // 上次已开启局域网同步：进程启动后恢复前台服务；是否真正起同步由 Python 设置决定
             if (repository.getSyncSettings().getOrNull()?.enabled == true) {
@@ -199,6 +202,7 @@ internal fun AppViewModel.startInitialization() {
                 val elapsed = System.currentTimeMillis() - startTime
                 if (elapsed > maxWaitMs) {
                     _initState.value = InitState.Failed("初始化超时（60 秒）")
+                    TraceLog.error("startup", "初始化超时(60s)：Python 已就绪但状态轮询未返回 inited")
                     return@launch
                 }
 
@@ -243,6 +247,7 @@ internal fun AppViewModel.startInitialization() {
             // 捕获所有异常（包括 Chaquopy 首次启动时的资源解压错误），避免崩溃
             Log.e(AppViewModel.TAG, "startInitialization crashed", e)
             _initState.value = InitState.Failed(e.message ?: "未知错误")
+            TraceLog.errorBlocking("startup", "启动初始化异常", e)
         }
     }
 }
@@ -945,6 +950,12 @@ internal fun AppViewModel.startTimeoutSwitchSource(
         if (!mpv.fileLoaded.value) {
             consecutiveTimeoutCount++
             Log.w(AppViewModel.TAG, "Timeout switch source: idx=$idx not loaded in ${timeoutMs}ms (consecutive=$consecutiveTimeoutCount)")
+            TraceLog.warn(
+                "playback",
+                "打开超时（${timeoutMs}ms 未 fileLoaded）idx=$idx consecutive=$consecutiveTimeoutCount " +
+                    "player=${_playerType.value}",
+                currentPlaybackUrl
+            )
 
             // 关键修复：连续超时 >= 1 次时，stop 命令已无法清除卡死的 demuxer，
             // 必须强制重建 mpv 核心才能恢复播放。
@@ -976,6 +987,7 @@ internal fun AppViewModel.startTimeoutSwitchSource(
             val maxConsecutive = minOf(10, maxOf(3, _channels.value.size / 3))
             if (consecutiveTimeoutCount > maxConsecutive) {
                 Log.w(AppViewModel.TAG, "Timeout switch source: stopped after $consecutiveTimeoutCount consecutive timeouts")
+                TraceLog.warn("playback", "自动换源已停止：连续 $consecutiveTimeoutCount 次超时（上限 $maxConsecutive）")
                 showOsd("自动换源已停止", "连续 ${consecutiveTimeoutCount} 次超时，请检查网络或切换播放器内核")
                 consecutiveTimeoutCount = 0
                 return@launch
@@ -996,6 +1008,7 @@ internal fun AppViewModel.startReconnect() {
     if (decision != null && !decision.accepted) {
         if (decision.exhausted) {
             showOsd("重连已停止", "短时间内失败过多，请检查网络或切换线路")
+            TraceLog.warn("playback", "重连已停止：短时间内失败次数超限")
         }
         return
     }
@@ -1004,6 +1017,7 @@ internal fun AppViewModel.startReconnect() {
     reconnectJob?.cancel()
     reconnectJob = viewModelScope.launch {
         Log.i(AppViewModel.TAG, "Reconnect in ${delayMs}ms (attempt=${decision?.attempt ?: 1})")
+        TraceLog.warn("playback", "断线重连计划: ${delayMs}ms 后重试 attempt=${decision?.attempt ?: 1}")
         delay(delayMs)
         val url = currentPlaybackUrl
         if (url.isNotEmpty() && _playbackState.value.mode == PlayMode.LIVE) {

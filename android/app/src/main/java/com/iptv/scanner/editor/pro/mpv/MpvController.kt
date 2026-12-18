@@ -9,6 +9,7 @@ import android.widget.FrameLayout
 import `is`.xyz.mpv.MPVLib
 import com.iptv.scanner.editor.pro.NativeCrashLogger
 import com.iptv.scanner.editor.pro.data.UserPrefs
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import com.iptv.scanner.editor.pro.mpv.controller.FilterApplyCheck
 import com.iptv.scanner.editor.pro.mpv.controller.MpvAudioEqController
 import com.iptv.scanner.editor.pro.mpv.controller.MpvControllerHost
@@ -196,6 +197,10 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
 
     /** 换台首帧耗时打点任务 */
     private var firstFramePerfRunnable: Runnable? = null
+
+    /** 本次起播（loadfile）的发起时间，用于把「文件就绪/首帧」耗时写进现场日志 */
+    @Volatile
+    private var loadStartedAtMs = 0L
 
     /** 本会话内“会话级软解降级”的重试次数上限，防止在坏设备上反复崩溃 */
     private var hwdecRetryCount = 0
@@ -450,6 +455,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         // 目标组合与当前一致：什么都不做，避免无谓重建（重建在 arm32 电视上也可能崩）
         if (vo == _actualVo.value && hwdec == _hwdecCache) return null
         val hasFile = _fileLoaded.value
+        TraceLog.event("render", "切换渲染路径请求 vo=$vo hwdec=$hwdec 当前vo=${_actualVo.value} 当前hwdec=$_hwdecCache")
         // 显式设置 vo（用户切换 / 重置）视为重新选择：允许再次尝试 mediacodec_embed
         voFallbackDone = false
         // 用户显式选择路径后，清掉自适应（字幕/滤镜）临时切换标记
@@ -657,6 +663,16 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     SwitchPerf.markFirstFrame()
                     // 直写 Surface 已出帧：清掉 pending 标记，下次启动不再判该组合不可用
                     try { UserPrefs.getInstance().endEmbedSession() } catch (_: Throwable) {}
+                    val elapsed = if (loadStartedAtMs > 0) {
+                        android.os.SystemClock.elapsedRealtime() - loadStartedAtMs
+                    } else {
+                        -1L
+                    }
+                    TraceLog.event(
+                        "playback",
+                        "首帧已出 vo=$_voCache hwdec-current=${_actualHwdec.value.ifEmpty { "?" }} " +
+                            "起播到首帧=${elapsed}ms"
+                    )
                     return
                 }
                 if (android.os.SystemClock.elapsedRealtime() >= deadline) {
@@ -688,6 +704,13 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                         "(vo=$_voCache, video-format='$videoFormat', size-known=$sizeKnown, " +
                         "audio-channels=$audioChannels, audio-bitrate=${audioBitrate.toInt()}, " +
                         "paused-for-cache=$pausedForCache, tracks=${trackTypeSummary()})")
+                    TraceLog.warn(
+                        "playback",
+                        "首帧超时(3s) vo=$_voCache format=${videoFormat.ifEmpty { "?" }} " +
+                            "sizeKnown=$sizeKnown hwdec-current=${_actualHwdec.value.ifEmpty { "?" }} " +
+                            "audioBitrate=${audioBitrate.toInt()} pausedForCache=$pausedForCache " +
+                            "tracks=${trackTypeSummary()}"
+                    )
                     // 直写 Surface 路径下硬解 configure 失败不会崩，但会停在“有声音没画面”：
                     // 解码链没建起来（宽高为 0、一帧未出）。
                     // 判据必须同时满足“流里有视频 + 音频真的在解码”（audio-bitrate>0）：
@@ -766,6 +789,11 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     return@Runnable
                 }
                 Log.w(TAG, "vo health check: size-known=$sizeKnown but vo-configured=$configured, rebuilding VO once")
+                TraceLog.warn(
+                    "render",
+                    "VO 未接管 Surface（vo-configured=$configured, vo=$currentVo, sizeKnown=$sizeKnown），重建 VO 一次",
+                    playbackController.lastLoadedUrl.ifEmpty { playbackController.loadingUrl }
+                )
                 suppressFileError()
                 mpvView?.reattachSurfaceWithVo(_voCache)
                 val path = try { MPVLib.getPropertyString("path") } catch (_: Throwable) { null }
@@ -922,6 +950,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         _hwdecCache = fallbackHwdec
         _actualVo.value = "gpu"
         Log.w(TAG, "vo auto-fallback: ${reason}, vo=gpu, hwdec=$fallbackHwdec")
+        TraceLog.warn("render", "默认渲染路径回退: ${reason} -> vo=gpu hwdec=$fallbackHwdec")
         suppressFileError()
         postOnUiThread {
             try {
@@ -1001,6 +1030,10 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         voFallbackDone = true
         val prefs = try { UserPrefs.getInstance() } catch (_: Throwable) { return }
         Log.w(TAG, "embed hwdec failure: $reason, blacklist mediacodec_embed|mediacodec -> gpu + software")
+        TraceLog.warn(
+            "render",
+            "直写 Surface 硬解不可用，拉黑 mediacodec_embed|mediacodec 并回退 gpu+软解: $reason"
+        )
         try {
             // 一次原子落盘：黑名单组合 + gpu + 软解 + 自动回退标记
             prefs.markEmbedComboUnusable()
@@ -1267,10 +1300,17 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         gpuBlackWatchdog.cancel()
         if (isCoreDead()) {
             Log.e(TAG, "playFile: mpv core is dead, refusing loadfile $url")
+            TraceLog.error("playback", "起播失败：mpv 核心已终止，拒绝 loadfile", url)
             postOnUiThread { onFileError?.invoke() }
             return
         }
         userStopped = false
+        loadStartedAtMs = android.os.SystemClock.elapsedRealtime()
+        TraceLog.event(
+            "playback",
+            "${if (_fileLoaded.value) "换台起播" else "起播"} player=mpv vo=${_voCache} hwdec=$_hwdecCache",
+            url
+        )
         // 新一次加载立即把播放位置归零：mpv 在换文件后要过一小段时间才发出新的 time-pos，
         // 期间若沿用上一首的位置，歌词高亮会按旧时间轴错位。
         _timePos.value = 0.0
@@ -1703,7 +1743,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 try {
                     _actualHwdec.value = MPVLib.getPropertyString("hwdec-current") ?: ""
                     Log.i(TAG, "hwdec-current=${_actualHwdec.value}")
-                } catch (_: Throwable) {
+                } catch (e: Throwable) {
+                    TraceLog.warn("playback", "读取 hwdec-current 失败: ${e.message}")
                 }
 
                 // 实际生效的 vo（默认 mediacodec_embed 起播失败会自动回退 gpu，设置页以此为准）
@@ -1711,7 +1752,30 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     val voNow = MPVLib.getPropertyString("vo") ?: ""
                     if (voNow.isNotEmpty()) _actualVo.value = voNow
                     Log.i(TAG, "vo-current=$voNow")
-                } catch (_: Throwable) {
+                } catch (e: Throwable) {
+                    TraceLog.warn("playback", "读取 vo 失败: ${e.message}")
+                }
+
+                // 文件就绪：把解码/渲染的实际生效值一次性写进现场日志
+                try {
+                    val w = MPVLib.getPropertyInt("width") ?: 0
+                    val h = MPVLib.getPropertyInt("height") ?: 0
+                    val videoFormat = MPVLib.getPropertyString("video-format") ?: ""
+                    val elapsed = if (loadStartedAtMs > 0) {
+                        android.os.SystemClock.elapsedRealtime() - loadStartedAtMs
+                    } else {
+                        -1L
+                    }
+                    TraceLog.event(
+                        "playback",
+                        "文件就绪 video=${w}x$h format=${videoFormat.ifEmpty { "?" }} " +
+                            "hwdec-current=${_actualHwdec.value.ifEmpty { "?" }} " +
+                            "vo=${_actualVo.value.ifEmpty { "?" }} 起播耗时=${elapsed}ms " +
+                            "tracks=${trackTypeSummary()}",
+                        loadedUrl
+                    )
+                } catch (e: Throwable) {
+                    TraceLog.warn("playback", "文件就绪信息采集失败: ${e.message}", loadedUrl)
                 }
 
                 // 自适应：当前内容带字幕轨时，直写 Surface 无法显示字幕 → 起播阶段切回 GPU 路径
@@ -1796,6 +1860,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     playbackController.clearSwitchingState()
                 } else if (!wasPlaying) {
                     Log.w(TAG, "MPV_EVENT_END_FILE: file '$endedUrl' failed to load, notifying error")
+                    TraceLog.warn("playback", "播放失败：文件未能加载（END_FILE 早于 FILE_LOADED）", endedUrl)
                     // 换台失败：必须清理切换标志，否则后续错误回调全部被当成「换台中」跳过
                     playbackController.clearSwitchingState()
                     playbackController.clearPendingLoadUrl()
@@ -1817,6 +1882,12 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                         }
                         if (!_fileLoaded.value) {
                             Log.w(TAG, "MPV_EVENT_END_FILE: stream ended mid-stream, no FILE_LOADED followed, notifying error (gen=$gen)")
+                            TraceLog.warn(
+                                "playback",
+                                "播放中断：流已结束且 300ms 内无 FILE_LOADED（gen=$gen，" +
+                                    "hwdec-current=${_actualHwdec.value.ifEmpty { "?" }}）",
+                                endedUrl
+                            )
                             playbackController.clearSwitchingState()
                             playbackController.clearPendingLoadUrl()
                             degradeHwdecOnLoadFailure()

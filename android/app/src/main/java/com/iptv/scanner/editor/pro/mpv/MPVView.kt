@@ -10,6 +10,7 @@ import android.view.View
 import `is`.xyz.mpv.MPVLib
 import com.iptv.scanner.editor.pro.NativeCrashLogger
 import com.iptv.scanner.editor.pro.data.UserPrefs
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 
 /**
  * 基于 SurfaceView 的 MPV 视频渲染视图。
@@ -152,6 +153,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         if (instanceState.nativeCoreDead) {
             Log.e(TAG, "initialize: mpv core already terminated in this process, " +
                 "refusing to init on dead handle (avoid native crash)")
+            TraceLog.error("render", "mpv 核心已终止，拒绝在死句柄上重新初始化（降级到备用内核）")
             instanceState.nativeInstanceCreated = false
             instanceState.nativeInstanceAlive = false
             onCoreUnavailable?.invoke()
@@ -170,6 +172,10 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         savedHwdec = effectiveHwdec
         myGeneration = ++instanceState.activeGeneration
         Log.i(TAG, "initialize: generation=$myGeneration, vo=$vo, hwdec=$hwdec")
+        TraceLog.event(
+            "render",
+            "mpv 初始化 generation=$myGeneration vo=$vo 请求hwdec=$hwdec 生效hwdec=$effectiveHwdec"
+        )
 
         if (instanceState.nativeInstanceCreated) {
             // 复用现有 native mpv 实例（不 destroy + create）
@@ -232,7 +238,14 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             Log.i(TAG, "initialize: native handle already exists, skipping create() (init only)")
         } else {
             Log.i(TAG, "initialize: creating new native mpv instance")
-            MPVLib.create(context)
+            try {
+                MPVLib.create(context)
+            } catch (e: UnsatisfiedLinkError) {
+                // 容器/裁剪 ROM 常见：libmpv.so、libplayer.so 加载失败。
+                // 原行为是直接抛到上层，这里只补现场记录，不改变控制流。
+                TraceLog.errorBlocking("render", "libmpv/libplayer 加载失败（ABI 或 so 缺失）", e)
+                throw e
+            }
             instanceState.nativeHandleCreated = true
         }
 
@@ -652,6 +665,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             surfaceAttached = true
         } catch (e: Throwable) {
             Log.e(TAG, "surfaceCreated: attachSurface FAILED", e)
+            TraceLog.error("render", "Surface 绑定失败（只有声音没画面的常见原因）: ${e.javaClass.simpleName}: ${e.message}")
         }
 
         // 关键顺序：android-surface-size 必须先于 VO 建立写入。
@@ -717,8 +731,10 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             MPVLib.setPropertyString("force-window", "yes")
             MPVLib.setPropertyString("vo", voInUse)
             Log.i(TAG, "createVoNow: vo=$voInUse, surface=$size")
+            TraceLog.event("render", "VO 属性已写入 vo=$voInUse surface=$size（是否真正接管见 vo-configured）")
         } catch (e: Throwable) {
             Log.e(TAG, "createVoNow FAILED vo=$voInUse", e)
+            TraceLog.error("render", "VO 建立失败 vo=$voInUse surface=$size: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
@@ -845,6 +861,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             if (sessionHwdecOverride == "no") return
             sessionHwdecOverride = "no"
             Log.w(TAG, "hwdec: session-level downgrade to software decode ($reason)")
+            TraceLog.warn("render", "会话内降级软解（后续换台不再硬解）: $reason")
         }
 
         /** 是否处于会话级软解降级 */
@@ -861,6 +878,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             if (sessionHwdecOverride == null) return
             sessionHwdecOverride = null
             Log.w(TAG, "hwdec: session-level software downgrade cleared ($reason)")
+            TraceLog.event("render", "解除会话级软解降级，允许重试硬解: $reason")
         }
 
         /**

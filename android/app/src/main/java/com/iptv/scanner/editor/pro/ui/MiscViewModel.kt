@@ -38,6 +38,7 @@ import com.iptv.scanner.editor.pro.data.BookmarkItem
 import com.iptv.scanner.editor.pro.data.ChannelPlayerSettings
 import com.iptv.scanner.editor.pro.data.ScanResult
 import com.iptv.scanner.editor.pro.data.ScanStatus
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import com.iptv.scanner.editor.pro.data.SubtitleItem
 import com.iptv.scanner.editor.pro.data.SyncConflict
 import com.iptv.scanner.editor.pro.data.SyncDiscovered
@@ -1122,6 +1123,7 @@ internal fun AppViewModel.copyBuiltinShaders(app: Application) {
         Log.i("AppViewModel", "内置着色器文件已复制到 ${shadersDir.absolutePath}")
     } catch (e: Exception) {
         Log.w("AppViewModel", "复制内置着色器失败: ${e.message}")
+        TraceLog.warn("dependency", "内置着色器复制失败（自定义渲染滤镜不可用）: ${e.javaClass.simpleName}: ${e.message}")
     }
 }
 
