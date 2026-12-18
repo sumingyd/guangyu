@@ -3,6 +3,7 @@ package com.iptv.scanner.editor.pro.data
 import android.util.Log
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
@@ -66,6 +67,12 @@ class IptvRepository private constructor() {
                 result.toString()
             } catch (e: Throwable) {
                 Log.e(TAG, "callPyRaw($funcName) failed", e)
+                // 用户能导出的只有 app.log：Python 调用异常必须落盘，否则现场只剩一句 OSD
+                TraceLog.errorThrottled(
+                    "bridge",
+                    "raw:$funcName",
+                    "Python 调用失败 $funcName: ${e.javaClass.simpleName}: ${e.message?.take(300)}"
+                )
                 return@withContext "FAILED: ${e.message ?: "unknown"}"
             }
         }
@@ -91,6 +98,11 @@ class IptvRepository private constructor() {
                 result.toString()
             } catch (e: Throwable) {
                 Log.e(TAG, "callPy($funcName) failed", e)
+                TraceLog.errorThrottled(
+                    "bridge",
+                    "py:$funcName",
+                    "Python 调用失败 $funcName: ${e.javaClass.simpleName}: ${e.message?.take(300)}"
+                )
                 return@withContext Result.failure(e)
             }
             // 检查是否是错误响应
@@ -100,6 +112,9 @@ class IptvRepository private constructor() {
                 if (element is JsonObject && element.containsKey("error")) {
                     val msg = element["error"]?.jsonPrimitive?.contentOrNull ?: "未知错误"
                     Log.w(TAG, "$funcName returned error: $msg")
+                    TraceLog.warnThrottled(
+                        "bridge", "err:$funcName", "$funcName 返回错误: ${msg.take(300)}"
+                    )
                     Result.failure(IptvException(msg))
                 } else {
                     Result.success(raw)
@@ -107,6 +122,11 @@ class IptvRepository private constructor() {
             } catch (e: Throwable) {
                 // 非 JSON 或解析失败：只截取前 200 字符，避免频道页 MB 级原文刷屏/泄露订阅地址
                 Log.e(TAG, "$funcName response parse failed: ${raw.take(200)}", e)
+                TraceLog.errorThrottled(
+                    "bridge",
+                    "decode:$funcName",
+                    "$funcName 响应解析失败: ${e.javaClass.simpleName}: ${e.message?.take(200)}"
+                )
                 Result.failure(IptvException("响应解析失败: ${e.message}"))
             }
         }
@@ -278,6 +298,7 @@ class IptvRepository private constructor() {
             !(element is JsonObject && element.containsKey("error"))
         } catch (e: Throwable) {
             Log.e(TAG, "setFavoriteSync failed", e)
+            TraceLog.warn("favorites", "收藏写入失败 set_favorite: ${e.javaClass.simpleName}: ${e.message?.take(200)}")
             false
         }
     }
@@ -297,6 +318,7 @@ class IptvRepository private constructor() {
             }
         } catch (e: Throwable) {
             Log.e(TAG, "readFavoriteUrlsSync failed", e)
+            TraceLog.warn("favorites", "读取收藏失败 get_favorites_json: ${e.javaClass.simpleName}: ${e.message?.take(200)}")
             null
         }
     }
@@ -312,6 +334,7 @@ class IptvRepository private constructor() {
             !(element is JsonObject && element.containsKey("error"))
         } catch (e: Throwable) {
             Log.e(TAG, "replaceFavoriteUrlsSync failed", e)
+            TraceLog.warn("favorites", "替换收藏失败 replace_favorite_urls: ${e.javaClass.simpleName}: ${e.message?.take(200)}")
             false
         }
     }

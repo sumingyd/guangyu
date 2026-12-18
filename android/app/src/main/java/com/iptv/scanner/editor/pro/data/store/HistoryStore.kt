@@ -1,6 +1,7 @@
 package com.iptv.scanner.editor.pro.data.store
 
 import android.content.SharedPreferences
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import org.json.JSONArray
 
 /**
@@ -79,6 +80,10 @@ class HistoryStore(private val prefs: SharedPreferences) {
                 arr.optString(idx, "").takeIf { it.isNotEmpty() }
             }
         } catch (e: Exception) {
+            TraceLog.warnThrottled(
+                "store", "parse:history_urls",
+                "播放历史(URL)解析失败，按空列表处理: ${e.javaClass.simpleName}: ${e.message?.take(200)}"
+            )
             emptyList()
         }
     }
@@ -91,6 +96,10 @@ class HistoryStore(private val prefs: SharedPreferences) {
                 arr.optInt(idx, -1).takeIf { it >= 0 }
             }
         } catch (e: Exception) {
+            TraceLog.warnThrottled(
+                "store", "parse:history",
+                "播放历史(idx)解析失败，按空列表处理: ${e.javaClass.simpleName}: ${e.message?.take(200)}"
+            )
             emptyList()
         }
     }

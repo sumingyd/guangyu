@@ -1,6 +1,7 @@
 package com.iptv.scanner.editor.pro.data.store
 
 import android.content.SharedPreferences
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import org.json.JSONArray
 
 /**
@@ -83,6 +84,10 @@ class QueueStore(private val prefs: SharedPreferences) {
                 arr.optString(idx, "").takeIf { it.isNotEmpty() }
             }
         } catch (e: Exception) {
+            TraceLog.warnThrottled(
+                "store", "parse:queue_urls",
+                "播放队列(URL)解析失败，按空列表处理: ${e.javaClass.simpleName}: ${e.message?.take(200)}"
+            )
             emptyList()
         }
     }
@@ -95,6 +100,10 @@ class QueueStore(private val prefs: SharedPreferences) {
                 arr.optInt(idx, -1).takeIf { it >= 0 }
             }
         } catch (e: Exception) {
+            TraceLog.warnThrottled(
+                "store", "parse:queue",
+                "播放队列(idx)解析失败，按空列表处理: ${e.javaClass.simpleName}: ${e.message?.take(200)}"
+            )
             emptyList()
         }
     }
