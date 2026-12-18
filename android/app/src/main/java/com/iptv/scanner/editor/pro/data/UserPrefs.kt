@@ -12,6 +12,7 @@ import com.iptv.scanner.editor.pro.data.store.NetworkSettingsStore
 import com.iptv.scanner.editor.pro.data.store.PlayerSettingsStore
 import com.iptv.scanner.editor.pro.data.store.QueueStore
 import com.iptv.scanner.editor.pro.data.store.ResumeStore
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -469,6 +470,10 @@ class UserPrefs private constructor() {
                 )
             }
         } catch (e: Exception) {
+            TraceLog.warnThrottled(
+                "settings", "parse:recent_files",
+                "最近打开列表解析失败，按空列表处理: ${e.javaClass.simpleName}: ${e.message?.take(200)}"
+            )
             emptyList()
         }
     }
