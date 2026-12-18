@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.analytics.PlaybackStatsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.iptv.scanner.editor.pro.data.UserPrefs
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -459,6 +460,12 @@ class ExoPlayerWrapper(
 
                         override fun onPlayerError(error: PlaybackException) {
                             Log.e(TAG, "Player error: ${error.message}", error)
+                            TraceLog.error(
+                                "playback",
+                                "ExoPlayer 播放错误 code=${error.errorCodeName} " +
+                                    "mime=${forcedMimeType ?: "auto"} hwdec=$hardwareDecodeEnabled: ${error.message}",
+                                currentUrl
+                            )
                             _fileLoaded.value = false
                             mainHandler.removeCallbacks(firstFrameWatchdogRunnable)
                             // 容器误判：无 .m3u8 后缀或 Content-Type 错误时先按默认解析会直接判死，
@@ -533,6 +540,11 @@ class ExoPlayerWrapper(
                             }
                             mainHandler.removeCallbacks(firstFrameWatchdogRunnable)
                             Log.i(TAG, "VIDEO first frame rendered (${firstFrameMs}ms)")
+                            TraceLog.event(
+                                "playback",
+                                "ExoPlayer 首帧已出 hwdec=$hardwareDecodeEnabled 耗时=${firstFrameMs}ms",
+                                currentUrl
+                            )
                         }
                     })
                 // 视频管线诊断（AnalyticsListener 携带解码器/帧计数细节）
@@ -668,6 +680,7 @@ class ExoPlayerWrapper(
                 p.addAnalyticsListener(playbackStatsListener)
                 }
             Log.i(TAG, "ExoPlayer initialized, hwdec=$hardwareDecodeEnabled")
+            TraceLog.event("playback", "ExoPlayer 初始化完成 hwdec=$hardwareDecodeEnabled")
             // 播放器会因缓冲档位重建、解码降级等原因被 release 后重建。重建后必须把新实例
             // 重新绑回 PlayerView，否则 PlayerView 仍指向已 release 的旧实例：
             // 旧画面停在 Surface 上不动，新实例只有声音、没有视频输出（切台后画面停在旧频道）。
@@ -681,6 +694,7 @@ class ExoPlayerWrapper(
             Log.i(TAG, "ExoPlayer initial volume=$initVol (muted=${_muted.value}, vol=${_volume.value})")
         } catch (e: Exception) {
             Log.e(TAG, "ensurePlayer failed", e)
+            TraceLog.error("playback", "ExoPlayer 初始化失败 hwdec=$hardwareDecodeEnabled: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
