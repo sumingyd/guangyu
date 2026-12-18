@@ -168,7 +168,9 @@ _LOG_LEVEL_MAP = {
     'error': logging.ERROR,
 }
 
-# 当前 Python 日志等级（初始默认 INFO，由 Kotlin 端通过 set_log_level 更新）
+# 当前 Python 日志的“界面/控制台显示级别”（初始默认 INFO，由 Kotlin 端通过
+# set_log_level 更新）。它只用于过滤 logcat 与应用内日志查看，不改变 app.log
+# 的落盘级别——文件日志始终记录 DEBUG 及以上，避免出问题后连 info 都没有。
 _current_log_level = logging.INFO
 
 
@@ -212,7 +214,8 @@ def _add_file_handler(root_logger):
             encoding='utf-8',
             mode='w',
         )
-        file_handler.setLevel(_current_log_level)
+        # 文件日志固定全量：界面显示级别切换不得裁掉 app.log 的 debug 记录
+        file_handler.setLevel(logging.DEBUG)
         formatter = logging.Formatter(
             '%(asctime)s - %(name)s - %(levelname)s - %(message)s',
             datefmt='%Y-%m-%d %H:%M:%S',
@@ -223,7 +226,7 @@ def _add_file_handler(root_logger):
         if not any(isinstance(h, RotatingFileHandler) for h in root_logger.handlers):
             root_logger.addHandler(file_handler)
 
-        _log(f'File logging to {log_path} (level={logging.getLevelName(_current_log_level)})')
+        _log(f'File logging to {log_path} (level=DEBUG, display={logging.getLevelName(_current_log_level)})')
     except Exception as e:
         _log(f'File logging setup failed: {e}', 'W')
 
@@ -256,7 +259,10 @@ def _setup_android_logging():
                     AndroidLog.v(tag, msg)
         root = logging.getLogger()
         if not any(isinstance(h, AndroidLogHandler) for h in root.handlers):
-            root.addHandler(AndroidLogHandler())
+            handler = AndroidLogHandler()
+            # logcat 属于“查看”通道，按显示级别过滤；文件 handler 始终 DEBUG
+            handler.setLevel(_current_log_level)
+            root.addHandler(handler)
         _log('Android logging via jnius OK')
     except Exception as e:
         _log(f'jnius logging unavailable, using print fallback: {e}', 'W')
@@ -269,7 +275,9 @@ def _setup_android_logging():
                 print(f'[{level}] {record.name}: {msg}', flush=True)
         root = logging.getLogger()
         if not any(isinstance(h, PrintLogHandler) for h in root.handlers):
-            root.addHandler(PrintLogHandler())
+            handler = PrintLogHandler()
+            handler.setLevel(_current_log_level)
+            root.addHandler(handler)
         _log('Android logging via print fallback OK')
 
     # --- file handler (app.log) ---
@@ -281,14 +289,15 @@ def _setup_android_logging():
     # 正确做法：在 init_context() 中 server.context 导入后，将 LogManager 的
     # file handler 添加到 root logger，使所有 logger 共享同一个 handler。
     root = logging.getLogger()
-    root.setLevel(_current_log_level)
+    # root 必须放行 DEBUG，否则文件 handler 收不到 debug（显示级由各 handler 自行过滤）
+    root.setLevel(logging.DEBUG)
 
 
 def set_log_level(level_str='info'):
-    """运行时切换 Python 日志等级（由 Kotlin 端通过 Chaquopy callAttr 调用）。
+    """运行时切换日志的“界面显示级别”（由 Kotlin 端通过 Chaquopy callAttr 调用）。
 
-    同时影响 logcat 输出和 app.log 文件输出。
-    与 PC 端 core/log_manager.py 的 LogManager.set_level() 对齐。
+    只影响 logcat / 应用内日志查看的过滤级别；app.log 文件始终记录 DEBUG 及以上。
+    与 PC 端 core/log_manager.py 的 LogManager.set_level() 语义一致。
 
     参数：
         level_str: 'debug' / 'info' / 'warn' / 'error'
@@ -299,11 +308,15 @@ def set_log_level(level_str='info'):
     _current_log_level = level
 
     root = logging.getLogger()
-    root.setLevel(level)
+    # 文件日志始终全量：logger 只负责放行，不在这里按显示级别裁剪
+    root.setLevel(logging.DEBUG)
     for handler in root.handlers:
-        handler.setLevel(level)
+        if isinstance(handler, logging.FileHandler):
+            handler.setLevel(logging.DEBUG)
+        else:
+            handler.setLevel(level)
 
-    _log(f'Python log level set to {level_str} ({logging.getLevelName(level)})')
+    _log(f'Python log display level set to {level_str} ({logging.getLevelName(level)}), file level=DEBUG')
     return 'OK'
 
 
@@ -498,8 +511,8 @@ def init_context(ext_files_dir='', files_dir='', log_level='info', native_lib_di
                     root = logging.getLogger()
                     if not any(h is _glm_handler for h in root.handlers):
                         root.addHandler(_glm_handler)
-                    # 同步 file handler 的日志级别（LogManager 创建时可能用了不同级别）
-                    _glm_handler.setLevel(_current_log_level)
+                    # 文件 handler 始终记录全量（显示级只作用于 logcat / 应用内查看）
+                    _glm_handler.setLevel(logging.DEBUG)
                     _log('Moved LogManager file handler to root logger (app.log)')
                 else:
                     _log('LogManager has no file handler, skipping move', 'W')

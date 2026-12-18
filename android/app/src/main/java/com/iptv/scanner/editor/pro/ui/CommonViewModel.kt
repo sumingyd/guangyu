@@ -2497,7 +2497,7 @@ userPrefs.setLogLevel(level)
 _logLevel.value = level
 // 运行时切换 MPV 日志等级（立即生效，无需重启）
 mpvSingleton.setMpvLogLevel(level)
-// 同步切换 Python 日志等级（影响 app.log 文件和 logcat 输出）
+// 同步切换 Python 日志的显示级别（只影响 logcat / 应用内查看，app.log 始终全量）
 viewModelScope.launch {
     withContext(Dispatchers.IO) {
         repository.setLogLevel(level)
