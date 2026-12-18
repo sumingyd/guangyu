@@ -540,7 +540,7 @@ fun UpdateDialog(viewModel: AppViewModel) {
                             modifier = Modifier.tvFocusBorder()
                         ) { Text("稍后提醒") }
                         TextButton(
-                            onClick = { viewModel.downloadAndInstallApk(info.downloadUrl) },
+                            onClick = { viewModel.downloadAndInstallApk(info.downloadUrl, info.digest) },
                             modifier = Modifier.tvFocusBorder().focusRequester(primaryFocus)
                         ) { Text("立即更新", color = accentColor) }
                     }
@@ -599,7 +599,7 @@ fun UpdateDialog(viewModel: AppViewModel) {
                             ) { Text("浏览器下载") }
                         }
                         TextButton(
-                            onClick = { viewModel.downloadAndInstallApk(info.downloadUrl) },
+                            onClick = { viewModel.downloadAndInstallApk(info.downloadUrl, info.digest) },
                             modifier = Modifier.tvFocusBorder().focusRequester(primaryFocus)
                         ) { Text("重试") }
                     }

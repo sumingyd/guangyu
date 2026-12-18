@@ -115,7 +115,13 @@ enum class SourceTab { PLAYLIST, EPG }
 sealed class UpdateState {
     object Idle : UpdateState()
     object Checking : UpdateState()
-    data class UpdateAvailable(val latestVersion: String, val downloadUrl: String, val releaseUrl: String) : UpdateState()
+    /** digest 来自 GitHub API 资产字段，下载完成后必须校验一致才允许安装 */
+    data class UpdateAvailable(
+        val latestVersion: String,
+        val downloadUrl: String,
+        val releaseUrl: String,
+        val digest: String?
+    ) : UpdateState()
     object UpToDate : UpdateState()
     data class Error(val message: String) : UpdateState()
 }
@@ -1086,6 +1092,10 @@ internal var _channelInputJob: kotlinx.coroutines.Job? = null
     /** 当前下载任务的 DownloadManager ID（用于取消/查询） */
     @Volatile
     internal var apkDownloadId: Long = -1L
+
+    /** 本次下载对应的可信 SHA-256（来自 GitHub API digest，安装前必须校验） */
+    @Volatile
+    internal var apkExpectedDigest: String? = null
 
     /** 下载完成 BroadcastReceiver 实例（用于注销） */
     @Volatile
