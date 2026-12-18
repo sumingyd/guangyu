@@ -26,6 +26,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.focusable
@@ -137,8 +138,15 @@ fontSize = 13.sp
             // -----------------------------------------------------------------
             // 信息列表（每秒刷新）
             // -----------------------------------------------------------------
-            // tick 作为 remember key 触发重新读取 mpv 属性
-            val info = remember(tick, fileLoaded) { readStreamInfo(mpv) }
+            // tick 作为 key 触发重新读取 mpv 属性；读取放后台线程，
+            // 避免 4K 起播时在组合线程排队等 mpv 核心锁导致面板卡死/ANR。
+            val info by produceState(
+                initialValue = StreamInfo(),
+                tick,
+                fileLoaded,
+            ) {
+                value = withContext(Dispatchers.Default) { readStreamInfo(mpv) }
+            }
 
             // TV 端：初始焦点在第一个 InfoRow，DPAD 上下逐行聚焦并触发 LazyColumn 滚动
             val firstRowFocus = remember { FocusRequester() }

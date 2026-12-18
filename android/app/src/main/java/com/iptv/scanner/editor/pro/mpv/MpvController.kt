@@ -1,6 +1,8 @@
 package com.iptv.scanner.editor.pro.mpv
 
 import android.content.Context
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
 import android.view.SurfaceView
@@ -196,6 +198,19 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
 
     /** 换台首帧耗时打点任务 */
     private var firstFramePerfRunnable: Runnable? = null
+
+    /**
+     * mpv 属性探测专用后台线程。
+     *
+     * MPVLib.getProperty* 是同步 JNI 调用，内部要拿 mpv 核心锁。4K + GPU-NEXT +
+     * MediaCodec 起播时解复用/解码/首帧渲染会长时间持锁，在主线程读取会把 UI
+     * 直接卡住；输入事件超过 5 秒派发不出去就是 ANR。所有首帧/健康检查轮询
+     * 都放到这里，只在需要操作 View 时 post 回主线程。
+     */
+    private val probeThread: HandlerThread by lazy {
+        HandlerThread("mpv-probe").apply { start() }
+    }
+    private val probeHandler: Handler by lazy { Handler(probeThread.looper) }
 
     /** 本会话内“会话级软解降级”的重试次数上限，防止在坏设备上反复崩溃 */
     private var hwdecRetryCount = 0
@@ -632,10 +647,13 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
      * 首帧出画耗时打点：FILE_LOADED 之后轮询 estimated-frame-number，
      * 第一次 > 0 即认为新频道首帧已经显示，输出 T5 相对 T0 的耗时。
      * 只做日志，不影响播放行为。
+     *
+     * 轮询在 probeHandler 上执行：getPropertyInt 是同步 JNI，4K 起播时会等
+     * mpv 核心锁，放在主线程每 16ms 读一次会把 UI 输入事件拖到 5 秒以上（ANR）。
      */
     private fun scheduleFirstFramePerf() {
-        firstFramePerfRunnable?.let { mpvView?.asView()?.removeCallbacks(it) }
-        val view = mpvView?.asView() ?: return
+        firstFramePerfRunnable?.let { probeHandler.removeCallbacks(it) }
+        if (mpvView == null) return
         val gen = playbackController.switchGeneration
         val deadline = android.os.SystemClock.elapsedRealtime() + 3_000L
         val runnable = object : Runnable {
@@ -659,35 +677,42 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     try { UserPrefs.getInstance().endEmbedSession() } catch (_: Throwable) {}
                     return
                 }
-                if (android.os.SystemClock.elapsedRealtime() >= deadline) {
-                    firstFramePerfRunnable = null
-                    val videoFormat = try {
-                        MPVLib.getPropertyString("video-format") ?: ""
-                    } catch (_: Throwable) {
-                        ""
-                    }
-                    val audioChannels = try {
-                        MPVLib.getPropertyInt("audio-params/channel-count") ?: 0
-                    } catch (_: Throwable) {
-                        0
-                    }
-                    // 该 mpv 的 video-codec 恒为空（正常出帧时也为空），不能当判据；
-                    // 这里用 width/height 判断视频链是否真的建起来（探测失败时为 0）。
-                    val sizeKnown = videoSizeKnown()
-                    val audioBitrate = try {
-                        MPVLib.getPropertyDouble("audio-bitrate") ?: 0.0
-                    } catch (_: Throwable) {
-                        0.0
-                    }
-                    val pausedForCache = try {
-                        MPVLib.getPropertyBoolean("paused-for-cache") ?: false
-                    } catch (_: Throwable) {
-                        false
-                    }
+                if (android.os.SystemClock.elapsedRealtime() < deadline) {
+                    probeHandler.postDelayed(this, 16L)
+                    return
+                }
+                firstFramePerfRunnable = null
+                // 判据所需的属性统一在后台线程读完，主线程只做决策与界面动作
+                val videoFormat = try {
+                    MPVLib.getPropertyString("video-format") ?: ""
+                } catch (_: Throwable) {
+                    ""
+                }
+                val audioChannels = try {
+                    MPVLib.getPropertyInt("audio-params/channel-count") ?: 0
+                } catch (_: Throwable) {
+                    0
+                }
+                // 该 mpv 的 video-codec 恒为空（正常出帧时也为空），不能当判据；
+                // 这里用 width/height 判断视频链是否真的建起来（探测失败时为 0）。
+                val sizeKnown = videoSizeKnown()
+                val audioBitrate = try {
+                    MPVLib.getPropertyDouble("audio-bitrate") ?: 0.0
+                } catch (_: Throwable) {
+                    0.0
+                }
+                val pausedForCache = try {
+                    MPVLib.getPropertyBoolean("paused-for-cache") ?: false
+                } catch (_: Throwable) {
+                    false
+                }
+                val tracks = trackTypeSummary()
+                val hasVideoSignal = hasVideoTrack()
+                postOnUiThread {
                     Log.w(TAG, "first-frame perf: timeout after 3s " +
                         "(vo=$_voCache, video-format='$videoFormat', size-known=$sizeKnown, " +
                         "audio-channels=$audioChannels, audio-bitrate=${audioBitrate.toInt()}, " +
-                        "paused-for-cache=$pausedForCache, tracks=${trackTypeSummary()})")
+                        "paused-for-cache=$pausedForCache, tracks=$tracks)")
                     // 直写 Surface 路径下硬解 configure 失败不会崩，但会停在“有声音没画面”：
                     // 解码链没建起来（宽高为 0、一帧未出）。
                     // 判据必须同时满足“流里有视频 + 音频真的在解码”（audio-bitrate>0）：
@@ -695,7 +720,6 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     // - 死流/无包时音频也没有码率，交给既有断流/错误处理，不能把硬解拉黑。
                     // video-format 在探测失败时仍会显示 h264/hevc，不能当依据。
                     val audioAlive = audioBitrate > 0
-                    val hasVideoSignal = hasVideoTrack()
                     if (_voCache == "mediacodec_embed" && !sizeKnown &&
                         hasVideoSignal && audioAlive
                     ) {
@@ -706,19 +730,17 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                         if (playbackController.retryWithFullProbeBudget(activeUrl)) {
                             Log.w(TAG, "first-frame timeout: video size unknown on embed path, " +
                                 "retry with full probe budget url=$activeUrl")
-                            return
+                            return@postOnUiThread
                         }
                         triggerEmbedHwdecFailure(
-                            "no frames in 3s (video size unknown, tracks=${trackTypeSummary()})"
+                            "no frames in 3s (video size unknown, tracks=$tracks)"
                         )
                     }
-                    return
                 }
-                view.postDelayed(this, 16L)
             }
         }
         firstFramePerfRunnable = runnable
-        view.postDelayed(runnable, 16L)
+        probeHandler.postDelayed(runnable, 16L)
     }
 
     /**
@@ -729,56 +751,57 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
      */
     private fun scheduleVoHealthCheck() {
         cancelVoHealthCheck()
+        if (mpvView == null) return
         val gen = playbackController.switchGeneration
         val runnable = Runnable {
             voHealthCheckRunnable = null
             if (playbackController.switchGeneration != gen) return@Runnable
-            try {
-                val videoFormat = MPVLib.getPropertyString("video-format") ?: ""
-                val sizeKnown = videoSizeKnown()
-                val configured = try {
-                    MPVLib.getPropertyBoolean("vo-configured")
-                } catch (_: Throwable) {
-                    null
-                }
-                val currentVo = try { MPVLib.getPropertyString("vo") } catch (_: Throwable) { null }
+            // 属性读取全部留在 probe 线程，主线程只做界面/播放决策
+            val videoFormat = try { MPVLib.getPropertyString("video-format") ?: "" } catch (_: Throwable) { "" }
+            val sizeKnown = videoSizeKnown()
+            val configured = try {
+                MPVLib.getPropertyBoolean("vo-configured")
+            } catch (_: Throwable) {
+                null
+            }
+            val currentVo = try { MPVLib.getPropertyString("vo") } catch (_: Throwable) { null }
+            val path = try { MPVLib.getPropertyString("path") } catch (_: Throwable) { null }
+            postOnUiThread {
+                if (playbackController.switchGeneration != gen) return@postOnUiThread
                 if (!currentVo.isNullOrEmpty()) _actualVo.value = currentVo
                 if (configured == true) {
                     Log.i(TAG, "vo health check: ok (vo=$currentVo, video-format=$videoFormat, size-known=$sizeKnown)")
-                    return@Runnable
+                    return@postOnUiThread
                 }
                 // VO 没接管时，先排除“探测预算太小导致编码没识别出来”：
                 // 用 5MB/5s 重载一次，比直接切 vo 更轻，也不会误伤正常流。
                 val activeUrl = playbackController.lastLoadedUrl.ifEmpty { playbackController.loadingUrl }
                 if (playbackController.retryWithFullProbeBudget(activeUrl)) {
                     Log.w(TAG, "vo health check: no vo-configured, retry '$activeUrl' with full probe budget")
-                    return@Runnable
+                    return@postOnUiThread
                 }
                 // 设备默认渲染路径（TV 直写 Surface / 手机 gpu-next 直通）起播失败：自动回退一次
                 if (configured == false && maybeFallbackFromDefaultPath("vo-configured=false, video-format=$videoFormat")) {
-                    return@Runnable
+                    return@postOnUiThread
                 }
                 if (!sizeKnown) {
                     // 视频链还没建起来，无法判断是「纯音频流」还是「VO 没起来」，
                     // 延时再取一次帧计数（弱判定），只有确实一帧都没出且 vo 未配置才回退。
                     Log.i(TAG, "vo health check: video size unknown, scheduling weak check")
                     scheduleVoWeakFailureCheck()
-                    return@Runnable
+                    return@postOnUiThread
                 }
                 Log.w(TAG, "vo health check: size-known=$sizeKnown but vo-configured=$configured, rebuilding VO once")
                 suppressFileError()
                 mpvView?.reattachSurfaceWithVo(_voCache)
-                val path = try { MPVLib.getPropertyString("path") } catch (_: Throwable) { null }
                 if (!path.isNullOrEmpty()) {
                     mpvView?.playFile(path)
                 }
                 clearSuppressFileError(1200)
-            } catch (e: Throwable) {
-                Log.w(TAG, "vo health check failed: ${e.message}")
             }
         }
         voHealthCheckRunnable = runnable
-        mpvView?.asView()?.postDelayed(runnable, VO_HEALTH_CHECK_DELAY_MS)
+        probeHandler.postDelayed(runnable, VO_HEALTH_CHECK_DELAY_MS)
     }
 
     /**
@@ -786,24 +809,28 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
      * 对默认 mediacodec_embed 路径执行一次自动回退。手选 vo / 已回退过的不受影响。
      */
     private fun scheduleVoWeakFailureCheck() {
-        voWeakCheckRunnable?.let { mpvView?.asView()?.removeCallbacks(it) }
+        voWeakCheckRunnable?.let { probeHandler.removeCallbacks(it) }
+        if (mpvView == null) return
         val gen = playbackController.switchGeneration
         val runnable = Runnable {
             voWeakCheckRunnable = null
             if (playbackController.switchGeneration != gen) return@Runnable
-            try {
-                val configured = try { MPVLib.getPropertyBoolean("vo-configured") } catch (_: Throwable) { null }
-                if (configured == true) return@Runnable
-                val sizeKnown = videoSizeKnown()
-                val frames = try { MPVLib.getPropertyInt("estimated-frame-number") ?: 0 } catch (_: Throwable) { 0 }
+            // 属性读取全部留在 probe 线程，主线程只做界面/播放决策
+            val configured = try { MPVLib.getPropertyBoolean("vo-configured") } catch (_: Throwable) { null }
+            if (configured == true) return@Runnable
+            val sizeKnown = videoSizeKnown()
+            val frames = try { MPVLib.getPropertyInt("estimated-frame-number") ?: 0 } catch (_: Throwable) { 0 }
+            val hasVideo = hasVideoTrack()
+            postOnUiThread {
+                if (playbackController.switchGeneration != gen) return@postOnUiThread
                 // 有视频轨却建不出尺寸、或一帧都没出，才判定异常；
                 // 纯音频频道（没有视频轨）不算故障，避免误回退/误提示。
-                if (hasVideoTrack() && (frames <= 0 || !sizeKnown)) {
+                if (hasVideo && (frames <= 0 || !sizeKnown)) {
                     // 也可能只是 1MB/0.5s 没探到编码：先按完整预算重载一次，再判定 VO 故障
                     val activeUrl = playbackController.lastLoadedUrl.ifEmpty { playbackController.loadingUrl }
                     if (playbackController.retryWithFullProbeBudget(activeUrl)) {
                         Log.w(TAG, "vo weak check: no frames, retry '$activeUrl' with full probe budget")
-                        return@Runnable
+                        return@postOnUiThread
                     }
                     Log.w(TAG, "vo weak check failed: size-known=$sizeKnown, frames=$frames, vo-configured=$configured")
                     val fellBack = maybeFallbackFromDefaultPath(
@@ -817,12 +844,10 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                         playbackController.showOsd("当前渲染方式无法出画，已尝试全部可用方式", 5000)
                     }
                 }
-            } catch (e: Throwable) {
-                Log.w(TAG, "vo weak check failed: ${e.message}")
             }
         }
         voWeakCheckRunnable = runnable
-        mpvView?.asView()?.postDelayed(runnable, VO_WEAK_CHECK_DELAY_MS)
+        probeHandler.postDelayed(runnable, VO_WEAK_CHECK_DELAY_MS)
     }
 
     /**
@@ -838,53 +863,55 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
      */
     private fun scheduleNoVideoTrackCheck() {
         cancelNoVideoTrackCheck()
-        val view = mpvView?.asView() ?: return
+        if (mpvView == null) return
         val gen = playbackController.switchGeneration
         val runnable = Runnable {
             noVideoCheckRunnable = null
             if (playbackController.switchGeneration != gen) return@Runnable
-            try {
-                val frames = try { MPVLib.getPropertyInt("estimated-frame-number") ?: 0 } catch (_: Throwable) { 0 }
-                if (frames > 0) return@Runnable
-                val videoFormat = try { MPVLib.getPropertyString("video-format") ?: "" } catch (_: Throwable) { "" }
-                val audioBitrate = try { MPVLib.getPropertyDouble("audio-bitrate") ?: 0.0 } catch (_: Throwable) { 0.0 }
-                val pausedForCache = try { MPVLib.getPropertyBoolean("paused-for-cache") ?: false } catch (_: Throwable) { false }
+            // 属性读取全部留在 probe 线程，主线程只做重探决策
+            val frames = try { MPVLib.getPropertyInt("estimated-frame-number") ?: 0 } catch (_: Throwable) { 0 }
+            if (frames > 0) return@Runnable
+            val videoFormat = try { MPVLib.getPropertyString("video-format") ?: "" } catch (_: Throwable) { "" }
+            val audioBitrate = try { MPVLib.getPropertyDouble("audio-bitrate") ?: 0.0 } catch (_: Throwable) { 0.0 }
+            val pausedForCache = try { MPVLib.getPropertyBoolean("paused-for-cache") } catch (_: Throwable) { false }
+            val sizeKnown = videoSizeKnown()
+            val tracks = trackTypeSummary()
+            postOnUiThread {
+                if (playbackController.switchGeneration != gen) return@postOnUiThread
                 val activeUrl = playbackController.lastLoadedUrl.ifEmpty { playbackController.loadingUrl }
                 // 情况 1：解码链完全没起来（0 帧、音频也没码率、且不是等缓冲）。
                 // 对应 mpegts 探测没拿到 SPS/PPS、codecpar 尺寸未知，播放根本没启动。
                 if (audioBitrate <= 0 && !pausedForCache) {
                     Log.w(TAG, "no-video check: nothing decoding after ${NO_VIDEO_CHECK_DELAY_MS}ms " +
-                        "(frames=0, video-format='$videoFormat', size-known=${videoSizeKnown()}, " +
-                        "audio-bitrate=0, paused-for-cache=false, tracks=${trackTypeSummary()}, url=$activeUrl)")
+                        "(frames=0, video-format='$videoFormat', size-known=$sizeKnown, " +
+                        "audio-bitrate=0, paused-for-cache=false, tracks=$tracks, url=$activeUrl)")
                     if (playbackController.retryWithFullProbeBudget(activeUrl)) {
                         Log.w(TAG, "no-video check: reload with 5M/5s probe budget")
                     } else {
                         Log.w(TAG, "no-video check: full budget unavailable or already used, keep current playback")
                     }
-                    return@Runnable
+                    return@postOnUiThread
                 }
                 // 情况 2：只有音频在解码，视频尺寸始终是 0（视频链没建起来）。
                 // 不再看 video-format：探测失败时它仍会显示 h264/hevc。
-                if (!videoSizeKnown()) {
+                if (!sizeKnown) {
                     Log.w(TAG, "no-video check: no usable video chain after ${NO_VIDEO_CHECK_DELAY_MS}ms " +
                         "(video-format='$videoFormat', size-known=false, " +
-                        "audio-bitrate=${audioBitrate.toInt()}, tracks=${trackTypeSummary()}, url=$activeUrl)")
+                        "audio-bitrate=${audioBitrate.toInt()}, tracks=$tracks, url=$activeUrl)")
                     if (playbackController.retryWithFullProbeBudget(activeUrl)) {
                         Log.w(TAG, "no-video check: reload with 5M/5s probe budget")
                     } else {
                         Log.w(TAG, "no-video check: full budget unavailable or already used, keep current playback")
                     }
                 }
-            } catch (e: Throwable) {
-                Log.w(TAG, "no-video check failed: ${e.message}")
             }
         }
         noVideoCheckRunnable = runnable
-        view.postDelayed(runnable, NO_VIDEO_CHECK_DELAY_MS)
+        probeHandler.postDelayed(runnable, NO_VIDEO_CHECK_DELAY_MS)
     }
 
     private fun cancelNoVideoTrackCheck() {
-        noVideoCheckRunnable?.let { mpvView?.asView()?.removeCallbacks(it) }
+        noVideoCheckRunnable?.let { probeHandler.removeCallbacks(it) }
         noVideoCheckRunnable = null
     }
 
@@ -1033,9 +1060,9 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     }
 
     private fun cancelVoHealthCheck() {
-        voHealthCheckRunnable?.let { mpvView?.asView()?.removeCallbacks(it) }
+        voHealthCheckRunnable?.let { probeHandler.removeCallbacks(it) }
         voHealthCheckRunnable = null
-        voWeakCheckRunnable?.let { mpvView?.asView()?.removeCallbacks(it) }
+        voWeakCheckRunnable?.let { probeHandler.removeCallbacks(it) }
         voWeakCheckRunnable = null
         cancelNoVideoTrackCheck()
     }
@@ -1349,8 +1376,9 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         // 用户主动停止：随后的 END_FILE 不应被当作播放错误
         userStopped = true
         gpuBlackWatchdog.cancel()
-        firstFramePerfRunnable?.let { mpvView?.asView()?.removeCallbacks(it) }
+        firstFramePerfRunnable?.let { probeHandler.removeCallbacks(it) }
         firstFramePerfRunnable = null
+        cancelVoHealthCheck()
         SwitchPerf.markAbort("user-stop")
         audioFocusHelper?.abandon()
         // 停止后标记空闲：按 Home/退出播放页再被系统回收，不再误判成硬解崩溃
