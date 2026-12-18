@@ -1,40 +1,27 @@
 """
-扫描频道窗口模块 - 负责扫描频道功能的UI和事件处理
+扫描频道窗口：ScanChannelDialog 的对外入口。
+
+界面搭建、配置读写、频道列表操作、扫描/验证流程、批量整理、列表导入导出
+分别在同目录的 scan_dialog_*.py 里，本模块只保留窗口骨架（生命周期、
+定时器与清理、文案刷新、信号接线）并把它们组装成一个类。
 """
 
-import os
-import threading
-import time
-import warnings
-from PySide6 import QtWidgets, QtCore, QtGui
-from PySide6.QtGui import QIcon
-# 导入自定义模块
+from PySide6 import QtCore, QtWidgets
+
 from models.channel_model import ChannelListModel
 from services.scanner_service import ScannerController
 from ui.styles import AppStyles
-from ui.quality_bar import QualityBarDelegate
-from services.url_parser_service import URLRangeParser
-from utils.delay_constants import DelayMs
-
-from utils.resource_cleaner import register_cleanup
 from utils.general_utils import safe_connect_button
+from utils.logging_helper import log_ui_error
 from utils.progress_manager import init_progress_manager
-from utils.config_notifier import register_config_observer
-from utils.scan_state_manager import get_scan_state_manager, register_retry_task, RetryScanStateContext
-from utils.logging_helper import (
-    log_ui_warning, log_ui_error, log_scan_info,
-    log_scan_warning, log_config_error, log_config_info
-)
+from utils.resource_cleaner import register_cleanup
+from utils.scan_state_manager import get_scan_state_manager, register_retry_task
 from core.config_manager import ConfigManager
-from core.log_manager import global_logger
 from core.language_manager import LanguageManager
+from core.log_manager import global_logger
 from ..floating_dialog import FloatingDialog
 
-from .scan_dialog_widgets import (
-    _HomeOnFocusOut,
-    UrlRangeInputWidget,
-    _FailureReasonDialog,
-)
+# 各职责一份 mixin（界面、配置、批量整理、频道操作、扫描流程、导入导出）
 from .scan_dialog_ui import ScanDialogUiMixin
 from .scan_dialog_settings import ScanDialogSettingsMixin
 from .scan_dialog_batch_ops import ScanDialogBatchOpsMixin
@@ -43,6 +30,14 @@ from .scan_dialog_scan_flow import (
     ScanDialogScanFlowMixin,
     SUSPECTED_RECHECK_THREADS,
     SUSPECTED_RECHECK_TIMEOUT_MIN,
+)
+from .scan_dialog_export import ScanDialogExportMixin
+
+# 三个独立控件原先定义在本模块，拆分后仍在同一路径导出，便于既有导入
+from .scan_dialog_widgets import (
+    _HomeOnFocusOut,
+    UrlRangeInputWidget,
+    _FailureReasonDialog,
 )
 
 
@@ -53,6 +48,7 @@ class ScanChannelDialog(
     ScanDialogBatchOpsMixin,
     ScanDialogChannelsMixin,
     ScanDialogScanFlowMixin,
+    ScanDialogExportMixin,
 ):
     """扫描频道窗口类"""
     _bg_color_key = 'window'
@@ -408,171 +404,10 @@ class ScanChannelDialog(
 
 
 
-    def _on_open_list_clicked(self):
-        """打开M3U文件，将频道导入到扫描列表用于有效性检测"""
-        tr = self.language_manager.tr
-        file_path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self,
-            tr("open_list_for_validation", "Open List for Validation"),
-            "",
-            "M3U文件 (*.m3u *.m3u8);;文本文件 (*.txt);;所有文件 (*.*)"
-        )
-        if not file_path:
-            return
 
-        try:
-            from services.m3u_parser import load_m3u_file
-            content = load_m3u_file(file_path)
 
-            if not self.model.load_from_file(content):
-                self.logger.warning("解析M3U文件失败")
-                return
 
-            count = self.model.rowCount()
-            self.logger.info(f"已导入 {count} 个频道到扫描列表")
 
-            if hasattr(self, 'channel_list'):
-                header = self.channel_list.horizontalHeader()
-                header.resizeSections(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
-
-            self._update_filter_button_state()
-            self.btn_hide_invalid.setStyleSheet(AppStyles.button_style(active=True))
-
-        except FileNotFoundError:
-            self.logger.warning(f"文件不存在: {file_path}")
-        except Exception as e:
-            self.logger.error(f"打开列表文件失败: {str(e)}")
-
-    def _on_generate_clicked(self):
-        """处理直接生成列表按钮点击事件"""
-        url = self.ip_range_input.currentText()
-        if not url.strip():
-            self.logger.warning("请输入生成地址")
-            self._show_input_warning(self.ip_range_input, self.language_manager.tr("please_input_url", "请输入生成地址"))
-            return
-
-        self._add_url_to_history(url)
-
-        url_parser = URLRangeParser()
-
-        batch_channels = []
-        count = 0
-        tr = self.language_manager.tr
-        gen_name = tr("generated_channel", "Generated Channel")
-        gen_group = tr("generated_group", "Generated")
-        try:
-            # parse_url 是生成器，超限的 ValueError 在迭代时才抛出，因此调用与迭代都要包住
-            url_generator = url_parser.parse_url(url)
-            for batch in url_generator:
-                for item_url in batch:
-                    channel = {
-                        'name': f"{gen_name}-{count+1}",
-                        'group': gen_group,
-                        'url': item_url,
-                        'valid': False,
-                        'latency': 0,
-                        'status': tr("not_tested", "Not Tested")
-                    }
-                    batch_channels.append(channel)
-                    count += 1
-        except ValueError as e:
-            # 范围展开数量超过上限：给出可读提示，且不清空已有列表
-            self.logger.error(f"生成列表失败: {e}", exc_info=True)
-            estimated = '?'
-            try:
-                estimated = url_parser.estimate_url_count(url)
-            except Exception:
-                pass
-            self._show_input_warning(
-                self.ip_range_input,
-                tr(
-                    "generate_range_too_large",
-                    "范围过大：预计生成 {estimated} 个地址，单条上限 {max} 个，请缩小范围后重试"
-                ).format(estimated=estimated, max=getattr(url_parser, 'MAX_EXPAND_COUNT', 200000)),
-            )
-            return
-
-        self.model.clear()
-        self._invalidate_channels_cache()
-
-        if hasattr(self.model, 'add_channels'):
-            self.model.add_channels(batch_channels)
-        else:
-            for ch in batch_channels:
-                self.model.add_channel(ch)
-
-        self.logger.info(f"已生成 {count} 个频道")
-
-    def _save_list_as(self, fmt: str):
-        tr = self.language_manager.tr
-        if not self.model or self.model.rowCount() == 0:
-            self.logger.warning(str(tr("no_channels_to_save", "No channels to save")))
-            return
-
-        selected_indices = self._get_selected_indices()
-        save_selected = False
-        if selected_indices:
-            reply = QtWidgets.QMessageBox.question(
-                self,
-                tr("save_scope", "保存范围"),
-                tr("save_selected_or_all", "是否仅保存选中的{n}个频道？").format(n=len(selected_indices)),
-                QtWidgets.QMessageBox.StandardButton.Yes
-                | QtWidgets.QMessageBox.StandardButton.No
-                | QtWidgets.QMessageBox.StandardButton.Cancel,
-            )
-            if reply == QtWidgets.QMessageBox.StandardButton.Cancel:
-                return
-            save_selected = (reply == QtWidgets.QMessageBox.StandardButton.Yes)
-
-        if fmt == 'm3u':
-            filter_str = "M3U文件 (*.m3u);;M3U8文件 (*.m3u8);;所有文件 (*.*)"
-            default_name = "scan_result.m3u"
-        else:
-            filter_str = "TXT文件 (*.txt);;所有文件 (*.*)"
-            default_name = "scan_result.txt"
-
-        file_path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self,
-            tr("save_scan_result", "Save Scan Result"),
-            default_name,
-            filter_str
-        )
-        if not file_path:
-            return
-
-        try:
-            if save_selected:
-                channels_to_save = [
-                    self.model.channels[i]
-                    for i in selected_indices if i < len(self.model.channels)
-                ]
-                if fmt == 'm3u':
-                    content = self.model._channels_to_m3u(channels_to_save) \
-                        if hasattr(self.model, '_channels_to_m3u') \
-                        else self.model.to_m3u()
-                else:
-                    content = self.model._channels_to_txt(channels_to_save) \
-                        if hasattr(self.model, '_channels_to_txt') \
-                        else self.model.to_txt()
-            else:
-                if fmt == 'm3u':
-                    content = self.model.to_m3u()
-                else:
-                    content = self.model.to_txt()
-
-            with open(file_path, 'w', encoding='utf-8') as f:
-                f.write(content)
-
-            count = len(selected_indices) if save_selected else self.model.rowCount()
-            self.logger.info(f"已保存 {count} 个频道到 {file_path}")
-        except Exception as e:
-            self.logger.error(f"保存失败: {e}")
-
-    def _on_save_m3u_clicked(self):
-        self._save_list_as('m3u')
-
-    def _on_save_txt_clicked(self):
-        self._save_list_as('txt')
 
 
 
