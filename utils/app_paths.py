@@ -165,6 +165,10 @@ def _preferred_cache_dir() -> str:
     return os.path.join(base, APP_NAME)
 
 
+_probe_errors: dict = {}
+_degraded_logged: set = set()
+
+
 def _ensure_writable_dir(path: str) -> bool:
     if not path:
         return False
@@ -175,13 +179,34 @@ def _ensure_writable_dir(path: str) -> bool:
             f.write('')
         os.remove(probe)
         return True
-    except OSError:
+    except OSError as e:
+        # 记下失败原因（EACCES/ENOSPC/EROFS 等）：目录降级时一并写进日志，
+        # 否则现场只能看到"设置没保存"，判断不出是权限、只读挂载还是磁盘满
+        _probe_errors[path] = f'{type(e).__name__}: {e}'
         return False
 
 
 def is_writable_dir(path: str) -> bool:
     """公开的可写性探针：创建目录并写入/删除临时文件。"""
     return _ensure_writable_dir(path)
+
+
+def _log_degraded_once(message: str) -> None:
+    """把目录降级同步到运行日志（app.log）一次。
+
+    path_fallback.log 只落在降级后的目录里，用户导出 app.log 时看不到
+    "配置目录其实不可写"这类关键事实。按消息去重：get_config_dir() 等每次
+    调用都会重新试探针，不去重会把日志刷满。
+    """
+    if message in _degraded_logged:
+        return
+    _degraded_logged.add(message)
+    try:
+        from core.log_manager import global_logger
+        global_logger.warning(f'[storage] {message}')
+    except Exception:
+        # 日志系统尚未就绪或本身不可用：保持静默，不能因此影响启动
+        pass
 
 
 def _append_record(directory: str, message: str, filename: str = 'path_fallback.log') -> None:
@@ -193,6 +218,7 @@ def _append_record(directory: str, message: str, filename: str = 'path_fallback.
             f.write(line)
     except OSError:
         pass
+    _log_degraded_once(message)
     stream = sys.stderr if sys.stderr is not None else getattr(sys, '__stderr__', None)
     if stream is not None:
         try:
@@ -212,13 +238,18 @@ def _record_degraded(kind: str, preferred: str, actual: str, reason: str = '') -
 def _resolve_dir(kind: str, preferred: str, legacy: str) -> str:
     if _ensure_writable_dir(preferred):
         return preferred
+    reason = _probe_errors.get(preferred, '')
     if os.path.abspath(preferred) != os.path.abspath(legacy) and _ensure_writable_dir(legacy):
         message = f"{kind}目录不可写({preferred})，已降级使用程序目录: {legacy}"
+        if reason:
+            message += f"（{reason}）"
         _degraded_messages.append(message)
         _append_record(legacy, message)
         return legacy
     fallback = os.path.join(tempfile.gettempdir(), APP_NAME, kind)
     message = f"{kind}目录不可写({preferred})，已降级使用临时目录: {fallback}"
+    if reason:
+        message += f"（{reason}）"
     _degraded_messages.append(message)
     _append_record(fallback, message)
     return fallback
@@ -242,11 +273,11 @@ def _resolve_android_dir(name: str) -> str:
     if private:
         secondary = os.path.join(private, name)
         if os.path.abspath(secondary) != os.path.abspath(primary) and _ensure_writable_dir(secondary):
-            _record_degraded(name, primary, secondary)
+            _record_degraded(name, primary, secondary, _probe_errors.get(primary, ''))
             _android_dir_cache[cache_key] = secondary
             return secondary
     fallback = os.path.join(tempfile.gettempdir(), APP_NAME, name)
-    _record_degraded(name, primary, fallback)
+    _record_degraded(name, primary, fallback, _probe_errors.get(primary, ''))
     _android_dir_cache[cache_key] = fallback
     return fallback
 

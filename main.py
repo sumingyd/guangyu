@@ -326,8 +326,14 @@ def main():
         from core.config_manager import ConfigManager
         load_from_config(ConfigManager())
         apply_application_font(app)
-    except Exception:
-        pass
+    except Exception as e:
+        # 失败时界面会退回默认字号/缩放，用户只看到"设置没生效"；
+        # 这里留下原因，便于判断是配置损坏还是字体加载失败
+        try:
+            from core.log_manager import global_logger as _logger
+            _logger.warning(f"界面字号/缩放初始化失败，已回退默认值: {type(e).__name__}: {e}")
+        except Exception:
+            pass
 
     splash = None
     try:
