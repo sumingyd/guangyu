@@ -10,7 +10,7 @@ ensure_qt_available()
 
 from mixins.control_panel_mixin import ControlPanelMixin
 from mixins.playlist_panel_mixin import PlaylistPanelMixin
-from mixins.event_mixin import EventMixin
+from mixins.window_shell_mixin import WindowShellMixin
 from mixins.progress_mixin import ProgressMixin
 from tests.conftest import MockMainWindow
 
@@ -23,7 +23,7 @@ class _PlaylistPanelTestHost(MockMainWindow, PlaylistPanelMixin):
     pass
 
 
-class _EventTestHost(EventMixin, MockMainWindow):
+class _EventTestHost(WindowShellMixin, MockMainWindow):
     pass
 
 
@@ -312,7 +312,7 @@ class TestEventMixin:
         event.ignore.assert_called_once()
 
     def test_fix_win32_drag_drop_non_win32(self):
-        with patch('mixins.event_mixin.sys') as mock_sys:
+        with patch('mixins.window_shell_mixin.sys') as mock_sys:
             mock_sys.platform = 'linux'
             self.host._fix_win32_drag_drop()
 
@@ -374,13 +374,13 @@ class TestEventMixin:
     def test_leave_event_normal(self):
         event = MagicMock()
         self.host._delayed_hide_floating_panels = MagicMock()
-        with patch('mixins.event_mixin.safe_single_shot') as mock_shot:
+        with patch('mixins.window_shell_mixin.safe_single_shot') as mock_shot:
             self.host.leaveEvent(event)
             mock_shot.assert_called_once_with(50, self.host, self.host._delayed_hide_floating_panels)
 
     def test_leave_event_pip(self):
         self.host.pip_mode = True
         event = MagicMock()
-        with patch('mixins.event_mixin.safe_single_shot') as mock_shot:
+        with patch('mixins.window_shell_mixin.safe_single_shot') as mock_shot:
             self.host.leaveEvent(event)
         mock_shot.assert_called_once_with(50, self.host, self.host.pip_ctrl.delayed_hide_overlay)
