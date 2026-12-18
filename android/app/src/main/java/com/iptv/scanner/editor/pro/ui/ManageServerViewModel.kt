@@ -1133,44 +1133,48 @@ internal fun AppViewModel.exportScanResultsAsM3u() {
 
     viewModelScope.launch {
         try {
-            // 直接从前端 scanResults 构造 M3U 内容，不依赖后端 getM3uText
-            val m3uText = buildString {
-                appendLine("#EXTM3U")
-                for (result in validResults) {
-                    val name = result.name.ifBlank { result.url }
-                    val group = result.group.ifBlank { "扫描结果" }
-                    appendLine("#EXTINF:-1 tvg-name=\"$name\" group-title=\"$group\",$name")
-                    appendLine(result.url)
-                }
-            }
             val channelCount = validResults.size
-
             val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.CHINA)
                 .format(java.util.Date())
             val filename = "scan_$ts.m3u"
-            val app = getApplication<Application>()
-            val direct = writeExportFile(filename, m3uText.toByteArray())
-            val written = if (direct != null) {
-                true
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val resolver = app.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
-                    put(MediaStore.MediaColumns.MIME_TYPE, "audio/x-mpegurl")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            // M3U 拼装与写盘都是 CPU/磁盘操作：整个导出流程放到 IO 线程，
+            // 导出大量扫描结果时不再卡住主线程。
+            val (written, direct) = withContext(Dispatchers.IO) {
+                // 直接从前端 scanResults 构造 M3U 内容，不依赖后端 getM3uText
+                val m3uText = buildString {
+                    appendLine("#EXTM3U")
+                    for (result in validResults) {
+                        val name = result.name.ifBlank { result.url }
+                        val group = result.group.ifBlank { "扫描结果" }
+                        appendLine("#EXTINF:-1 tvg-name=\"$name\" group-title=\"$group\",$name")
+                        appendLine(result.url)
+                    }
                 }
-                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                if (uri == null) false
-                else {
-                    resolver.openOutputStream(uri)?.use { it.write(m3uText.toByteArray()) } ?: false
+                val app = getApplication<Application>()
+                val exported = writeExportFile(filename, m3uText.toByteArray())
+                val ok = if (exported != null) {
+                    true
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val resolver = app.contentResolver
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "audio/x-mpegurl")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    }
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    if (uri == null) false
+                    else {
+                        resolver.openOutputStream(uri)?.use { it.write(m3uText.toByteArray()) } ?: false
+                        true
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    if (!dir.exists()) dir.mkdirs()
+                    File(dir, filename).writeText(m3uText)
                     true
                 }
-            } else {
-                @Suppress("DEPRECATION")
-                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (!dir.exists()) dir.mkdirs()
-                File(dir, filename).writeText(m3uText)
-                true
+                Pair(ok, exported)
             }
             if (written) {
                 val where = direct?.absolutePath ?: "Downloads/$filename"

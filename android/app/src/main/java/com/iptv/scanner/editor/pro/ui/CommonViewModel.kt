@@ -2313,18 +2313,23 @@ internal fun AppViewModel.exportConfig() {
         val pyConfig = withContext(Dispatchers.IO) { repository.exportConfig() }
         pyConfig.fold(
             onSuccess = { pyJson ->
-                val fullBackup = buildFullBackup(pyJson)
-                val written = writeBackupToFile(fullBackup)
-                if (written) {
-                    val app = getApplication<Application>()
-                    showOsd(
-                        "备份",
-                        if (com.iptv.scanner.editor.pro.data.AppStorage.isUsingShared(app))
-                            "已导出到 /sdcard/GuangYu/exports/"
-                        else "已导出到下载目录"
-                    )
-                } else {
-                    showOsd("备份", "导出失败：无法写入文件")
+                viewModelScope.launch {
+                    // 备份 JSON 组装（收藏/历史/队列可能上千条）、写盘、以及
+                    // AppStorage.isUsingShared 的写探针都是 CPU/磁盘操作，统一放 IO 线程。
+                    val (written, isShared) = withContext(Dispatchers.IO) {
+                        val ok = writeBackupToFile(buildFullBackup(pyJson))
+                        val app = getApplication<Application>()
+                        Pair(ok, com.iptv.scanner.editor.pro.data.AppStorage.isUsingShared(app))
+                    }
+                    if (written) {
+                        showOsd(
+                            "备份",
+                            if (isShared) "已导出到 /sdcard/GuangYu/exports/"
+                            else "已导出到下载目录"
+                        )
+                    } else {
+                        showOsd("备份", "导出失败：无法写入文件")
+                    }
                 }
             },
             onFailure = { showOsd("备份", "导出失败", it.message ?: "") }
