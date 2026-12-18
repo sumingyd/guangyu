@@ -6,14 +6,15 @@ play_state、current_channel、_progress_time_mode、catchup_program 与 epg_par
 又要切播放模式。合并为一个协作对象后，播放链路与它的呈现不再跨类约定。
 """
 
-from datetime import datetime, timedelta
-from typing import Any, Dict
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, Optional
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QMenu
 
 from core.log_manager import global_logger as logger
+from controllers.main_window_protocol import CatchupProgram
 from ui.styles import AppStyles
 from utils.platform_utils import wayland_set_geometry
 from utils.thread_safety import safe_single_shot
@@ -24,6 +25,29 @@ from .context_mixin import PlayerContextMixin
 
 class PlaybackViewMixin(PlayerContextMixin):
     """播放呈现：播放控制/错误重连 + 进度与 Seek + EPG 节目信息。"""
+
+    # ---- 本域持有的播放/进度/时移状态与节目信息缓存 ----
+    RECONNECT_DELAY_MS = 2000
+    SLIDER_DEBOUNCE_MS = 100
+    _progress_total_seconds: float = 3600
+    _progress_time_mode: str = 'hour'
+    _progress_program_start: Optional[datetime] = None
+    _progress_program_end: Optional[datetime] = None
+    _network_base_info: str = ''
+    last_catchup_state: bool = False
+    _last_epg_refresh: float = 0
+    _pending_catchup_progress: float = 0
+    _target_catchup_progress: float = 0
+    _catchup_start_time: float = 0
+    _catchup_start_progress: float = 0
+    _timeshift_start_time = None
+    _epg_hidden_by_local_file: bool = False
+    _live_timeshift_seconds = 0
+    catchup_program: Optional[CatchupProgram] = None
+    _suppress_volume_osd = False
+    _last_media_info: Optional[Dict[str, Any]] = None
+    _last_info_key: Optional[str] = None
+    current_epg_date: Optional[date] = None
 
     # ---------------------------------------------------------------
     # 播放控制、错误与重连、时移续播
