@@ -82,16 +82,16 @@ class _BackHost:
 
 
 def test_previous_channel_uses_active_local_list(qapp):
-    from mixins.channel_mixin import ChannelMixin
+    from mixins.channel_browser_mixin import ChannelBrowserMixin
 
     host = _BackHost()
-    ChannelMixin.switch_to_previous_channel(host)
+    ChannelBrowserMixin.switch_to_previous_channel(host)
     assert host.selected == (0, True)
     assert host._previous_channel is None
 
 
 def test_previous_channel_uses_favorites_service(qapp):
-    from mixins.channel_mixin import ChannelMixin
+    from mixins.channel_browser_mixin import ChannelBrowserMixin
 
     class _Service:
         def get_favorites(self):
@@ -118,7 +118,7 @@ def test_previous_channel_uses_favorites_service(qapp):
         host.fav_channel_list.addItem(item)
     host.favorites_ctrl = _FavoritesCtrl()
 
-    ChannelMixin.switch_to_previous_channel(host)
+    ChannelBrowserMixin.switch_to_previous_channel(host)
     assert host.favorites_ctrl.called == 1
     assert host.selected is None
 

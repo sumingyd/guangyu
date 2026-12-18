@@ -15,9 +15,7 @@ from PySide6.QtWidgets import QListWidget  # noqa: E402
 from mixins.server_mixin import ServerMixin  # noqa: E402
 from mixins.tray_mixin import TrayMixin  # noqa: E402
 from mixins.update_mixin import UpdateMixin  # noqa: E402
-from mixins.thumbnail_mixin import ThumbnailMixin  # noqa: E402
-from mixins.file_ops_mixin import FileOpsMixin  # noqa: E402
-from mixins.channel_mixin import ChannelMixin  # noqa: E402
+from mixins.channel_browser_mixin import ChannelBrowserMixin  # noqa: E402
 from mixins.window_shell_mixin import WindowShellMixin  # noqa: E402
 from mixins.progress_mixin import ProgressMixin  # noqa: E402
 from mixins.playback_mixin import PlaybackMixin  # noqa: E402
@@ -37,11 +35,11 @@ class _UpdateTestHost(MockMainWindow, UpdateMixin):
     pass
 
 
-class _ThumbnailTestHost(MockMainWindow, ThumbnailMixin):
+class _ThumbnailTestHost(MockMainWindow, ChannelBrowserMixin):
     pass
 
 
-class _FileOpsTestHost(MockMainWindow, FileOpsMixin, ChannelMixin):
+class _FileOpsTestHost(MockMainWindow, ChannelBrowserMixin):
     pass
 
 
@@ -270,8 +268,8 @@ class TestThumbnailMixin:
         self.host._update_grid_thumbnail('http://x.com/stream.m3u8')
         mock_get_path.assert_called_once_with('http://x.com/stream.m3u8')
 
-    @patch('mixins.thumbnail_mixin.QIcon')
-    @patch('mixins.thumbnail_mixin.QPixmap')
+    @patch('mixins.channel_browser_mixin.QIcon')
+    @patch('mixins.channel_browser_mixin.QPixmap')
     @patch('services.thumbnail_service.get_thumbnail_path', return_value='/tmp/thumb.jpg')
     def test_update_grid_thumbnail_with_match(self, mock_get_path, mock_pixmap_cls, mock_qicon):
         mock_item = MagicMock()
@@ -310,13 +308,13 @@ class TestFileOpsMixin:
         self.host.channel_name = MagicMock()
         self.host.status_bar = MagicMock()
 
-    @patch('mixins.file_ops_mixin.QAction')
+    @patch('mixins.channel_browser_mixin.QAction')
     def test_update_recent_files_menu_empty(self, mock_action_cls):
         self.host.config.load_recent_files.return_value = []
         self.host.update_recent_files_menu()
         self.host.recent_menu.clear.assert_called_once()
 
-    @patch('mixins.file_ops_mixin.QAction')
+    @patch('mixins.channel_browser_mixin.QAction')
     def test_update_recent_files_menu_with_files(self, mock_action_cls):
         self.host.config.load_recent_files.return_value = ['/a.m3u', '/b.m3u']
         self.host.update_recent_files_menu()
@@ -351,7 +349,7 @@ class TestFileOpsMixin:
         assert ch['name'] == 'test'
         assert ch['url'] == '/videos/test.mp4'
 
-    @patch('mixins.file_ops_mixin.copy')
+    @patch('mixins.channel_browser_mixin.copy')
     def test_add_to_local_list(self, mock_copy):
         mock_copy.deepcopy.return_value = {'name': 'ch1', 'url': 'http://x.com'}
         self.host.local_channel_list.count.return_value = 1

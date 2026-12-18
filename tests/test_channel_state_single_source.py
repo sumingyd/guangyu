@@ -21,12 +21,12 @@ ensure_qt_available()
 from core.application_state import app_state  # noqa: E402
 from core.stores.channel_store import ChannelStore  # noqa: E402
 from controllers.subscription_controller import SubscriptionController  # noqa: E402
-from mixins.channel_mixin import ChannelMixin  # noqa: E402
+from mixins.channel_browser_mixin import ChannelBrowserMixin  # noqa: E402
 from models.channel_model import ChannelListModel  # noqa: E402
 from tests.conftest import MockMainWindow  # noqa: E402
 
 
-class _ChannelStateHost(MockMainWindow, ChannelMixin):
+class _ChannelStateHost(MockMainWindow, ChannelBrowserMixin):
     """只提供频道状态相关依赖的最小窗口。"""
 
     def __init__(self):
