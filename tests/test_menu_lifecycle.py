@@ -19,7 +19,7 @@ from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QMainWindow
 
 from controllers.ui_controller import UIController
-from mixins.file_ops_mixin import FileOpsMixin
+from mixins.channel_browser_mixin import ChannelBrowserMixin
 
 # 模块级强引用：PySide6 在 Python 包装对象被回收时会销毁底层 QApplication
 _APP_REF = QApplication.instance() or QApplication([])
@@ -60,7 +60,7 @@ class _FakeConfigManager:
         pass
 
 
-class _MenuWindow(QMainWindow, FileOpsMixin):
+class _MenuWindow(QMainWindow, ChannelBrowserMixin):
     """只保留菜单相关依赖的最小窗口，避免拉起完整播放器。
 
     不提供 _main_container/main_layout：PySide6 6.7 在本机 offscreen 下

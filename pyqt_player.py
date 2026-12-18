@@ -58,13 +58,11 @@ from utils.general_utils import calculate_adaptive_delay  # noqa: E402
 from mixins.server_mixin import ServerMixin  # noqa: E402
 from mixins.tray_mixin import TrayMixin  # noqa: E402
 from mixins.update_mixin import UpdateMixin  # noqa: E402
-from mixins.thumbnail_mixin import ThumbnailMixin  # noqa: E402
-from mixins.file_ops_mixin import FileOpsMixin  # noqa: E402
+from mixins.channel_browser_mixin import ChannelBrowserMixin  # noqa: E402
 from mixins.window_shell_mixin import WindowShellMixin  # noqa: E402
 from mixins.progress_mixin import ProgressMixin  # noqa: E402
 from mixins.playback_mixin import PlaybackMixin  # noqa: E402
 from mixins.epg_mixin import EpgMixin  # noqa: E402
-from mixins.channel_mixin import ChannelMixin  # noqa: E402
 from mixins.settings_mixin import SettingsMixin  # noqa: E402
 from mixins.control_panel_mixin import ControlPanelMixin  # noqa: E402
 from mixins.playlist_panel_mixin import PlaylistPanelMixin  # noqa: E402
@@ -268,8 +266,8 @@ from services.mpv_player_service import MpvPlayerController  # noqa: E402
 
 
 class IPTVPlayer(
-    ServerMixin, TrayMixin, UpdateMixin, ThumbnailMixin, FileOpsMixin,
-    WindowShellMixin, ProgressMixin, PlaybackMixin, EpgMixin, ChannelMixin,
+    ServerMixin, TrayMixin, UpdateMixin, ChannelBrowserMixin,
+    WindowShellMixin, ProgressMixin, PlaybackMixin, EpgMixin,
     SettingsMixin, ControlPanelMixin, PlaylistPanelMixin,
     QMainWindow
 ):
