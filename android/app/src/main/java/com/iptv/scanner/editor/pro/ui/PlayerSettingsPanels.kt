@@ -90,6 +90,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -219,16 +220,38 @@ fun VideoSettingsPanel(viewModel: AppViewModel) {
     val mpv = viewModel.mpv
     val fileLoaded by mpv.fileLoaded.collectAsState()
 
-    // 读取当前值（面板打开时读取一次）
-    var brightness by remember { mutableStateOf(mpv.getPropertyInt("brightness") ?: 0) }
-    var contrast by remember { mutableStateOf(mpv.getPropertyInt("contrast") ?: 0) }
-    var saturation by remember { mutableStateOf(mpv.getPropertyInt("saturation") ?: 0) }
-    var hue by remember { mutableStateOf(mpv.getPropertyInt("hue") ?: 0) }
-    var gamma by remember { mutableStateOf(mpv.getPropertyInt("gamma") ?: 0) }
-    var rotate by remember { mutableStateOf(mpv.getPropertyInt("video-rotate") ?: 0) }
+    // 读取当前值（面板打开时读取一次）。
+    // mpv.getProperty* 是同步 JNI：打开面板的组合发生在主线程，4K 起播时这些读取
+    // 会等 mpv 核心锁。先用默认值渲染，快照在 Default 线程读完后回填。
+    var brightness by remember { mutableStateOf(0) }
+    var contrast by remember { mutableStateOf(0) }
+    var saturation by remember { mutableStateOf(0) }
+    var hue by remember { mutableStateOf(0) }
+    var gamma by remember { mutableStateOf(0) }
+    var rotate by remember { mutableStateOf(0) }
     var flipMode by remember { mutableStateOf("none") }
     // 3D 立体模式（回填当前值）
-    var stereoMode by remember { mutableStateOf(mpv.getVideoStereoMode() ?: "mono") }
+    var stereoMode by remember { mutableStateOf("mono") }
+    LaunchedEffect(Unit) {
+        val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            listOf(
+                mpv.getPropertyInt("brightness") ?: 0,
+                mpv.getPropertyInt("contrast") ?: 0,
+                mpv.getPropertyInt("saturation") ?: 0,
+                mpv.getPropertyInt("hue") ?: 0,
+                mpv.getPropertyInt("gamma") ?: 0,
+                mpv.getPropertyInt("video-rotate") ?: 0,
+                mpv.getVideoStereoMode() ?: "mono",
+            )
+        }
+        brightness = snapshot[0] as Int
+        contrast = snapshot[1] as Int
+        saturation = snapshot[2] as Int
+        hue = snapshot[3] as Int
+        gamma = snapshot[4] as Int
+        rotate = snapshot[5] as Int
+        stereoMode = snapshot[6] as String
+    }
     // 360° 视角控制
     var projection by remember { mutableStateOf("equirect") }
     var yaw by remember { mutableStateOf(0.0) }
@@ -660,24 +683,34 @@ fun AudioSettingsPanel(viewModel: AppViewModel) {
     var currentAid by remember { mutableStateOf(0) }
 
     // 音频延迟
-    var audioDelay by remember { mutableStateOf(mpv.getPropertyDouble("audio-delay") ?: 0.0) }
+    var audioDelay by remember { mutableStateOf(0.0) }
 
     // EQ 预设
     var eqPreset by remember { mutableStateOf("normal") }
 
     // 音调（变调不变速，0.5~2.0，1.0=正常）
     // 实际值来自 af 链里的 @iptv_pitch rubberband 滤镜
-    var audioPitch by remember {
-        val af = mpv.getPropertyString("af") ?: ""
-        val hit = Regex("iptv_pitch.*?pitch=([0-9]*\\.?[0-9]+)").find(af)
-        mutableStateOf(
-            hit?.groupValues?.get(1)?.toDoubleOrNull()?.coerceIn(0.5, 2.0) ?: 1.0
-        )
+    var audioPitch by remember { mutableStateOf(1.0) }
+
+    // 组合期不读 mpv 属性（同步 JNI 会等核心锁），默认值先渲染，后台读完回填
+    LaunchedEffect(Unit) {
+        val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val af = mpv.getPropertyString("af") ?: ""
+            val hit = Regex("iptv_pitch.*?pitch=([0-9]*\\.?[0-9]+)").find(af)
+            Pair(
+                mpv.getPropertyDouble("audio-delay") ?: 0.0,
+                hit?.groupValues?.get(1)?.toDoubleOrNull()?.coerceIn(0.5, 2.0) ?: 1.0,
+            )
+        }
+        audioDelay = snapshot.first
+        audioPitch = snapshot.second
     }
 
     // 周期刷新当前 aid
     LaunchedEffect(trackListJson) {
-        currentAid = mpv.getPropertyInt("aid") ?: 0
+        currentAid = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            mpv.getPropertyInt("aid") ?: 0
+        }
     }
 
     val eqPresets = remember {
@@ -1002,8 +1035,13 @@ fun ViewSettingsPanel(viewModel: AppViewModel) {
                 }
                 OutlinedButton(
                     onClick = {
-                        val filename = mpv.getPropertyString("filename") ?: mpv.getPropertyString("media-title") ?: ""
-                        viewModel.showOsd("文件名", filename)
+                        // 文件名读取放到后台：点击时同步读 mpv 属性会等核心锁
+                        viewModel.viewModelScope.launch {
+                            val filename = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                mpv.getPropertyString("filename") ?: mpv.getPropertyString("media-title") ?: ""
+                            }
+                            viewModel.showOsd("文件名", filename)
+                        }
                     },
                     modifier = Modifier.rowEndFocus().tvFocusBorder()
                 ) { Text("显示文件名") }

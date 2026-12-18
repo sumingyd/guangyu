@@ -354,12 +354,9 @@ internal fun AppViewModel.setHdrMode(mode: HdrMode) {
         HdrMode.PASSTHROUGH -> "直通（需系统 HDR 开启）"
     }
     // 硬件直写 Surface 的 vo 没有色调映射属性，applyHdrOnFileLoaded 会直接跳过，
-    // 这里不能再弹“已切换”的提示，否则用户以为生效了
-    val voUnsupported = try {
-        mpv.getPropertyString("vo") == "mediacodec_embed"
-    } catch (_: Throwable) {
-        false
-    }
+    // 这里不能再弹“已切换”的提示，否则用户以为生效了。
+    // 用已观测的 actualVo（mpv observeProperty 回填），避免点击路径同步读 mpv 属性。
+    val voUnsupported = actualVo.value == "mediacodec_embed"
     if (voUnsupported) {
         // 直写 Surface 由系统接管 HDR：直通只有在这条通路上才是真的直通
         if (mode == HdrMode.PASSTHROUGH) {
