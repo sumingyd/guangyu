@@ -1598,8 +1598,10 @@ fun AudioVisualizerPanel(viewModel: AppViewModel) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val volume = mpv.getPropertyDouble("volume") ?: 100.0
-                Text("音量: ${volume.toInt()}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                // 频谱面板每次刷新都会重组，音量取已观测的 StateFlow，
+                // 不再同步读 mpv 属性（会等核心锁）
+                val volume by mpv.volume.collectAsState()
+                Text("音量: $volume", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                 Text("频段: ${spectrum.size}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
             }
         }

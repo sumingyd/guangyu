@@ -48,8 +48,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.Alignment
@@ -799,12 +802,23 @@ private fun SplitBadgeRow(viewModel: AppViewModel, isFavorite: Boolean) {
     val videoHeight by viewModel.mpv.videoHeight.collectAsState()
     val currentIdx by viewModel.currentIdx.collectAsState()
 
-    // 媒体信息 2 秒刷新（与竖屏信息 Tab 节奏一致）
+    // 媒体信息 2 秒刷新（与竖屏信息 Tab 节奏一致）。
+    // buildSplitAllBadges 内部 getMediaInfo() 一次同步读 27 个 mpv 属性，
+    // 原来在组合线程跑，4K 起播时会让分屏页整页卡住；改到 Default 线程读取。
     var tick by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) { while (true) { tick = System.currentTimeMillis(); delay(2000L) } }
-    val mediaBadges = if (fileLoaded) remember(tick, videoWidth, videoHeight) {
-        buildSplitAllBadges(viewModel.mpv, videoWidth, videoHeight, viewModel.getCurrentPlaybackUrl())
-    } else emptyList()
+    val mediaBadges by produceState(
+        initialValue = emptyList<String>(),
+        fileLoaded,
+        tick,
+        videoWidth,
+        videoHeight,
+    ) {
+        value = if (!fileLoaded) emptyList()
+        else withContext(Dispatchers.Default) {
+            buildSplitAllBadges(viewModel.mpv, videoWidth, videoHeight, viewModel.getCurrentPlaybackUrl())
+        }
+    }
 
     // 播放状态徽章（与全屏底栏一致：直播/时移/回看）
     val statusBadge = when {
