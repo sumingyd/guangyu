@@ -132,6 +132,12 @@ class PlaybackController:
 
         self.current_channel = None
 
+        # 停止即结束本轮播放：清掉“已降级/已试过”的进程级记忆，下次播放重新评估。
+        # 不清的话，一次自动降级后同一条高码率线路在本次进程内再也不会被降级。
+        self._auto_degraded_urls.clear()
+        self._tried_urls.clear()
+        self._reset_buffer_tracking()
+
         # 清理时移/回看状态：否则之后播放直播时进度条会一直按旧的时移偏移计算
         catchup_ctrl = getattr(self.window, 'catchup_ctrl', None)
         if catchup_ctrl and hasattr(catchup_ctrl, '_clear_catchup_state'):
@@ -271,10 +277,26 @@ class PlaybackController:
         if icon_path:
             self.window.volume_button.setIcon(QIcon(icon_path))
 
-    def play_channel(self, channel: Dict[str, Any]):
+    def play_channel(self, channel: Dict[str, Any], auto: bool = False):
+        """播放频道。
+
+        ``auto`` 表示调用方是控制器内部的自动换线（同名备用线路/持续缓冲降级）。
+        用户显式重新点选一条此前已被自动降级的线路时，必须把它当成新的一轮播放
+        重新评估，否则 ``_auto_degraded_urls`` / ``_tried_urls`` 的进程级记忆会
+        让该线路之后永远不再降级（表现为“只有第一次会自动切 576P”）。
+        """
 
         if not channel:
             return
+
+        url = channel.get('url', '')
+        if not auto and url and url in self._auto_degraded_urls:
+            logger.info(
+                f"play_channel: 用户重新播放已自动降级的线路 {channel.get('name', '?')}，"
+                "重置降级与备用线路记录，重新评估")
+            self._auto_degraded_urls.clear()
+            self._tried_urls.clear()
+            self._reset_buffer_tracking()
 
         # 用户切到另一个频道时，重置同名线路的重试与降级记录
         new_name = (channel.get('name') or '').strip().lower()
@@ -399,7 +421,7 @@ class PlaybackController:
                 logger.info(f"直播断流({reason})：尝试同名备用线路 {backup.get('name', '')}")
                 self.window.status_bar_show_message(
                     f"{tr('switching_backup_source', '正在尝试备用线路')}: {backup.get('name', name)}")
-                self.play_channel(backup)
+                self.play_channel(backup, auto=True)
                 return
             # 终态：保留计数、置位 exhausted，等用户重试/换台；不再自动重连
             pc._reconnect_exhausted = True
@@ -628,7 +650,7 @@ class PlaybackController:
         if hasattr(self.window, '_show_osd_feedback'):
             self.window._show_osd_feedback(
                 tr('auto_degraded_notice', '当前线路频繁缓冲，已自动切换到更低码率线路'))
-        self.play_channel(target)
+        self.play_channel(target, auto=True)
 
     def _do_play_channel(self, channel: Dict[str, Any]):
         if not (hasattr(self.window, 'player_controller') and self.window.player_controller and channel):
