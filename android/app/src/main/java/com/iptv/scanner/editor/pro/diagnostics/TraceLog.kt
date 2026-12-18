@@ -56,17 +56,17 @@ object TraceLog {
     @Volatile
     private var appendErrorLogged = false
 
-    /** 在 Application.onCreate 里调用一次；之后所有事件写入同一个 app.log */
+    @Volatile
+    private var appContext: Context? = null
+
+    /**
+     * 在 Application.onCreate 里调用一次；之后所有事件写入同一个 app.log。
+     * 路径解析（含共享存储可写探测）放到写线程，避免主线程做磁盘 I/O。
+     */
     fun init(context: Context) {
-        if (logFile != null) return
-        val file = try {
-            AppStorage.logFile(context.applicationContext)
-        } catch (t: Throwable) {
-            Log.w(TAG, "resolve app.log failed: ${t.message}")
-            null
-        }
-        logFile = file
-        event("trace", "TraceLog 就绪 file=${file?.absolutePath ?: "unavailable"}")
+        if (appContext != null) return
+        appContext = context.applicationContext
+        event("trace", "TraceLog 初始化")
     }
 
     fun event(tag: String, message: String, url: String = "") =
@@ -92,7 +92,7 @@ object TraceLog {
     }
 
     private fun write(level: Char, tag: String, message: String, url: String, blocking: Boolean) {
-        val file = logFile ?: return
+        if (appContext == null) return
         val raw = buildString {
             append('[').append(tag).append("] ").append(message)
             if (url.isNotEmpty()) {
@@ -107,9 +107,32 @@ object TraceLog {
         }
         val line = "${timestamp()} - $LOGGER_NAME - ${levelName(level)} - $text\n"
         if (blocking) {
-            append(file, line)
+            resolveFile()?.let { append(it, line) }
         } else {
-            executor.execute { append(file, line) }
+            executor.execute {
+                resolveFile()?.let { append(it, line) }
+            }
+        }
+    }
+
+    /** 首次写入时解析 app.log 路径（只在写线程或崩溃收尾线程调用） */
+    private fun resolveFile(): File? {
+        logFile?.let { return it }
+        val context = appContext ?: return null
+        synchronized(writeLock) {
+            logFile?.let { return it }
+            val file = try {
+                AppStorage.logFile(context)
+            } catch (t: Throwable) {
+                Log.w(TAG, "resolve app.log failed: ${t.message}")
+                null
+            }
+            logFile = file
+            // 路径确定后补一行自检：现场日志能确认 Kotlin 事件写到哪个文件
+            if (file != null) {
+                append(file, "${timestamp()} - $LOGGER_NAME - INFO - [trace] TraceLog 就绪 file=${file.absolutePath}\n")
+            }
+            return file
         }
     }
 
