@@ -482,16 +482,9 @@ private fun TvTimeGroup(modifier: Modifier = Modifier, channelNumberInput: Strin
 private fun TvNetSpeed(modifier: Modifier = Modifier, mpv: com.iptv.scanner.editor.pro.player.Player) {
     var tick by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) { while (true) { tick = System.currentTimeMillis(); delay(1000L) } }
-    val speedText = remember(tick) {
-        val cacheSpeed = mpv.getPropertyDouble("cache-speed") ?: 0.0
-        val videoBitrate = mpv.getPropertyInt("video-bitrate") ?: 0
-        if (cacheSpeed > 0) {
-            formatNetSpeed(cacheSpeed.toLong())
-        } else if (videoBitrate > 0) {
-            formatNetSpeed(videoBitrate.toLong() / 8)
-        } else {
-            null
-        }
+    // 每秒重组时不能在主线程同步读 mpv 属性（会等核心锁），改到 Default 线程
+    val speedText by produceState<String?>(initialValue = null, tick) {
+        value = withContext(Dispatchers.Default) { tvBarNetSpeedText(mpv) }
     }
     if (speedText != null) {
         Surface(
@@ -1524,6 +1517,24 @@ private fun tvBarNetSpeedText(mpv: com.iptv.scanner.editor.pro.player.Player): S
     }
 }
 
+/**
+ * 底栏网速：mpv 属性改在 Default 线程读取。
+ *
+ * 底栏每秒用 tick 触发一次重组，原来直接在组合线程同步读 cache-speed /
+ * video-bitrate；4K 起播窗口里这两个 JNI 读取会等 mpv 核心锁，正好卡住用户
+ * 点底栏按钮的输入事件。
+ */
+@Composable
+private fun rememberNetSpeedText(
+    mpv: com.iptv.scanner.editor.pro.player.Player,
+    tick: Long,
+): String? {
+    val text by produceState<String?>(initialValue = null, tick) {
+        value = withContext(Dispatchers.Default) { tvBarNetSpeedText(mpv) }
+    }
+    return text
+}
+
 /** 共享：媒体徽章组（编码/分辨率/码率/HDR/声道/帧率），未加载完成时空列表 */
 @Composable
 private fun TvBarMediaBadges(
@@ -1760,7 +1771,7 @@ private fun TvBottomBarStyleF(
         val duration by mpv.duration.collectAsState()
         val progress = computeTvBarProgress(currentProgram, timePos, duration)
         val nextProgram = tvBarNextProgram(currentProgram, epgList)
-        val netSpeed = remember(tick) { tvBarNetSpeedText(mpv) }
+        val netSpeed = rememberNetSpeedText(mpv, tick)
         val posText = tvBarPosText(tick, timePos, playbackMode, showExitCatchup, fullTimeFmt)
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
             // 行1：大台标 + 频道信息（左） | 日期 + 时钟 + 网速（右）
@@ -2359,7 +2370,7 @@ private fun TvBottomBarStyleL(
         val duration by mpv.duration.collectAsState()
         val progress = computeTvBarProgress(currentProgram, timePos, duration)
         val nextProgram = tvBarNextProgram(currentProgram, epgList)
-        val netSpeed = remember(tick) { tvBarNetSpeedText(mpv) }
+        val netSpeed = rememberNetSpeedText(mpv, tick)
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -2552,7 +2563,7 @@ private fun TvBottomBarStyleN(
         val oc = rememberPlayerOverlayColors()
         val nextProgram = tvBarNextProgram(currentProgram, epgList)
         val mediaBadges = TvBarMediaBadges(fileLoaded, mpv, videoWidth, videoHeight, viewModel.getCurrentPlaybackUrl(), tick)
-        val netSpeed = remember(tick) { tvBarNetSpeedText(mpv) }
+        val netSpeed = rememberNetSpeedText(mpv, tick)
         val posText = tvBarPosText(tick, 0.0, playbackMode, showExitCatchup, timeFmt)
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
             // 上区：台标频道 | EPG | 徽章+时钟
@@ -2632,7 +2643,7 @@ private fun TvBottomBarStyleO(
             val nextProgram = tvBarNextProgram(currentProgram, epgList)
             val mediaBadges = TvBarMediaBadges(fileLoaded, mpv, videoWidth, videoHeight, viewModel.getCurrentPlaybackUrl(), tick)
             val remainText = tvBarRemainText(tick, currentProgram)
-            val netSpeed = remember(tick) { tvBarNetSpeedText(mpv) }
+            val netSpeed = rememberNetSpeedText(mpv, tick)
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -2936,7 +2947,7 @@ private fun TvBottomBarStyleR(
         val thirdProgram = if (nextProgram != null && nextProgram.stopTs > 0) {
             epgList.firstOrNull { it.startTs >= nextProgram.stopTs && it.title.isNotEmpty() }
         } else null
-        val netSpeed = remember(tick) { tvBarNetSpeedText(viewModel.mpv) }
+        val netSpeed = rememberNetSpeedText(viewModel.mpv, tick)
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
