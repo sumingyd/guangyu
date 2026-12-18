@@ -906,11 +906,20 @@ guangyu/
 │   ├── pip_controller.py      # 画中画控制器
 │   ├── playback_controller.py  # 播放控制（同名备用线路/缓冲降级）
 │   ├── playback_settings_controller.py # 每文件播放设置控制器
+│   ├── playlist_file_ops.py    # 播放列表/单流文件打开保存（SettingsFileOperations 的一部分）
 │   ├── preset_controller.py    # 智能预设控制器
 │   ├── progress_controller.py  # 进度控制器
 │   ├── resume_playback_controller.py # 断点续播控制器
 │   ├── screensaver_controller.py # 屏保控制器
-│   ├── settings_file_ops.py    # 设置文件操作
+│   ├── settings_dialog_layout.py # 设置窗口尺寸计算与记忆
+│   ├── settings_file_ops.py    # 设置文件操作入口（SettingsFileOperations）
+│   ├── settings_help.py        # 关于/日志目录/使用说明
+│   ├── settings_save_apply.py  # 设置页读值/保存/应用
+│   ├── settings_sections_basic.py # 设置页基础分区（外观/通用/屏保/代理/连接/网络流）
+│   ├── settings_sections_common.py # 设置页共用控件样式
+│   ├── settings_sections_network.py # 设置页网络分区（HTTP 服务/局域网同步）
+│   ├── settings_sections_playback.py # 设置页播放分区（协议/播放附加项）
+│   ├── settings_sections_sources.py  # 设置页来源分区（台标/订阅源）
 │   ├── skip_intro_outro_controller.py # 跳过片头/片尾控制器
 │   ├── subscription_controller.py      # 订阅控制器
 │   ├── subscription_ui_controller.py   # 订阅 UI 控制器
@@ -981,7 +990,14 @@ guangyu/
 │   │   ├── reminder_manager_dialog.py # 提醒管理对话框
 │   │   ├── reminder_popup.py  # 节目提醒弹窗
 │   │   ├── resume_position_dialog.py # 断点续播列表对话框
-│   │   ├── scan_channel_dialog.py # 扫描频道对话框
+│   │   ├── scan_channel_dialog.py # 扫描频道对话框入口（ScanChannelDialog）
+│   │   ├── scan_dialog_batch_ops.py # 扫描窗口批量整理（自动分类/清理名称/字段赋值）
+│   │   ├── scan_dialog_channels.py  # 扫描窗口频道列表操作（右键菜单/选择/排序）
+│   │   ├── scan_dialog_export.py    # 扫描窗口列表导入导出（M3U/TXT）
+│   │   ├── scan_dialog_scan_flow.py # 扫描窗口扫描/验证流程与智能重试
+│   │   ├── scan_dialog_settings.py  # 扫描窗口配置读写
+│   │   ├── scan_dialog_ui.py        # 扫描窗口界面搭建
+│   │   ├── scan_dialog_widgets.py   # 扫描窗口独立控件（URL 范围输入框等）
 │   │   ├── stream_quality_dialog.py # 流质量检测对话框（实时显示 mpv 流信息，对齐 Android/Web 端）
 │   │   ├── subtitle_style_dialog.py # 字幕样式+在线下载对话框
 │   │   ├── unified_search_dialog.py # 统一搜索对话框
