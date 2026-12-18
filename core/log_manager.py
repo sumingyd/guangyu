@@ -9,6 +9,10 @@ from utils.app_paths import get_log_dir, get_cache_dir
 
 class LogManager(Singleton):
 
+    # 文件落盘级别固定为 DEBUG：用户切换“日志等级”只影响应用内查看/控制台
+    # 的显示过滤，绝不能把 debug 从文件里裁掉——出问题要能回溯完整现场。
+    FILE_LEVEL = logging.DEBUG
+
     def __init__(self, log_file: str = 'app.log', max_bytes: int = 5*1024*1024,
                  backup_count: int = 5, level: int = logging.INFO):
         if self._initialized:
@@ -16,7 +20,9 @@ class LogManager(Singleton):
 
         self.primary_log_file = os.path.join(get_log_dir(), log_file)
         self.log_file = self.primary_log_file
+        # level 仅表示“界面/控制台显示级别”，与文件落盘级别解耦
         self.level = level
+        self.file_level = self.FILE_LEVEL
         self.max_bytes = max_bytes
         self.backup_count = backup_count
         self.init_errors: list[str] = []
@@ -35,7 +41,9 @@ class LogManager(Singleton):
 
     def _setup_logger(self):
         self.logger = logging.getLogger('IPTVScanner')
-        self.logger.setLevel(self.level)
+        # logger 必须放行全部等级，否则 DEBUG 记录在到达文件 handler 前就被丢弃。
+        # 显示级过滤交给 set_level() 对非文件 handler 处理。
+        self.logger.setLevel(self.file_level)
 
         if self.logger.handlers:
             # 已有处理器（例如模块被重复导入）时沿用既有日志文件
@@ -59,7 +67,8 @@ class LogManager(Singleton):
                     encoding='utf-8',
                     mode='a'
                 )
-                file_handler.setLevel(self.level)
+                # 文件日志始终全量：不受界面显示级别影响
+                file_handler.setLevel(self.file_level)
                 file_handler.setFormatter(formatter)
                 self.logger.addHandler(file_handler)
                 self.log_file = path
@@ -113,9 +122,25 @@ class LogManager(Singleton):
         self.logger.critical(message)
 
     def set_level(self, level: int):
-        self.logger.setLevel(level)
+        """切换界面/控制台显示级别；文件日志始终保持全量 DEBUG。"""
+        self.level = level
+        # 文件 handler 不跟随显示级别变化，logger 也必须继续放行 DEBUG
+        self.logger.setLevel(self.file_level)
         for handler in self.logger.handlers:
-            handler.setLevel(level)
+            if isinstance(handler, RotatingFileHandler):
+                handler.setLevel(self.file_level)
+            else:
+                handler.setLevel(level)
+
+    def set_display_level(self, level: int):
+        """语义化别名：只影响应用内查看时的显示过滤。"""
+        self.set_level(level)
+
+    def get_display_level(self) -> int:
+        return self.level
+
+    def get_file_level(self) -> int:
+        return self.file_level
 
     def get_logger(self) -> logging.Logger:
         return self.logger

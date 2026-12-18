@@ -688,7 +688,7 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
 
     SectionTitle("日志等级")
     Spacer(modifier = Modifier.height(4.dp))
-    SectionDesc("控制日志输出等级（app.log + logcat）。立即生效，无需重启")
+    SectionDesc("只过滤应用内日志查看的显示等级（同步影响 logcat）。app.log 始终记录全部等级，立即生效")
     Spacer(modifier = Modifier.height(8.dp))
     FlowRow(
         modifier = Modifier.fillMaxWidth(),

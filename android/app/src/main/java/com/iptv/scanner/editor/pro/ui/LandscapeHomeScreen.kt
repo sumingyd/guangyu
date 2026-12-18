@@ -903,11 +903,13 @@ private fun LandscapeSystemOverviewPanel(viewModel: AppViewModel) {
     }
     var logTick by remember { mutableStateOf(0) }
     var logText by remember { mutableStateOf("正在加载日志...") }
-    LaunchedEffect(logTick) {
+    // 日志等级只做“应用内查看”的显示过滤：app.log 始终写入全部等级
+    val logLevel by viewModel.logLevel.collectAsState()
+    LaunchedEffect(logTick, logLevel) {
         while (true) {
             // readLogTail 最多读 32KB，必须离开主线程，避免日志页每 5 秒卡顿一次
             logText = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                readLogTail(appLogFile)
+                readLogTail(appLogFile, minLevel = logLevel)
             }
             kotlinx.coroutines.delay(5000)
         }
@@ -1091,7 +1093,7 @@ private fun LandscapeSystemOverviewPanel(viewModel: AppViewModel) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "app.log 尾部 · 每 5 秒自动刷新",
+                        text = "app.log 尾部 · 每 5 秒自动刷新 · 显示 ${logLevelLabel(logLevel)} 及以上",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 11.sp,
                         modifier = Modifier.weight(1f)
@@ -1121,8 +1123,13 @@ private fun LandscapeSystemOverviewPanel(viewModel: AppViewModel) {
     }
 }
 
-/** 读取日志文件尾部（最多 32KB / 200 行），文件不存在或读取失败返回提示文本 */
-private fun readLogTail(file: java.io.File?, maxBytes: Int = 32 * 1024, maxLines: Int = 200): String {
+/** 读取日志文件尾部（最多 32KB / 200 行），按显示级别过滤；文件不存在或读取失败返回提示文本 */
+private fun readLogTail(
+    file: java.io.File?,
+    maxBytes: Int = 32 * 1024,
+    maxLines: Int = 200,
+    minLevel: String = "debug",
+): String {
     if (file == null || !file.exists()) return "暂无日志（app.log 尚未生成）"
     return try {
         val raf = java.io.RandomAccessFile(file, "r")
@@ -1136,11 +1143,61 @@ private fun readLogTail(file: java.io.File?, maxBytes: Int = 32 * 1024, maxLines
         val lines = text.lines()
         // 从文件中部截断时丢弃可能不完整的首行
         val body = if (start > 0 && lines.isNotEmpty()) lines.drop(1) else lines
-        val tail = body.takeLast(maxLines)
+        val filtered = filterLogByLevel(body, minLevel)
+        val tail = filtered.takeLast(maxLines)
         if (tail.isEmpty()) "暂无日志" else tail.joinToString("\n")
     } catch (e: Exception) {
         "读取日志失败: ${e.message}"
     }
+}
+
+/** 日志等级序号：debug=0, info=1, warn=2, error=3；无法识别的行返回 -1（始终保留） */
+private fun logLevelRank(level: String): Int = when (level.lowercase()) {
+    "debug", "trace", "verbose" -> 0
+    "info" -> 1
+    "warn", "warning" -> 2
+    "error", "critical", "fatal" -> 3
+    else -> -1
+}
+
+private fun logLevelLabel(level: String): String = when (level.lowercase()) {
+    "debug" -> "调试"
+    "warn" -> "警告"
+    "error" -> "错误"
+    else -> "信息"
+}
+
+/** 从 app.log 的一行里提取等级序号；没有等级标记（堆栈续行）返回 -1 */
+private fun logLineRank(line: String): Int = when {
+    line.contains(" - CRITICAL - ") -> 4
+    line.contains(" - ERROR - ") -> 3
+    line.contains(" - WARNING - ") -> 2
+    line.contains(" - INFO - ") -> 1
+    line.contains(" - DEBUG - ") -> 0
+    else -> -1
+}
+
+/**
+ * 按显示级别过滤日志行。
+ *
+ * app.log 的格式是 `时间 - logger - LEVEL - 内容`；多行异常栈的续行没有等级
+ * 标记，必须跟随上一条记录保留，否则过滤后只剩孤立的堆栈片段。
+ */
+private fun filterLogByLevel(lines: List<String>, minLevel: String): List<String> {
+    val minRank = logLevelRank(minLevel).coerceAtLeast(0)
+    val out = ArrayList<String>(lines.size)
+    var keepContinuation = true
+    for (line in lines) {
+        val rank = logLineRank(line)
+        if (rank < 0) {
+            // 续行（堆栈等）跟随上一条日志；文件开头的无等级行默认保留
+            if (keepContinuation) out.add(line)
+        } else {
+            keepContinuation = rank >= minRank
+            if (keepContinuation) out.add(line)
+        }
+    }
+    return out
 }
 
 /** 系统概览统计卡：数值 + 标签 */

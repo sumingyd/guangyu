@@ -169,7 +169,7 @@ class IptvRepository private constructor() {
         }
     }
 
-    /** 设置 Python 日志等级（debug/info/warn/error），影响 app.log 文件和 logcat 输出 */
+    /** 设置 Python 日志的显示级别（debug/info/warn/error），只影响 logcat/应用内查看，app.log 始终全量 */
     suspend fun setLogLevel(level: String): Result<Unit> {
         val raw = callPyRaw("set_log_level", level)
         return if (raw.startsWith("OK")) {
