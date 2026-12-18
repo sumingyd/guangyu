@@ -1588,22 +1588,20 @@ internal fun AppViewModel.captureChannelThumbnail() {
 
     thumbnailJob?.cancel()
     thumbnailJob = viewModelScope.launch {
+        // 已有可用缩略图就不再抓：每次换台都截一张会让抓帧/编码反复抢占起播期的 CPU
+        val existingPath = _thumbnailPaths.value[url]
+        if (existingPath != null && withContext(Dispatchers.IO) { File(existingPath).exists() }) return@launch
         delay(3000)
         if (!mpv.fileLoaded.value) return@launch
         try {
             val app = getApplication<Application>()
             val cacheFile = File(app.cacheDir, "thumb_${System.currentTimeMillis()}.png")
             val controller = mpv as? MpvController ?: return@launch
-            withContext(Dispatchers.IO) {
+            // saveThumbnail 是同步的（抓帧 + 缩放 + 编码 + 落盘），返回时文件已写好
+            val saved = withContext(Dispatchers.IO) {
                 controller.saveThumbnail(cacheFile.absolutePath, THUMBNAIL_MAX_DIMENSION)
             }
-            // 等待截图写入
-            var retry = 0
-            while (!cacheFile.exists() && retry < 10) {
-                delay(200)
-                retry++
-            }
-            if (cacheFile.exists()) {
+            if (saved) {
                 // 上传截图到服务器（服务器保存到 cache/thumbnails/ 目录）
                 repository.captureThumbnail(url, cacheFile.absolutePath)
                 cacheFile.delete()

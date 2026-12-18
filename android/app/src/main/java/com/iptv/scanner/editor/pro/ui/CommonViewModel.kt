@@ -2040,11 +2040,12 @@ internal fun AppViewModel.takeScreenshot(mode: String = "video") {
                     // mpv screenshot-to-file 需要文件路径，不能直接写 content:// URI
                     // 先截到缓存目录，再复制到 MediaStore
                     val cacheFile = File(app.cacheDir, filename)
+                    // 命令由 MpvScreenshotController 投递到后台线程执行，这里只等 mpv 把
+                    // 文件写完；4K 帧编 PNG 可能超过 10 秒，所以等待上限放宽到 12 秒
                     mpv.screenshotToFile(cacheFile.absolutePath, mode)
-                    // 等待截图文件写入（mpv 异步执行）
                     var retry = 0
-                    while (!cacheFile.exists() && retry < 10) {
-                        Thread.sleep(200)
+                    while (!cacheFile.exists() && retry < 60) {
+                        delay(200)
                         retry++
                     }
                     if (cacheFile.exists()) {
@@ -2063,10 +2064,11 @@ internal fun AppViewModel.takeScreenshot(mode: String = "video") {
                     )
                     if (!dir.exists()) dir.mkdirs()
                     val file = File(dir, filename)
+                    // 同 Q+ 分支：命令已异步下发，等待落盘即可
                     mpv.screenshotToFile(file.absolutePath, mode)
                     var retry = 0
-                    while (!file.exists() && retry < 10) {
-                        Thread.sleep(200)
+                    while (!file.exists() && retry < 60) {
+                        delay(200)
                         retry++
                     }
                     if (file.exists()) file.absolutePath else null
