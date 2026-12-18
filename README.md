@@ -654,7 +654,7 @@ adb install -g app/build/outputs/apk/release/GuangYu-Android-<版本号>-arm64.a
 >
 > - **x86**（主要为模拟器）：MPV 可用（官方 mpv-android 库）
 
-> **PC 端 Python 模块打包**：Chaquopy 实际打包的是 `android/app/src/main/python/` 下的副本（`core/`、`services/`、`server/`、`models/`、`utils/` 与根目录保持同步），而不是直接打包项目根目录。Windows 本地该副本是 Junction，改根目录会自动“同步”；干净检出后是两份独立文件，只改根目录会导致 APK 跑旧代码。`android/app/src/main/python/android_bridge.py` 是 Android 端唯一的 Python 入口文件，运行时通过 `import server` / `import core` 等动态导入共享模块。
+> **PC 端 Python 模块打包**：`core/`、`models/`、`server/`、`services/`、`utils/` 只有仓库根目录一份源码。`android/app/src/main/python/` 下的同名目录不入库，由 `scripts/sync_android_python.py` 在构建前（Gradle 任务 `syncSharedPython`）整目录生成，Chaquopy 打包的就是这份生成物——改根目录代码不需要手动复制，APK 里也不会残留上一版的旧文件。`android/app/src/main/python/android_bridge.py` 是 Android 端唯一的 Python 入口文件，运行时通过 `import server` / `import core` 等动态导入共享模块。
 
 > **数据持久化**：覆盖安装 APK 后，订阅源、EPG 源、设置等数据自动保留。所有数据（config.ini、缓存、收藏等）统一存放在外部存储根目录的 `/sdcard/ISEP/` 下（三级回退：`/sdcard/ISEP/` → `getExternalFilesDir()/ISEP/` → `getFilesDir()/ISEP/`），与 Chaquopy 资产解压目录完全隔离，不受 APK 版本更新影响。首次启动时会自动从旧目录（`ISEPP` 或 `IPTV_Scanner_Editor_Pro`）迁移历史数据。
 
