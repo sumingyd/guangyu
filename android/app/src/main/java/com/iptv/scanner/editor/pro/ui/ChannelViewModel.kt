@@ -1576,6 +1576,9 @@ private fun AppViewModel.startThumbnailGeneration(
 }
 
 
+/** 频道卡片缩略图的最长边（像素）：抓帧时就按这个尺寸取，避免 4K 原图编码。 */
+private const val THUMBNAIL_MAX_DIMENSION = 480
+
 internal fun AppViewModel.captureChannelThumbnail() {
     val idx = _currentIdx.value
     if (idx < 0) return
@@ -1590,7 +1593,10 @@ internal fun AppViewModel.captureChannelThumbnail() {
         try {
             val app = getApplication<Application>()
             val cacheFile = File(app.cacheDir, "thumb_${System.currentTimeMillis()}.png")
-            mpv.screenshotToFile(cacheFile.absolutePath, "video")
+            val controller = mpv as? MpvController ?: return@launch
+            withContext(Dispatchers.IO) {
+                controller.saveThumbnail(cacheFile.absolutePath, THUMBNAIL_MAX_DIMENSION)
+            }
             // 等待截图写入
             var retry = 0
             while (!cacheFile.exists() && retry < 10) {

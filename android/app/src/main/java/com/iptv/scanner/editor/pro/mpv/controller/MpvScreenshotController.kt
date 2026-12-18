@@ -1,6 +1,9 @@
 package com.iptv.scanner.editor.pro.mpv.controller
 
+import android.graphics.Bitmap
 import `is`.xyz.mpv.MPVLib
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
 /**
@@ -19,5 +22,22 @@ class MpvScreenshotController(private val host: MpvControllerHost) {
     fun screenshotToFile(path: String, mode: String): Boolean {
         worker.execute { MPVLib.command(arrayOf("screenshot-to-file", path, mode)) }
         return true
+    }
+
+    /**
+     * 频道卡片缩略图：抓当前帧并直接缩到 [maxDimension]，再编码成 PNG 写盘。
+     *
+     * 不走 screenshot-to-file，避免把 3840x2160 原图交给 PNG(zlib) 编码器——
+     * 4K 单帧编 PNG 在本机要 7~10 秒，缩到 480 后只需几十毫秒。
+     * 调用方需在 IO 线程执行（内部是同步的取帧 + 编码 + 落盘）。
+     */
+    fun saveThumbnail(path: String, maxDimension: Int): Boolean {
+        val bitmap: Bitmap = MPVLib.grabThumbnail(maxDimension) ?: return false
+        return try {
+            FileOutputStream(path).use { bitmap.compress(Bitmap.CompressFormat.PNG, 80, it) }
+            File(path).length() > 0
+        } finally {
+            bitmap.recycle()
+        }
     }
 }

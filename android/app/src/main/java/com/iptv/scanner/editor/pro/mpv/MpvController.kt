@@ -1514,6 +1514,9 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     // -----------------------------------------------------------------
     override fun screenshotToFile(path: String, mode: String): Boolean = screenshotController.screenshotToFile(path, mode)
 
+    /** 小尺寸缩略图（grabThumbnail + 编码落盘），调用方需在 IO 线程执行。 */
+    fun saveThumbnail(path: String, maxDimension: Int): Boolean = screenshotController.saveThumbnail(path, maxDimension)
+
     // -----------------------------------------------------------------
     // 滤镜（委托 MpvFilterController）
     // -----------------------------------------------------------------
