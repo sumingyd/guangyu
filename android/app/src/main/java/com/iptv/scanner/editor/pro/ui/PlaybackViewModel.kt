@@ -49,6 +49,7 @@ import com.iptv.scanner.editor.pro.data.SpeedConfig
 import com.iptv.scanner.editor.pro.player.PlayerCapabilities
 import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.player.ProgressHelper
+import com.iptv.scanner.editor.pro.player.RecoveryPolicy
 import com.iptv.scanner.editor.pro.ui.tv.ChannelNumberResolver
 import com.iptv.scanner.editor.pro.player.StreamGuardBridge
 import kotlinx.coroutines.CancellationException
@@ -788,6 +789,8 @@ internal fun AppViewModel.playChannel(
     attemptedUrlsThisSwitch.add(channel.url)
     // 代次自增：在途的超时看门狗 / 延迟回调据此判定自己是否已过期
     val generation = ++playAttemptGeneration
+    // 新一次加载：连续健康计时从零开始，失败恢复（RecoveryPolicy 影子）按新的预算走
+    lastHealthyAtMs = 0L
     stopBufferWatch()
     cancelTvSeekHold()
     Log.i(AppViewModel.TAG, "playChannel: ${channel.name} (${channel.url}) origin=$origin gen=$generation")
@@ -883,6 +886,7 @@ internal fun AppViewModel.playChannel(
         }
         // 首帧已出：把标题从「加载中」恢复成真实名称，并开始持续缓冲观测
         StreamGuardBridge.noteSuccess()
+        lastHealthyAtMs = android.os.SystemClock.elapsedRealtime()
         withContext(kotlinx.coroutines.Dispatchers.Main) {
             _channelDisplayInfo.value = _channelDisplayInfo.value.copy(name = displayName)
         }
@@ -971,6 +975,14 @@ internal fun AppViewModel.startTimeoutSwitchSource(
                 "打开超时（${timeoutMs}ms 未 fileLoaded）idx=$idx consecutive=$consecutiveTimeoutCount " +
                     "player=${_playerType.value}",
                 currentPlaybackUrl
+            )
+            // 影子运行：只记录策略结论，下面的真实恢复流程保持原样
+            shadowRecovery(
+                reason = "timeout",
+                generation = generation,
+                httpStatus = null,
+                attempt = consecutiveTimeoutCount,
+                backupAvailable = sameNameBackupChannels(idx, preferLower = false).isNotEmpty(),
             )
 
             // 关键修复：连续超时 >= 1 次时，stop 命令已无法清除卡死的 demuxer，
@@ -1754,6 +1766,43 @@ internal fun AppViewModel.sameNameBackupChannels(
     if (!preferLower || currentHeight <= 0) return candidates
     val lower = candidates.filter { channelResolutionHeight(it.second) in 1 until currentHeight }
     return lower.ifEmpty { candidates }
+}
+
+/**
+ * RecoveryPolicy 影子运行（②）：按现场状态算出「新策略会怎么做」并写进 app.log，
+ * 不执行任何动作，现网恢复逻辑保持原样。
+ *
+ * 日志格式固定为 `[recovery-shadow]`，字段：触发原因 / 代次 / 状态码 / 已尝试次数 /
+ * 有无备用线路 / 连续健康时长 → 策略结论。等真机日志里影子结论与现网动作一致后，
+ * 再由后续提交让策略接管决策。
+ */
+internal fun AppViewModel.shadowRecovery(
+    reason: String,
+    generation: Long,
+    httpStatus: Int?,
+    attempt: Int,
+    backupAvailable: Boolean,
+) {
+    val now = android.os.SystemClock.elapsedRealtime()
+    val healthyForMs = if (lastHealthyAtMs > 0L) (now - lastHealthyAtMs).coerceAtLeast(0L) else 0L
+    val decision = RecoveryPolicy.decide(
+        RecoveryPolicy.Input(
+            generation = generation,
+            currentGeneration = playAttemptGeneration,
+            httpStatus = httpStatus,
+            attempt = attempt,
+            backupAvailable = backupAvailable,
+            healthyForMs = healthyForMs,
+        )
+    )
+    TraceLog.event(
+        "playback",
+        "[recovery-shadow] reason=$reason gen=$generation cur=$playAttemptGeneration " +
+            "http=${httpStatus ?: "-"} attempt=$attempt backup=$backupAvailable healthy=${healthyForMs}ms " +
+            "-> action=${decision.action} next=${decision.nextAttempt} reset=${decision.resetBudget} " +
+            "(${decision.reason})",
+        currentPlaybackUrl,
+    )
 }
 
 /**

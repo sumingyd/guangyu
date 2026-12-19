@@ -573,6 +573,9 @@ internal var switchPlayJob: Job? = null
 
     internal var consecutiveTimeoutCount = 0
 
+    /** 最近一次成功出帧的时间（单调时钟毫秒，0=本次换台还没成功过）；RecoveryPolicy 影子运行用 */
+    internal var lastHealthyAtMs = 0L
+
     /** 超时换源档位（0-5），0=5s ... 5=30s */
     internal val _timeoutSwitchSource = MutableStateFlow(userPrefs.getTimeoutSwitchSource())
     val timeoutSwitchSource: StateFlow<Int> = _timeoutSwitchSource.asStateFlow()
@@ -975,6 +978,14 @@ mpvSingleton.markNeedPreStop()
 timeoutSwitchJob?.cancel()
 fileErrorSwitchJob?.cancel()
 consecutiveTimeoutCount++
+// 影子运行：只记录 RecoveryPolicy 的结论，下面的重连/换线分支保持原样
+shadowRecovery(
+    reason = "load-error",
+    generation = playAttemptGeneration,
+    httpStatus = null,
+    attempt = consecutiveTimeoutCount,
+    backupAvailable = sameNameBackupChannels(_currentIdx.value, preferLower = false).isNotEmpty(),
+)
 val maxConsecutive = minOf(10, maxOf(3, _channels.value.size / 3))
 if (consecutiveTimeoutCount > maxConsecutive) {
     Log.w(TAG, "onFileError: stopped after $consecutiveTimeoutCount consecutive errors")
