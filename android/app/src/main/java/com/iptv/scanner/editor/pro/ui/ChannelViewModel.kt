@@ -1749,6 +1749,11 @@ internal fun AppViewModel.captureChannelThumbnail() {
                     "thumbnailPaths=${merged.size} epoch=${_thumbnailEpoch.value}",
                 url
             )
+        } catch (e: CancellationException) {
+            // 换台时主动取消后台抓帧是正常流程，不是异常，降为 DEBUG 避免刷 WARN
+            Log.d(AppViewModel.TAG, "captureChannelThumbnail cancelled")
+            TraceLog.event("thumb", "抓帧任务已取消（换台/切走，正常）", url)
+            throw e
         } catch (e: Exception) {
             Log.w(AppViewModel.TAG, "captureChannelThumbnail failed: ${e.message}")
             TraceLog.warn("thumb", "抓帧链路异常 ${e.javaClass.simpleName}: ${e.message}", url)
