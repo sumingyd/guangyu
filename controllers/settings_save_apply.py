@@ -559,6 +559,12 @@ class SettingsSaveApplyMixin:
             engine = getattr(self.window, 'layout_engine', None)
             if engine is not None and layout_id != engine.current_theme:
                 self.set_layout_theme(layout_id)
+        combo = dialog.findChild(QComboBox, "window_chrome_combo")
+        if combo is not None and combo.currentData():
+            engine = getattr(self.window, 'layout_engine', None)
+            want_native = combo.currentData() == "native"
+            if engine is not None and want_native != bool(getattr(engine, '_force_native_chrome', False)):
+                self.set_native_chrome(want_native)
 
     def _save_detailed_media_settings(self, dialog):
         """保存播放页的视频/音频/字幕参数。

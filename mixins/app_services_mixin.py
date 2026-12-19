@@ -387,6 +387,10 @@ class AppServicesMixin(PlayerContextMixin):
         """切换布局级主题（结构层），与颜色/视觉风格相互独立。"""
         self.settings_ops.set_layout_theme(theme)
 
+    def set_native_chrome(self, enabled: bool):
+        """窗口外壳兼容模式：异常时强制回退原生窗口。"""
+        self.settings_ops.set_native_chrome(enabled)
+
     def show_about(self):
         self.settings_ops.show_about()
 

@@ -84,6 +84,15 @@ class SettingsBasicSectionsMixin:
         layout.addRow(self._form_label(tr("layout_theme_label", "布局主题:")),
                       self._combo_row(layout_combo))
 
+        chrome_combo = QComboBox()
+        chrome_combo.setObjectName("window_chrome_combo")
+        chrome_combo.addItem(tr("chrome_mode_theme", "跟随主题"), "theme")
+        chrome_combo.addItem(tr("chrome_mode_native", "始终原生窗口"), "native")
+        force_native = bool(getattr(engine, '_force_native_chrome', False))
+        chrome_combo.setCurrentIndex(1 if force_native else 0)
+        layout.addRow(self._form_label(tr("chrome_mode_label", "窗口外壳:")),
+                      self._combo_row(chrome_combo))
+
         hint = QLabel(tr(
             "appearance_hint",
             "界面缩放会等比放大文字、图标与间距；字体大小只调整文字，"

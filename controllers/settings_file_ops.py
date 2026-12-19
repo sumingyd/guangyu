@@ -683,6 +683,11 @@ class SettingsFileOperations(
             return
         engine.apply_theme(theme)
 
+    def set_native_chrome(self, enabled: bool):
+        engine = getattr(self.window, 'layout_engine', None)
+        if engine is not None:
+            engine.set_native_chrome(enabled)
+
     def _reapply_all_styles(self):
         w = self.window
         w.setStyleSheet(AppStyles.main_window_style())

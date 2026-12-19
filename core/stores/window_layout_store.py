@@ -114,6 +114,17 @@ class WindowLayoutStore:
         self._facade.set_value('Layout', 'current_theme', str(theme_id))
         return self._facade.save_config()
 
+    def save_chrome_override(self, enabled: bool):
+        self._facade.set_value('Layout', 'force_native_chrome', 'true' if enabled else 'false')
+        return self._facade.save_config()
+
+    def load_chrome_override(self) -> bool:
+        value = self._facade.get_value('Layout', 'force_native_chrome', 'false')
+        try:
+            return self._facade._parse_bool(value)
+        except (ValueError, TypeError):
+            return False
+
     def load_layout_theme(self) -> str:
         from ui.layout_themes import DEFAULT_LAYOUT_THEME, LAYOUT_THEMES
         value = self._facade.get_value('Layout', 'current_theme', '') or ''

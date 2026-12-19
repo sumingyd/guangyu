@@ -1801,6 +1801,14 @@ class UIController:
                 layout_group.addAction(action)
                 layout_menu.addAction(action)
 
+            layout_menu.addSeparator()
+            native_chrome = QAction(tr("menu_native_chrome", "原生窗口外壳（兼容模式）"), self.window)
+            native_chrome.setCheckable(True)
+            native_chrome.setChecked(bool(getattr(engine, '_force_native_chrome', False)))
+            native_chrome.triggered.connect(self.window.set_native_chrome)
+            layout_menu.addAction(native_chrome)
+            self.window._native_chrome_action = native_chrome
+
             server_menu = self._add_submenu(tools_menu, tr("menu_server", "Server"))
             server_toggle = QAction(tr("server_start", "启动Server"), self.window)
             server_toggle.triggered.connect(self.window._toggle_server)

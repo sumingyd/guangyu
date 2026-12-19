@@ -722,6 +722,12 @@ class ConfigManager(Singleton):
     def save_layout_theme(self, theme_id):
         return self._window_layout_store.save_layout_theme(theme_id)
 
+    def save_chrome_override(self, enabled):
+        return self._window_layout_store.save_chrome_override(enabled)
+
+    def load_chrome_override(self):
+        return self._window_layout_store.load_chrome_override()
+
     def load_layout_theme(self):
         return self._window_layout_store.load_layout_theme()
 
