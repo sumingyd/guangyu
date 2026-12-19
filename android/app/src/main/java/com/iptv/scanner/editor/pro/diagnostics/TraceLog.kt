@@ -135,7 +135,25 @@ object TraceLog {
         write('E', tag, detail, url = "", blocking = true)
     }
 
-    private fun write(level: Char, tag: String, message: String, url: String, blocking: Boolean) {
+    /**
+     * 同步落盘一段线程栈/诊断快照，供主线程卡死看门狗使用。
+     *
+     * 与 [errorBlocking] 一样不走队列、不经过主线程；上限放宽到 64KB，
+     * 避免全线程栈被普通日志的 4KB 上限截断。
+     */
+    fun blockingDump(tag: String, message: String) {
+        write('E', tag, message, url = "", blocking = true, maxChars = 64_000, keepTail = false)
+    }
+
+    private fun write(
+        level: Char,
+        tag: String,
+        message: String,
+        url: String,
+        blocking: Boolean,
+        maxChars: Int = MAX_MESSAGE_CHARS,
+        keepTail: Boolean = true,
+    ) {
         if (appContext == null) return
         val raw = buildString {
             append('[').append(tag).append("] ").append(message)
@@ -143,9 +161,13 @@ object TraceLog {
                 append(" url=").append(redactUrl(url))
             }
         }
-        // 超长时保留尾部：崩溃/错误原因通常在末尾
-        val text = if (raw.length > MAX_MESSAGE_CHARS) {
-            "...(truncated)...\n" + raw.substring(raw.length - MAX_MESSAGE_CHARS)
+        // 普通日志超长时保留尾部（崩溃/错误原因通常在末尾）；线程栈 dump 保留头部，避免丢掉 main。
+        val text = if (raw.length > maxChars) {
+            if (keepTail) {
+                "...(truncated)...\n" + raw.substring(raw.length - maxChars)
+            } else {
+                raw.substring(0, maxChars) + "\n...(truncated)..."
+            }
         } else {
             raw
         }
