@@ -35,9 +35,34 @@ class ThemeManager(Singleton, QtCore.QObject):
         typography.apply_application_font()
         self._system_theme_timer = None
         self._system_theme_style_hints = None
+        # 全局菜单兜底：托盘/右键/子菜单等独立弹窗不会继承菜单栏 QSS，
+        # 在每次 Show 时按当前主题补一次，防止深色主题落回系统白底白字。
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
         if self._color_mode == 'auto':
             self._start_system_theme_watcher()
         self._initialized = True
+
+    def eventFilter(self, obj, event):
+        """任何 QMenu/QMenuBar 显示前补一次当前主题菜单样式。"""
+        try:
+            if event.type() == QtCore.QEvent.Type.Show:
+                if isinstance(obj, QtWidgets.QMenu):
+                    # 弹出菜单一律以主题菜单样式为准：不少调用点只设了
+                    # 对话框 QSS（没有 QMenu 规则），在深色主题下就是白底白字。
+                    obj.setStyleSheet(AppStyles.player_menu_bar_style())
+                    obj.setProperty('_gyMenuManaged', True)
+                elif isinstance(obj, QtWidgets.QMenuBar):
+                    sheet = obj.styleSheet()
+                    if obj.property('_gyMenuBarManaged') or not sheet or 'QMenuBar {' in sheet:
+                        obj.setStyleSheet(AppStyles.player_menu_bar_style())
+                        obj.setProperty('_gyMenuBarManaged', True)
+        except RuntimeError:
+            pass
+        except Exception as e:
+            logger.debug(f"菜单样式兜底失败: {e}")
+        return super().eventFilter(obj, event)
 
     def _start_system_theme_watcher(self):
         if self._system_theme_timer is not None or self._system_theme_style_hints is not None:

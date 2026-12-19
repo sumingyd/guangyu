@@ -164,6 +164,12 @@ class AppServicesMixin(PlayerContextMixin):
         # 所有权，只用局部变量持有的话，函数返回后 Python 引用归零，PySide 会销毁
         # 这个 QMenu，托盘里留下悬空的菜单指针（macOS 上会在退出析构时崩）。
         tray_menu = QMenu(self)
+        # 托盘菜单是独立弹窗，必须显式套主题，避免深色主题下白底白字
+        try:
+            from ui.styles import AppStyles
+            tray_menu.setStyleSheet(AppStyles.player_menu_bar_style())
+        except Exception:
+            pass
         self._tray_menu = tray_menu
         tr = self.language_manager.tr
         show_action = tray_menu.addAction(tr('tray_show', '显示主窗口'))

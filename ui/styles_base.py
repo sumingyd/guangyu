@@ -81,6 +81,7 @@ class StylesBase:
     _sort_down_cache = {}
     _colors_cache = None
     _colors_cache_key = None
+    _contrast_warning_keys = set()
 
     # 固定颜色常量（不随主题变化）
     COLOR_WHITE          = '#ffffff'
@@ -330,6 +331,109 @@ class StylesBase:
         except Exception:
             pass
         cls._invalidate_caches()
+
+    # ------------------------------------------------------------------
+    # 菜单可读性：对比度校验（WCAG 2.1，正文阈值 4.5:1）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _color_rgb(color, background=(0, 0, 0)):
+        """把 #RGB/#RRGGBB/#AARRGGBB/rgb()/rgba() 统一成不透明 RGB。"""
+        qc = color_to_qcolor(color)
+        if not qc.isValid():
+            return background
+        alpha = qc.alphaF()
+        if alpha >= 0.999:
+            return (qc.red(), qc.green(), qc.blue())
+        br, bg_c, bb = background
+        return (
+            round(qc.red() * alpha + br * (1 - alpha)),
+            round(qc.green() * alpha + bg_c * (1 - alpha)),
+            round(qc.blue() * alpha + bb * (1 - alpha)),
+        )
+
+    @classmethod
+    def relative_luminance(cls, color, background='#000000') -> float:
+        bg_rgb = cls._color_rgb(background, (0, 0, 0))
+        r, g, b = (v / 255.0 for v in cls._color_rgb(color, bg_rgb))
+        channels = []
+        for value in (r, g, b):
+            channels.append(value / 12.92 if value <= 0.03928
+                            else ((value + 0.055) / 1.055) ** 2.4)
+        return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+    @classmethod
+    def contrast_ratio(cls, foreground, background) -> float:
+        fg = cls.relative_luminance(foreground, background)
+        bg = cls.relative_luminance(background)
+        lighter, darker = max(fg, bg), min(fg, bg)
+        return (lighter + 0.05) / (darker + 0.05)
+
+    @classmethod
+    def _ensure_readable(cls, foreground, background, label='menu', minimum=4.5):
+        """返回 (可用前景色, 实际对比度, 是否被替换)；不达标时用黑/白安全色。"""
+        ratio = cls.contrast_ratio(foreground, background)
+        if ratio >= minimum:
+            return foreground, ratio, False
+        bg_rgb = cls._color_rgb(background)
+        safe = max(('#000000', '#ffffff'),
+                   key=lambda c: cls.contrast_ratio(c, background))
+        safe_ratio = cls.contrast_ratio(safe, background)
+        # 同一组合只记一次，避免每个菜单/每次重刷都刷屏
+        key = (label, str(foreground), str(background))
+        if key not in cls._contrast_warning_keys:
+            cls._contrast_warning_keys.add(key)
+            try:
+                from core.log_manager import global_logger as _logger
+                _logger.warning(
+                    f"菜单对比度不足({label}): fg={foreground} bg={background} "
+                    f"ratio={ratio:.2f}<{minimum}，改用安全色 {safe}"
+                    f"(ratio={safe_ratio:.2f})")
+            except Exception:
+                pass
+        return safe, safe_ratio, True
+
+    @classmethod
+    def menu_palette(cls) -> dict:
+        """菜单配色与对比度校验结果，QSS 与测试共用同一真源。"""
+        colors = cls._get_colors()
+        style = cls._visual_style
+        bg = colors.get('base', '#1a1a1a')
+        text = colors.get('window_text', '#ffffff')
+        hover_bg = colors.get('neumorphic_light') if style == 'neumorphic' \
+            else colors.get('highlight', '#2a3a5a')
+        hover_text = colors.get('accent') if style == 'neumorphic' \
+            else colors.get('highlighted_text', '#ffffff')
+        disabled = colors.get('player_panel_disabled') or colors.get('disabled_text') or text
+        text, text_ratio, text_fixed = cls._ensure_readable(text, bg, 'menu.text')
+        disabled, disabled_ratio, disabled_fixed = cls._ensure_readable(
+            disabled, bg, 'menu.disabled')
+        hover_text, hover_ratio, hover_fixed = cls._ensure_readable(
+            hover_text, hover_bg, 'menu.selected')
+        # 勾选/子菜单箭头同时出现在普通项和悬停项上，标记色要同时满足两种背景
+        candidates = [text, hover_text, '#000000', '#ffffff']
+        mark = max(
+            candidates,
+            key=lambda c: min(cls.contrast_ratio(c, bg), cls.contrast_ratio(c, hover_bg)))
+        mark_ratio = min(cls.contrast_ratio(mark, bg), cls.contrast_ratio(mark, hover_bg))
+        return {
+            'menu_bg': bg,
+            'menu_text': text,
+            'menu_hover_bg': hover_bg,
+            'menu_hover_text': hover_text,
+            'menu_disabled_text': disabled,
+            'menu_mark': mark,
+            'text_ratio': text_ratio,
+            'disabled_ratio': disabled_ratio,
+            'selected_ratio': hover_ratio,
+            'mark_ratio': mark_ratio,
+            'adjusted': bool(text_fixed or disabled_fixed or hover_fixed),
+        }
+
+    @classmethod
+    def menu_contrast_ok(cls) -> bool:
+        palette = cls.menu_palette()
+        return min(palette['text_ratio'], palette['disabled_ratio'],
+                   palette['selected_ratio']) >= 4.5
 
     @classmethod
     def _get_qss_colors(cls):

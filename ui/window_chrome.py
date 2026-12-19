@@ -18,6 +18,9 @@ from ui.styles import AppStyles
 def build_system_menu(window, parent=None):
     """窗口系统菜单 + 应用菜单的克隆，供自绘标题栏和顶部导航共用。"""
     menu = QMenu(parent or window)
+    # 标题栏/顶部导航的系统菜单是独立 QMenu，不会继承 QMenuBar 样式；
+    # 必须显式套当前主题，否则深色主题下会落回系统白底白字。
+    menu.setStyleSheet(AppStyles.player_menu_bar_style())
     restore = QAction("还原", menu)
     restore.triggered.connect(window.showNormal)
     menu.addAction(restore)
@@ -32,13 +35,19 @@ def build_system_menu(window, parent=None):
     close.triggered.connect(window.close)
     menu.addAction(close)
     menubar = getattr(window, '_custom_menu_bar', None)
+    clones = []
     if menubar is not None:
         menu.addSeparator()
         for action in menubar.actions():
             submenu = action.menu()
             if submenu is not None:
                 clone = menu.addMenu(action.text())
+                clone.setStyleSheet(AppStyles.player_menu_bar_style())
                 clone.addActions(submenu.actions())
+                clones.append(clone)
+    # PySide 对 addMenu(str) 返回的 QMenu 可能按 Python 引用计数回收；
+    # 必须由父菜单持住引用，否则菜单关闭后子菜单对象会先被销毁。
+    menu._cloned_submenus = clones
     return menu
 
 

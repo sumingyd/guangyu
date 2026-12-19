@@ -10,12 +10,16 @@ class StylesCommon(StylesBase):
     @staticmethod
     def common_menu_style() -> str:
         colors = AppStyles._get_colors()
+        palette = AppStyles.menu_palette()
         r = AppStyles._get_style_border_radius()
         style = AppStyles._visual_style
-        menu_bg = colors['base']
-        menu_text = colors['window_text']
-        menu_hover_bg = colors['neumorphic_light'] if style == 'neumorphic' else colors['highlight']
-        menu_hover_text = colors['accent'] if style == 'neumorphic' else colors['highlighted_text']
+        menu_bg = palette['menu_bg']
+        menu_text = palette['menu_text']
+        menu_disabled = palette['menu_disabled_text']
+        menu_hover_bg = palette['menu_hover_bg']
+        menu_hover_text = palette['menu_hover_text']
+        menu_check = AppStyles._get_check_image(palette['menu_mark'])
+        menu_arrow = AppStyles.get_icon('chevron_right', palette['menu_mark'], 10)
         menu_dec = AppStyles._style_menu_decoration(colors)
         item_r = max(r - 2, 4)
         if style in ('neumorphic', 'skeuomorphic'):
@@ -24,6 +28,7 @@ class StylesCommon(StylesBase):
             item_pad = "4px 20px"
         return f"""
             QMenu {{
+                background-color: {menu_bg};
                 color: {menu_text};
                 {menu_dec}
             }}
@@ -31,16 +36,38 @@ class StylesCommon(StylesBase):
                 padding: {item_pad};
                 margin: 2px;
                 border-radius: {item_r}px;
+                background-color: transparent;
+                color: {menu_text};
             }}
             QMenu::item:selected {{
                 background-color: {menu_hover_bg};
                 color: {menu_hover_text};
                 border-radius: {item_r}px;
             }}
+            QMenu::item:disabled {{
+                color: {menu_disabled};
+                background-color: transparent;
+            }}
+            QMenu::item:selected:disabled {{
+                background-color: {menu_hover_bg};
+                color: {menu_hover_text};
+            }}
             QMenu::separator {{
                 height: 1px;
                 background-color: {colors.get('shadow_dark', colors['mid'])};
                 margin: 4px 8px;
+            }}
+            QMenu::indicator {{
+                width: 14px;
+                height: 14px;
+            }}
+            QMenu::indicator:checked {{
+                image: url({menu_check});
+            }}
+            QMenu::right-arrow {{
+                image: url({menu_arrow});
+                width: 8px;
+                height: 8px;
             }}
         """
 
