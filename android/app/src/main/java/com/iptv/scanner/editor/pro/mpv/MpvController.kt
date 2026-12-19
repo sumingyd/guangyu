@@ -854,17 +854,17 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     finishSurfaceReuse4kProbe(token, this, "cancelled-before-timeout-probe")
                     return
                 }
-                val paused = boolProp("pause")
+                val paused = boolProp("pause") { isSurfaceReuseProbeActive(token) }
                 if (!isSurfaceReuseProbeActive(token)) {
                     finishSurfaceReuse4kProbe(token, this, "cancelled-after-pause")
                     return
                 }
-                val buffering = boolProp("paused-for-cache")
+                val buffering = boolProp("paused-for-cache") { isSurfaceReuseProbeActive(token) }
                 if (!isSurfaceReuseProbeActive(token)) {
                     finishSurfaceReuse4kProbe(token, this, "cancelled-after-buffering")
                     return
                 }
-                val eof = boolProp("eof-reached") || !_fileLoaded.value
+                val eof = boolProp("eof-reached") { isSurfaceReuseProbeActive(token) } || !_fileLoaded.value
                 if (!isSurfaceReuseProbeActive(token)) {
                     finishSurfaceReuse4kProbe(token, this, "cancelled-after-eof")
                     return
@@ -875,12 +875,12 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     finishSurfaceReuse4kProbe(token, this, "cancelled-before-video-track")
                     return
                 }
-                val hasVideo = hasVideoTrack()
+                val hasVideo = hasVideoTrack { isSurfaceReuseProbeActive(token) }
                 if (!isSurfaceReuseProbeActive(token)) {
                     finishSurfaceReuse4kProbe(token, this, "cancelled-after-video-track")
                     return
                 }
-                val sizeKnown = videoSizeKnown()
+                val sizeKnown = videoSizeKnown { isSurfaceReuseProbeActive(token) }
                 if (!isSurfaceReuseProbeActive(token)) {
                     finishSurfaceReuse4kProbe(token, this, "cancelled-after-size")
                     return
@@ -942,10 +942,13 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         }
     }
 
-    private fun boolProp(name: String): Boolean = try {
-        MPVLib.getPropertyBoolean(name) == true
-    } catch (_: Throwable) {
-        false
+    private fun boolProp(name: String, canRead: () -> Boolean = { true }): Boolean {
+        if (!canRead()) return false
+        return try {
+            MPVLib.getPropertyBoolean(name) == true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     /**
@@ -1226,13 +1229,17 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     }
 
     /** 容器里是否存在视频轨（区分纯音频电台与解码链没起来） */
-    private fun hasVideoTrack(): Boolean = try {
-        val count = MPVLib.getPropertyInt("track-list/count") ?: 0
-        (0 until count).any { i ->
-            MPVLib.getPropertyString("track-list/$i/type") == "video"
+    private fun hasVideoTrack(canRead: () -> Boolean = { true }): Boolean {
+        if (!canRead()) return false
+        return try {
+            val count = MPVLib.getPropertyInt("track-list/count") ?: 0
+            (0 until count).any { i ->
+                if (!canRead()) return false
+                MPVLib.getPropertyString("track-list/$i/type") == "video"
+            }
+        } catch (_: Throwable) {
+            false
         }
-    } catch (_: Throwable) {
-        false
     }
 
     /**
@@ -1242,12 +1249,16 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
      * video-format=h264/hevc，但 width/height 是 0、一帧都解不出来。
      * 注：这个 mpv 版本的 video-codec 属性实测恒为空，不能用作判据。
      */
-    private fun videoSizeKnown(): Boolean = try {
-        val w = MPVLib.getPropertyInt("width") ?: 0
-        val h = MPVLib.getPropertyInt("height") ?: 0
-        w > 0 && h > 0
-    } catch (_: Throwable) {
-        false
+    private fun videoSizeKnown(canRead: () -> Boolean = { true }): Boolean {
+        if (!canRead()) return false
+        return try {
+            val w = MPVLib.getPropertyInt("width") ?: 0
+            if (!canRead()) return false
+            val h = MPVLib.getPropertyInt("height") ?: 0
+            w > 0 && h > 0
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     /** 轨道摘要（仅日志/取证用） */
