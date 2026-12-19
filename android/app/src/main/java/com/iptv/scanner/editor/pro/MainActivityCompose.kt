@@ -37,6 +37,9 @@ import kotlinx.coroutines.launch
 import com.iptv.scanner.editor.pro.ui.InitState
 import com.iptv.scanner.editor.pro.ui.*
 import com.iptv.scanner.editor.pro.ui.tv.BackAction
+import com.iptv.scanner.editor.pro.ui.tv.FocusRecovery
+import com.iptv.scanner.editor.pro.ui.tv.FocusRecoveryAction
+import com.iptv.scanner.editor.pro.ui.tv.FocusRecoveryInput
 import com.iptv.scanner.editor.pro.ui.tv.TvBackInput
 import com.iptv.scanner.editor.pro.ui.tv.TvKeyPolicy
 import com.iptv.scanner.editor.pro.ui.tv.TvOverlay
@@ -1124,12 +1127,15 @@ class MainActivityCompose : ComponentActivity() {
                     keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
             val isOk = keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER
             if (isDirectional || isOk) {
-                if (viewModel.splitTreeHasFocus) {
-                    // 情况 b：焦点未丢，原地保持
-                    return true
+                // ③ 判据收进 FocusRecovery（与首页/侧栏/EPG 共用同一套）：
+                // 树内还有焦点 = 边缘无候选 → 原地保持；
+                // 树内真空 = 真正丢焦点 → 归零到视频区（OK 键同样触发恢复）。
+                val decision = FocusRecovery.decide(
+                    FocusRecoveryInput(treeHasFocus = viewModel.splitTreeHasFocus, directionalOrConfirm = true)
+                )
+                if (decision == FocusRecoveryAction.RESET_TO_PRIMARY) {
+                    viewModel._splitFocusResetTick.value++
                 }
-                // 情况 a：真正无焦点，把焦点重新请求到视频区（OK 键同样触发恢复）
-                viewModel._splitFocusResetTick.value++
                 return true
             }
         }

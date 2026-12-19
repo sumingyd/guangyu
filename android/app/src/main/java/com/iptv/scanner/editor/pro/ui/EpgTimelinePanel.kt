@@ -67,6 +67,8 @@ import com.iptv.scanner.editor.pro.data.IptvEpgProgram
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import com.iptv.scanner.editor.pro.ui.tv.SafeInitialFocus
+import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -122,7 +124,7 @@ private fun EpgTimelinePanelInner(viewModel: AppViewModel) {
     val firstChipFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(50)
-        kotlin.runCatching { closeFocusRequester.requestFocus() }
+        requestFocusWithRetry(closeFocusRequester)
     }
 
     // 选中日期（基于今天 + offset）
@@ -595,11 +597,13 @@ private fun TimelineGrid(
     val gridFocusRequester = remember { FocusRequester() }
     // 平板模式：面板打开后把焦点直接放进网格，遥控器上来就能左右跨时间、上下跨频道
     // （TV 模式仍落在右上角关闭按钮，保持原有行为）。
-    LaunchedEffect(autoFocusOnShow) {
-        if (!autoFocusOnShow) return@LaunchedEffect
-        kotlinx.coroutines.delay(180)
-        kotlin.runCatching { gridFocusRequester.requestFocus() }
-    }
+    // ③ 网格初焦：等一帧 + 有限重试，避免异步加载重组把这一次 requestFocus 吃掉
+    SafeInitialFocus(
+        requester = gridFocusRequester,
+        key = autoFocusOnShow,
+        enabled = autoFocusOnShow,
+        delayMs = 180
+    )
 
     // 选中日期的 0:00 时间戳（毫秒）
     val dayStartMs = remember(dateOffset) {

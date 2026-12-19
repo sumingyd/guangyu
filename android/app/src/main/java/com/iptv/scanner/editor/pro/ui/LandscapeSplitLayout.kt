@@ -79,6 +79,7 @@ import com.iptv.scanner.editor.pro.ui.theme.GlassPanel
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusable
+import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -155,14 +156,8 @@ internal fun TvSplitLayout(
     val splitSplitMode by viewModel.landscapeSplitMode.collectAsState()
     androidx.compose.runtime.LaunchedEffect(splitShowHome, splitSplitMode) {
         if (splitShowHome || !splitSplitMode) return@LaunchedEffect
-        repeat(15) {
-            delay(150)
-            try {
-                videoFocusRequester.requestFocus()
-                return@LaunchedEffect
-            } catch (_: Exception) {
-            }
-        }
+        // ③ 进入分屏播放页的初焦：统一走有限重试（原来是手写的 15×150ms 循环）
+        requestFocusWithRetry(videoFocusRequester, attempts = 15, delayMs = 150)
     }
     // 焦点归零兜底：电视端异步加载重组可能清掉初焦，方向键落 Activity 兜底后递增 tick，
     // 这里把焦点重新请求到视频区（按键驱动，不赌加载时序）。
@@ -172,14 +167,7 @@ internal fun TvSplitLayout(
     androidx.compose.runtime.LaunchedEffect(focusResetTick) {
         if (focusResetTick > 0L) {
             // 小步重试：电视端重组/异步加载时序下单次 requestFocus 可能抛异常落空
-            repeat(10) { attempt ->
-                if (attempt > 0) delay(100)
-                try {
-                    videoFocusRequester.requestFocus()
-                    return@LaunchedEffect
-                } catch (_: Exception) {
-                }
-            }
+            requestFocusWithRetry(videoFocusRequester, attempts = 10, delayMs = 100)
         }
     }
 
@@ -188,14 +176,7 @@ internal fun TvSplitLayout(
     val tabletFocusTick by viewModel.tabletFocusResetTick.collectAsState()
     androidx.compose.runtime.LaunchedEffect(tabletFocusTick) {
         if (tabletFocusTick <= 0L) return@LaunchedEffect
-        repeat(6) { attempt ->
-            if (attempt > 0) delay(100)
-            try {
-                videoFocusRequester.requestFocus()
-                return@LaunchedEffect
-            } catch (_: Exception) {
-            }
-        }
+        requestFocusWithRetry(videoFocusRequester, attempts = 6, delayMs = 100)
     }
 
     // TV 遥控器焦点隔离：MainPlayerScreen 是常驻组合，首页只是覆盖层——

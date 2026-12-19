@@ -97,6 +97,7 @@ import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.GlassPanel
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
+import com.iptv.scanner.editor.pro.ui.tv.SafeInitialFocus
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
@@ -545,12 +546,14 @@ private fun TvBottomBar(
     // grabFocus=false（样式弹窗预览态 / 面板打开态）时跳过：面板打开时底栏一旦抢焦点会破坏面板按键路由；
     // 面板关闭后 grabFocus 由 false 变回 true，effect 重新执行，把焦点从已关闭的面板归还到底栏。
     val barFocus = remember { FocusRequester() }
-    LaunchedEffect(grabFocus, readOnly) {
-        if (grabFocus && !readOnly) {
-            kotlinx.coroutines.delay(80)
-            runCatching { barFocus.requestFocus() }
-        }
-    }
+    // ③ 初焦统一走 SafeInitialFocus（等一帧 + 有限重试 + runCatching）：
+    // 原来只 delay(80) 后请求一次，异步加载/重组时序异常时这一下会静默落空。
+    SafeInitialFocus(
+        requester = barFocus,
+        key = grabFocus to readOnly,
+        enabled = grabFocus && !readOnly,
+        delayMs = 80
+    )
     if (progressOnly) {
         // 第 18C 条：电视端只留进度条与播放状态，不铺整条控制层
         TvProgressOnlyBar(viewModel, currentProgram)

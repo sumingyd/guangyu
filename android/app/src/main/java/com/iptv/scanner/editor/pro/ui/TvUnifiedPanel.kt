@@ -94,6 +94,7 @@ import com.iptv.scanner.editor.pro.ui.theme.GlassPanel
 import com.iptv.scanner.editor.pro.ui.theme.DarkOverlayTheme
 import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
 import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
+import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
 import java.util.Locale
 
 // 侧边栏风格配色（主色统一为竖屏 APTV 橙红 AptvAccent）
@@ -255,11 +256,11 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                 focusedChannelIdx = currentIdx
             }
             if (currentIdx >= 0) {
-                kotlin.runCatching { channelListFocus.requestFocus() }
+                requestFocusWithRetry(channelListFocus)
             } else {
                 // 未选择频道：默认聚焦「全部」分组（分组筛选保持默认全部）
                 if (selectedGroup.isNotEmpty()) viewModel.setSelectedGroup("")
-                kotlin.runCatching { allGroupFocus.requestFocus() }
+                requestFocusWithRetry(allGroupFocus)
             }
         }
     }
@@ -948,7 +949,7 @@ private fun ChannelsColumn(
                 listState.scrollToItem(centeredPos)
                 // 第三阶段：将焦点移到当前频道项
                 kotlinx.coroutines.delay(30)
-                kotlin.runCatching { currentChannelFocus.requestFocus() }
+                requestFocusWithRetry(currentChannelFocus)
             }
         }
     }
