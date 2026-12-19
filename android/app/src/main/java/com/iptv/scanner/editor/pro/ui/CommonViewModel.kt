@@ -38,6 +38,7 @@ import com.iptv.scanner.editor.pro.data.AudioMetadataReader
 import com.iptv.scanner.editor.pro.data.audioDisplayName
 import com.iptv.scanner.editor.pro.data.cleanMediaTitle
 import com.iptv.scanner.editor.pro.data.store.DvProfileRegistry
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import com.iptv.scanner.editor.pro.data.ScanResult
 import com.iptv.scanner.editor.pro.data.ScanStatus
 import com.iptv.scanner.editor.pro.data.SubtitleItem
@@ -491,6 +492,12 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
             "HLG 推断: 缓存命中 key=$key applies=${cached.applies} " +
                 "(读属性耗时=${SystemClock.elapsedRealtime() - t0}ms)"
         )
+        TraceLog.event(
+            "hdr",
+            "HLG 推断 缓存命中 key=$key applies=${cached.applies} " +
+                "tier=${cached.tier} 读属性耗时=${SystemClock.elapsedRealtime() - t0}ms " +
+                "fileLoadSeq=${mpvLoadSeq(mpv)}"
+        )
         return applyHlgDecision(mpv, cached)
     }
 
@@ -503,6 +510,11 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
     val seq = mpvLoadSeq(mpv)
     val url = mpvPathForCurrentFile(mpv, seq)
     Log.i(AppViewModel.TAG, "HLG 推断: 缓存未命中，转后台计算 key=$key fileLoadSeq=$seq")
+    TraceLog.event(
+        "hdr",
+        "HLG 推断 缓存未命中 key=$key fileLoadSeq=$seq prim=$prim cm=$cm gamma=$gamma " +
+            "fmt=$pixelFormat mode=$mode"
+    )
     viewModelScope.launch {
         val started = SystemClock.elapsedRealtime()
         val decision = withContext(Dispatchers.IO) {
@@ -523,6 +535,12 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
             "HLG 推断: python 调用耗时=${cost}ms key=$key ok=${decision.ok} " +
                 "applies=${decision.applies} tier=${decision.tier}"
         )
+        TraceLog.event(
+            "hdr",
+            "HLG 推断 python 调用耗时=${cost}ms key=$key ok=${decision.ok} " +
+                "applies=${decision.applies} tier=${decision.tier} fileLoadSeq=$seq",
+            url
+        )
         // 结论回来时校验仍是当前这一路，避免旧结论挂到新频道
         val stillCurrentSeq = mpvLoadSeq(mpv) == seq
         val stillCurrentUrl = mpvPathForCurrentFile(mpv, seq) == url
@@ -531,6 +549,12 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
                 AppViewModel.TAG,
                 "HLG 推断: 结论已过期，丢弃 key=$key " +
                     "(seq $seq→${mpvLoadSeq(mpv)}, url 相同=$stillCurrentUrl)"
+            )
+            TraceLog.warn(
+                "hdr",
+                "HLG 推断 结论已过期丢弃 key=$key seq=$seq→${mpvLoadSeq(mpv)} " +
+                    "urlSame=$stillCurrentUrl applies=${decision.applies}",
+                url
             )
             return@launch
         }
@@ -600,9 +624,19 @@ private fun AppViewModel.applyHlgDecision(mpv: Player, decision: HlgInference): 
     if (decision.tier == HLG_INFER_COMPAT) {
         showOsd("HLG（IPTV 推断·8bit 近似）", "暗部可能有轻微色带")
         Log.w(AppViewModel.TAG, "HLG 推断命中 8 位近似档：${decision.reasonText}")
+        TraceLog.warn(
+            "hdr",
+            "HLG 推断已应用 8bit 近似档 tier=${decision.tier} bit=${decision.bitDepth} " +
+                "reason=${decision.reasonText} fileLoadSeq=${mpvLoadSeq(mpv)}"
+        )
     } else {
         showOsd("HLG（IPTV 推断）")
         Log.i(AppViewModel.TAG, "HLG 推断命中 ${decision.bitDepth}bit：${decision.reasonText}")
+        TraceLog.event(
+            "hdr",
+            "HLG 推断已应用 tier=${decision.tier} bit=${decision.bitDepth} " +
+                "reason=${decision.reasonText} fileLoadSeq=${mpvLoadSeq(mpv)}"
+        )
     }
     return HlgInferOutcome.APPLIED
 }
@@ -807,8 +841,14 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
                 AppViewModel.TAG,
                 "HDR 参数读取耗时=${readCost}ms（vo/gamma/prim/cm/peak/path，超过 50ms 说明 mpv 核心锁被占）"
             )
+            TraceLog.warn(
+                "hdr",
+                "HDR 参数读取耗时=${readCost}ms（超过 50ms，疑似 mpv 核心锁被占） " +
+                    "fileLoadSeq=${mpvLoadSeq(mpv)}"
+            )
         } else {
             Log.i(AppViewModel.TAG, "HDR 参数读取耗时=${readCost}ms")
+            TraceLog.event("hdr", "HDR 参数读取耗时=${readCost}ms")
         }
 
         // FILE_LOADED 时 video-params 可能尚未就绪（gamma 为空但 primaries 已有值时

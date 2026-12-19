@@ -38,6 +38,7 @@ import com.iptv.scanner.editor.pro.data.ScanResult
 import com.iptv.scanner.editor.pro.data.ScanStatus
 import com.iptv.scanner.editor.pro.data.SubtitleItem
 import com.iptv.scanner.editor.pro.data.UserPrefs
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import com.iptv.scanner.editor.pro.mpv.MpvController
 import com.iptv.scanner.editor.pro.mpv.controller.ThumbnailResult
 import com.iptv.scanner.editor.pro.player.CatchupHelper
@@ -1631,19 +1632,23 @@ internal fun AppViewModel.captureChannelThumbnail() {
     val idx = _currentIdx.value
     if (idx < 0) {
         Log.i(AppViewModel.TAG, "captureChannelThumbnail: 跳过，当前没有频道 (idx=$idx)")
+        TraceLog.event("thumb", "跳过抓帧：当前没有频道 idx=$idx")
         return
     }
     val channel = _channels.value.getOrNull(idx)
     if (channel == null) {
         Log.i(AppViewModel.TAG, "captureChannelThumbnail: 跳过，频道列表里没有 idx=$idx")
+        TraceLog.event("thumb", "跳过抓帧：频道列表里没有 idx=$idx")
         return
     }
     val url = channel.url
     if (url.isEmpty()) {
         Log.i(AppViewModel.TAG, "captureChannelThumbnail: 跳过，频道地址为空 (${channel.name})")
+        TraceLog.event("thumb", "跳过抓帧：频道地址为空 name=${channel.name}")
         return
     }
     Log.i(AppViewModel.TAG, "captureChannelThumbnail: 进入 name=${channel.name} url=$url")
+    TraceLog.event("thumb", "进入抓帧 name=${channel.name} idx=$idx", url)
 
     thumbnailJob?.cancel()
     thumbnailJob = viewModelScope.launch {
@@ -1654,6 +1659,7 @@ internal fun AppViewModel.captureChannelThumbnail() {
                 AppViewModel.TAG,
                 "captureChannelThumbnail: 跳过，已有有效缩略图 $existingPath url=$url"
             )
+            TraceLog.event("thumb", "跳过抓帧：已有有效缩略图 $existingPath", url)
             return@launch
         }
         if (existingPath != null) {
@@ -1661,6 +1667,7 @@ internal fun AppViewModel.captureChannelThumbnail() {
                 AppViewModel.TAG,
                 "captureChannelThumbnail: 缓存路径存在但文件已丢失，重新抓取 $existingPath url=$url"
             )
+            TraceLog.warn("thumb", "缓存路径存在但文件已丢失，重新抓取 $existingPath", url)
         }
         val controller = mpv as? MpvController
         if (controller == null) {
@@ -1668,6 +1675,7 @@ internal fun AppViewModel.captureChannelThumbnail() {
                 AppViewModel.TAG,
                 "captureChannelThumbnail: 跳过，当前内核不是 mpv (${mpv.javaClass.simpleName}) url=$url"
             )
+            TraceLog.warn("thumb", "跳过抓帧：当前内核不是 mpv (${mpv.javaClass.simpleName})", url)
             return@launch
         }
         if (!controller.awaitThumbnailCaptureWindow()) {
@@ -1675,6 +1683,7 @@ internal fun AppViewModel.captureChannelThumbnail() {
                 AppViewModel.TAG,
                 "captureChannelThumbnail: VO 未在 ${THUMBNAIL_WAIT_TIMEOUT_MS}ms 内稳定，跳过 $url"
             )
+            TraceLog.warn("thumb", "VO 未在 ${THUMBNAIL_WAIT_TIMEOUT_MS}ms 内稳定，跳过抓帧", url)
             return@launch
         }
         delay(THUMBNAIL_SETTLE_MS)
@@ -1688,6 +1697,7 @@ internal fun AppViewModel.captureChannelThumbnail() {
             if (grab != ThumbnailResult.OK) {
                 // 空帧/全黑/尺寸异常都不写文件；只重试一次，不循环
                 Log.w(AppViewModel.TAG, "captureChannelThumbnail: 抓帧失败($grab)，重试一次 $url")
+                TraceLog.warn("thumb", "抓帧失败($grab)，重试一次", url)
                 delay(THUMBNAIL_RETRY_DELAY_MS)
                 grab = withContext(Dispatchers.IO) {
                     controller.saveThumbnail(cacheFile.absolutePath, THUMBNAIL_MAX_DIMENSION)
@@ -1696,12 +1706,14 @@ internal fun AppViewModel.captureChannelThumbnail() {
             if (grab != ThumbnailResult.OK) {
                 cacheFile.delete()
                 Log.w(AppViewModel.TAG, "captureChannelThumbnail: 放弃本次抓帧($grab) $url")
+                TraceLog.warn("thumb", "放弃本次抓帧($grab)", url)
                 return@launch
             }
             Log.i(
                 AppViewModel.TAG,
                 "captureChannelThumbnail: 抓帧成功 $grab 尺寸=${cacheFile.length()}B 文件=$cacheFile"
             )
+            TraceLog.event("thumb", "抓帧成功 $grab 字节数=${cacheFile.length()} 文件=$cacheFile", url)
             // 上传截图到服务器（服务器保存到 cache/thumbnails/ 目录）
             val uploaded = repository.captureThumbnail(url, cacheFile.absolutePath)
             cacheFile.delete()
@@ -1710,13 +1722,16 @@ internal fun AppViewModel.captureChannelThumbnail() {
                     AppViewModel.TAG,
                     "captureChannelThumbnail: 上传失败 ${uploaded.exceptionOrNull()?.message} $url"
                 )
+                TraceLog.warn("thumb", "上传失败 ${uploaded.exceptionOrNull()?.message}", url)
                 return@launch
             }
             Log.i(AppViewModel.TAG, "captureChannelThumbnail: 上传成功 url=$url")
+            TraceLog.event("thumb", "上传成功", url)
             // 上传后从服务器刷新路径：频道列表读的是 thumbnailPaths(StateFlow)，回填后才会重绘
             val refreshed = repository.getThumbnailPaths(listOf(url)).getOrNull()?.get(url)
             if (refreshed.isNullOrBlank()) {
                 Log.w(AppViewModel.TAG, "captureChannelThumbnail: 上传成功但未返回缩略图路径，列表不会刷新 $url")
+                TraceLog.warn("thumb", "上传成功但未返回缩略图路径，列表不会刷新", url)
                 return@launch
             }
             val merged = _thumbnailPaths.value.toMutableMap().apply { put(url, refreshed) }
@@ -1728,8 +1743,15 @@ internal fun AppViewModel.captureChannelThumbnail() {
                 "captureChannelThumbnail: saved for $url -> $refreshed " +
                     "(thumbnailPaths=${merged.size} 项, epoch=${_thumbnailEpoch.value})"
             )
+            TraceLog.event(
+                "thumb",
+                "saved for url=$url -> $refreshed " +
+                    "thumbnailPaths=${merged.size} epoch=${_thumbnailEpoch.value}",
+                url
+            )
         } catch (e: Exception) {
             Log.w(AppViewModel.TAG, "captureChannelThumbnail failed: ${e.message}")
+            TraceLog.warn("thumb", "抓帧链路异常 ${e.javaClass.simpleName}: ${e.message}", url)
         }
     }
 }

@@ -922,6 +922,11 @@ internal fun AppViewModel.playChannel(
                 AppViewModel.TAG,
                 "captureChannelThumbnail: 跳过，当前是 TV 布局 (uiMode=${uiMode.value})"
             )
+            TraceLog.event(
+                "thumb",
+                "跳过抓帧：当前是 TV 布局 uiMode=${uiMode.value}",
+                _channels.value.getOrNull(idx)?.url ?: ""
+            )
         }
     }
 }

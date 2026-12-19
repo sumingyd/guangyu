@@ -43,6 +43,12 @@ object TraceLog {
     /** 限流时间戳：key -> 上次落盘时刻（毫秒） */
     private val throttleMarks = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    /** 被 60 秒窗口合并掉的条数：下次真正落盘时补一句，避免“静默丢” */
+    private val throttledSuppressed = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+
+    /** 队列满被丢弃的事件数：由写线程在下一行成功写入时补报 */
+    private val droppedCount = java.util.concurrent.atomic.AtomicLong()
+
     private const val THROTTLE_WINDOW_MS = 60_000L
 
     private val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
@@ -51,8 +57,8 @@ object TraceLog {
         1, 1, 0L, TimeUnit.MILLISECONDS,
         ArrayBlockingQueue(QUEUE_CAPACITY),
         { r -> Thread(r, "trace-log").apply { isDaemon = true } },
-        // 队列满时丢最旧的：宁可少记几条事件，也不能阻塞播放线程
-        ThreadPoolExecutor.DiscardOldestPolicy()
+        // 队列满时丢新事件并计数（DiscardOldestPolicy 会静默丢，现场看不出漏了日志）
+        java.util.concurrent.RejectedExecutionHandler { _, _ -> droppedCount.incrementAndGet() }
     )
 
     @Volatile
@@ -98,11 +104,22 @@ object TraceLog {
     private fun writeThrottled(level: Char, tag: String, key: String, message: String) {
         val now = System.currentTimeMillis()
         val lastLogged = throttleMarks[key]
-        if (lastLogged != null && now - lastLogged < THROTTLE_WINDOW_MS) return
+        if (lastLogged != null && now - lastLogged < THROTTLE_WINDOW_MS) {
+            // 窗口内合并，但计数：下次真正落盘时把“合并了几条”写出来
+            throttledSuppressed
+                .computeIfAbsent(key) { java.util.concurrent.atomic.AtomicInteger() }
+                .incrementAndGet()
+            return
+        }
         throttleMarks[key] = now
         // key 按入口函数/存储键生成，数量有限；超阈值时清空，避免无界增长
-        if (throttleMarks.size > 128) throttleMarks.clear()
-        write(level, tag, message, url = "", blocking = false)
+        if (throttleMarks.size > 128) {
+            throttleMarks.clear()
+            throttledSuppressed.clear()
+        }
+        val folded = throttledSuppressed.remove(key)?.get() ?: 0
+        val text = if (folded > 0) "$message（60 秒窗口内另有 $folded 条同类被合并）" else message
+        write(level, tag, text, url = "", blocking = false)
     }
 
     /**
@@ -132,15 +149,29 @@ object TraceLog {
         } else {
             raw
         }
-        val line = "${timestamp()} - $LOGGER_NAME - ${levelName(level)} - $text\n"
+        val line = formatLine("${timestamp()} - $LOGGER_NAME - ${levelName(level)} - $text")
         if (blocking) {
             resolveFile()?.let { append(it, line) }
         } else {
             executor.execute {
-                resolveFile()?.let { append(it, line) }
+                val file = resolveFile() ?: return@execute
+                // 队列满丢过事件：在这里补一条计数，保证现场能看出日志不完整
+                val dropped = droppedCount.getAndSet(0)
+                if (dropped > 0) {
+                    append(
+                        file,
+                        formatLine(
+                            "${timestamp()} - $LOGGER_NAME - WARNING - " +
+                                "[trace] 写盘队列已满，丢弃 $dropped 条事件（本条日志不完整）"
+                        )
+                    )
+                }
+                append(file, line)
             }
         }
     }
+
+    private fun formatLine(body: String): String = "$body\n"
 
     /** 首次写入时解析 app.log 路径（只在写线程或崩溃收尾线程调用） */
     private fun resolveFile(): File? {

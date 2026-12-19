@@ -64,10 +64,31 @@ if (versionCodeVal > 2100000000) {
     throw new GradleException("计算出的 versionCode 超出 Android 上限: ${versionCodeVal}")
 }
 
+/** 当前提交短 hash；取不到时返回 unknown，不让构建失败 */
+def gitShortHash() {
+    try {
+        def out = new ByteArrayOutputStream()
+        exec {
+            commandLine 'git', 'rev-parse', '--short=7', 'HEAD'
+            standardOutput = out
+            ignoreExitValue = true
+        }
+        def hash = out.toString('UTF-8').trim()
+        return hash.isEmpty() ? 'unknown' : hash
+    } catch (Throwable ignored) {
+        return 'unknown'
+    }
+}
+
 
 android {
     namespace 'com.iptv.scanner.editor.pro'
     compileSdk 35
+
+    // 现场日志要能直接看出包是哪个提交构建的（app.log 的 [build] 行）
+    buildFeatures {
+        buildConfig true
+    }
 
     // 原生 SIGSEGV 崩溃取证（src/main/cpp/native_crash_handler.c）
     ndkVersion "27.2.12479018"
@@ -85,6 +106,9 @@ android {
         targetSdk 35
         versionCode versionCodeVal
         versionName versionNameStr
+
+        // 构建标识：git 短 hash（无 .git 的源码包构建成 unknown）
+        buildConfigField "String", "GIT_HASH", "\"${gitShortHash()}\""
 
         // ARM 架构通过 ndk.abiFilters 指定目标 ABI（Chaquopy 要求此属性）
         // 通过 -PtargetAbi=xxx 构建参数控制单 ABI 分包：

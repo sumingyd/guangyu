@@ -19,6 +19,7 @@ import com.iptv.scanner.editor.pro.data.GithubProxy
 import com.iptv.scanner.editor.pro.data.GithubProxyRuntime
 import com.iptv.scanner.editor.pro.data.LogoFailureReporter
 import com.iptv.scanner.editor.pro.diagnostics.DeviceProfile
+import com.iptv.scanner.editor.pro.diagnostics.MainThreadWatchdog
 import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import org.acra.ACRA
 import org.acra.config.CoreConfigurationBuilder
@@ -60,11 +61,40 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
             private set
     }
 
+    /**
+     * app.log 头部补一行构建标识：现场只有日志文件时，必须先能确认是哪个提交的包。
+     * 设备/ABI/硬解能力由 DeviceProfile 单独记一行（[device] 标签）。
+     */
+    private fun logBuildInfo() {
+        try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            val code = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            TraceLog.event(
+                "build",
+                "versionName=${info.versionName} versionCode=$code " +
+                    "git=${BuildConfig.GIT_HASH} applicationId=$packageName " +
+                    "device=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} " +
+                    "android=${android.os.Build.VERSION.RELEASE}(API ${android.os.Build.VERSION.SDK_INT}) " +
+                    "abis=${android.os.Build.SUPPORTED_ABIS.joinToString(",")}"
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "logBuildInfo failed: ${t.message}")
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
 
         // 关键事件落盘（app.log）：必须在其他初始化之前，后续任何一步失败都能留下记录
         TraceLog.init(this)
+        logBuildInfo()
+        // 主线程卡顿看门狗：现场没有 adb，卡顿必须自己落到 app.log
+        MainThreadWatchdog.install()
 
         // 本地 content:// 媒体以 fd 直接交给 mpv（零拷贝），需要进程级 Context
         com.iptv.scanner.editor.pro.player.LocalMediaStreams.init(this)
