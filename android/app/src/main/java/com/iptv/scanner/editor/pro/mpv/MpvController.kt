@@ -21,6 +21,7 @@ import com.iptv.scanner.editor.pro.mpv.controller.MpvScreenshotController
 import com.iptv.scanner.editor.pro.mpv.controller.MpvSubtitleController
 import com.iptv.scanner.editor.pro.mpv.controller.ThumbnailResult
 import com.iptv.scanner.editor.pro.mpv.controller.MpvVideoEqController
+import com.iptv.scanner.editor.pro.player.PlaybackWatchdogLadder
 import com.iptv.scanner.editor.pro.player.Player
 import com.iptv.scanner.editor.pro.player.PlayerCapabilities
 import com.iptv.scanner.editor.pro.player.PlayerType
@@ -157,13 +158,15 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     @Volatile
     private var voFallbackDone = false
 
-    /** VO 健康检查（每个文件只做一次） */
-    private var voHealthCheckRunnable: Runnable? = null
-    /** VO 弱判定（无视频轨/无渲染帧）延时任务 */
-    private var voWeakCheckRunnable: Runnable? = null
-
-    /** 「只有音频轨、没有视频」独立判定任务（与 vo-configured 无关） */
-    private var noVideoCheckRunnable: Runnable? = null
+    /** 播放链看门狗阶梯（③）：单一 runnable 驱动 1.5s / 2s / 3s / 4s / 6s / 8s 六个检查点 */
+    private var ladderRunnable: Runnable? = null
+    private var ladderGen = 0L
+    private var ladderStartedAtMs = 0L
+    private var ladderLastStage: PlaybackWatchdogLadder.Stage? = null
+    private var ladderWeakArmed = false
+    private var ladderReloadUsed = false
+    private var ladderFallbackUsed = false
+    private var ladderTerminalUsed = false
 
     /**
      * vo=gpu 黑帧兜底：PixelCopy 抓 SurfaceView 实际像素，连续 3s 纯黑才切换。
@@ -670,7 +673,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     /**
      * 首帧出画耗时打点：FILE_LOADED 之后轮询 estimated-frame-number，
      * 第一次 > 0 即认为新频道首帧已经显示，输出 T5 相对 T0 的耗时。
-     * 只做日志，不影响播放行为。
+     * 只做打点，不参与任何判定——3s 未出帧的降级/重载决策已统一到
+     * [PlaybackWatchdogLadder] 的 FIRST_FRAME 一级。
      *
      * 轮询在 probeHandler 上执行：getPropertyInt 是同步 JNI，4K 起播时会等
      * mpv 核心锁，放在主线程每 16ms 读一次会把 UI 输入事件拖到 5 秒以上（ANR）。
@@ -682,8 +686,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         val deadline = android.os.SystemClock.elapsedRealtime() + 3_000L
         val runnable = object : Runnable {
             override fun run() {
-                // 已经在重探新一路（代次变化）：这一次的判定作废，
-                // 否则会拿重载在途的空白状态去误判「无视频轨」并把硬解拉黑
+                // 已经在重探新一路（代次变化）：这一次的打点作废
                 if (playbackController.switchGeneration != gen) {
                     firstFramePerfRunnable = null
                     Log.i(TAG, "first-frame perf: superseded by newer switch (gen=$gen)")
@@ -715,69 +718,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     probeHandler.postDelayed(this, 16L)
                     return
                 }
+                // 3s 未出帧：打点结束，判定与动作见看门狗阶梯 FIRST_FRAME
                 firstFramePerfRunnable = null
-                // 判据所需的属性统一在后台线程读完，主线程只做决策与界面动作
-                val videoFormat = try {
-                    MPVLib.getPropertyString("video-format") ?: ""
-                } catch (_: Throwable) {
-                    ""
-                }
-                val audioChannels = try {
-                    MPVLib.getPropertyInt("audio-params/channel-count") ?: 0
-                } catch (_: Throwable) {
-                    0
-                }
-                // 该 mpv 的 video-codec 恒为空（正常出帧时也为空），不能当判据；
-                // 这里用 width/height 判断视频链是否真的建起来（探测失败时为 0）。
-                val sizeKnown = videoSizeKnown()
-                val audioBitrate = try {
-                    MPVLib.getPropertyDouble("audio-bitrate") ?: 0.0
-                } catch (_: Throwable) {
-                    0.0
-                }
-                val pausedForCache = try {
-                    MPVLib.getPropertyBoolean("paused-for-cache") ?: false
-                } catch (_: Throwable) {
-                    false
-                }
-                val tracks = trackTypeSummary()
-                val hasVideoSignal = hasVideoTrack()
-                postOnUiThread {
-                    Log.w(TAG, "first-frame perf: timeout after 3s " +
-                        "(vo=$_voCache, video-format='$videoFormat', size-known=$sizeKnown, " +
-                        "audio-channels=$audioChannels, audio-bitrate=${audioBitrate.toInt()}, " +
-                        "paused-for-cache=$pausedForCache, tracks=$tracks)")
-                    TraceLog.warn(
-                        "playback",
-                        "首帧超时(3s) vo=$_voCache format=${videoFormat.ifEmpty { "?" }} " +
-                            "sizeKnown=$sizeKnown hwdec-current=${_actualHwdec.value.ifEmpty { "?" }} " +
-                            "audioBitrate=${audioBitrate.toInt()} pausedForCache=$pausedForCache " +
-                            "tracks=$tracks"
-                    )
-                    // 直写 Surface 路径下硬解 configure 失败不会崩，但会停在“有声音没画面”：
-                    // 解码链没建起来（宽高为 0、一帧未出）。
-                    // 判据必须同时满足“流里有视频 + 音频真的在解码”（audio-bitrate>0）：
-                    // - 纯音频电台没有视频轨/视频编解码器，不降级；
-                    // - 死流/无包时音频也没有码率，交给既有断流/错误处理，不能把硬解拉黑。
-                    // video-format 在探测失败时仍会显示 h264/hevc，不能当依据。
-                    val audioAlive = audioBitrate > 0
-                    if (_voCache == "mediacodec_embed" && !sizeKnown &&
-                        hasVideoSignal && audioAlive
-                    ) {
-                        // 先补一次完整探测预算：SPS/PPS 没探到时会表现成同一种黑屏，
-                        // 重新 loadfile 往往就能出画，不必急着把硬解组合拉黑。
-                        val activeUrl = playbackController.lastLoadedUrl
-                            .ifEmpty { playbackController.loadingUrl }
-                        if (playbackController.retryWithFullProbeBudget(activeUrl)) {
-                            Log.w(TAG, "first-frame timeout: video size unknown on embed path, " +
-                                "retry with full probe budget url=$activeUrl")
-                            return@postOnUiThread
-                        }
-                        triggerEmbedHwdecFailure(
-                            "no frames in 3s (video size unknown, tracks=$tracks)"
-                        )
-                    }
-                }
             }
         }
         firstFramePerfRunnable = runnable
@@ -897,180 +839,214 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     }
 
     /**
-     * VO 健康检查（每个文件最多一次）：
-     * FILE_LOADED 后 1.5s，如果有视频轨但 `vo-configured` 仍不是 yes，
-     * 说明 VO 没真正接管 Surface（表现为“只有声音没画面”），
-     * 自动重建一次 VO 并重新 loadfile —— 等价于用户手动“切一次 VO”。
+     * 播放链看门狗阶梯（③）：FILE_LOADED 后单个 runnable 每
+     * [PlaybackWatchdogLadder.TICK_MS] 步进一次，按
+     * 1.5s VO 健康 → 2s 只有音频轨 → 3s 首帧 → 4s VO 弱判定
+     * → 6s 4K 复用（探针自带轮询，梯子只登记截止点）→ 8s 终态 的顺序评估。
+     *
+     * 收敛前这几处是各自 `postDelayed` 的独立定时器，会重复调用
+     * `retryWithFullProbeBudget`（同一路最多三次），失败时还可能各自弹提示。
+     * 现在每路只允许一次完整探测重载、一次默认路径回退、一次终态动作。
      */
-    private fun scheduleVoHealthCheck() {
-        cancelVoHealthCheck()
+    private fun startPlaybackWatchdogLadder() {
+        cancelPlaybackWatchdog()
         if (mpvView == null) return
-        val gen = playbackController.switchGeneration
-        val runnable = Runnable {
-            voHealthCheckRunnable = null
-            if (playbackController.switchGeneration != gen) return@Runnable
-            // 属性读取全部留在 probe 线程，主线程只做界面/播放决策
-            val videoFormat = try { MPVLib.getPropertyString("video-format") ?: "" } catch (_: Throwable) { "" }
-            val sizeKnown = videoSizeKnown()
-            val configured = try {
-                MPVLib.getPropertyBoolean("vo-configured")
-            } catch (_: Throwable) {
-                null
+        ladderGen = playbackController.switchGeneration
+        ladderStartedAtMs = android.os.SystemClock.elapsedRealtime()
+        ladderLastStage = null
+        ladderWeakArmed = false
+        ladderReloadUsed = false
+        ladderFallbackUsed = false
+        ladderTerminalUsed = false
+        scheduleLadderTick()
+    }
+
+    private fun cancelPlaybackWatchdog() {
+        ladderRunnable?.let { probeHandler.removeCallbacks(it) }
+        ladderRunnable = null
+    }
+
+    private fun scheduleLadderTick() {
+        val runnable = Runnable { ladderTick() }
+        ladderRunnable = runnable
+        probeHandler.postDelayed(runnable, PlaybackWatchdogLadder.TICK_MS)
+    }
+
+    /** 一次阶梯评估：属性全在 probe 线程读，主线程只执行界面/播放动作。 */
+    private fun ladderTick() {
+        ladderRunnable = null
+        if (mpvView == null) return
+        if (playbackController.switchGeneration != ladderGen) {
+            Log.i(TAG, "watchdog ladder: stale gen=$ladderGen -> ${playbackController.switchGeneration}, stop")
+            return
+        }
+        val elapsed = android.os.SystemClock.elapsedRealtime() - ladderStartedAtMs
+        val frames = try { MPVLib.getPropertyInt("estimated-frame-number") ?: 0 } catch (_: Throwable) { 0 }
+        // 1.5s 之前只读帧计数；之后才按需读健康判定所需的属性，避免每 tick 一堆 JNI
+        val detail = elapsed >= PlaybackWatchdogLadder.Stage.VO_HEALTH.atMs && frames <= 0
+        val voConfigured = if (detail) {
+            try { MPVLib.getPropertyBoolean("vo-configured") } catch (_: Throwable) { null }
+        } else null
+        val sizeKnown = detail && videoSizeKnown()
+        val hasVideoTrack = detail && hasVideoTrack()
+        val audioBitrate = if (detail) {
+            try { MPVLib.getPropertyDouble("audio-bitrate") ?: 0.0 } catch (_: Throwable) { 0.0 }
+        } else 0.0
+        val pausedForCache = if (detail) {
+            try { MPVLib.getPropertyBoolean("paused-for-cache") ?: false } catch (_: Throwable) { false }
+        } else false
+        val videoFormat = if (detail) {
+            try { MPVLib.getPropertyString("video-format") ?: "" } catch (_: Throwable) { "" }
+        } else ""
+        val tracks = if (detail) trackTypeSummary() else ""
+        val decision = PlaybackWatchdogLadder.decide(
+            PlaybackWatchdogLadder.Progress(
+                generation = ladderGen,
+                currentGeneration = playbackController.switchGeneration,
+                elapsedMs = elapsed,
+                frames = frames,
+                voConfigured = voConfigured,
+                sizeKnown = sizeKnown,
+                hasVideoTrack = hasVideoTrack,
+                audioAlive = audioBitrate > 0,
+                pausedForCache = pausedForCache,
+                embedPath = _voCache == "mediacodec_embed",
+                lastDone = ladderLastStage,
+                weakCheckArmed = ladderWeakArmed,
+                // 4K 复用探针可能在 FILE_LOADED 之后才武装，这里按实时状态判断
+                surfaceReusePending = surfaceReuse4kRunnable != null,
+                reloadUsed = ladderReloadUsed,
+                fallbackUsed = ladderFallbackUsed,
+                terminalUsed = ladderTerminalUsed,
+            )
+        )
+        applyLadderDecision(decision, elapsed, frames, sizeKnown, hasVideoTrack, audioBitrate, videoFormat, tracks)
+    }
+
+    /**
+     * 执行一次阶梯结论。日志只在真正有动作时写，正常起播路径不会每 250ms 刷一行。
+     */
+    private fun applyLadderDecision(
+        decision: PlaybackWatchdogLadder.Decision,
+        elapsedMs: Long,
+        frames: Int,
+        sizeKnown: Boolean,
+        hasVideoTrack: Boolean,
+        audioBitrate: Double,
+        videoFormat: String,
+        tracks: String,
+    ) {
+        val url = playbackController.lastLoadedUrl.ifEmpty { playbackController.loadingUrl }
+        when (decision.action) {
+            PlaybackWatchdogLadder.Action.WAIT -> scheduleLadderTick()
+
+            PlaybackWatchdogLadder.Action.HEALTHY,
+            PlaybackWatchdogLadder.Action.DONE -> {
+                Log.i(TAG, "watchdog ladder: ${decision.reason} at ${elapsedMs}ms")
             }
-            val currentVo = try { MPVLib.getPropertyString("vo") } catch (_: Throwable) { null }
-            val path = try { MPVLib.getPropertyString("path") } catch (_: Throwable) { null }
-            postOnUiThread {
-                if (playbackController.switchGeneration != gen) return@postOnUiThread
-                if (!currentVo.isNullOrEmpty()) _actualVo.value = currentVo
-                if (configured == true) {
-                    Log.i(TAG, "vo health check: ok (vo=$currentVo, video-format=$videoFormat, size-known=$sizeKnown)")
-                    return@postOnUiThread
-                }
-                // VO 没接管时，先排除“探测预算太小导致编码没识别出来”：
-                // 用 5MB/5s 重载一次，比直接切 vo 更轻，也不会误伤正常流。
-                val activeUrl = playbackController.lastLoadedUrl.ifEmpty { playbackController.loadingUrl }
-                if (playbackController.retryWithFullProbeBudget(activeUrl)) {
-                    Log.w(TAG, "vo health check: no vo-configured, retry '$activeUrl' with full probe budget")
-                    return@postOnUiThread
-                }
-                // 设备默认渲染路径（TV 直写 Surface / 手机 gpu-next 直通）起播失败：自动回退一次
-                if (configured == false && maybeFallbackFromDefaultPath("vo-configured=false, video-format=$videoFormat")) {
-                    return@postOnUiThread
-                }
-                if (!sizeKnown) {
-                    // 视频链还没建起来，无法判断是「纯音频流」还是「VO 没起来」，
-                    // 延时再取一次帧计数（弱判定），只有确实一帧都没出且 vo 未配置才回退。
-                    Log.i(TAG, "vo health check: video size unknown, scheduling weak check")
-                    scheduleVoWeakFailureCheck()
-                    return@postOnUiThread
-                }
-                Log.w(TAG, "vo health check: size-known=$sizeKnown but vo-configured=$configured, rebuilding VO once")
-                TraceLog.warn(
-                    "render",
-                    "VO 未接管 Surface（vo-configured=$configured, vo=$currentVo, sizeKnown=$sizeKnown），重建 VO 一次",
-                    playbackController.lastLoadedUrl.ifEmpty { playbackController.loadingUrl }
+
+            PlaybackWatchdogLadder.Action.NONE,
+            PlaybackWatchdogLadder.Action.DEFER_SURFACE_REUSE -> {
+                if (decision.armWeakCheck) ladderWeakArmed = true
+                decision.stage?.let { ladderLastStage = it }
+                Log.i(TAG, "watchdog ladder: ${decision.stage} ${decision.reason} (frames=$frames)")
+                // 每路最多 3~4 行，写进 app.log 便于没有 adb 时复核阶梯走向
+                TraceLog.event(
+                    "playback",
+                    "看门狗阶梯 t=${elapsedMs}ms stage=${decision.stage} -> ${decision.action} " +
+                        "(${decision.reason}) frames=$frames sizeKnown=$sizeKnown",
+                    url,
                 )
-                suppressFileError()
-                mpvView?.reattachSurfaceWithVo(_voCache)
-                if (!path.isNullOrEmpty()) {
-                    mpvView?.playFile(path)
-                }
-                clearSuppressFileError(1200)
+                scheduleLadderTick()
             }
-        }
-        voHealthCheckRunnable = runnable
-        probeHandler.postDelayed(runnable, VO_HEALTH_CHECK_DELAY_MS)
-    }
 
-    /**
-     * VO 弱判定（起播 4s 后）：无 video track 或一帧都没渲染，且 vo-configured 不为真时，
-     * 对默认 mediacodec_embed 路径执行一次自动回退。手选 vo / 已回退过的不受影响。
-     */
-    private fun scheduleVoWeakFailureCheck() {
-        voWeakCheckRunnable?.let { probeHandler.removeCallbacks(it) }
-        if (mpvView == null) return
-        val gen = playbackController.switchGeneration
-        val runnable = Runnable {
-            voWeakCheckRunnable = null
-            if (playbackController.switchGeneration != gen) return@Runnable
-            // 属性读取全部留在 probe 线程，主线程只做界面/播放决策
-            val configured = try { MPVLib.getPropertyBoolean("vo-configured") } catch (_: Throwable) { null }
-            if (configured == true) return@Runnable
-            val sizeKnown = videoSizeKnown()
-            val frames = try { MPVLib.getPropertyInt("estimated-frame-number") ?: 0 } catch (_: Throwable) { 0 }
-            val hasVideo = hasVideoTrack()
-            postOnUiThread {
-                if (playbackController.switchGeneration != gen) return@postOnUiThread
-                // 有视频轨却建不出尺寸、或一帧都没出，才判定异常；
-                // 纯音频频道（没有视频轨）不算故障，避免误回退/误提示。
-                if (hasVideo && (frames <= 0 || !sizeKnown)) {
-                    // 也可能只是 1MB/0.5s 没探到编码：先按完整预算重载一次，再判定 VO 故障
-                    val activeUrl = playbackController.lastLoadedUrl.ifEmpty { playbackController.loadingUrl }
-                    if (playbackController.retryWithFullProbeBudget(activeUrl)) {
-                        Log.w(TAG, "vo weak check: no frames, retry '$activeUrl' with full probe budget")
-                        return@postOnUiThread
+            PlaybackWatchdogLadder.Action.RETRY_FULL_PROBE -> {
+                ladderReloadUsed = true
+                decision.stage?.let { ladderLastStage = it }
+                logLadderAction(decision, elapsedMs, frames, sizeKnown, hasVideoTrack, audioBitrate, videoFormat, tracks)
+                postOnUiThread {
+                    if (playbackController.switchGeneration != ladderGen) return@postOnUiThread
+                    if (playbackController.retryWithFullProbeBudget(url)) {
+                        cancelPlaybackWatchdog()
+                    } else {
+                        // 预算已经用过：保级继续走下一级，不再重复重载
+                        scheduleLadderTick()
                     }
-                    Log.w(TAG, "vo weak check failed: size-known=$sizeKnown, frames=$frames, vo-configured=$configured")
+                }
+            }
+
+            PlaybackWatchdogLadder.Action.FALLBACK_RENDER_PATH -> {
+                ladderFallbackUsed = true
+                decision.stage?.let { ladderLastStage = it }
+                logLadderAction(decision, elapsedMs, frames, sizeKnown, hasVideoTrack, audioBitrate, videoFormat, tracks)
+                postOnUiThread {
+                    if (playbackController.switchGeneration != ladderGen) return@postOnUiThread
                     val fellBack = maybeFallbackFromDefaultPath(
-                        "no frames after ${(VO_HEALTH_CHECK_DELAY_MS + VO_WEAK_CHECK_DELAY_MS) / 1000}s " +
-                            "(size-known=$sizeKnown, frames=$frames, vo-configured=$configured)"
+                        "watchdog ${decision.stage}: ${decision.reason}"
                     )
-                    if (!fellBack) {
-                        // 回退链已经走完（或用户手选了 vo）仍然没画面：给明确提示，
-                        // 不允许用户只看到一块黑屏。
-                        Log.w(TAG, "vo weak check: no fallback available, notify user")
-                        playbackController.showOsd("当前渲染方式无法出画，已尝试全部可用方式", 5000)
-                    }
+                    if (fellBack) cancelPlaybackWatchdog() else scheduleLadderTick()
+                }
+            }
+
+            PlaybackWatchdogLadder.Action.REBUILD_VO -> {
+                ladderTerminalUsed = true
+                logLadderAction(decision, elapsedMs, frames, sizeKnown, hasVideoTrack, audioBitrate, videoFormat, tracks)
+                val path = try { MPVLib.getPropertyString("path") } catch (_: Throwable) { null }
+                postOnUiThread {
+                    if (playbackController.switchGeneration != ladderGen) return@postOnUiThread
+                    suppressFileError()
+                    mpvView?.reattachSurfaceWithVo(_voCache)
+                    if (!path.isNullOrEmpty()) mpvView?.playFile(path)
+                    clearSuppressFileError(1200)
+                }
+            }
+
+            PlaybackWatchdogLadder.Action.DEGRADE_HWDEC -> {
+                ladderTerminalUsed = true
+                logLadderAction(decision, elapsedMs, frames, sizeKnown, hasVideoTrack, audioBitrate, videoFormat, tracks)
+                val detail = "no frames in ${elapsedMs}ms (video size unknown, tracks=$tracks)"
+                postOnUiThread {
+                    if (playbackController.switchGeneration != ladderGen) return@postOnUiThread
+                    triggerEmbedHwdecFailure(detail)
+                }
+            }
+
+            PlaybackWatchdogLadder.Action.NOTIFY_USER -> {
+                ladderTerminalUsed = true
+                logLadderAction(decision, elapsedMs, frames, sizeKnown, hasVideoTrack, audioBitrate, videoFormat, tracks)
+                postOnUiThread {
+                    if (playbackController.switchGeneration != ladderGen) return@postOnUiThread
+                    playbackController.showOsd("当前渲染方式无法出画，已尝试全部可用方式", 5000)
                 }
             }
         }
-        voWeakCheckRunnable = runnable
-        probeHandler.postDelayed(runnable, VO_WEAK_CHECK_DELAY_MS)
     }
 
-    /**
-     * 「只有音频轨」独立判定（FILE_LOADED 后 2s）。
-     *
-     * 4K 流码率约 27Mbps，1MB/0.5s 的探测预算只覆盖约 0.3s，很可能是从 GOP 中间
-     * 起播、探不到带 SPS/PPS 的关键帧，mpegts 直接把视频流丢掉，mpv 只剩音频轨
-     * （日志 `mpegts: probed stream 0 failed`，tracks=audio:aac）。
-     *
-     * 这个判定刻意不看 vo-configured：gpu 路径上 VO 会因为上一路视频仍保持 configured，
-     * 原有健康检查第一行就 return，于是永远不重探，停在“有声音没画面”。
-     * 每次换台最多重探一次（由 fullProbeBudgetUrl 兜底，切台时复位）。
-     */
-    private fun scheduleNoVideoTrackCheck() {
-        cancelNoVideoTrackCheck()
-        if (mpvView == null) return
-        val gen = playbackController.switchGeneration
-        val runnable = Runnable {
-            noVideoCheckRunnable = null
-            if (playbackController.switchGeneration != gen) return@Runnable
-            // 属性读取全部留在 probe 线程，主线程只做重探决策
-            val frames = try { MPVLib.getPropertyInt("estimated-frame-number") ?: 0 } catch (_: Throwable) { 0 }
-            if (frames > 0) return@Runnable
-            val videoFormat = try { MPVLib.getPropertyString("video-format") ?: "" } catch (_: Throwable) { "" }
-            val audioBitrate = try { MPVLib.getPropertyDouble("audio-bitrate") ?: 0.0 } catch (_: Throwable) { 0.0 }
-            val pausedForCache = try { MPVLib.getPropertyBoolean("paused-for-cache") ?: false } catch (_: Throwable) { false }
-            val sizeKnown = videoSizeKnown()
-            val tracks = trackTypeSummary()
-            postOnUiThread {
-                if (playbackController.switchGeneration != gen) return@postOnUiThread
-                val activeUrl = playbackController.lastLoadedUrl.ifEmpty { playbackController.loadingUrl }
-                // 情况 1：解码链完全没起来（0 帧、音频也没码率、且不是等缓冲）。
-                // 对应 mpegts 探测没拿到 SPS/PPS、codecpar 尺寸未知，播放根本没启动。
-                if (audioBitrate <= 0 && !pausedForCache) {
-                    Log.w(TAG, "no-video check: nothing decoding after ${NO_VIDEO_CHECK_DELAY_MS}ms " +
-                        "(frames=0, video-format='$videoFormat', size-known=$sizeKnown, " +
-                        "audio-bitrate=0, paused-for-cache=false, tracks=$tracks, url=$activeUrl)")
-                    if (playbackController.retryWithFullProbeBudget(activeUrl)) {
-                        Log.w(TAG, "no-video check: reload with 5M/5s probe budget")
-                    } else {
-                        Log.w(TAG, "no-video check: full budget unavailable or already used, keep current playback")
-                    }
-                    return@postOnUiThread
-                }
-                // 情况 2：只有音频在解码，视频尺寸始终是 0（视频链没建起来）。
-                // 不再看 video-format：探测失败时它仍会显示 h264/hevc。
-                if (!sizeKnown) {
-                    Log.w(TAG, "no-video check: no usable video chain after ${NO_VIDEO_CHECK_DELAY_MS}ms " +
-                        "(video-format='$videoFormat', size-known=false, " +
-                        "audio-bitrate=${audioBitrate.toInt()}, tracks=$tracks, url=$activeUrl)")
-                    if (playbackController.retryWithFullProbeBudget(activeUrl)) {
-                        Log.w(TAG, "no-video check: reload with 5M/5s probe budget")
-                    } else {
-                        Log.w(TAG, "no-video check: full budget unavailable or already used, keep current playback")
-                    }
-                }
-            }
-        }
-        noVideoCheckRunnable = runnable
-        probeHandler.postDelayed(runnable, NO_VIDEO_CHECK_DELAY_MS)
-    }
-
-    private fun cancelNoVideoTrackCheck() {
-        noVideoCheckRunnable?.let { probeHandler.removeCallbacks(it) }
-        noVideoCheckRunnable = null
+    /** 阶梯动作的现场日志（与收敛前的日志字段保持一致，便于对照历史 app.log）。 */
+    private fun logLadderAction(
+        decision: PlaybackWatchdogLadder.Decision,
+        elapsedMs: Long,
+        frames: Int,
+        sizeKnown: Boolean,
+        hasVideoTrack: Boolean,
+        audioBitrate: Double,
+        videoFormat: String,
+        tracks: String,
+    ) {
+        Log.w(
+            TAG,
+            "watchdog ladder: ${decision.stage} -> ${decision.action} (${decision.reason}) " +
+                "t=${elapsedMs}ms vo=$_voCache frames=$frames size-known=$sizeKnown " +
+                "has-video=$hasVideoTrack audio-bitrate=${audioBitrate.toInt()} tracks=$tracks"
+        )
+        TraceLog.warn(
+            "playback",
+            "看门狗阶梯 t=${elapsedMs}ms stage=${decision.stage} -> ${decision.action} " +
+                "(${decision.reason}) vo=$_voCache format=${videoFormat.ifEmpty { "?" }} " +
+                "sizeKnown=$sizeKnown hwdec-current=${_actualHwdec.value.ifEmpty { "?" }} " +
+                "audioBitrate=${audioBitrate.toInt()} tracks=$tracks",
+            playbackController.lastLoadedUrl.ifEmpty { playbackController.loadingUrl }
+        )
     }
 
     /**
@@ -1220,14 +1196,6 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
             onVoAutoFallback?.invoke("gpu")
         }
         clearSuppressFileError(1500)
-    }
-
-    private fun cancelVoHealthCheck() {
-        voHealthCheckRunnable?.let { probeHandler.removeCallbacks(it) }
-        voHealthCheckRunnable = null
-        voWeakCheckRunnable?.let { probeHandler.removeCallbacks(it) }
-        voWeakCheckRunnable = null
-        cancelNoVideoTrackCheck()
     }
 
     // -----------------------------------------------------------------
@@ -1548,7 +1516,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         gpuBlackWatchdog.cancel()
         firstFramePerfRunnable?.let { probeHandler.removeCallbacks(it) }
         firstFramePerfRunnable = null
-        cancelVoHealthCheck()
+        cancelPlaybackWatchdog()
         SwitchPerf.markAbort("user-stop")
         audioFocusHelper?.abandon()
         // 停止后标记空闲：按 Home/退出播放页再被系统回收，不再误判成硬解崩溃
@@ -1977,12 +1945,11 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     Log.w(TAG, "adaptive render path check failed: ${e.message}")
                 }
 
-                scheduleVoHealthCheck()
+                // 看门狗阶梯：1.5s VO 健康 / 2s 只有音频轨 / 3s 首帧 / 4s VO 弱判定 / 8s 终态
+                // 统一由一条 runnable 驱动，不再各自 postDelayed
+                startPlaybackWatchdogLadder()
                 // vo=gpu 黑帧兜底：只看屏幕侧像素，不依赖 mpv 日志/属性
                 gpuBlackWatchdog.start()
-                // 与 vo 无关的「只有音频轨」判定：必须独立于健康检查，
-                // 否则 gpu 路径 vo-configured=true 时永远不会重探
-                scheduleNoVideoTrackCheck()
 
                 mpvView?.let { v ->
                     val pos = v.pendingResumePos
@@ -2026,7 +1993,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 val gen = playbackController.switchGeneration
 
                 cancelPendingFileError()
-                cancelVoHealthCheck()
+                cancelPlaybackWatchdog()
 
                 if (suppressFileErrorFlag) {
                     Log.i(TAG, "MPV_EVENT_END_FILE: suppressed (surface rebuilding), wasLoaded=$wasLoaded")
@@ -2103,7 +2070,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 val wasActive = _fileLoaded.value || playbackController.loadingUrl.isNotEmpty()
                 _fileLoaded.value = false
                 _eofReached.value = true
-                cancelVoHealthCheck()
+                cancelPlaybackWatchdog()
                 playbackController.clearSwitchingState()
                 playbackController.clearPendingLoadUrl()
                 mpvView?.markInstanceDead()
@@ -2118,14 +2085,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     companion object {
         private const val TAG = "MpvController"
 
-        /** FILE_LOADED 后多久做一次 VO 健康检查 */
-        private const val VO_HEALTH_CHECK_DELAY_MS = 1500L
-
-        /** VO 弱判定（无视频轨/无帧）在健康检查之后再等多久 */
-        private const val VO_WEAK_CHECK_DELAY_MS = 2500L
-
-        /** 「只有音频轨」判定在 FILE_LOADED 之后多久触发（比首帧 3s 超时更早，留出重探时间） */
-        private const val NO_VIDEO_CHECK_DELAY_MS = 2000L
+        // 1.5s VO 健康 / 2s 只有音频轨 / 3s 首帧 / 4s VO 弱判定 / 6s 4K 复用 / 8s 终态
+        // 的阈值与顺序见 PlaybackWatchdogLadder，这里不再各自维护延时常量。
 
         /**
          * 复用 Surface 起 4K 的首帧上限。
