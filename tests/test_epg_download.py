@@ -466,3 +466,92 @@ def test_corrupt_cache_does_not_crash(manager, monkeypatch, tmp_path):
     (tmp_path / "epg_cache.json").write_text("{not json", encoding="utf-8")
 
     assert manager.load_cached_epg_data() is False
+
+
+def _target_table(n):
+    return [{'name': f'测试频道{i}台', 'tvg_id': '', 'tvg_name': '', 'comma_name': f'测试频道{i}台'}
+            for i in range(n)]
+
+
+def test_resolve_target_ids_builds_index_once(manager, playlist, monkeypatch):
+    """整份频道表只建一次索引：重复建索引会把解析阶段拖到分钟级。"""
+    from services import epg_matcher as matcher_module
+
+    plays = _target_table(60)
+    playlist.channels = plays
+    epg_channels = {f'epg-{i}': f'测试频道{i}台' for i in range(60)}
+
+    calls = []
+    original = matcher_module.EpgMatcher.build_index.__func__
+
+    def counting(cls, epg_channels_arg):
+        calls.append(len(epg_channels_arg))
+        return original(cls, epg_channels_arg)
+
+    monkeypatch.setattr(matcher_module.EpgMatcher, 'build_index', classmethod(counting))
+    targets, stats = manager._resolve_epg_target_ids(epg_channels)
+
+    assert calls == [60]
+    assert len(targets) == 60
+    assert stats['table_size'] == 60
+    assert len(stats['matched']) == 60
+
+
+def test_resolve_target_ids_1200_channels_is_fast(manager, playlist):
+    """1200 个频道的目标解析必须是秒级（索引复用前约 62s）。"""
+    import time
+
+    playlist.channels = _target_table(1200)
+    epg_channels = {f'epg-{i}': f'测试频道{i}台' for i in range(1200)}
+
+    start = time.perf_counter()
+    targets, _stats = manager._resolve_epg_target_ids(epg_channels)
+    elapsed = time.perf_counter() - start
+
+    assert len(targets) == 1200
+    assert elapsed < 5, f"1200 频道目标解析耗时 {elapsed:.1f}s，索引没有复用"
+
+
+def test_epg_matcher_index_key_follows_data_revision_and_signature(manager):
+    """索引缓存键必须随 EPG 数据修订号与频道表指纹变化。"""
+    key = manager._epg_matcher_index_key('data')
+    assert key == ('data', 0, '')
+
+    manager._bump_epg_data_revision()
+    assert manager._epg_matcher_index_key('data') == ('data', 1, '')
+
+    manager._epg_filter_signature = 'sig-new'
+    assert manager._epg_matcher_index_key('data') == ('data', 1, 'sig-new')
+
+
+def test_channel_epg_detail_reuses_index_across_lookups(manager, monkeypatch):
+    """同一份 EPG 数据下，逐个频道的查询不再重复建索引。"""
+    from services import epg_matcher as matcher_module
+
+    manager._epg_data = {'EPG1': [{'title': 'A', 'desc': '', 'start': '2026-12-19T00:00:00',
+                                   'end': '2026-12-19T01:00:00'}],
+                         'EPG2': [{'title': 'B', 'desc': '', 'start': '2026-12-19T00:00:00',
+                                   'end': '2026-12-19T01:00:00'}]}
+    manager._epg_channel_names = {'EPG1': '一套', 'EPG2': '二套'}
+    manager._epg_channel_sources = {}
+
+    builds = []
+    original = matcher_module.EpgMatcher._build_index.__func__
+
+    def counting(cls, epg_channels_arg):
+        builds.append(len(epg_channels_arg))
+        return original(cls, epg_channels_arg)
+
+    monkeypatch.setattr(matcher_module.EpgMatcher, '_build_index', classmethod(counting))
+
+    assert manager.get_channel_epg_detail('查不到的频道A')[0] == []
+    assert manager.get_channel_epg_detail('查不到的频道B')[0] == []
+    assert builds == [2]
+
+    # EPG 数据更新后键变化，必须重新建索引（并命中新数据）
+    manager._epg_data = {'EPG3': [{'title': 'C', 'desc': '', 'start': '2026-12-19T00:00:00',
+                                   'end': '2026-12-19T01:00:00'}]}
+    manager._epg_channel_names = {'EPG3': '三套'}
+    manager._bump_epg_data_revision()
+    assert manager.get_channel_epg_detail('查不到的频道C')[0] == []
+    assert builds == [2, 1]

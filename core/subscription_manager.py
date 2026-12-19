@@ -68,6 +68,8 @@ class SubscriptionManager(Singleton):
 
         self._config = ConfigManager()
         self._epg_data = {}
+        # EPG 数据修订号：每内容变化一次自增，用于让 EpgMatcher 的频道索引缓存失效
+        self._epg_data_revision = 0
         self._epg_channel_names = {}
         # epg 频道 id -> <icon src>（XMLTV <channel><icon src="..."/></channel>）
         self._epg_channel_icons = {}
@@ -285,6 +287,21 @@ class SubscriptionManager(Singleton):
             self._epg_filter_signature = signature
         return signature
 
+    def _bump_epg_data_revision(self) -> int:
+        """EPG 数据内容变化后递增修订号，保证频道索引缓存不会复用旧数据的索引。"""
+        with self._epg_lock:
+            self._epg_data_revision = getattr(self, '_epg_data_revision', 0) + 1
+            return self._epg_data_revision
+
+    def _epg_matcher_index_key(self, kind: str) -> tuple:
+        """频道索引缓存键：用途 + EPG 数据修订号 + 解析所用频道表指纹。
+
+        三个维度任一变化都视为失效：用途不同的索引内容不同（频道名全表 /
+        仅保留频道的表 / 台标回退表），修订号覆盖缓存重载与 EPG 更新，
+        频道表指纹覆盖按新频道表重新解析。
+        """
+        return (kind, getattr(self, '_epg_data_revision', 0), self.get_epg_filter_signature())
+
     def is_epg_loading(self) -> bool:
         """EPG 是否正在加载（供 UI 区分「加载中」与「本来就没有节目单」）"""
         return bool(getattr(self, '_epg_loading', False))
@@ -370,6 +387,7 @@ class SubscriptionManager(Singleton):
             }
             self._last_epg_update = datetime.now()
             self._epg_loading = bool(loading)
+            self._epg_data_revision = getattr(self, '_epg_data_revision', 0) + 1
         self._clear_epg_matcher_cache()
         self._notify_update_callbacks()
 
@@ -661,6 +679,7 @@ class SubscriptionManager(Singleton):
                         new_channels += 1
                 
                 self._last_epg_update = datetime.now()
+                self._bump_epg_data_revision()
             self._clear_epg_matcher_cache()
             self._record_epg_filter_signature()
             
@@ -724,6 +743,7 @@ class SubscriptionManager(Singleton):
                             self._epg_channel_sources[channel_id] = source_info
                             new_channels += 1
                     self._last_epg_update = datetime.now()
+                    self._bump_epg_data_revision()
                 self._clear_epg_matcher_cache()
                 self._record_epg_filter_signature()
 
@@ -1074,6 +1094,8 @@ class SubscriptionManager(Singleton):
             if kept_names:
                 with self._epg_lock:
                     self._epg_channel_names.update(kept_names)
+                    # 频道名表变了，按旧表建的索引不能再复用
+                    self._epg_data_revision = getattr(self, '_epg_data_revision', 0) + 1
             return result
         finally:
             if gc_was_enabled:
@@ -1241,6 +1263,9 @@ class SubscriptionManager(Singleton):
             return set(), stats
 
         target_ids = set()
+        # 整份频道表共用一个索引：这里对同一份 channel_names 连续匹配上千次，
+        # 每次重建索引会让解析阶段从秒级劣化到分钟级。
+        index = EpgMatcher.build_index(channel_names)
         for channel in channels:
             if not isinstance(channel, dict):
                 continue
@@ -1259,6 +1284,7 @@ class SubscriptionManager(Singleton):
                     tvg_id=channel.get('tvg_id') or None,
                     tvg_name=tvg_name,
                     comma_name=comma_name,
+                    index=index,
                 )
             except Exception:
                 matched = None
@@ -1323,8 +1349,10 @@ class SubscriptionManager(Singleton):
             if not self._epg_channel_icons:
                 return ''
             channel_names = dict(self._epg_channel_names)
+            kind = 'names'
             if not channel_names:
                 channel_names = {cid: cid for cid in self._epg_channel_icons}
+                kind = 'icons'
         if not channel_names:
             return ''
         try:
@@ -1332,6 +1360,7 @@ class SubscriptionManager(Singleton):
             detail = EpgMatcher.match_detail(
                 channel_name, channel_names, tvg_id=tvg_id,
                 tvg_name=tvg_name, comma_name=comma_name,
+                index_key=self._epg_matcher_index_key(kind),
             )
         except Exception as e:
             logger.debug(f"EPG 台标匹配失败: {e}")
@@ -1397,7 +1426,8 @@ class SubscriptionManager(Singleton):
                                 for epg_id in self._epg_data.keys()}
                 detail = EpgMatcher.match_detail(
                     channel_name, epg_channels,
-                    tvg_id=tvg_id, tvg_name=tvg_name, comma_name=comma_name
+                    tvg_id=tvg_id, tvg_name=tvg_name, comma_name=comma_name,
+                    index_key=self._epg_matcher_index_key('data'),
                 )
                 matched_id = detail.get('epg_id')
                 if matched_id and matched_id in self._epg_data:

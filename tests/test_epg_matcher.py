@@ -118,3 +118,44 @@ def test_alias_table_backfills_only_existing_epg_ids():
     assert d['tier'] == '别名表'
 
     assert EpgMatcher.match('临淄综合', {'其他频道': '其他频道'}) is None
+
+
+def test_index_cache_reuses_same_key():
+    """同一 key 复用同一份索引对象，不再重复遍历全部 EPG 频道。"""
+    key = ('names', 1, 'sig')
+    first = EpgMatcher.get_cached_index(EPG, key)
+    second = EpgMatcher.get_cached_index(EPG, key)
+    assert first is second
+
+
+def test_index_cache_rebuilds_on_new_key():
+    """EPG 数据修订号 / 频道表指纹变化时 key 变化，必须重建索引。"""
+    a = EpgMatcher.get_cached_index(EPG, ('names', 1, 'sig-a'))
+    b = EpgMatcher.get_cached_index(EPG, ('names', 2, 'sig-a'))
+    c = EpgMatcher.get_cached_index(EPG, ('names', 1, 'sig-b'))
+    assert a is not b
+    assert a is not c
+
+
+def test_index_cache_no_key_is_not_cached():
+    """不给 key 时不缓存，避免调用方拿到与传参不一致的索引。"""
+    assert EpgMatcher.get_cached_index(EPG, None) is not EpgMatcher.get_cached_index(EPG, None)
+
+
+def test_clear_cache_drops_index_cache():
+    """EPG 数据/频道表变化后 clear_cache 必须让索引缓存一起失效。"""
+    cached = EpgMatcher.get_cached_index(EPG, ('names', 1, 'sig'))
+    EpgMatcher.clear_cache()
+    assert EpgMatcher.get_cached_index(EPG, ('names', 1, 'sig')) is not cached
+    assert set(EPG) == set(cached[0])
+
+
+def test_match_with_explicit_index_matches_without_index():
+    """显式传入索引与内部建索引的结果必须完全一致。"""
+    index = EpgMatcher.build_index(EPG)
+    for name, tvg_id in (('湖南卫视', None), ('完全不同的名字', 'CCTV5'),
+                         ('CCTV1综合', None), ('靖江新闻综合', None)):
+        with_index = EpgMatcher.match(name, EPG, tvg_id=tvg_id, index=index)
+        EpgMatcher.clear_cache()
+        built_inside = EpgMatcher.match(name, EPG, tvg_id=tvg_id)
+        assert with_index == built_inside
