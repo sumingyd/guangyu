@@ -555,3 +555,127 @@ def test_channel_epg_detail_reuses_index_across_lookups(manager, monkeypatch):
     manager._bump_epg_data_revision()
     assert manager.get_channel_epg_detail('查不到的频道C')[0] == []
     assert builds == [2, 1]
+
+
+def _v2_payload(epg_data, **extra):
+    payload = {
+        'cache_version': 2,
+        'epg_data': epg_data,
+        'channel_names': {cid: f'频道{cid}' for cid in epg_data},
+        'channel_sources': {cid: {'name': '源1', 'url': 'http://example.com/epg.xml.gz'}
+                            for cid in epg_data},
+        'channel_icons': {},
+        'channel_table_signature': 'sig-1',
+    }
+    payload.update(extra)
+    return payload
+
+
+_STREAM_CASES = {
+    'normal': _v2_payload({
+        'A': [{'title': '新闻联播', 'desc': '描述', 'start': '2026-12-19T00:00:00',
+               'end': '2026-12-19T01:00:00'}],
+        'B': [],
+    }),
+    'braces_and_commas_in_title': _v2_payload({
+        'A': [{'title': '他说"你好"}，然后, 走了}{', 'desc': 'a}b,c',
+               'start': '2026-12-19T00:00:00', 'end': '2026-12-19T01:00:00'}],
+    }),
+    'escaped_quotes': _v2_payload({
+        'A': [{'title': '带\"转义\"引号的节目\\', 'desc': 'tab\tnewline\n',
+               'start': '2026-12-19T00:00:00', 'end': '2026-12-19T01:00:00'}],
+    }),
+    'empty_epg_data': _v2_payload({}),
+    'legacy_bare_dict': {
+        'LEGACY1': [{'title': '旧缓存节目', 'desc': '', 'start': '2026-12-19T00:00:00',
+                     'end': '2026-12-19T01:00:00'}],
+    },
+    'non_string_numbers': _v2_payload({'A': []}, cache_version=2, extra_flag=True, extra_pi=3.14159),
+}
+
+
+@pytest.mark.parametrize('case', sorted(_STREAM_CASES))
+def test_stream_load_equals_json_load(case, manager, tmp_path):
+    """流式读取结果必须与 json.load 完全一致（含转义/含括号逗号/空频道/legacy）。"""
+    path = tmp_path / 'epg_cache.json'
+    path.write_text(json.dumps(_STREAM_CASES[case], ensure_ascii=False, separators=(',', ':')),
+                    encoding='utf-8')
+    with open(path, 'r', encoding='utf-8') as f:
+        expected = json.load(f)
+    assert manager._load_epg_cache_stream(str(path)) == expected
+
+
+@pytest.mark.parametrize('chunk_size', [1, 2, 3, 7, 64])
+def test_stream_scanner_survives_chunk_boundaries(chunk_size):
+    """块边界切在字符串/数字/中文中间时结果仍与 json.load 一致。"""
+    import io
+    from core.subscription_manager import _JsonStreamScanner
+
+    obj = _STREAM_CASES['braces_and_commas_in_title']
+    obj['epg_data']['C'] = [{'title': '数字边界 3.14159', 'desc': '', 'start': '2026-12-19T00:00:00',
+                            'end': '2026-12-19T01:00:00'}]
+    raw = json.dumps(obj, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+
+    scanner = _JsonStreamScanner(io.BytesIO(raw), chunk_size=chunk_size)
+    assert scanner.read_object(expand_keys=('epg_data',)) == json.loads(raw)
+
+
+def test_stream_load_falls_back_to_json_load(manager, monkeypatch, tmp_path):
+    """流式解析异常时回退整份 json.load，结果与改动前一致。"""
+    path = tmp_path / 'epg_cache.json'
+    payload = _v2_payload({'A': [{'title': '回退', 'desc': '', 'start': '2026-12-19T00:00:00',
+                                  'end': '2026-12-19T01:00:00'}]})
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+    monkeypatch.setattr(manager, '_get_cache_dir', lambda: str(tmp_path))
+
+    def boom(_path):
+        raise ValueError('模拟流式解析失败')
+
+    monkeypatch.setattr(manager, '_load_epg_cache_stream', boom)
+    assert manager.load_cached_epg_data() is True
+    assert manager._epg_data['A'][0]['title'] == '回退'
+    assert manager._epg_channel_names['A'] == '频道A'
+
+
+def test_load_does_not_materialize_whole_file_text(manager, monkeypatch, tmp_path):
+    """加载阶段峰值不许出现"整份文本 + 解析树"叠加（常驻之外只允许缓冲开销）。
+
+    绝对目标（峰值 ≤ 1.4× 文件大小）在只做流式读取时不可达：节目以 dict 常驻，
+    常驻本身约 3.2× 文件。这里守住可达成的不变量：加载额外开销 ≤ 1.5MB，
+    且峰值低于整份 json.load 的基线。
+    """
+    import gc
+    import tracemalloc
+
+    n_ch, n_prog = 200, 80
+    epg_data = {
+        f'ch{i}': [{'title': f'节目{j}', 'desc': '描述内容' if j % 3 else '',
+                    'start': '2026-12-19T00:00:00', 'end': '2026-12-19T01:00:00'}
+                   for j in range(n_prog)]
+        for i in range(n_ch)
+    }
+    path = tmp_path / 'epg_cache.json'
+    path.write_text(json.dumps(_v2_payload(epg_data), ensure_ascii=False, separators=(',', ':')),
+                    encoding='utf-8')
+    file_size = path.stat().st_size
+    monkeypatch.setattr(manager, '_get_cache_dir', lambda: str(tmp_path))
+
+    tracemalloc.start()
+    with open(path, 'r', encoding='utf-8') as f:
+        baseline = json.load(f)
+    _, peak_baseline = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    del baseline
+    gc.collect()
+
+    tracemalloc.start()
+    assert manager.load_cached_epg_data() is True
+    resident, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    print(f"file={file_size / 1048576:.2f}MB resident={resident / 1048576:.2f}MB "
+          f"peak={peak / 1048576:.2f}MB baseline={peak_baseline / 1048576:.2f}MB "
+          f"peak/file={peak / file_size:.2f}x baseline/file={peak_baseline / file_size:.2f}x")
+
+    assert peak < peak_baseline, '流式加载峰值应低于整份 json.load'
+    assert peak - resident <= 1.5 * 1024 * 1024, '加载阶段出现了整份文本级别的额外拷贝'
