@@ -234,6 +234,11 @@ for theme_id in ('classic', 'potplayer', 'mediacenter', 'minimal',
         assert engine._spectrum is not None and engine._spectrum.isVisible()
         assert engine.control_bar.height() == 56
         assert window.width() <= 1000 and window.height() <= 640
+        # 汉堡菜单必须带主题 QSS，深色主题不能白底白字
+        from ui.window_chrome import build_system_menu
+        system_menu = build_system_menu(window)
+        assert 'background-color' in system_menu.styleSheet()
+        assert 'QMenu {' in system_menu.styleSheet()
 
 # 每套主题都至少有一条且只有一条控制条/底栏
 assert all(item['bars'] == 1 for item in first_pass.values()), first_pass
@@ -259,11 +264,21 @@ assert is_frameless(), '关闭兼容模式应恢复主题无边框'
 assert visible(engine.chrome.titlebar)
 assert not visible(window._custom_menu_bar)
 
+# --- 菜单对比度失败：自动回退 classic 并写日志 ---
+from unittest.mock import patch
+from ui.styles import AppStyles
+with patch.object(AppStyles, 'menu_contrast_ok', classmethod(lambda cls: False)):
+    window.set_layout_theme('winamp')
+    app.processEvents()
+    assert engine.current_theme == 'classic', '菜单对比度失败应回退 classic'
+
 # 回到经典，确认回退形态可用
 switch('classic')
 assert not is_frameless()
 assert window.playlist_dock.isVisible() and window.epg_dock.isVisible()
 assert window.config.load_layout_theme() == 'classic'
+assert 'QMenuBar {' in window._custom_menu_bar.styleSheet()
+assert 'background-color' in window._custom_menu_bar.styleSheet()
 
 print('SMOKE OK')
 import sys as _sys
@@ -273,21 +288,97 @@ os._exit(0)
 '''
 
 
-def test_layout_themes_smoke():
+def _run_child(script, timeout=300):
     env = os.environ.copy()
     env['QT_QPA_PLATFORM'] = 'offscreen'
     env['PYTHONPATH'] = _REPO_ROOT + os.pathsep + env.get('PYTHONPATH', '')
     result = subprocess.run(
-        [sys.executable, '-c', _SMOKE_SCRIPT],
+        [sys.executable, '-c', script],
         cwd=_REPO_ROOT,
         env=env,
         capture_output=True,
         text=True,
-        timeout=300,
+        timeout=timeout,
     )
     assert result.returncode == 0, (
-        f"窗口级主题冒烟进程退出码 {result.returncode}\n"
+        f"子进程退出码 {result.returncode}\n"
         f"--- stdout ---\n{result.stdout[-5000:]}\n"
         f"--- stderr ---\n{result.stderr[-10000:]}"
     )
-    assert 'SMOKE OK' in result.stdout, result.stdout[-5000:]
+    return result.stdout
+
+
+def test_layout_themes_smoke():
+    stdout = _run_child(_SMOKE_SCRIPT)
+    assert 'SMOKE OK' in stdout, stdout[-5000:]
+
+
+_STARTUP_COMMON = r'''
+import os, sys, tempfile
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+home = tempfile.mkdtemp(prefix='gy_start_theme_')
+os.environ['HOME'] = home
+os.environ['XDG_CONFIG_HOME'] = os.path.join(home, '.config')
+os.environ['XDG_CACHE_HOME'] = os.path.join(home, '.cache')
+'''
+
+_OVERRIDE_SCRIPT = _STARTUP_COMMON + r'''
+from PySide6.QtWidgets import QApplication
+app = QApplication.instance() or QApplication([])
+from core.config_manager import ConfigManager
+cfg = ConfigManager()
+cfg.save_layout_theme('winamp')
+os.environ['GUANGYU_STARTUP_THEME'] = 'classic'
+
+import pyqt_player
+from pyqt_player import IPTVPlayer
+for name in ('_check_for_updates_async', '_auto_start_server', 'start_subscription_timers'):
+    if hasattr(IPTVPlayer, name):
+        setattr(IPTVPlayer, name, lambda self, *a, **k: None)
+window = IPTVPlayer()
+app.processEvents()
+assert window.layout_engine.current_theme == 'classic', window.layout_engine.current_theme
+assert cfg.load_layout_theme_raw() == 'winamp', '--theme 不应写回配置'
+# 用户主动切换后必须立即持久化到 [Layout] current_theme
+window.set_layout_theme('kodi')
+app.processEvents()
+assert cfg.load_layout_theme_raw() == 'kodi', cfg.load_layout_theme_raw()
+assert cfg.load_layout_theme() == 'kodi', cfg.load_layout_theme()
+print('OVERRIDE OK')
+import sys as _sys
+_sys.stdout.flush()
+os._exit(0)
+'''
+
+_BAD_THEME_SCRIPT = _STARTUP_COMMON + r'''
+from PySide6.QtWidgets import QApplication
+app = QApplication.instance() or QApplication([])
+from core.config_manager import ConfigManager
+cfg = ConfigManager()
+cfg.set_value('Layout', 'current_theme', 'not-a-theme')
+cfg.save_config()
+
+import pyqt_player
+from pyqt_player import IPTVPlayer
+for name in ('_check_for_updates_async', '_auto_start_server', 'start_subscription_timers'):
+    if hasattr(IPTVPlayer, name):
+        setattr(IPTVPlayer, name, lambda self, *a, **k: None)
+window = IPTVPlayer()
+app.processEvents()
+assert window.layout_engine.current_theme == 'classic', window.layout_engine.current_theme
+assert cfg.load_layout_theme_raw() == 'classic', '坏主题应被修正为 classic'
+print('BAD THEME OK')
+import sys as _sys
+_sys.stdout.flush()
+os._exit(0)
+'''
+
+
+def test_theme_override_does_not_persist():
+    stdout = _run_child(_OVERRIDE_SCRIPT)
+    assert 'OVERRIDE OK' in stdout, stdout[-4000:]
+
+
+def test_bad_saved_theme_falls_back_to_classic():
+    stdout = _run_child(_BAD_THEME_SCRIPT)
+    assert 'BAD THEME OK' in stdout, stdout[-4000:]
