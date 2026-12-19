@@ -36,6 +36,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.iptv.scanner.editor.pro.ui.InitState
 import com.iptv.scanner.editor.pro.ui.*
+import com.iptv.scanner.editor.pro.ui.tv.BackAction
+import com.iptv.scanner.editor.pro.ui.tv.TvBackInput
+import com.iptv.scanner.editor.pro.ui.tv.TvKeyPolicy
 
 /**
  * Compose 主入口 Activity。
@@ -140,6 +143,32 @@ class MainActivityCompose : ComponentActivity() {
      */
     private fun isFullscreenPlayback(): Boolean {
         return !viewModel.landscapeSplitMode.value || viewModel.multiViewState.value.active
+    }
+
+    /**
+     * BACK 策略输入快照：一次读取所有相关状态，交给纯策略 [TvKeyPolicy] 决策。
+     * 与下方 onKeyDown 的现有 BACK 链一一对应（顺序即优先级）。
+     */
+    private fun tvBackInput(): TvBackInput = TvBackInput(
+        exitConfirmOpen = viewModel.exitConfirmOpen.value,
+        stylePickerOpen = viewModel.stylePickerOpen.value,
+        panelOpen = viewModel.anyPanelOpen,
+        controlsVisible = viewModel.controlsVisible.value,
+        multiViewActive = viewModel.multiViewState.value.active,
+        catchupOrTimeshift = viewModel.playbackState.value.mode.isCatchupOrTimeshift,
+        portraitFullscreen = viewModel.portraitFullscreen.value,
+        showHome = viewModel.showHome.value,
+        splitMode = viewModel.landscapeSplitMode.value,
+        tvMode = isTvMode(),
+        landscape = isLandscapeMode()
+    )
+
+    /**
+     * TvKeyPolicy 影子运行：只比对"策略决定"与"现有实现实际走的层"，不改任何行为。
+     * 线上出现 match=false 时，说明策略表与 if 链已经漂移，应先修策略再谈切换执行体。
+     */
+    private fun shadowBackDecision(policy: BackAction, legacy: BackAction) {
+        Log.i(TAG, "BACK shadow: policy=$policy legacy=$legacy match=${policy == legacy}")
     }
 
     /** 按应用内 themeMode 直接指定窗口底色（不依赖 values-night 的系统暗色判定）。 */
@@ -708,6 +737,20 @@ class MainActivityCompose : ComponentActivity() {
         if (isTvMode()) {
             val kc = event.keyCode
             val isOk = kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER
+            // ① TvKeyPolicy 影子入口：TV 的 BACK 没有独立分发分支（最终落到 onKeyDown），
+            // 这里先按同一份状态算一次策略结论并留痕，便于把"进 dispatch 时的判断"
+            // 与"真正执行（onKeyDown）时的判断"对上；不影响任何实际行为。
+            if (event.action == KeyEvent.ACTION_DOWN && kc == KeyEvent.KEYCODE_BACK) {
+                val shadowInput = tvBackInput()
+                val policyAction = TvKeyPolicy.decideBack(shadowInput)
+                Log.i(
+                    TAG,
+                    "dispatch BACK shadow: policy=$policyAction consumed=${policyAction.alwaysConsumed()}" +
+                        " panel=${shadowInput.panelOpen} controls=${shadowInput.controlsVisible}" +
+                        " multi=${shadowInput.multiViewActive} home=${shadowInput.showHome}" +
+                        " split=${shadowInput.splitMode}"
+                )
+            }
             // 方向键松开：提交按住加速累积的 seek（单击没有累积，不会重复 seek）
             if (event.action == KeyEvent.ACTION_UP &&
                 (kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_RIGHT) &&
@@ -847,16 +890,23 @@ class MainActivityCompose : ComponentActivity() {
 
         // BACK 键：先关闭面板 → 再收起底栏控制条 → 再退出多画面 → 再退出回看/时移 → 播放器模式返回首页 → 最后显示退出确认对话框
         if (keyCode == KeyEvent.KEYCODE_BACK) {
+            // ① TvKeyPolicy 影子运行：先按同一份状态算出"策略认为该走的层"，
+            // 再执行下面完全未改动的现有实现，并在每层记录实际走的动作。
+            // 只写日志，不改行为；match=false 即代表策略表与 if 链漂移。
+            val backInput = tvBackInput()
+            val policyAction = TvKeyPolicy.decideBack(backInput)
             // 退出确认弹窗已打开时，BACK = 立即退出（等同点「立即退出」）：
             // 弹窗窗口未拿到焦点时按键会落到 Activity，这里必须与弹窗内的 BackHandler 行为一致，
             // 否则同一次返回在两种焦点状态下表现不同（一个退出、一个关弹窗）
             if (viewModel.exitConfirmOpen.value) {
+                shadowBackDecision(policyAction, BackAction.ExitAppNow)
                 viewModel.exitAppNow(this)
                 return true
             }
             // 主菜单内的「全屏底栏样式」选择弹窗打开时：BACK 仅关闭弹窗，保留主菜单
             // （按键分发下 Compose BackHandler 不生效，BACK 统一走此处）
             if (viewModel.stylePickerOpen.value) {
+                shadowBackDecision(policyAction, BackAction.CloseStylePicker)
                 viewModel.setStylePickerOpen(false)
                 // 未确定即关闭：清预览，底栏恢复已确定样式并回到常规自动隐藏
                 viewModel.setStylePreview(null)
@@ -864,25 +914,30 @@ class MainActivityCompose : ComponentActivity() {
                 return true
             }
             if (viewModel.closeAnyPanel()) {
+                shadowBackDecision(policyAction, BackAction.ClosePanel)
                 return true
             }
             // 仅底栏控制条打开时，BACK 收起底栏（遥控器/触屏一致：悬浮窗打开时 BACK=关闭）
             if (viewModel.controlsVisible.value) {
+                shadowBackDecision(policyAction, BackAction.CloseControls)
                 viewModel.toggleControls()
                 return true
             }
             // 多画面激活时，BACK 退出多画面（释放副画面 Player）
             if (viewModel.multiViewState.value.active) {
+                shadowBackDecision(policyAction, BackAction.ExitMultiView)
                 viewModel.exitMultiView()
                 return true
             }
             // 在回看/时移模式下，BACK 退出回看/时移，恢复直播
             if (viewModel.playbackState.value.mode.isCatchupOrTimeshift) {
+                shadowBackDecision(policyAction, BackAction.ExitCatchup)
                 viewModel.exitCatchup()
                 return true
             }
             // 竖屏进入的横屏全屏：BACK 直接退出回竖屏播放页
             if (viewModel.portraitFullscreen.value) {
+                shadowBackDecision(policyAction, BackAction.ExitPortraitFullscreen)
                 viewModel.exitPortraitFullscreen()
                 return true
             }
@@ -893,18 +948,23 @@ class MainActivityCompose : ComponentActivity() {
             if (!viewModel.showHome.value) {
                 if (isTvMode()) {
                     if (viewModel.landscapeSplitMode.value) {
+                        shadowBackDecision(policyAction, BackAction.LeaveSplit)
                         viewModel.setLandscapeSplitMode(false)
                     } else {
+                        shadowBackDecision(policyAction, BackAction.ShowExitConfirm)
                         viewModel.showExitConfirm()
                     }
                 } else if (isLandscapeMode() && !viewModel.landscapeSplitMode.value) {
+                    shadowBackDecision(policyAction, BackAction.EnterSplit)
                     viewModel.setLandscapeSplitMode(true)
                 } else {
+                    shadowBackDecision(policyAction, BackAction.ReturnHome)
                     viewModel.showHomeScreen()
                 }
                 return true
             }
             // 首页模式下，显示退出确认对话框（立即退出 / 进入 PiP）
+            shadowBackDecision(policyAction, BackAction.ShowExitConfirm)
             viewModel.showExitConfirm()
             return true
         }

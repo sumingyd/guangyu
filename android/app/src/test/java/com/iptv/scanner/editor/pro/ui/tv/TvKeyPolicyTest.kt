@@ -1,0 +1,140 @@
+package com.iptv.scanner.editor.pro.ui.tv
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * BACK 策略的层优先级与"永不落到系统默认行为"不变量。
+ *
+ * 这些用例同时充当行为基线：影子运行期间若线上日志出现 policy != legacy，
+ * 应当能在这里找到对应组合。
+ */
+class TvKeyPolicyTest {
+
+    private fun base() = TvBackInput(tvMode = true, landscape = true, showHome = false)
+
+    @Test
+    fun `exit confirm is the topmost layer`() {
+        val input = base().copy(
+            exitConfirmOpen = true,
+            stylePickerOpen = true,
+            panelOpen = true,
+            controlsVisible = true,
+            multiViewActive = true,
+            catchupOrTimeshift = true
+        )
+        assertEquals(BackAction.ExitAppNow, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
+    fun `style picker wins over panels`() {
+        val input = base().copy(stylePickerOpen = true, panelOpen = true, controlsVisible = true)
+        assertEquals(BackAction.CloseStylePicker, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
+    fun `panel closes before controls`() {
+        val input = base().copy(panelOpen = true, controlsVisible = true, multiViewActive = true)
+        assertEquals(BackAction.ClosePanel, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
+    fun `controls close before multi view`() {
+        val input = base().copy(controlsVisible = true, multiViewActive = true, catchupOrTimeshift = true)
+        assertEquals(BackAction.CloseControls, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
+    fun `multi view exits before catchup`() {
+        val input = base().copy(multiViewActive = true, catchupOrTimeshift = true)
+        assertEquals(BackAction.ExitMultiView, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
+    fun `catchup exits before portrait fullscreen`() {
+        val input = base().copy(catchupOrTimeshift = true, portraitFullscreen = true)
+        assertEquals(BackAction.ExitCatchup, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
+    fun `portrait fullscreen exits before split`() {
+        val input = base().copy(portraitFullscreen = true, splitMode = true)
+        assertEquals(BackAction.ExitPortraitFullscreen, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
+    fun `tv split leaves split instead of reopening sidebar`() {
+        val input = base().copy(splitMode = true)
+        assertEquals(BackAction.LeaveSplit, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
+    fun `tv fullscreen goes straight to exit confirm`() {
+        val input = base().copy(splitMode = false, showHome = false)
+        assertEquals(BackAction.ShowExitConfirm, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
+    fun `tv home shows exit confirm`() {
+        val input = base().copy(showHome = true, splitMode = true)
+        assertEquals(BackAction.ShowExitConfirm, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
+    fun `non tv landscape fullscreen enters split`() {
+        val input = base().copy(tvMode = false, landscape = true, splitMode = false)
+        assertEquals(BackAction.EnterSplit, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
+    fun `non tv portrait returns home`() {
+        val input = TvBackInput(tvMode = false, landscape = false, showHome = false, splitMode = false)
+        assertEquals(BackAction.ReturnHome, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
+    fun `non tv home shows exit confirm`() {
+        val input = TvBackInput(tvMode = false, landscape = true, showHome = true)
+        assertEquals(BackAction.ShowExitConfirm, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
+    fun `every action is consumed and never passed to super`() {
+        val actions = listOf(
+            BackAction.ExitAppNow, BackAction.CloseStylePicker, BackAction.ClosePanel,
+            BackAction.CloseControls, BackAction.ExitMultiView, BackAction.ExitCatchup,
+            BackAction.ExitPortraitFullscreen, BackAction.LeaveSplit, BackAction.EnterSplit,
+            BackAction.ShowExitConfirm, BackAction.ReturnHome
+        )
+        actions.forEach { assertTrue("${it::class.simpleName} must consume the key", it.alwaysConsumed()) }
+    }
+
+    /**
+     * 穷举 2^9 组合：策略必须永远返回一个具体动作（不存在"放行"分支），
+     * 这是"BACK 不会落到系统 finish()"的机器化证明。
+     */
+    @Test
+    fun `decide never returns null across all flag combinations`() {
+        val bools = 9
+        for (mask in 0 until (1 shl bools)) {
+            val input = TvBackInput(
+                exitConfirmOpen = mask and 1 != 0,
+                stylePickerOpen = mask and 2 != 0,
+                panelOpen = mask and 4 != 0,
+                controlsVisible = mask and 8 != 0,
+                multiViewActive = mask and 16 != 0,
+                catchupOrTimeshift = mask and 32 != 0,
+                portraitFullscreen = mask and 64 != 0,
+                showHome = mask and 128 != 0,
+                splitMode = mask and 256 != 0,
+                tvMode = true,
+                landscape = true
+            )
+            val action = TvKeyPolicy.decideBack(input)
+            assertTrue("mask=$mask expected a consuming action", action.alwaysConsumed())
+            assertFalse("mask=$mask leaked to system", action is BackAction.ReturnHome && input.tvMode)
+        }
+    }
+}
