@@ -1517,6 +1517,30 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     /** 小尺寸缩略图（grabThumbnail + 编码落盘），调用方需在 IO 线程执行。 */
     fun saveThumbnail(path: String, maxDimension: Int): Boolean = screenshotController.saveThumbnail(path, maxDimension)
 
+    /** 当前换台代次：每次 playFile/换台自增，用于判断 VO 是否还在重建。 */
+    val switchGeneration: Long get() = playbackController.switchGeneration
+
+    /**
+     * 抓帧前的就绪判定：VO 已接管 Surface 且已出过帧。
+     *
+     * 同步读 mpv 属性，必须在子线程调用；用于避开 4K→4K 换台时
+     * 「SurfaceView 重建 + VO 重新初始化」的黑屏窗口。
+     */
+    fun isVoReadyForCapture(): Boolean {
+        val configured = try {
+            MPVLib.getPropertyBoolean("vo-configured")
+        } catch (_: Throwable) {
+            null
+        }
+        if (configured != true) return false
+        val frames = try {
+            MPVLib.getPropertyInt("estimated-frame-number") ?: 0
+        } catch (_: Throwable) {
+            0
+        }
+        return frames > 0
+    }
+
     // -----------------------------------------------------------------
     // 滤镜（委托 MpvFilterController）
     // -----------------------------------------------------------------

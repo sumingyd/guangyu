@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import androidx.core.content.FileProvider
@@ -1579,6 +1580,49 @@ private fun AppViewModel.startThumbnailGeneration(
 /** 频道卡片缩略图的最长边（像素）：抓帧时就按这个尺寸取，避免 4K 原图编码。 */
 private const val THUMBNAIL_MAX_DIMENSION = 480
 
+/** switchGeneration 需连续稳定的时长：覆盖 4K→4K 换台的 SurfaceView 重建 + VO 重初始化窗口。 */
+private const val THUMBNAIL_GEN_STABLE_MS = 1200L
+
+/** VO 就绪后再等一小段，避开重建后刚接管、还没稳定出图的瞬间。 */
+private const val THUMBNAIL_SETTLE_MS = 500L
+
+/** 等待 VO 稳定的总上限，超时放弃本次抓帧（不循环重试）。 */
+private const val THUMBNAIL_WAIT_TIMEOUT_MS = 12_000L
+
+private const val THUMBNAIL_POLL_MS = 120L
+
+/**
+ * 等本次换台的 VO 稳定后再允许抓帧。
+ *
+ * 换台先走 loadfile，4K→4K 还会触发 SurfaceView 重建并让 [MpvController.switchGeneration]
+ * 自增（旧 VO 先出一帧、随后被拆掉重来）。固定 delay(3000) 正好落在这段黑窗里，
+ * grabThumbnail 会拿到空帧或全黑图。这里改为：
+ *  1. 等这一路 FILE_LOADED（[MpvController.fileLoadSeq] 前进）；
+ *  2. 等 switchGeneration 连续 [THUMBNAIL_GEN_STABLE_MS] 不再变化，期间再变化就重新计时；
+ *  3. 确认 vo-configured 为真且已出过帧。
+ */
+private suspend fun MpvController.awaitThumbnailCaptureWindow(): Boolean {
+    val deadline = SystemClock.elapsedRealtime() + THUMBNAIL_WAIT_TIMEOUT_MS
+    val startSeq = fileLoadSeq.value
+    while (fileLoadSeq.value == startSeq && SystemClock.elapsedRealtime() < deadline) {
+        delay(THUMBNAIL_POLL_MS)
+    }
+    var lastGen = switchGeneration
+    var stableSince = SystemClock.elapsedRealtime()
+    while (SystemClock.elapsedRealtime() < deadline) {
+        delay(THUMBNAIL_POLL_MS)
+        val gen = switchGeneration
+        if (gen != lastGen) {
+            lastGen = gen
+            stableSince = SystemClock.elapsedRealtime()
+            continue
+        }
+        if (SystemClock.elapsedRealtime() - stableSince < THUMBNAIL_GEN_STABLE_MS) continue
+        if (withContext(Dispatchers.IO) { isVoReadyForCapture() }) return true
+    }
+    return false
+}
+
 internal fun AppViewModel.captureChannelThumbnail() {
     val idx = _currentIdx.value
     if (idx < 0) return
@@ -1591,12 +1635,18 @@ internal fun AppViewModel.captureChannelThumbnail() {
         // 已有可用缩略图就不再抓：每次换台都截一张会让抓帧/编码反复抢占起播期的 CPU
         val existingPath = _thumbnailPaths.value[url]
         if (existingPath != null && withContext(Dispatchers.IO) { File(existingPath).exists() }) return@launch
-        delay(3000)
-        if (!mpv.fileLoaded.value) return@launch
+        val controller = mpv as? MpvController ?: return@launch
+        if (!controller.awaitThumbnailCaptureWindow()) {
+            Log.w(
+                AppViewModel.TAG,
+                "captureChannelThumbnail: VO 未在 ${THUMBNAIL_WAIT_TIMEOUT_MS}ms 内稳定，跳过 $url"
+            )
+            return@launch
+        }
+        delay(THUMBNAIL_SETTLE_MS)
         try {
             val app = getApplication<Application>()
             val cacheFile = File(app.cacheDir, "thumb_${System.currentTimeMillis()}.png")
-            val controller = mpv as? MpvController ?: return@launch
             // saveThumbnail 是同步的（抓帧 + 缩放 + 编码 + 落盘），返回时文件已写好
             val saved = withContext(Dispatchers.IO) {
                 controller.saveThumbnail(cacheFile.absolutePath, THUMBNAIL_MAX_DIMENSION)
