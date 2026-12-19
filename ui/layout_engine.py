@@ -9,7 +9,7 @@
 * 所有面板容器都来自原有 dock，切回「经典悬浮」时原样放回，功能零缺失。
 """
 
-from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QHBoxLayout, QSizePolicy, QSplitter, QStackedWidget, QToolButton,
@@ -18,8 +18,9 @@ from PySide6.QtWidgets import (
 
 from core.log_manager import global_logger as logger
 from ui.layout_themes import (
-    CONTROL_COMPACT, EPG_FORM_OVERLAY, EPG_FORM_TAB, EPG_FORM_TIMELINE,
-    SIDEBAR_TABS, LayoutThemeSpec, LAYOUT_CLASSIC, get_layout_spec,
+    CONTROL_COMPACT, EPG_FORM_MAIN_TIMELINE, EPG_FORM_OVERLAY, EPG_FORM_TAB,
+    EPG_FORM_TIMELINE, SIDEBAR_FLOATING, SIDEBAR_TABS, LayoutThemeSpec,
+    LAYOUT_CLASSIC, get_layout_spec,
 )
 from ui.styles import AppStyles
 
@@ -292,6 +293,11 @@ class LayoutEngine(QObject):
         self._sidebar = None
         self._nav_rail = None
         self._timeline = None
+        self._video_splitter = None
+        self._top_nav = None
+        self._card_band = None
+        self._info_bar = None
+        self._spectrum = None
         self._embedded = {}
         self._current_width = self.spec.sidebar_width
         self._save_timer = QTimer(self)
@@ -304,10 +310,24 @@ class LayoutEngine(QObject):
         self._size_timer.setSingleShot(True)
         self._size_timer.setInterval(0)
         self._size_timer.timeout.connect(self._apply_splitter_sizes)
+        self._size_timer.timeout.connect(self._apply_video_split_sizes)
         self._size_timer_late = QTimer(self)
         self._size_timer_late.setSingleShot(True)
         self._size_timer_late.setInterval(120)
         self._size_timer_late.timeout.connect(self._apply_splitter_sizes)
+        self._size_timer_late.timeout.connect(self._apply_video_split_sizes)
+        self._compact_timer = QTimer(self)
+        self._compact_timer.setSingleShot(True)
+        self._compact_timer.setInterval(0)
+        self._compact_timer.timeout.connect(self.position_panels)
+        self._compact_timer_late = QTimer(self)
+        self._compact_timer_late.setSingleShot(True)
+        self._compact_timer_late.setInterval(120)
+        self._compact_timer_late.timeout.connect(self.position_panels)
+        self._raise_timer = QTimer(self)
+        self._raise_timer.setSingleShot(True)
+        self._raise_timer.setInterval(0)
+        self._raise_timer.timeout.connect(self._raise_overlays)
         self._shutdown = False
 
     # ------------------------------------------------------------------
@@ -350,6 +370,17 @@ class LayoutEngine(QObject):
         w.top_layout.addWidget(self._splitter, 1)
         self._splitter.splitterMoved.connect(self._on_splitter_moved)
         self._sidebar.hide()
+        # 视频区尺寸会随布局主题变化，视频面/占位必须跟着撑满
+        frame = getattr(w, 'video_frame', None)
+        if frame is not None:
+            frame.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize and obj is getattr(self.window, 'video_frame', None):
+            sync = getattr(self.window, '_sync_video_surface_geometry', None)
+            if callable(sync):
+                sync()
+        return super().eventFilter(obj, event)
 
     def _splitter_style(self):
         c = AppStyles._get_colors()
@@ -380,7 +411,8 @@ class LayoutEngine(QObject):
         """
         if key in self._embedded:
             return False
-        if key == 'epg' and self.spec.epg_form in (EPG_FORM_TAB, EPG_FORM_TIMELINE):
+        if key == 'epg' and self.spec.epg_form in (
+                EPG_FORM_TAB, EPG_FORM_TIMELINE, EPG_FORM_MAIN_TIMELINE):
             return False
         return True
 
@@ -407,6 +439,8 @@ class LayoutEngine(QObject):
             except Exception as e:
                 logger.debug(f"保存布局主题失败: {e}")
             self._persist_state()
+            if self.spec.compact_window:
+                self._apply_compact_window(self.spec.compact_window)
             # 显式切换布局主题时套用该主题建议的配色（如 PotPlayer 的深色中性），
             # 只在主动切换时生效一次，不覆盖重启后用户自行调整的配色。
             preferred = self.spec.preferred_color_mode
@@ -422,6 +456,7 @@ class LayoutEngine(QObject):
     def _teardown(self):
         for key in list(self._embedded):
             self._detach_panel(key)
+        self._teardown_main_timeline()
         if self._sidebar is not None:
             self._sidebar.update_open_tabs(set())
             self._sidebar.hide()
@@ -431,6 +466,16 @@ class LayoutEngine(QObject):
                 self.window.top_layout.removeWidget(self._nav_rail)
             except Exception:
                 pass
+        for widget in (self._top_nav, self._card_band):
+            if widget is not None:
+                widget.hide()
+                try:
+                    self.window.content_layout.removeWidget(widget)
+                except Exception:
+                    pass
+        for widget in (self._info_bar, self._spectrum):
+            if widget is not None:
+                widget.hide()
         if self._timeline is not None:
             self._timeline.hide()
         try:
@@ -450,12 +495,31 @@ class LayoutEngine(QObject):
         if spec.sidebar_mode == SIDEBAR_TABS:
             self._setup_sidebar()
         else:
+            self._ensure_video_host_in_splitter()
             self._splitter.setSizes([max(1, self._splitter.width()), 0])
+            if spec.sidebar_mode == SIDEBAR_FLOATING:
+                # 浮动主题也要按规格决定播放列表抽屉宽度
+                dock = getattr(w, 'playlist_dock', None)
+                if dock is not None:
+                    try:
+                        dock.setFixedWidth(spec.sidebar_width)
+                    except Exception:
+                        pass
 
+        if spec.top_nav:
+            self._setup_top_nav()
+        if spec.card_band:
+            self._setup_card_band()
         if spec.nav_rail:
             self._ensure_nav_rail()
+        if spec.info_bar:
+            self._setup_info_bar()
+        if spec.spectrum:
+            self._setup_spectrum()
 
-        if spec.epg_form == EPG_FORM_TIMELINE:
+        if spec.epg_form == EPG_FORM_MAIN_TIMELINE:
+            self._setup_main_timeline()
+        elif spec.epg_form == EPG_FORM_TIMELINE:
             self._setup_timeline()
         elif spec.epg_form == EPG_FORM_OVERLAY:
             self._setup_overlay()
@@ -466,6 +530,8 @@ class LayoutEngine(QObject):
         except Exception:
             pass
         w.update_floating_position()
+        # 原生子窗口要等 show 之后才真正创建，下一拍再置顶
+        self._raise_timer.start()
 
     def _setup_sidebar(self):
         w = self.window
@@ -488,6 +554,12 @@ class LayoutEngine(QObject):
         sidebar.update_open_tabs(open_tabs)
         sidebar.set_current(current)
         sidebar.set_collapsed(bool(collapsed))
+        # 侧栏在左（TiviMate）时插到视频前面，右侧主题仍放在末尾
+        if spec.sidebar_side == 'left':
+            self._splitter.insertWidget(0, sidebar)
+        else:
+            self._splitter.addWidget(sidebar)
+        self._ensure_video_host_in_splitter()
         sidebar.show()
 
         for key in spec.sidebar_tabs:
@@ -506,6 +578,7 @@ class LayoutEngine(QObject):
         timeline.setVisible(visible)
         if visible:
             timeline.refresh()
+            timeline.raise_()
         w.panel_vis.set_panel_handler('epg', self._on_epg_visibility)
 
     def _setup_overlay(self):
@@ -530,6 +603,174 @@ class LayoutEngine(QObject):
         except Exception:
             pass
 
+    def _ensure_video_host_in_splitter(self):
+        """保证视频宿主在横向 splitter 内，且位于侧栏的另一侧。"""
+        host = getattr(self.window, 'video_host', None)
+        if host is None or self._splitter is None:
+            return
+        index = 0
+        if self._sidebar is not None and self.spec.sidebar_side == 'left' \
+                and self._sidebar.parent() is self._splitter:
+            index = self._splitter.indexOf(self._sidebar) + 1
+        if host.parent() is not self._splitter:
+            host.setParent(None)
+        self._splitter.insertWidget(index, host)
+
+    # ------------------------------------------------------------------
+    # TiviMate：主区多频道时间轴 + 顶部小窗视频
+    # ------------------------------------------------------------------
+    def _ensure_video_splitter(self):
+        if self._video_splitter is None:
+            from PySide6.QtWidgets import QSplitter as _QSplitter
+            vs = _QSplitter(Qt.Orientation.Vertical, self.window.central_widget)
+            vs.setObjectName("layoutVideoSplitter")
+            vs.setChildrenCollapsible(False)
+            vs.setHandleWidth(5)
+            vs.setStyleSheet(self._splitter_style())
+            self._video_splitter = vs
+        return self._video_splitter
+
+    def _setup_main_timeline(self):
+        w = self.window
+        from ui.epg_timeline_strip import MODE_MULTI
+        timeline = self._ensure_timeline()
+        timeline.set_mode(MODE_MULTI)
+        video_splitter = self._ensure_video_splitter()
+        host = getattr(w, 'video_host', None)
+        if host is not None and host.parent() is not video_splitter:
+            host.setParent(None)
+            video_splitter.insertWidget(0, host)
+        if timeline.parent() is not video_splitter:
+            timeline.setParent(None)
+            video_splitter.addWidget(timeline)
+        if video_splitter.parent() is not self._splitter:
+            video_splitter.setParent(None)
+            self._splitter.addWidget(video_splitter)
+        video_splitter.show()
+        dock = getattr(w, 'epg_dock', None)
+        if dock is not None:
+            dock.hide()
+        visible = w.panel_vis.get_visible('epg')
+        timeline.setVisible(visible)
+        if visible:
+            timeline.refresh()
+            timeline.raise_()
+        w.panel_vis.set_panel_handler('epg', self._on_main_epg_visibility)
+        self._schedule_apply_sizes()
+
+    def _teardown_main_timeline(self):
+        if self._video_splitter is None:
+            return
+        if self._timeline is not None:
+            from ui.epg_timeline_strip import MODE_OVERLAY
+            if self._timeline.parent() is self._video_splitter:
+                self._timeline.setParent(None)
+            self._timeline.set_mode(MODE_OVERLAY)
+        host = getattr(self.window, 'video_host', None)
+        if host is not None and host.parent() is self._video_splitter:
+            host.setParent(None)
+            self._splitter.insertWidget(0, host)
+        if self._video_splitter.parent() is self._splitter:
+            self._video_splitter.setParent(None)
+        self._video_splitter.hide()
+
+    def _on_main_epg_visibility(self, visible):
+        if self._timeline is not None:
+            self._timeline.setVisible(bool(visible))
+            if visible:
+                self._timeline.refresh()
+                self._timeline.raise_()
+                self._raise_timer.start()
+        self._apply_video_split_sizes()
+        self.window.update_floating_position()
+
+    # ------------------------------------------------------------------
+    # Kodi：顶部导航 + 卡片带 + 底部信息条
+    # ------------------------------------------------------------------
+    def _setup_top_nav(self):
+        w = self.window
+        if self._top_nav is None:
+            from ui.layout_widgets import LayoutTopNav
+            nav = LayoutTopNav(w, w.central_widget)
+            nav.channels_requested.connect(lambda: self._show_panel('playlist'))
+            nav.guide_requested.connect(lambda: self._show_panel('epg'))
+            nav.settings_requested.connect(lambda: w.player_settings())
+            nav.fullscreen_requested.connect(
+                lambda: w.toggle_fullscreen() if hasattr(w, 'toggle_fullscreen') else None)
+            self._top_nav = nav
+        if w.content_layout.indexOf(self._top_nav) < 0:
+            w.content_layout.insertWidget(0, self._top_nav)
+        else:
+            w.content_layout.removeWidget(self._top_nav)
+            w.content_layout.insertWidget(0, self._top_nav)
+        self._top_nav.show()
+        self._top_nav.refresh_style()
+
+    def _setup_card_band(self):
+        w = self.window
+        if self._card_band is None:
+            from ui.layout_widgets import LayoutCardBand
+            band = LayoutCardBand(w, w.central_widget)
+            band.channel_activated.connect(self._play_channel)
+            self._card_band = band
+        index = 1 if self._top_nav is not None and self._top_nav.isVisible() else 0
+        if w.content_layout.indexOf(self._card_band) < 0:
+            w.content_layout.insertWidget(index, self._card_band)
+        else:
+            w.content_layout.removeWidget(self._card_band)
+            w.content_layout.insertWidget(index, self._card_band)
+        self._populate_card_band()
+        self._card_band.show()
+        self._card_band.refresh_style()
+
+    def _populate_card_band(self):
+        if self._card_band is None:
+            return
+        try:
+            channels = list(getattr(self.window.channel_model, 'channels', []) or [])[:10]
+        except Exception:
+            channels = []
+        current = getattr(self.window, 'current_channel', None) or {}
+        self._card_band.set_channels(channels, current.get('name', ''))
+
+    def _play_channel(self, channel):
+        try:
+            self.window.play_channel(channel)
+        except Exception as e:
+            logger.debug(f"卡片带切换频道失败: {e}")
+
+    def _setup_info_bar(self):
+        w = self.window
+        if self._info_bar is None:
+            from ui.layout_widgets import LayoutInfoBar
+            self._info_bar = LayoutInfoBar(w, w.video_frame)
+        self._info_bar.update_info()
+        self._info_bar.show()
+        self._info_bar.raise_()
+        self._info_bar.refresh_style()
+
+    def _setup_spectrum(self):
+        w = self.window
+        if self._spectrum is None:
+            from ui.layout_widgets import SpectrumPlaceholder
+            self._spectrum = SpectrumPlaceholder(w, w.video_frame)
+        self._spectrum.show()
+        self._spectrum.raise_()
+
+    def _apply_compact_window(self, size):
+        w = self.window
+        try:
+            if w.isMaximized() or w.isFullScreen():
+                return
+            width, height = int(size[0]), int(size[1])
+            w.resize(max(640, width), max(420, height))
+            # 尺寸变化后布局还没重排，下一拍再定位频谱/控制条
+            self._compact_timer.start()
+            self._compact_timer_late.start()
+            w.update_floating_position()
+        except Exception as e:
+            logger.debug(f"应用紧凑窗口尺寸失败: {e}")
+
     def _ensure_nav_rail(self):
         w = self.window
         if self._nav_rail is None:
@@ -549,6 +790,7 @@ class LayoutEngine(QObject):
         if self._timeline is None:
             from ui.epg_timeline_strip import EpgTimelineStrip
             self._timeline = EpgTimelineStrip(self.window, self.window.video_frame)
+            self._timeline.channel_selected.connect(self._play_channel)
         return self._timeline
 
     # ------------------------------------------------------------------
@@ -624,6 +866,8 @@ class LayoutEngine(QObject):
             self._timeline.setVisible(bool(visible))
             if visible:
                 self._timeline.refresh()
+                self._timeline.raise_()
+                self._raise_timer.start()
                 self.position_panels()
         self.window.update_floating_position()
 
@@ -650,7 +894,42 @@ class LayoutEngine(QObject):
         handle = self._splitter.handleWidth()
         width = LayoutSidebar.COLLAPSED_WIDTH if self._sidebar.collapsed else self._current_width
         width = min(width, max(LayoutSidebar.COLLAPSED_WIDTH, total - handle - 200))
-        self._splitter.setSizes([max(1, total - handle - width), width])
+        sizes = [0] * self._splitter.count()
+        sidebar_index = self._splitter.indexOf(self._sidebar)
+        if sidebar_index >= 0:
+            sizes[sidebar_index] = width
+        video_index = -1
+        if self._video_splitter is not None and self._video_splitter.parent() is self._splitter:
+            video_index = self._splitter.indexOf(self._video_splitter)
+        else:
+            host = getattr(self.window, 'video_host', None)
+            if host is not None and host.parent() is self._splitter:
+                video_index = self._splitter.indexOf(host)
+        if video_index >= 0:
+            sizes[video_index] = max(1, total - handle - width)
+        self._splitter.setSizes(sizes)
+
+    def _apply_video_split_sizes(self):
+        """TiviMate：上方小窗视频 + 下方多频道时间轴的纵向比例。"""
+        vs = self._video_splitter
+        if self._shutdown or vs is None or vs.parent() is not self._splitter:
+            return
+        try:
+            from shiboken6 import isValid
+            if not isValid(vs):
+                return
+        except Exception:
+            pass
+        total = vs.height()
+        if total <= 0:
+            return
+        handle = vs.handleWidth()
+        ratio = max(0.25, min(0.7, float(self.spec.video_ratio)))
+        video = max(120, int((total - handle) * ratio))
+        self_timeline_visible = self._timeline is not None and self._timeline.isVisible()
+        if not self_timeline_visible:
+            video = total - handle
+        vs.setSizes([video, max(0, total - handle - video)])
 
     def _schedule_apply_sizes(self):
         # 首帧时 splitter 宽度还是 0，布局激活后再定宽
@@ -662,7 +941,8 @@ class LayoutEngine(QObject):
     def shutdown(self):
         """窗口关闭/测试销毁前停止延迟任务，避免回调访问已析构控件。"""
         self._shutdown = True
-        for timer in (self._save_timer, self._size_timer, self._size_timer_late):
+        for timer in (self._save_timer, self._size_timer, self._size_timer_late,
+                      self._compact_timer, self._compact_timer_late, self._raise_timer):
             try:
                 timer.stop()
             except RuntimeError:
@@ -705,34 +985,51 @@ class LayoutEngine(QObject):
             logger.debug(f"保存布局面板状态失败: {e}")
 
     def position_panels(self):
-        """窗口几何变化后，定位窗口内的节目单覆盖层与极简主题的居中节目单。"""
+        """窗口几何变化后，定位视频区内的覆盖层（时间轴/信息条/频谱/节目单卡片）。"""
         w = self.window
         frame = getattr(w, 'video_frame', None)
         if frame is None:
             return
+        sync = getattr(w, '_sync_video_surface_geometry', None)
+        if callable(sync):
+            sync()
+        vw, vh = frame.width(), frame.height()
+        control_h = getattr(w, '_last_control_panel_h', 0)
+        info_h = 0
+        if self._info_bar is not None and self._info_bar.isVisible():
+            info_h = self._info_bar.height()
+            self._info_bar.setGeometry(
+                12, max(8, vh - info_h - control_h - 12), max(200, vw - 24), info_h)
+        if self._spectrum is not None and self._spectrum.isVisible():
+            sh = self._spectrum.height()
+            y = max(8, vh - sh - control_h - 12 - (info_h + 6 if info_h else 0))
+            self._spectrum.setGeometry(12, y, max(200, vw - 24), sh)
         if self.spec.epg_form == EPG_FORM_TIMELINE and self._timeline is not None:
             if self._timeline.isVisible():
-                vw, vh = frame.width(), frame.height()
                 h = self._timeline.preferred_height()
-                offset = getattr(w, '_last_control_panel_h', 0) + 16
+                offset = control_h + 16 + (info_h + 8 if info_h else 0)
                 y = max(8, vh - h - offset)
                 self._timeline.setGeometry(12, y, max(200, vw - 24), h)
         elif self.spec.epg_form == EPG_FORM_OVERLAY:
             dock = getattr(w, 'epg_dock', None)
             if dock is not None and dock.isVisible() and dock.isFloating():
                 origin = frame.mapToGlobal(frame.rect().topLeft())
-                vw, vh = frame.width(), frame.height()
                 ow = min(460, max(260, vw - 80))
                 oh = min(420, max(240, vh - 120))
                 self._release_dock_size_limits(dock)
                 dock.resize(ow, oh)
                 dock.move(origin.x() + (vw - ow) // 2, origin.y() + (vh - oh) // 2)
         self._apply_splitter_sizes()
+        self._apply_video_split_sizes()
 
     def refresh_epg_panels(self):
-        """当前频道/日期变化后刷新时间轴覆盖层。"""
+        """当前频道/日期变化后刷新时间轴、卡片带与底部信息条。"""
         if self._timeline is not None and self._timeline.isVisible():
             self._timeline.refresh()
+        if self._card_band is not None and self._card_band.isVisible():
+            self._populate_card_band()
+        if self._info_bar is not None and self._info_bar.isVisible():
+            self._info_bar.update_info()
 
     def refresh_styles(self):
         if self._sidebar is not None:
@@ -741,8 +1038,26 @@ class LayoutEngine(QObject):
             self._nav_rail.refresh_style()
         if self._splitter is not None:
             self._splitter.setStyleSheet(self._splitter_style())
+        if self._video_splitter is not None:
+            self._video_splitter.setStyleSheet(self._splitter_style())
         if self._timeline is not None:
             self._timeline.refresh_style()
+        for widget in (self._top_nav, self._card_band, self._info_bar):
+            if widget is not None:
+                widget.refresh_style()
+
+    def _raise_overlays(self):
+        """把视频区内的原生覆盖层提到视频表面之上（下一拍执行，确保原生窗口已创建）。"""
+        if self._shutdown:
+            return
+        for widget in (self._timeline, self._info_bar, self._spectrum):
+            if widget is not None and widget.isVisible():
+                try:
+                    # 原生子窗口必须先创建 winId，raise_() 才会进入窗口系统的 z-order
+                    widget.winId()
+                    widget.raise_()
+                except RuntimeError:
+                    pass
 
     def _on_color_theme_changed(self, *_args):
         self.refresh_styles()

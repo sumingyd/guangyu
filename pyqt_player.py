@@ -1052,20 +1052,27 @@ class IPTVPlayer(
             self.floating_panel.show()
 
         # 3. 同步视频区域子控件尺寸
-        if hasattr(self, 'video_frame') and self.video_frame:
-            w, h = self.video_frame.width(), self.video_frame.height()
-            if w > 0 and h > 0:
-                if hasattr(self, 'video_widget') and self.video_widget:
-                    self.video_widget.setGeometry(0, 0, w, h)
-                if hasattr(self, 'video_placeholder') and self.video_placeholder:
-                    self.video_placeholder.setGeometry(0, 0, w, h)
-                if hasattr(self, '_audio_visual_widget') and self._audio_visual_widget \
-                        and self._audio_visual_widget.isVisible():
-                    self._audio_visual_widget.setGeometry(0, 0, w, h)
-                if hasattr(self, '_lyrics_widget') and self._lyrics_widget and self._lyrics_widget.isVisible():
-                    self._lyrics_widget.setGeometry(0, 0, w, h)
-                if getattr(self, '_screensaver_widget', None) and self._screensaver_widget.isVisible():
-                    self._screensaver_widget.setGeometry(0, 0, w, h)
+        self._sync_video_surface_geometry()
+
+    def _sync_video_surface_geometry(self):
+        """把 video_frame 下的视频面/占位/浮层撑满当前视频区域。
+
+        布局主题会改视频区尺寸（例如 TiviMate 只留上方小窗），
+        这些子控件不会自动跟随父容器，必须显式同步。
+        """
+        if not getattr(self, 'video_frame', None):
+            return
+        w, h = self.video_frame.width(), self.video_frame.height()
+        if w <= 0 or h <= 0:
+            return
+        for name in ('video_widget', 'video_placeholder'):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.setGeometry(0, 0, w, h)
+        for name in ('_audio_visual_widget', '_lyrics_widget', '_screensaver_widget'):
+            widget = getattr(self, name, None)
+            if widget is not None and widget.isVisible():
+                widget.setGeometry(0, 0, w, h)
 
     def _update_recent_files_menu(self):
         """初始化最近打开文件菜单"""

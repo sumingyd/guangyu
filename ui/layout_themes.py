@@ -14,6 +14,9 @@ LAYOUT_CLASSIC = 'classic'
 LAYOUT_POTPLAYER = 'potplayer'
 LAYOUT_MEDIACENTER = 'mediacenter'
 LAYOUT_MINIMAL = 'minimal'
+LAYOUT_TIVIMATE = 'tivimate'
+LAYOUT_KODI = 'kodi'
+LAYOUT_WINAMP = 'winamp'
 
 # 侧栏形态
 SIDEBAR_NONE = 'none'          # 沿用三块悬浮面板
@@ -25,6 +28,7 @@ EPG_FORM_DOCK = 'dock'        # 悬浮/停靠面板（原形态）
 EPG_FORM_TAB = 'tab'          # 侧栏页签
 EPG_FORM_TIMELINE = 'timeline'  # 视频区底部时间轴覆盖层
 EPG_FORM_OVERLAY = 'overlay'   # 视频区中部覆盖卡片
+EPG_FORM_MAIN_TIMELINE = 'main_timeline'  # 主区多频道时间轴（视频缩到上方）
 
 # 控制条密度
 CONTROL_FULL = 'full'
@@ -52,6 +56,15 @@ class LayoutThemeSpec:
     control_density: str = CONTROL_FULL
     nav_rail: bool = False
     compact_control_max_ratio: float = 0.7
+    # 十尺界面 / TiviMate / Winamp 的结构开关
+    top_nav: bool = False
+    card_band: bool = False
+    info_bar: bool = False
+    spectrum: bool = False
+    video_ratio: float = 0.45
+    compact_window: tuple = ()
+    # 仅用于主题自带控件的强调色（不改全局调色板）
+    accent: str = ''
     # 显式选择该布局主题时建议的配色（空表示沿用用户当前配色）。
     # 只在用户主动切换布局时套用一次，重启恢复布局不会覆盖用户后来改的配色。
     preferred_color_mode: str = ''
@@ -136,6 +149,72 @@ LAYOUT_THEMES = {
         control_density=CONTROL_COMPACT,
         compact_control_max_ratio=0.62,
     ),
+    LAYOUT_TIVIMATE: LayoutThemeSpec(
+        id=LAYOUT_TIVIMATE,
+        name_key='layout_theme_tivimate',
+        name_default='TiviMate 节目单',
+        description_key='layout_theme_tivimate_desc',
+        description_default='左侧频道列表，右侧上方小窗视频、下方多频道节目单时间轴。',
+        reference='TiviMate（IPTV 专用）',
+        sidebar_mode=SIDEBAR_TABS,
+        sidebar_side='left',
+        sidebar_tabs=('playlist',),
+        sidebar_default_tab='playlist',
+        sidebar_width=300,
+        sidebar_min_width=230,
+        sidebar_max_width=460,
+        sidebar_collapsible=True,
+        epg_form=EPG_FORM_MAIN_TIMELINE,
+        control_density=CONTROL_COMPACT,
+        compact_control_max_ratio=0.58,
+        video_ratio=0.42,
+        preferred_color_mode='dark',
+    ),
+    LAYOUT_KODI: LayoutThemeSpec(
+        id=LAYOUT_KODI,
+        name_key='layout_theme_kodi',
+        name_default='Kodi 十尺',
+        description_key='layout_theme_kodi_desc',
+        description_default='顶部横向导航、大卡片内容带、底部信息条，大字号强焦点态。',
+        reference='Kodi（十尺界面）',
+        sidebar_mode=SIDEBAR_FLOATING,
+        sidebar_side='right',
+        sidebar_tabs=('playlist',),
+        sidebar_default_tab='playlist',
+        sidebar_width=320,
+        sidebar_min_width=240,
+        sidebar_max_width=520,
+        epg_form=EPG_FORM_TIMELINE,
+        control_density=CONTROL_COMPACT,
+        compact_control_max_ratio=0.72,
+        top_nav=True,
+        card_band=True,
+        info_bar=True,
+        preferred_color_mode='dark',
+    ),
+    LAYOUT_WINAMP: LayoutThemeSpec(
+        id=LAYOUT_WINAMP,
+        name_key='layout_theme_winamp',
+        name_default='Winamp 紧凑',
+        description_key='layout_theme_winamp_desc',
+        description_default='小窗形态：视频 + 独立播放列表面板、窄底栏与频谱占位。',
+        reference='Winamp（经典紧凑播放器）',
+        sidebar_mode=SIDEBAR_FLOATING,
+        sidebar_side='right',
+        sidebar_tabs=('playlist',),
+        sidebar_default_tab='playlist',
+        sidebar_width=260,
+        sidebar_min_width=200,
+        sidebar_max_width=360,
+        sidebar_collapsible=False,
+        epg_form=EPG_FORM_OVERLAY,
+        control_density=CONTROL_COMPACT,
+        compact_control_max_ratio=0.55,
+        spectrum=True,
+        compact_window=(980, 620),
+        accent='#39ff6a',
+        preferred_color_mode='dark',
+    ),
 }
 
 DEFAULT_LAYOUT_THEME = LAYOUT_CLASSIC
@@ -148,5 +227,6 @@ def get_layout_spec(theme_id: str) -> LayoutThemeSpec:
 
 def available_layout_themes():
     """按固定顺序返回全部规格，菜单与设置下拉都按这个顺序展示。"""
-    order = (LAYOUT_CLASSIC, LAYOUT_POTPLAYER, LAYOUT_MEDIACENTER, LAYOUT_MINIMAL)
+    order = (LAYOUT_CLASSIC, LAYOUT_POTPLAYER, LAYOUT_MEDIACENTER, LAYOUT_MINIMAL,
+             LAYOUT_TIVIMATE, LAYOUT_KODI, LAYOUT_WINAMP)
     return [LAYOUT_THEMES[key] for key in order]

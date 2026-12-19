@@ -285,9 +285,11 @@ class WindowShellMixin(PlayerContextMixin):
             if sidebar_host and frame is not None:
                 origin = frame.mapToGlobal(frame.rect().topLeft())
                 fl_x = origin.x() + (frame.width() - self.floating_dock.width()) // 2
+                # TiviMate 的视频只是上方小窗，控制条要贴着小窗底部而不是窗口底部
+                fl_y = origin.y() + frame.height() - control_panel_h - gap
             else:
                 fl_x = mw_x + (mw_w - self.floating_dock.width()) // 2
-            fl_y = mw_y + mw_h - control_panel_h - status_bar_h - gap
+                fl_y = mw_y + mw_h - control_panel_h - status_bar_h - gap
             wayland_move(self.floating_dock, fl_x, fl_y)
         self._remember_main_window_anchor()
         # 布局主题的窗口内覆盖层（时间轴/居中节目单）依赖窗口几何，统一在这之后定位
