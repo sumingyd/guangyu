@@ -344,6 +344,11 @@ dependencies {
      * - 每次启动时开启后台 logcat 进程记录日志
      * - 下次启动检测上次是否异常退出，若是则保存 logcat 为崩溃报告 */
     implementation 'ch.acra:acra-core:5.9.7'
+
+    /* JVM 单元测试（app/src/test）
+     * 只测无 Android 依赖的纯逻辑（URL 改写、进度/缓冲判断、恢复策略状态机），
+     * 不引入 Robolectric，也不测 Android API。 */
+    testImplementation 'junit:junit:4.13.2'
 }
 
 /* 构建前校验运行时资源：
