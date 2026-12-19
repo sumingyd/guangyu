@@ -6,6 +6,15 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
+/** 抓帧结果：用于区分「拿不到帧 / 拿到全黑帧 / 尺寸异常 / 落盘失败」，便于日志定位。 */
+enum class ThumbnailResult {
+    OK,
+    NO_FRAME,
+    BLACK_FRAME,
+    BAD_SIZE,
+    IO_ERROR,
+}
+
 /**
  * 截图子控制器：screenshot-to-file 命令封装。
  *
@@ -29,15 +38,45 @@ class MpvScreenshotController(private val host: MpvControllerHost) {
      *
      * 不走 screenshot-to-file，避免把 3840x2160 原图交给 PNG(zlib) 编码器——
      * 4K 单帧编 PNG 在本机要 7~10 秒，缩到 480 后只需几十毫秒。
-     * 调用方需在 IO 线程执行（内部是同步的取帧 + 编码 + 落盘）。
+     * 调用方需在 IO 线程执行（内部是同步的取帧 + 校验 + 编码 + 落盘）。
+     *
+     * 拿不到帧、拿到全黑帧或尺寸异常时**不写文件**，直接把原因返回给调用方。
      */
-    fun saveThumbnail(path: String, maxDimension: Int): Boolean {
-        val bitmap: Bitmap = MPVLib.grabThumbnail(maxDimension) ?: return false
+    fun saveThumbnail(path: String, maxDimension: Int): ThumbnailResult {
+        val bitmap: Bitmap = MPVLib.grabThumbnail(maxDimension) ?: return ThumbnailResult.NO_FRAME
         return try {
+            if (bitmap.width != maxDimension || bitmap.height != maxDimension) {
+                return ThumbnailResult.BAD_SIZE
+            }
+            // VO 刚重建/未接管时 grabThumbnail 会返回一张全黑图，写进去会把频道卡片刷成黑块
+            if (isBlackFrame(bitmap)) return ThumbnailResult.BLACK_FRAME
             FileOutputStream(path).use { bitmap.compress(Bitmap.CompressFormat.PNG, 80, it) }
-            File(path).length() > 0
+            if (File(path).length() > 0) ThumbnailResult.OK else ThumbnailResult.IO_ERROR
+        } catch (_: Exception) {
+            File(path).delete()
+            ThumbnailResult.IO_ERROR
         } finally {
             bitmap.recycle()
+        }
+    }
+
+    /** 缩到 16x16 采样，最大亮度低于阈值即判定为全黑（亮度按 BT.601 加权）。 */
+    private fun isBlackFrame(bitmap: Bitmap): Boolean {
+        val size = 16
+        val sample = Bitmap.createScaledBitmap(bitmap, size, size, false)
+        return try {
+            val pixels = IntArray(size * size)
+            sample.getPixels(pixels, 0, size, 0, 0, size, size)
+            var maxLuma = 0
+            for (p in pixels) {
+                val luma = (((p shr 16) and 0xFF) * 299 +
+                    ((p shr 8) and 0xFF) * 587 +
+                    (p and 0xFF) * 114) / 1000
+                if (luma > maxLuma) maxLuma = luma
+            }
+            maxLuma < 8
+        } finally {
+            if (sample !== bitmap) sample.recycle()
         }
     }
 }

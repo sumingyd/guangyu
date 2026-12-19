@@ -39,6 +39,7 @@ import com.iptv.scanner.editor.pro.data.ScanStatus
 import com.iptv.scanner.editor.pro.data.SubtitleItem
 import com.iptv.scanner.editor.pro.data.UserPrefs
 import com.iptv.scanner.editor.pro.mpv.MpvController
+import com.iptv.scanner.editor.pro.mpv.controller.ThumbnailResult
 import com.iptv.scanner.editor.pro.player.CatchupHelper
 import com.iptv.scanner.editor.pro.player.CatchupProgram
 import com.iptv.scanner.editor.pro.player.ExoPlayerWrapper
@@ -1591,6 +1592,9 @@ private const val THUMBNAIL_WAIT_TIMEOUT_MS = 12_000L
 
 private const val THUMBNAIL_POLL_MS = 120L
 
+/** 抓帧失败后唯一一次重试的间隔。 */
+private const val THUMBNAIL_RETRY_DELAY_MS = 800L
+
 /**
  * 等本次换台的 VO 稳定后再允许抓帧。
  *
@@ -1647,25 +1651,36 @@ internal fun AppViewModel.captureChannelThumbnail() {
         try {
             val app = getApplication<Application>()
             val cacheFile = File(app.cacheDir, "thumb_${System.currentTimeMillis()}.png")
-            // saveThumbnail 是同步的（抓帧 + 缩放 + 编码 + 落盘），返回时文件已写好
-            val saved = withContext(Dispatchers.IO) {
+            // saveThumbnail 是同步的（抓帧 + 校验 + 缩放 + 编码 + 落盘），返回时文件已写好
+            var grab = withContext(Dispatchers.IO) {
                 controller.saveThumbnail(cacheFile.absolutePath, THUMBNAIL_MAX_DIMENSION)
             }
-            if (saved) {
-                // 上传截图到服务器（服务器保存到 cache/thumbnails/ 目录）
-                repository.captureThumbnail(url, cacheFile.absolutePath)
+            if (grab != ThumbnailResult.OK) {
+                // 空帧/全黑/尺寸异常都不写文件；只重试一次，不循环
+                Log.w(AppViewModel.TAG, "captureChannelThumbnail: 抓帧失败($grab)，重试一次 $url")
+                delay(THUMBNAIL_RETRY_DELAY_MS)
+                grab = withContext(Dispatchers.IO) {
+                    controller.saveThumbnail(cacheFile.absolutePath, THUMBNAIL_MAX_DIMENSION)
+                }
+            }
+            if (grab != ThumbnailResult.OK) {
                 cacheFile.delete()
-                // 上传后从服务器刷新路径（服务器会返回正确的缩略图路径）
-                val result = repository.getThumbnailPaths(listOf(url))
-                result.onSuccess { paths ->
-                    if (paths.isNotEmpty()) {
-                        _thumbnailPaths.value = _thumbnailPaths.value.toMutableMap().apply {
-                            putAll(paths)
-                        }
+                Log.w(AppViewModel.TAG, "captureChannelThumbnail: 放弃本次抓帧($grab) $url")
+                return@launch
+            }
+            // 上传截图到服务器（服务器保存到 cache/thumbnails/ 目录）
+            repository.captureThumbnail(url, cacheFile.absolutePath)
+            cacheFile.delete()
+            // 上传后从服务器刷新路径（服务器会返回正确的缩略图路径）
+            val result = repository.getThumbnailPaths(listOf(url))
+            result.onSuccess { paths ->
+                if (paths.isNotEmpty()) {
+                    _thumbnailPaths.value = _thumbnailPaths.value.toMutableMap().apply {
+                        putAll(paths)
                     }
                 }
-                Log.i(AppViewModel.TAG, "captureChannelThumbnail: saved for $url")
             }
+            Log.i(AppViewModel.TAG, "captureChannelThumbnail: saved for $url")
         } catch (e: Exception) {
             Log.w(AppViewModel.TAG, "captureChannelThumbnail failed: ${e.message}")
         }
