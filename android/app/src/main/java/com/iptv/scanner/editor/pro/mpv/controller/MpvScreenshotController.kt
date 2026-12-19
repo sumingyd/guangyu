@@ -3,6 +3,7 @@ package com.iptv.scanner.editor.pro.mpv.controller
 import android.graphics.Bitmap
 import android.os.SystemClock
 import com.iptv.scanner.editor.pro.diagnostics.TraceLog
+import com.iptv.scanner.editor.pro.mpv.mpvMediaTraceFields
 import `is`.xyz.mpv.MPVLib
 import java.io.File
 import java.io.FileOutputStream
@@ -58,12 +59,13 @@ class MpvScreenshotController(private val host: MpvControllerHost) {
         )
         val grabStart = SystemClock.elapsedRealtime()
         val bitmap: Bitmap? = MPVLib.grabThumbnail(maxDimension)
+        val mediaFields = mpvMediaTraceFields()
         TraceLog.event(
             "thumb",
             "grabThumbnail 结束 耗时=${SystemClock.elapsedRealtime() - grabStart}ms " +
                 "bitmap=${bitmap?.width ?: 0}x${bitmap?.height ?: 0} max=$maxDimension " +
                 "switchGen=$switchGen currentGen=${currentSwitchGen()} " +
-                "overlap=${currentSwitchGen() != switchGen} $debugLabel"
+                "overlap=${currentSwitchGen() != switchGen} $mediaFields $debugLabel"
         )
         if (bitmap == null) {
             TraceLog.warn(
@@ -71,7 +73,7 @@ class MpvScreenshotController(private val host: MpvControllerHost) {
                 "saveThumbnail 完成 result=${ThumbnailResult.NO_FRAME} " +
                     "总耗时=${SystemClock.elapsedRealtime() - totalStart}ms " +
                     "switchGen=$switchGen currentGen=${currentSwitchGen()} " +
-                    "overlap=${currentSwitchGen() != switchGen} $debugLabel"
+                    "overlap=${currentSwitchGen() != switchGen} $mediaFields $debugLabel"
             )
             return ThumbnailResult.NO_FRAME
         }
@@ -96,7 +98,7 @@ class MpvScreenshotController(private val host: MpvControllerHost) {
                 "thumb",
                 "saveThumbnail 完成 result=$result 总耗时=${SystemClock.elapsedRealtime() - totalStart}ms " +
                     "bitmap=$bitmapSize switchGen=$switchGen currentGen=${currentSwitchGen()} " +
-                    "overlap=${currentSwitchGen() != switchGen} $debugLabel"
+                    "overlap=${currentSwitchGen() != switchGen} $mediaFields $debugLabel"
             )
         }
         return result

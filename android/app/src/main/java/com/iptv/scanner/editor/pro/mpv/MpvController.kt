@@ -709,7 +709,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     }
                     TraceLog.event(
                         "playback",
-                        "首帧已出 vo=$_voCache hwdec-current=${_actualHwdec.value.ifEmpty { "?" }} " +
+                        "首帧已出 vo=$_voCache ${mpvMediaTraceFields(includeSize = true)} " +
                             "起播到首帧=${elapsed}ms"
                     )
                     return
@@ -783,14 +783,15 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     surfaceReuse4kRunnable = null
                     val wantHwdec = _hwdecCache.startsWith("mediacodec")
                     val fallback = wantHwdec && (hwdec.isEmpty() || hwdec == "no")
+                    val mediaFields = mpvMediaTraceFields(includeSize = true)
                     if (fallback) {
                         val detail = "hwdec-fallback(hwdec-current=${hwdec.ifEmpty { "?" }}, 请求=$_hwdecCache)"
                         Log.w(TAG, "surface-reuse-4k: 判定失败 $detail frames=$frames")
-                        TraceLog.warn("render", "复用 Surface 起 4K 失败：$detail", url)
+                        TraceLog.warn("render", "复用 Surface 起 4K 失败：$detail $mediaFields", url)
                         postOnUiThread { onResult(SurfaceReuse4kVerdict.NEEDS_REBUILD, "hwdec-fallback") }
                     } else {
                         Log.i(TAG, "surface-reuse-4k: 复用成功 hwdec-current=${hwdec.ifEmpty { "?" }} frames=$frames")
-                        TraceLog.event("render", "复用当前 Surface 起 4K 成功 hwdec-current=${hwdec.ifEmpty { "?" }}", url)
+                        TraceLog.event("render", "复用当前 Surface 起 4K 成功 $mediaFields", url)
                         postOnUiThread { onResult(SurfaceReuse4kVerdict.REUSED, "frames=$frames hwdec=$hwdec") }
                     }
                     return
@@ -808,18 +809,19 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 val hasVideo = hasVideoTrack()
                 val sizeKnown = videoSizeKnown()
                 surfaceReuse4kRunnable = null
+                val mediaFields = mpvMediaTraceFields(includeSize = true)
                 if (paused || buffering || eof || !sameUrl || !hasVideo) {
                     val detail = "skip(paused=$paused buffering=$buffering eof=$eof " +
                         "sameUrl=$sameUrl hasVideo=$hasVideo)"
                     Log.i(TAG, "surface-reuse-4k: 超时但不确定，不重建 $detail")
-                    TraceLog.warn("render", "复用 Surface 起 4K 未出画面，但不判 configure 失败：$detail", url)
+                    TraceLog.warn("render", "复用 Surface 起 4K 未出画面，但不判 configure 失败：$detail $mediaFields", url)
                     postOnUiThread { onResult(SurfaceReuse4kVerdict.INCONCLUSIVE, detail) }
                     return
                 }
                 val detail = "no-frame(${REUSE_4K_TIMEOUT_MS}ms, sizeKnown=$sizeKnown " +
                     "hwdec-current=${hwdec.ifEmpty { "?" }}, 请求=$_hwdecCache)"
                 Log.w(TAG, "surface-reuse-4k: 判定失败 $detail")
-                TraceLog.warn("render", "复用 Surface 起 4K 失败：$detail", url)
+                TraceLog.warn("render", "复用 Surface 起 4K 失败：$detail $mediaFields", url)
                 postOnUiThread { onResult(SurfaceReuse4kVerdict.NEEDS_REBUILD, "no-frame") }
             }
         }
