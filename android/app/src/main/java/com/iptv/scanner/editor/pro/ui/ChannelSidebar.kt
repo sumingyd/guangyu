@@ -1057,6 +1057,8 @@ private fun ChannelListPanel(
     latencyMap: Map<String, Int> = emptyMap(),
     mediaInfoMap: Map<String, String> = emptyMap()
 ) {
+    // 缩略图写入版本：每次成功回填 +1，用来破掉 Coil 的旧图缓存
+    val thumbEpoch by viewModel.thumbnailEpoch.collectAsState()
     // 同名多路流（同一频道的高清/标清等不同码流）在名称后追加分辨率后缀，
     // 否则两条同名频道在列表里完全一样，看起来像少了一条
     val duplicateNames = remember(displayChannels) { duplicateChannelNames(displayChannels) }
@@ -1097,7 +1099,9 @@ private fun ChannelListPanel(
                 remember(epgCacheVersion, idx) { viewModel.getCachedCurrentProgram(idx) }
             } else null
             val thumbPath = thumbnailPaths[channel.url]
-            val hasThumb = remember(thumbPath) { thumbPath != null && File(thumbPath).exists() }
+            val hasThumb = remember(thumbPath, thumbEpoch) {
+                thumbPath != null && File(thumbPath).exists()
+            }
             val latency = latencyMap[channel.url]
 
             // 频道行：圆角玻璃卡片（磨砂+光斑+描边），当前播放行叠加品牌色高亮
@@ -1151,7 +1155,7 @@ private fun ChannelListPanel(
                     ) {
                         if (hasThumb) {
                             AsyncImage(
-                                model = rememberSizedImageRequest(thumbPath!!, 144, 80),
+                                model = rememberSizedImageRequest(thumbPath!!, 144, 80, thumbEpoch),
                                 contentDescription = channel.name,
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop
@@ -1279,13 +1283,24 @@ private fun ChannelListPanel(
  * 让同一张图产生多份解码结果，滚动时反复解码。统一成固定尺寸后同一 URL 只解一张。
  */
 @Composable
-private fun rememberSizedImageRequest(path: String, widthPx: Int, heightPx: Int): ImageRequest {
+private fun rememberSizedImageRequest(
+    path: String,
+    widthPx: Int,
+    heightPx: Int,
+    version: Long = 0L,
+): ImageRequest {
     val context = LocalContext.current
-    return remember(path, widthPx, heightPx) {
-        ImageRequest.Builder(context)
+    return remember(path, widthPx, heightPx, version) {
+        val builder = ImageRequest.Builder(context)
             .data(path)
             .size(widthPx, heightPx)
-            .build()
+        if (version != 0L) {
+            // 缩略图路径是 md5(url) 稳定的：文件被重写后若不换缓存键，
+            // Coil 会继续返回旧的黑图/坏图（历史版本写坏的那张就一直不更新）。
+            val stamp = runCatching { File(path).lastModified() }.getOrDefault(0L)
+            builder.memoryCacheKey("$path@$stamp@$version")
+        }
+        builder.build()
     }
 }
 
@@ -1332,6 +1347,8 @@ internal fun ChannelThumbnailPanel(
         onDispose { GridScrollActive.value = false }
     }
 
+    // 缩略图写入版本：每次成功回填 +1，用来破掉 Coil 的旧图缓存
+    val thumbEpoch by viewModel.thumbnailEpoch.collectAsState()
     val itemKeys = remember(displayChannels, channelIndexMap) {
         buildChannelItemKeys(displayChannels.map { it to (channelIndexMap[it] ?: -1) })
     }
@@ -1351,7 +1368,9 @@ internal fun ChannelThumbnailPanel(
             val canCatchup = CatchupHelper.isCatchupEnabled(channel)
             val thumbPath = thumbnailPaths[channel.url]
             // 文件存在性检查是磁盘 IO：只在路径变化时做一次，避免滚动重组反复 stat
-            val hasThumb = remember(thumbPath) { thumbPath != null && File(thumbPath).exists() }
+            val hasThumb = remember(thumbPath, thumbEpoch) {
+                thumbPath != null && File(thumbPath).exists()
+            }
             val latency = latencyMap[channel.url]
             val currentProgram = if (idx >= 0) {
                 remember(epgCacheVersion, idx) { viewModel.getCachedCurrentProgram(idx) }
@@ -1413,7 +1432,7 @@ internal fun ChannelThumbnailPanel(
                     ) {
                         if (hasThumb) {
                             AsyncImage(
-                                model = rememberSizedImageRequest(thumbPath!!, 480, 270),
+                                model = rememberSizedImageRequest(thumbPath!!, 480, 270, thumbEpoch),
                                 contentDescription = channel.name,
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop

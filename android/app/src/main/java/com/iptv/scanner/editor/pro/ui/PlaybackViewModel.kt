@@ -911,7 +911,17 @@ internal fun AppViewModel.playChannel(
         userPrefs.setLastChannelUrl(channel.url)
         fetchEpgForCurrent()
         prefetchAdjacentChannels(idx)
-        if (uiMode.value != UiMode.TV) captureChannelThumbnail()
+        // TV 布局下不自动抓缩略图（既有设计：电视端没有卡片式频道墙，抓了也不会显示，
+        // 反而在起播期抢 CPU）。保留行为，但要把跳过原因写进日志，否则现场无法区分
+        // “没调用”和“调用了但没抓到”。
+        if (uiMode.value != UiMode.TV) {
+            captureChannelThumbnail()
+        } else {
+            Log.i(
+                AppViewModel.TAG,
+                "captureChannelThumbnail: 跳过，当前是 TV 布局 (uiMode=${uiMode.value})"
+            )
+        }
     }
 }
 

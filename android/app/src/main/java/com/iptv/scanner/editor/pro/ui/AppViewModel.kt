@@ -813,6 +813,16 @@ internal var switchPlayJob: Job? = null
     internal val _thumbnailPaths = MutableStateFlow<Map<String, String>>(emptyMap())
     val thumbnailPaths: StateFlow<Map<String, String>> = _thumbnailPaths.asStateFlow()
 
+    /**
+     * 缩略图写入版本号：每次成功抓到并回填一张缩略图就加一。
+     *
+     * 缩略图文件路径是 md5(url) 稳定的，Coil 的缓存键默认就是路径本身，
+     * 文件被重写后会继续命中旧图（历史版本写进去的黑图/坏图就是这样一直不更新）。
+     * UI 把版本号拼进 memoryCacheKey，保证新写入的图一定会重新解码。
+     */
+    internal val _thumbnailEpoch = MutableStateFlow(0L)
+    val thumbnailEpoch: StateFlow<Long> = _thumbnailEpoch.asStateFlow()
+
     /** 缩略图生成进度：null=未在生成, Pair(current, total)=正在生成 */
     internal val _thumbnailGenProgress = MutableStateFlow<Pair<Int, Int>?>(null)
     val thumbnailGenProgress: StateFlow<Pair<Int, Int>?> = _thumbnailGenProgress.asStateFlow()
