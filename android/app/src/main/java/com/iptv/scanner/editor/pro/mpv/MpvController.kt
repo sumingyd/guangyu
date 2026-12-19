@@ -29,6 +29,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
+ * 同一 Surface 上第 2 个及以后 4K 会话的 configure 探测结论。
+ */
+internal enum class SurfaceReuse4kVerdict {
+    /** 复用成功：正常出画且硬解未退化，不需要重建 Surface */
+    REUSED,
+
+    /** 判定 configure 失败（no-frame / hwdec-fallback），需要重建一次 Surface */
+    NEEDS_REBUILD,
+
+    /** 原因与 Surface 无关（暂停/缓冲/EOF/换台/无视频轨），不重建 */
+    INCONCLUSIVE
+}
+
+/**
  * Compose 友好的 mpv 控制器门面：单例，持有 MPVView 引用，
  * 把 MPVLib 的属性/命令包装为 StateFlow + 命令方法。
  *
@@ -200,6 +214,9 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
 
     /** 换台首帧耗时打点任务 */
     private var firstFramePerfRunnable: Runnable? = null
+
+    /** 4K 复用 Surface 的 configure 探测任务（见 armSurfaceReuse4kProbe） */
+    private var surfaceReuse4kRunnable: Runnable? = null
 
     /**
      * mpv 属性探测专用后台线程。
@@ -765,6 +782,118 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         }
         firstFramePerfRunnable = runnable
         probeHandler.postDelayed(runnable, 16L)
+    }
+
+    // -----------------------------------------------------------------
+    // 4K 会话复用 Surface：先尝试，确认失败/超时才重建
+    // -----------------------------------------------------------------
+
+    /**
+     * 在同一 Surface 上起第 2 个及以后的 4K 会话时，先观察这一路能否正常配置，
+     * 不再提前拆 SurfaceView。
+     *
+     * 判据（全部在 probeHandler 后台线程读，主线程只做决策）：
+     * - [SurfaceReuse4kVerdict.NEEDS_REBUILD] `hwdec-fallback`：出了画面但
+     *   `hwdec-current` 退成 no/空（请求的是 mediacodec），即 MediaCodec configure
+     *   失败后 mpv 回退软件解码——Realtek 0x80001000 的“有画但 4K 软解”表现；
+     * - [SurfaceReuse4kVerdict.NEEDS_REBUILD] `no-frame`：超过 [REUSE_4K_TIMEOUT_MS]
+     *   仍 `estimated-frame-number==0`（流里有视频、未暂停、未缓冲、未 EOF）。
+     *   超时阈值依据：本机 4K 起播到首帧实测 1656/2554/2578/3381/3787ms，
+     *   6s 约为最坏值 1.6 倍，且与 Exo 内核既有 4K 首帧看门狗一致；
+     * - 暂停/缓冲/EOF/换台/无视频轨 → [SurfaceReuse4kVerdict.INCONCLUSIVE]，
+     *   不把与 Surface 无关的原因算成 configure 失败。
+     */
+    internal fun armSurfaceReuse4kProbe(
+        url: String,
+        onResult: (SurfaceReuse4kVerdict, String) -> Unit
+    ) {
+        cancelSurfaceReuse4kProbe()
+        if (mpvView == null) {
+            onResult(SurfaceReuse4kVerdict.INCONCLUSIVE, "mpvView 为空")
+            return
+        }
+        val gen = playbackController.switchGeneration
+        val deadline = android.os.SystemClock.elapsedRealtime() + REUSE_4K_TIMEOUT_MS
+        Log.i(TAG, "surface-reuse-4k: 开始在原 Surface 上尝试 4K 配置 url=$url 首帧上限=${REUSE_4K_TIMEOUT_MS}ms")
+        TraceLog.event(
+            "render",
+            "尝试复用当前 Surface 起 4K（不重建）首帧上限=${REUSE_4K_TIMEOUT_MS}ms",
+            url
+        )
+        val runnable = object : Runnable {
+            override fun run() {
+                if (playbackController.switchGeneration != gen) {
+                    surfaceReuse4kRunnable = null
+                    Log.i(TAG, "surface-reuse-4k: 判定作废，已有更新的一次切换 (gen=$gen)")
+                    return
+                }
+                val frames = try {
+                    MPVLib.getPropertyInt("estimated-frame-number") ?: 0
+                } catch (_: Throwable) {
+                    0
+                }
+                val hwdec = try {
+                    MPVLib.getPropertyString("hwdec-current") ?: ""
+                } catch (_: Throwable) {
+                    ""
+                }
+                if (frames > 0) {
+                    surfaceReuse4kRunnable = null
+                    val wantHwdec = _hwdecCache.startsWith("mediacodec")
+                    val fallback = wantHwdec && (hwdec.isEmpty() || hwdec == "no")
+                    if (fallback) {
+                        val detail = "hwdec-fallback(hwdec-current=${hwdec.ifEmpty { "?" }}, 请求=$_hwdecCache)"
+                        Log.w(TAG, "surface-reuse-4k: 判定失败 $detail frames=$frames")
+                        TraceLog.warn("render", "复用 Surface 起 4K 失败：$detail", url)
+                        postOnUiThread { onResult(SurfaceReuse4kVerdict.NEEDS_REBUILD, "hwdec-fallback") }
+                    } else {
+                        Log.i(TAG, "surface-reuse-4k: 复用成功 hwdec-current=${hwdec.ifEmpty { "?" }} frames=$frames")
+                        TraceLog.event("render", "复用当前 Surface 起 4K 成功 hwdec-current=${hwdec.ifEmpty { "?" }}", url)
+                        postOnUiThread { onResult(SurfaceReuse4kVerdict.REUSED, "frames=$frames hwdec=$hwdec") }
+                    }
+                    return
+                }
+                if (android.os.SystemClock.elapsedRealtime() < deadline) {
+                    probeHandler.postDelayed(this, REUSE_4K_POLL_MS)
+                    return
+                }
+                // 超时：先排除与 Surface 无关的原因，再判 configure 失败
+                val paused = boolProp("pause")
+                val buffering = boolProp("paused-for-cache")
+                val eof = boolProp("eof-reached") || !_fileLoaded.value
+                val sameUrl = playbackController.lastLoadedUrl == url ||
+                    playbackController.loadingUrl == url
+                val hasVideo = hasVideoTrack()
+                val sizeKnown = videoSizeKnown()
+                surfaceReuse4kRunnable = null
+                if (paused || buffering || eof || !sameUrl || !hasVideo) {
+                    val detail = "skip(paused=$paused buffering=$buffering eof=$eof " +
+                        "sameUrl=$sameUrl hasVideo=$hasVideo)"
+                    Log.i(TAG, "surface-reuse-4k: 超时但不确定，不重建 $detail")
+                    TraceLog.warn("render", "复用 Surface 起 4K 未出画面，但不判 configure 失败：$detail", url)
+                    postOnUiThread { onResult(SurfaceReuse4kVerdict.INCONCLUSIVE, detail) }
+                    return
+                }
+                val detail = "no-frame(${REUSE_4K_TIMEOUT_MS}ms, sizeKnown=$sizeKnown " +
+                    "hwdec-current=${hwdec.ifEmpty { "?" }}, 请求=$_hwdecCache)"
+                Log.w(TAG, "surface-reuse-4k: 判定失败 $detail")
+                TraceLog.warn("render", "复用 Surface 起 4K 失败：$detail", url)
+                postOnUiThread { onResult(SurfaceReuse4kVerdict.NEEDS_REBUILD, "no-frame") }
+            }
+        }
+        surfaceReuse4kRunnable = runnable
+        probeHandler.postDelayed(runnable, REUSE_4K_POLL_MS)
+    }
+
+    fun cancelSurfaceReuse4kProbe() {
+        surfaceReuse4kRunnable?.let { probeHandler.removeCallbacks(it) }
+        surfaceReuse4kRunnable = null
+    }
+
+    private fun boolProp(name: String): Boolean = try {
+        MPVLib.getPropertyBoolean(name) == true
+    } catch (_: Throwable) {
+        false
     }
 
     /**
@@ -1997,6 +2126,19 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
 
         /** 「只有音频轨」判定在 FILE_LOADED 之后多久触发（比首帧 3s 超时更早，留出重探时间） */
         private const val NO_VIDEO_CHECK_DELAY_MS = 2000L
+
+        /**
+         * 复用 Surface 起 4K 的首帧上限。
+         *
+         * 依据：本机 4K 起播到首帧实测 1656 / 2524 / 2554 / 2578 / 3381 / 3577 / 3787ms
+         * （含 VO 重建后再起播），取 6s ≈ 最坏值 1.6 倍；同时与 Exo 内核既有的
+         * 4K 首帧看门狗（FIRST_FRAME_TIMEOUT_MS=6s）保持一致。
+         * 误判代价上限 = 现状（现状是每次 4K→4K 无条件重建一次 Surface）。
+         */
+        private const val REUSE_4K_TIMEOUT_MS = 6_000L
+
+        /** 探测轮询间隔：与首帧打点同量级，够密以尽早判定成功 */
+        private const val REUSE_4K_POLL_MS = 250L
 
         /** 进程内允许的“会话级软解降级”恢复重试次数 */
         private const val MAX_HWDEC_RETRIES_PER_SESSION = 3

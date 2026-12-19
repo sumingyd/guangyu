@@ -40,6 +40,7 @@ import com.iptv.scanner.editor.pro.data.ScanStatus
 import com.iptv.scanner.editor.pro.data.SubtitleItem
 import com.iptv.scanner.editor.pro.data.UserPrefs
 import com.iptv.scanner.editor.pro.mpv.MpvController
+import com.iptv.scanner.editor.pro.mpv.SurfaceReuse4kVerdict
 import com.iptv.scanner.editor.pro.player.CatchupHelper
 import com.iptv.scanner.editor.pro.player.CatchupProgram
 import com.iptv.scanner.editor.pro.player.ExoPlayerWrapper
@@ -216,35 +217,113 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     internal val _surfaceResetToken = MutableStateFlow(0)
     val surfaceResetToken: StateFlow<Int> = _surfaceResetToken.asStateFlow()
 
-    /** 当前 SurfaceView 是否已经承载过一次 4K 会话（Surface 重建后清零） */
-    private var surface4kSessionDone = false
+    /** 当前 SurfaceView 上已经开始的 4K 会话数（Surface 重建后清零） */
+    private var surface4kSessions = 0
 
-    /** 已记录的 4K 会话标识，避免同一会话内 fileLoaded/尺寸抖动反复触发重建 */
+    /** 已记录的 4K 会话标识，避免同一会话内 fileLoaded/尺寸抖动反复触发判定 */
     private var surface4kSessionKey: String? = null
 
-    /** 请求重建 SurfaceView（重建后 surface4k 记录清零，新 Surface 从头计数） */
+    /** 当前 Surface 上「判定失败后重建」的机会是否已用掉（每个 Surface 至多一次） */
+    private var surface4kRebuildUsed = false
+
+    /** 重建后的复检也未通过：说明重建救不了这台机器，后续不再重建，避免来回重建 */
+    private var surface4kRebuildDisabled = false
+
+    /** 下一次 4K 会话是「重建后的复检」而不是普通换台 */
+    private var surface4kVerifyPending = false
+
+    /** 请求重建 SurfaceView（重建后 4K 会话计数清零，新 Surface 从头计数） */
     fun requestSurfaceReset(reason: String) {
-        surface4kSessionDone = false
+        surface4kSessions = 0
         surface4kSessionKey = null
+        surface4kRebuildUsed = false
+        surface4kVerifyPending = false
         _surfaceResetToken.value = _surfaceResetToken.value + 1
         Log.w(TAG, "requestSurfaceReset: reason=$reason token=${_surfaceResetToken.value}")
     }
 
     /**
-     * 记录一次 4K 会话（sessionKey 通常取播放地址）。
+     * 记录一次 4K 会话（sessionKey 通常取「内核:播放地址」）。
      *
-     * 当前 SurfaceView 已经跑过一次 4K 时，先重建 SurfaceView 再进入下一次 4K 会话，
-     * 避免 Realtek 解码器在复用 Surface 上 configure 失败（0x80001000）。
-     * 非 4K 会话不参与计数，1080P 切台不触发重建。
+     * 旧策略是「同一 Surface 上第二次 4K 会话就直接拆 SurfaceView 重建」，代价是
+     * 每次 4K→4K 换台都先闪一下新台画面、再黑约 1.5s。新策略改为**先尝试**：
+     * 正常换台沿用原 Surface，只有明确失败（无首帧超时 / 硬解退化成软解）才重建一次，
+     * 重建后自动重新 loadfile，并复检结果；复检再失败就停手（不再来回重建）。
+     *
+     * 1080P 会话不参与（由 MainPlayerScreen 用 videoHeight>=2160 过滤），
+     * Exo 内核沿用原策略（其自身另有 4K 首帧看门狗）。
      */
     fun noteSurface4kSession(sessionKey: String) {
         if (sessionKey.isEmpty() || sessionKey == surface4kSessionKey) return
         surface4kSessionKey = sessionKey
-        if (surface4kSessionDone) {
-            Log.w(TAG, "noteSurface4kSession: 同一 Surface 上的第二次 4K 会话，重建 SurfaceView")
-            requestSurfaceReset("consecutive-4k-session")
-        } else {
-            surface4kSessionDone = true
+        surface4kSessions++
+        val url = sessionKey.substringAfter(':', sessionKey)
+
+        if (_playerType.value != PlayerType.MPV) {
+            // Exo 内核：无法用 mpv 属性判定 configure 成败，保持原有的提前重建策略
+            if (surface4kSessions >= 2 && !surface4kRebuildDisabled) {
+                Log.w(TAG, "noteSurface4kSession: Exo 同 Surface 第 ${surface4kSessions} 次 4K，重建 SurfaceView")
+                requestSurfaceReset("consecutive-4k-session")
+            }
+            return
+        }
+
+        val controller = _player.value as? MpvController
+        if (controller == null) {
+            Log.w(TAG, "noteSurface4kSession: 播放器不是 MpvController，跳过复用判定")
+            return
+        }
+
+        if (surface4kVerifyPending) {
+            surface4kVerifyPending = false
+            Log.i(TAG, "surface-reuse-4k: 重建后复检开始 url=$url")
+            controller.armSurfaceReuse4kProbe(url) { verdict, detail ->
+                when (verdict) {
+                    SurfaceReuse4kVerdict.REUSED ->
+                        Log.i(TAG, "surface-reuse-4k: 重建后复检通过（$detail）")
+                    SurfaceReuse4kVerdict.NEEDS_REBUILD -> {
+                        surface4kRebuildDisabled = true
+                        Log.w(TAG, "surface-reuse-4k: 重建后仍未正常出画（$detail），后续不再重建")
+                    }
+                    SurfaceReuse4kVerdict.INCONCLUSIVE ->
+                        Log.i(TAG, "surface-reuse-4k: 重建后复检不确定，不再重建（$detail）")
+                }
+            }
+            return
+        }
+
+        if (surface4kSessions == 1) {
+            Log.i(TAG, "surface-reuse-4k: 本 Surface 首次 4K 会话，直接沿用当前 Surface")
+            return
+        }
+        if (surface4kRebuildDisabled) {
+            Log.i(TAG, "surface-reuse-4k: 已判定重建无效，本 Surface 第 ${surface4kSessions} 次 4K 不再重建")
+            return
+        }
+        if (surface4kRebuildUsed) {
+            Log.i(TAG, "surface-reuse-4k: 本 Surface 已重建过一次，不再重建")
+            return
+        }
+
+        Log.i(
+            TAG,
+            "surface-reuse-4k: 本 Surface 第 ${surface4kSessions} 次 4K 会话，" +
+                "先在原 Surface 上尝试配置（不再提前重建）"
+        )
+        controller.armSurfaceReuse4kProbe(url) { verdict, detail ->
+            when (verdict) {
+                SurfaceReuse4kVerdict.REUSED ->
+                    Log.i(TAG, "surface-reuse-4k: 复用成功，无需重建（$detail）")
+                SurfaceReuse4kVerdict.NEEDS_REBUILD -> {
+                    surface4kRebuildUsed = true
+                    Log.w(TAG, "surface-reuse-4k: 判定失败（$detail），重建 Surface 并重试 loadfile")
+                    requestSurfaceReset("4k-reuse-$detail")
+                    // 重建后新 Surface 的第一路 4K 用于复检（requestSurfaceReset 已清标记，这里重新置位）
+                    surface4kVerifyPending = true
+                }
+                SurfaceReuse4kVerdict.INCONCLUSIVE ->
+                    Log.i(TAG, "surface-reuse-4k: 结论不确定，本次不重建（$detail）")
+            }
         }
     }
 

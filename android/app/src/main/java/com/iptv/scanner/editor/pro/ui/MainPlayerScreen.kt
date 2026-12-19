@@ -484,7 +484,8 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
         viewModel.requestSurfaceReset("rotation")
     }
 
-    // 4K 会话计数：同一 Surface 上第二次 4K 会让 SurfaceView 重建（见 AppViewModel.noteSurface4kSession）
+    // 4K 会话计数：同一 Surface 上第 2 次及以后的 4K 会话先尝试沿用原 Surface，
+    // 只有确认 configure 失败（无首帧/硬解退化）才重建一次（见 AppViewModel.noteSurface4kSession）
     val sessionFileLoaded by player.fileLoaded.collectAsState()
     val sessionVideoHeight by player.videoHeight.collectAsState()
     LaunchedEffect(sessionFileLoaded, sessionVideoHeight) {
@@ -583,7 +584,8 @@ viewModel.mpv.setMute(savedMute)
         val exoSurfaceView by viewModel.exoSurfaceView.collectAsState()
         val exoSurfaceViewUpdated = rememberUpdatedState(exoSurfaceView)
         // Surface 重置令牌：变化时丢弃当前 MPVView 重建一个全新 SurfaceView。
-        // 换 Surface 是为了绕开 Realtek 解码器复用同一 Surface 连续起 4K 报 0x80001000。
+        // 4K→4K 换台已改为「先尝试原 Surface，确认失败（无首帧/硬解退化）或需要绕开
+        // Realtek 0x80001000 时才重建」，不再每次换台都提前重建。
         // 令牌通过 movableContentOf 参数传进播放器节点（见下方 primaryPlayer），
         // 在组合阶段读取，保证 update 能拿到最新值。
         val surfaceResetToken by viewModel.surfaceResetToken.collectAsState()
