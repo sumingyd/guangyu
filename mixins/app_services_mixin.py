@@ -383,6 +383,10 @@ class AppServicesMixin(PlayerContextMixin):
     def set_visual_style(self, style: str):
         self.settings_ops.set_visual_style(style)
 
+    def set_layout_theme(self, theme: str):
+        """切换布局级主题（结构层），与颜色/视觉风格相互独立。"""
+        self.settings_ops.set_layout_theme(theme)
+
     def show_about(self):
         self.settings_ops.show_about()
 

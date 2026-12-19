@@ -114,6 +114,7 @@ class SettingsSaveApplyMixin:
         # 外观：颜色模式与视觉风格
         pick('color_mode_combo', 'dark')
         pick('visual_style_combo', 'flat')
+        pick('layout_theme_combo', 'classic')
         # 台标来源：恢复默认顺序并全部勾选，规则模板清空
         rows_widget = dialog.findChild(_LogoSourcesWidget, "logo_source_rows")
         if rows_widget is not None:
@@ -552,6 +553,12 @@ class SettingsSaveApplyMixin:
             style = combo.currentData()
             if style != theme_manager.get_visual_style():
                 self.set_visual_style(style)
+        combo = dialog.findChild(QComboBox, "layout_theme_combo")
+        if combo is not None and combo.currentData():
+            layout_id = combo.currentData()
+            engine = getattr(self.window, 'layout_engine', None)
+            if engine is not None and layout_id != engine.current_theme:
+                self.set_layout_theme(layout_id)
 
     def _save_detailed_media_settings(self, dialog):
         """保存播放页的视频/音频/字幕参数。

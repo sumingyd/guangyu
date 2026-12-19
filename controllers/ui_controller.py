@@ -1778,6 +1778,29 @@ class UIController:
                 style_group.addAction(action)
                 visual_style_menu.addAction(action)
 
+            theme_menu.addSeparator()
+
+            # 布局主题：与颜色/视觉风格正交，切换的是结构（侧栏/节目单形态/控制条）
+            from ui.layout_themes import available_layout_themes
+            layout_menu = self._add_submenu(theme_menu, tr("menu_layout_theme", "布局主题"))
+            engine = getattr(self.window, 'layout_engine', None)
+            try:
+                current_layout = engine.current_theme if engine is not None \
+                    else self.window.config.load_layout_theme()
+            except Exception:
+                current_layout = 'classic'
+            layout_group = QActionGroup(self.window)
+            layout_group.setExclusive(True)
+            for spec in available_layout_themes():
+                action = QAction(tr(spec.name_key, spec.name_default), self.window)
+                action.setCheckable(True)
+                action.setChecked(spec.id == current_layout)
+                action.setToolTip(tr(spec.description_key, spec.description_default))
+                action.triggered.connect(
+                    lambda checked, t=spec.id: self.window.set_layout_theme(t))
+                layout_group.addAction(action)
+                layout_menu.addAction(action)
+
             server_menu = self._add_submenu(tools_menu, tr("menu_server", "Server"))
             server_toggle = QAction(tr("server_start", "启动Server"), self.window)
             server_toggle.triggered.connect(self.window._toggle_server)

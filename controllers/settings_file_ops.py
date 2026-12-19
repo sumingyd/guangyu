@@ -675,6 +675,14 @@ class SettingsFileOperations(
     def set_visual_style(self, style: str):
         get_theme_manager().set_visual_style(style)
 
+    def set_layout_theme(self, theme: str):
+        """应用布局主题：结构由 LayoutEngine 负责，这里只做入口与错误兜底。"""
+        engine = getattr(self.window, 'layout_engine', None)
+        if engine is None:
+            logger.debug("布局主题引擎尚未初始化，跳过切换")
+            return
+        engine.apply_theme(theme)
+
     def _reapply_all_styles(self):
         w = self.window
         w.setStyleSheet(AppStyles.main_window_style())

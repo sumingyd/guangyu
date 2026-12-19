@@ -69,6 +69,21 @@ class SettingsBasicSectionsMixin:
         layout.addRow(self._form_label(tr("visual_style_label", "视觉风格:")),
                       self._combo_row(style_combo))
 
+        from ui.layout_themes import available_layout_themes
+        layout_combo = QComboBox()
+        layout_combo.setObjectName("layout_theme_combo")
+        engine = getattr(self.window, 'layout_engine', None)
+        try:
+            current_layout = engine.current_theme if engine is not None \
+                else self.window.config.load_layout_theme()
+        except Exception:
+            current_layout = 'classic'
+        for spec in available_layout_themes():
+            layout_combo.addItem(tr(spec.name_key, spec.name_default), spec.id)
+        layout_combo.setCurrentIndex(max(0, layout_combo.findData(current_layout)))
+        layout.addRow(self._form_label(tr("layout_theme_label", "布局主题:")),
+                      self._combo_row(layout_combo))
+
         hint = QLabel(tr(
             "appearance_hint",
             "界面缩放会等比放大文字、图标与间距；字体大小只调整文字，"
