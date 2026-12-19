@@ -156,3 +156,26 @@ def test_bridge_keyframe_wait_has_five_second_fallback():
     assert snapshot['keyframe_wait']['state'] == 'idle'
     assert snapshot['keyframe_wait']['fallbacks'] == 1
     _call('stream_guard_reset', 'kf-test')
+
+
+def test_clear_cache_epg_actually_deletes_cache_file(tmp_path, monkeypatch):
+    """「清空 EPG 缓存」必须删掉真实缓存文件（曾经删的是不存在的 <cache>/epg_cache 目录）。"""
+    from core.subscription_manager import SubscriptionManager
+
+    cache_root = tmp_path / 'cache-root'
+    real_dir = cache_root / 'cache'
+    real_dir.mkdir(parents=True)
+    cache_file = real_dir / 'epg_cache.json'
+    cache_file.write_text('{"epg_data": {}}', encoding='utf-8')
+    (real_dir / 'epg_deadbeef.http.json').write_text('{}', encoding='utf-8')
+
+    monkeypatch.setattr(android_bridge, '_get_ctx', lambda: object())
+    monkeypatch.setattr('utils.app_paths.get_cache_dir', lambda: str(cache_root))
+    monkeypatch.setattr(SubscriptionManager, '_get_cache_dir', lambda self: str(real_dir))
+
+    result = _call('clear_cache', 'epg')
+
+    assert result['ok'] is True
+    assert result['deleted_count'] == 2
+    assert not cache_file.exists()
+    assert not (real_dir / 'epg_deadbeef.http.json').exists()

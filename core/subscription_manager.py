@@ -1714,6 +1714,38 @@ class SubscriptionManager(Singleton):
         except Exception as e:
             logger.error(f"保存EPG缓存失败: {e}")
     
+    def clear_epg_cache_files(self) -> int:
+        """删除 EPG 磁盘缓存文件，返回删除个数。
+
+        缓存正文是 <cache_dir>/epg_cache.json，每个源的条件请求指纹是同一目录下的
+        epg_<digest>.http.json；只删正文会让下次刷新带着旧 ETag 发条件请求。
+        """
+        import glob
+
+        try:
+            cache_dir = self._get_cache_dir()
+        except Exception as e:
+            logger.warning(f"清理EPG缓存失败（取缓存目录）: {e}")
+            return 0
+
+        paths = [os.path.join(cache_dir, 'epg_cache.json')]
+        try:
+            paths.extend(glob.glob(os.path.join(cache_dir, 'epg_*.http.json')))
+        except OSError as e:
+            logger.warning(f"枚举EPG条件请求指纹失败: {e}")
+
+        removed = 0
+        for path in paths:
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+                    removed += 1
+            except OSError as e:
+                logger.warning(f"删除EPG缓存文件失败: {path} - {e}")
+        if removed:
+            logger.info(f"已清空EPG缓存文件: {removed} 个")
+        return removed
+
     def _load_epg_cache_stream(self, cache_file: str) -> dict:
         """流式读取 EPG 缓存文件，返回与 json.load 完全同构的对象。
 

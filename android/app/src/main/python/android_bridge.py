@@ -2302,7 +2302,6 @@ def clear_cache(cache_type='all'):
 
         cache_dirs = {
             'logo': ['logo_cache', 'logos'],
-            'epg': ['epg_cache'],
             'thumbnails': ['thumbnails', 'thumb_cache'],
             'subtitle': ['subtitles', 'subtitle_cache'],
         }
@@ -2321,6 +2320,15 @@ def clear_cache(cache_type='all'):
                     deleted += 1
                 except Exception as e:
                     _log(f'clear_cache: rmtree {full} failed: {e}', 'W')
+
+        # EPG 缓存正文是 <cache>/cache/epg_cache.json（跟着配置的 cache_dir 走），
+        # 不是 <cache>/epg_cache 目录，交给 SubscriptionManager 按真实路径删
+        if cache_type in ('epg', 'all'):
+            try:
+                from core.subscription_manager import SubscriptionManager
+                deleted += SubscriptionManager().clear_epg_cache_files()
+            except Exception as e:
+                _log(f'clear_cache: clear epg cache files failed: {e}', 'W')
 
         # 台标缓存同时清掉解析结果和失败地址记录，否则会继续跳过坏地址
         if cache_type in ('logo', 'all'):

@@ -679,3 +679,25 @@ def test_load_does_not_materialize_whole_file_text(manager, monkeypatch, tmp_pat
 
     assert peak < peak_baseline, '流式加载峰值应低于整份 json.load'
     assert peak - resident <= 1.5 * 1024 * 1024, '加载阶段出现了整份文本级别的额外拷贝'
+
+
+def test_clear_epg_cache_files_removes_cache_and_validators(manager, monkeypatch, tmp_path):
+    """清空 EPG 缓存必须真的删掉正文文件和条件请求指纹，且不动其他文件。"""
+    monkeypatch.setattr(manager, '_get_cache_dir', lambda: str(tmp_path))
+    manager._epg_data = {'C1': [{'title': '节目', 'desc': '', 'start': '2026-12-19T00:00:00',
+                                 'end': '2026-12-19T01:00:00'}]}
+    manager._epg_channel_names = {'C1': '一台'}
+    manager._epg_channel_sources = {}
+    manager._save_epg_cache(manager.get_epg_data_copy())
+    (tmp_path / 'epg_0123456789abcdef.http.json').write_text('{"etag": "x"}', encoding='utf-8')
+    (tmp_path / 'logo_cache').mkdir()
+    (tmp_path / 'other.txt').write_text('keep', encoding='utf-8')
+
+    assert (tmp_path / 'epg_cache.json').exists()
+    assert manager.clear_epg_cache_files() == 2
+
+    assert not (tmp_path / 'epg_cache.json').exists()
+    assert not (tmp_path / 'epg_0123456789abcdef.http.json').exists()
+    assert (tmp_path / 'other.txt').exists()
+    assert (tmp_path / 'logo_cache').is_dir()
+    assert manager.load_cached_epg_data() is False
