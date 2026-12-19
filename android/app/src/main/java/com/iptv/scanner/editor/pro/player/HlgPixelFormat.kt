@@ -29,8 +29,23 @@ object HlgPixelFormat {
      * 取真正的像素格式：优先 `video-params/pixelformat`，为空时才退回 `video-format`。
      * 两者都为空返回空串（调用方按"未知"处理）。
      */
-    fun resolve(pixelFormatProp: String?, videoFormatProp: String?): String {
+    fun resolve(pixelFormatProp: String?, videoFormatProp: String?): String =
+        resolve(pixelFormatProp, null, videoFormatProp)
+
+    /**
+     * 硬解时 `video-params/pixelformat` 只返回 `mediacodec`，位深要看
+     * `video-params/hw-pixelformat`（mpv 文档中的底层硬解像素格式，如 p010/nv12）。
+     * 软件格式仍优先用 `video-params/pixelformat`，避免被底层格式覆盖。
+     */
+    fun resolve(
+        pixelFormatProp: String?,
+        hwPixelFormatProp: String?,
+        videoFormatProp: String?,
+    ): String {
         val pixel = (pixelFormatProp ?: "").trim().lowercase()
+        val hwPixel = (hwPixelFormatProp ?: "").trim().lowercase()
+        if (pixel.isNotEmpty() && pixel != "mediacodec") return pixel
+        if (hwPixel.isNotEmpty()) return hwPixel
         if (pixel.isNotEmpty()) return pixel
         return (videoFormatProp ?: "").trim().lowercase()
     }

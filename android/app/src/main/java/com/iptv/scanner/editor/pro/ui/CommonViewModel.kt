@@ -466,6 +466,23 @@ internal fun AppViewModel.setHlgInferMode(mode: String) {
 }
 
 /**
+ * 读取 HLG 推断用的像素格式。
+ *
+ * 硬解时 `video-params/pixelformat` 只返回 `mediacodec`，位深在
+ * `video-params/hw-pixelformat`（mpv v0.42.0 的底层硬解格式，如 p010/nv12）。
+ * 只有主格式是 mediacodec 时才多读一次，软件格式保持原路径。
+ */
+private fun resolveHlgPixelFormat(mpv: Player): String = runCatching {
+    val primary = mpv.getPropertyString("video-params/pixelformat")
+    val hardware = if (primary?.trim()?.lowercase() == "mediacodec") {
+        mpv.getPropertyString("video-params/hw-pixelformat")
+    } else {
+        null
+    }
+    HlgPixelFormat.resolve(primary, hardware, mpv.getPropertyString("video-format"))
+}.getOrDefault("")
+
+/**
  * HLG 自动推断：规则在共享 Python（utils/color_tags.py），Kotlin 只拿结论。
  *
  * 桥接调用**不再在主线程执行**：主线程只做缓存查询，未命中就转 [Dispatchers.IO]
@@ -481,13 +498,9 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
     cm: String,
 ): HlgInferOutcome {
     val t0 = SystemClock.elapsedRealtime()
-    // video-format 是编码名（hevc/h264），位深要看 video-params/pixelformat
-    val pixelFormat = runCatching {
-        HlgPixelFormat.resolve(
-            mpv.getPropertyString("video-params/pixelformat"),
-            mpv.getPropertyString("video-format"),
-        )
-    }.getOrDefault("")
+    // video-format 是编码名（hevc/h264），位深要看 video-params/pixelformat；
+    // mediacodec 硬解时再退到 video-params/hw-pixelformat
+    val pixelFormat = resolveHlgPixelFormat(mpv)
     val bitDepth = HlgPixelFormat.bitDepth(pixelFormat)
     val mode = com.iptv.scanner.editor.pro.player.normalizeHlgInferMode(_hlgInferMode.value)
     val override = currentHlgInferOverride ?: ""
@@ -1287,12 +1300,7 @@ private fun AppViewModel.detectHlgOnEmbed(mpv: Player) {
     val cm = runCatching {
         (mpv.getPropertyString("video-params/colormatrix") ?: "").lowercase()
     }.getOrDefault("")
-    val pixelFormat = runCatching {
-        HlgPixelFormat.resolve(
-            mpv.getPropertyString("video-params/pixelformat"),
-            mpv.getPropertyString("video-format"),
-        )
-    }.getOrDefault("")
+    val pixelFormat = resolveHlgPixelFormat(mpv)
     val obj = runCatching {
         val raw = com.chaquo.python.Python.getInstance()
             .getModule("android_bridge")

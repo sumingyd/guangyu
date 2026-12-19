@@ -77,4 +77,36 @@ class HlgPixelFormatTest {
         assertEquals("hevc", fmt)
         assertEquals(0, HlgPixelFormat.bitDepth(fmt))
     }
+
+    @Test
+    fun `mediacodec 硬解时用 hw-pixelformat 识别位深`() {
+        val tenBit = HlgPixelFormat.resolve("mediacodec", "p010", "hevc")
+        assertEquals("p010", tenBit)
+        assertEquals(10, HlgPixelFormat.bitDepth(tenBit))
+
+        val eightBit = HlgPixelFormat.resolve(" MEDIACODEC ", " NV12 ", "h264")
+        assertEquals("nv12", eightBit)
+        assertEquals(8, HlgPixelFormat.bitDepth(eightBit))
+    }
+
+    @Test
+    fun `软件像素格式优先于 hw-pixelformat`() {
+        val fmt = HlgPixelFormat.resolve("yuv420p10", "p010", "hevc")
+        assertEquals("yuv420p10", fmt)
+        assertEquals(10, HlgPixelFormat.bitDepth(fmt))
+    }
+
+    @Test
+    fun `主像素格式缺失时可用 hw-pixelformat`() {
+        val fmt = HlgPixelFormat.resolve("", "p010", "hevc")
+        assertEquals("p010", fmt)
+        assertEquals(10, HlgPixelFormat.bitDepth(fmt))
+    }
+
+    @Test
+    fun `mediacodec 没有 hw-pixelformat 时保持未知`() {
+        val fmt = HlgPixelFormat.resolve("mediacodec", null, "hevc")
+        assertEquals("mediacodec", fmt)
+        assertEquals(0, HlgPixelFormat.bitDepth(fmt))
+    }
 }
