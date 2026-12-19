@@ -5,6 +5,7 @@ import `is`.xyz.mpv.MPVLib
 import com.iptv.scanner.editor.pro.data.UserPrefs
 import com.iptv.scanner.editor.pro.data.store.formatHttpHeaderFields
 import com.iptv.scanner.editor.pro.data.store.isValidHttpProxy
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import com.iptv.scanner.editor.pro.mpv.MpvProtocolConstants
 import com.iptv.scanner.editor.pro.mpv.SwitchPerf
 import com.iptv.scanner.editor.pro.player.FccHelper
@@ -73,6 +74,12 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                 return@postOnUiThread
             }
             val doLoadFile: () -> Unit = {
+                // 同一路径仍有主线程同步 mpv 写入：本次只记录，不删除、不改行为。
+                TraceLog.event(
+                    "playback",
+                    "playFile: 保留主线程同步 mpv 写入 setupProtocolOptions/loadfile/pause（仅记录，未改动）",
+                    url
+                )
                 setupProtocolOptions(url)
                 try {
                     // SAF content:// → fd://（零拷贝）；其它 URL 原样交给 mpv。
@@ -105,8 +112,15 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                 // 向 mpv 核心连发两条 loadfile，可能触发 native 崩溃
                 return@postOnUiThread
             } else if (host.isFileLoaded()) {
-                MPVLib.setPropertyString("demuxer-max-bytes", MpvProtocolConstants.DEMUXER_MAX_BYTES_DEFAULT)
-                Log.i(TAG, "playFile: loadfile replace (channel switch, demuxer-max-bytes=${MpvProtocolConstants.DEMUXER_MAX_BYTES_DEFAULT})")
+                // 不在换台关键路径重复写 demuxer-max-bytes：初始化时已设，FILE_LOADED 后仍会再设。
+                // 这里保留一条落盘记录，便于下一份日志确认确实走到跳过分支。
+                TraceLog.event(
+                    "playback",
+                    "playFile: 跳过换台前冗余写入 demuxer-max-bytes=" +
+                        "${MpvProtocolConstants.DEMUXER_MAX_BYTES_DEFAULT}（初始化已设，FILE_LOADED 后仍会再设）",
+                    url
+                )
+                Log.i(TAG, "playFile: loadfile replace (channel switch, skip redundant demuxer-max-bytes=${MpvProtocolConstants.DEMUXER_MAX_BYTES_DEFAULT})")
                 doLoadFile()
                 return@postOnUiThread
             }
