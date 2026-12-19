@@ -719,6 +719,18 @@ class ConfigManager(Singleton):
     def load_theme_settings(self):
         return self._window_layout_store.load_theme_settings()
 
+    def save_layout_theme(self, theme_id):
+        return self._window_layout_store.save_layout_theme(theme_id)
+
+    def load_layout_theme(self):
+        return self._window_layout_store.load_layout_theme()
+
+    def save_layout_panel_state(self, theme_id, width, collapsed):
+        return self._window_layout_store.save_layout_panel_state(theme_id, width, collapsed)
+
+    def load_layout_panel_state(self, theme_id):
+        return self._window_layout_store.load_layout_panel_state(theme_id)
+
     def save_all_settings(self, settings_dict: dict):
         """保存所有设置"""
         for section, section_settings in settings_dict.items():

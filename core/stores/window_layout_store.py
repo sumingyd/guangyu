@@ -106,6 +106,43 @@ class WindowLayoutStore:
             visual_style = 'flat'
         return color_mode, visual_style
 
+    # ------------------------------------------------------------------
+    # 布局级主题：主题 id、侧栏宽度与折叠状态
+    # ------------------------------------------------------------------
+
+    def save_layout_theme(self, theme_id: str):
+        self._facade.set_value('Layout', 'current_theme', str(theme_id))
+        return self._facade.save_config()
+
+    def load_layout_theme(self) -> str:
+        from ui.layout_themes import DEFAULT_LAYOUT_THEME, LAYOUT_THEMES
+        value = self._facade.get_value('Layout', 'current_theme', '') or ''
+        return value if value in LAYOUT_THEMES else DEFAULT_LAYOUT_THEME
+
+    def save_layout_panel_state(self, theme_id: str, width, collapsed):
+        """宽度/折叠状态按主题分别记：不同主题的侧栏内容宽度诉求不同。"""
+        self._facade.set_value('Layout', f'width_{theme_id}', str(int(width)))
+        self._facade.set_value('Layout', f'collapsed_{theme_id}', 'true' if collapsed else 'false')
+        return self._facade.save_config()
+
+    def load_layout_panel_state(self, theme_id: str):
+        """返回 (宽度或 None, 折叠状态或 None)，未保存过时由规格给默认值。"""
+        width_raw = self._facade.get_value('Layout', f'width_{theme_id}')
+        collapsed_raw = self._facade.get_value('Layout', f'collapsed_{theme_id}')
+        width = None
+        if width_raw is not None:
+            try:
+                width = int(width_raw)
+            except (ValueError, TypeError):
+                logger.debug(f"布局主题 {theme_id} 的宽度值无效: {width_raw}")
+        collapsed = None
+        if collapsed_raw is not None:
+            try:
+                collapsed = self._facade._parse_bool(collapsed_raw)
+            except (ValueError, TypeError):
+                collapsed = None
+        return width, collapsed
+
     def save_close_behavior(self, action: str):
         """保存关闭行为设置，action: 'minimize_tray' 或 'exit'"""
         self._facade.set_value('UI', 'close_action', action)

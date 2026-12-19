@@ -1,0 +1,152 @@
+"""布局级主题的规格表（纯数据，不依赖 Qt）。
+
+颜色模式 × 视觉风格只决定「长什么样」，这里决定「怎么排」：
+侧栏在哪一侧、承载哪些页签、节目单用什么形态、控制条多紧凑、有没有导航栏。
+引擎（ui/layout_engine.py）按本表切换结构，播放逻辑不参与。
+
+新增主题时只需要在这里补一条规格，界面层（菜单/设置）和引擎都会自动识别。
+"""
+
+from dataclasses import dataclass
+
+# 主题 id
+LAYOUT_CLASSIC = 'classic'
+LAYOUT_POTPLAYER = 'potplayer'
+LAYOUT_MEDIACENTER = 'mediacenter'
+LAYOUT_MINIMAL = 'minimal'
+
+# 侧栏形态
+SIDEBAR_NONE = 'none'          # 沿用三块悬浮面板
+SIDEBAR_TABS = 'tabs'          # 窗口内右侧/左侧固定侧栏，页签承载面板
+SIDEBAR_FLOATING = 'floating'  # 面板保持悬浮，由引擎重新定位
+
+# 节目单形态
+EPG_FORM_DOCK = 'dock'        # 悬浮/停靠面板（原形态）
+EPG_FORM_TAB = 'tab'          # 侧栏页签
+EPG_FORM_TIMELINE = 'timeline'  # 视频区底部时间轴覆盖层
+EPG_FORM_OVERLAY = 'overlay'   # 视频区中部覆盖卡片
+
+# 控制条密度
+CONTROL_FULL = 'full'
+CONTROL_COMPACT = 'compact'
+
+
+@dataclass(frozen=True)
+class LayoutThemeSpec:
+    id: str
+    name_key: str
+    name_default: str
+    description_key: str
+    description_default: str
+    reference: str
+    sidebar_mode: str = SIDEBAR_NONE
+    sidebar_side: str = 'right'
+    sidebar_tabs: tuple = ()
+    sidebar_default_tab: str = ''
+    sidebar_width: int = 320
+    sidebar_min_width: int = 220
+    sidebar_max_width: int = 560
+    sidebar_collapsible: bool = False
+    sidebar_collapsed: bool = False
+    epg_form: str = EPG_FORM_DOCK
+    control_density: str = CONTROL_FULL
+    nav_rail: bool = False
+    compact_control_max_ratio: float = 0.7
+    # 显式选择该布局主题时建议的配色（空表示沿用用户当前配色）。
+    # 只在用户主动切换布局时套用一次，重启恢复布局不会覆盖用户后来改的配色。
+    preferred_color_mode: str = ''
+
+    @property
+    def uses_sidebar(self) -> bool:
+        return self.sidebar_mode == SIDEBAR_TABS
+
+    def clamp_width(self, width) -> int:
+        """侧栏宽度收敛到规格区间；非法值回落到默认宽度。"""
+        try:
+            width = int(width)
+        except (TypeError, ValueError):
+            width = self.sidebar_width
+        return max(self.sidebar_min_width,
+                   min(self.sidebar_max_width, width))
+
+
+LAYOUT_THEMES = {
+    LAYOUT_CLASSIC: LayoutThemeSpec(
+        id=LAYOUT_CLASSIC,
+        name_key='layout_theme_classic',
+        name_default='经典悬浮',
+        description_key='layout_theme_classic_desc',
+        description_default='沿用三块可自由拖动的悬浮面板，节目单在左侧。',
+        reference='重构前的既有布局',
+    ),
+    LAYOUT_POTPLAYER: LayoutThemeSpec(
+        id=LAYOUT_POTPLAYER,
+        name_key='layout_theme_potplayer',
+        name_default='PotPlayer 侧栏',
+        description_key='layout_theme_potplayer_desc',
+        description_default='左侧视频、右侧页签侧栏，宽度可拖动、可折叠；紧凑底栏。',
+        reference='PotPlayer',
+        sidebar_mode=SIDEBAR_TABS,
+        sidebar_side='right',
+        sidebar_tabs=('playlist', 'epg'),
+        sidebar_default_tab='epg',
+        sidebar_width=340,
+        sidebar_min_width=240,
+        sidebar_max_width=560,
+        sidebar_collapsible=True,
+        epg_form=EPG_FORM_TAB,
+        control_density=CONTROL_COMPACT,
+        preferred_color_mode='dark',
+    ),
+    LAYOUT_MEDIACENTER: LayoutThemeSpec(
+        id=LAYOUT_MEDIACENTER,
+        name_key='layout_theme_mediacenter',
+        name_default='媒体中心',
+        description_key='layout_theme_mediacenter_desc',
+        description_default='左侧图标导航栏 + 右侧频道侧栏，节目单是视频区底部时间轴。',
+        reference='Jellyfin / Plex',
+        sidebar_mode=SIDEBAR_TABS,
+        sidebar_side='right',
+        sidebar_tabs=('playlist',),
+        sidebar_default_tab='playlist',
+        sidebar_width=360,
+        sidebar_min_width=260,
+        sidebar_max_width=620,
+        sidebar_collapsible=True,
+        epg_form=EPG_FORM_TIMELINE,
+        control_density=CONTROL_COMPACT,
+        nav_rail=True,
+        compact_control_max_ratio=0.78,
+    ),
+    LAYOUT_MINIMAL: LayoutThemeSpec(
+        id=LAYOUT_MINIMAL,
+        name_key='layout_theme_minimal',
+        name_default='极简浮动',
+        description_key='layout_theme_minimal_desc',
+        description_default='视频铺满，悬浮控制条 + 右侧抽屉式频道列表，节目单是居中覆盖卡片。',
+        reference='IINA / macOS 播放器',
+        sidebar_mode=SIDEBAR_FLOATING,
+        sidebar_side='right',
+        sidebar_tabs=('playlist',),
+        sidebar_default_tab='playlist',
+        sidebar_width=300,
+        sidebar_min_width=220,
+        sidebar_max_width=480,
+        epg_form=EPG_FORM_OVERLAY,
+        control_density=CONTROL_COMPACT,
+        compact_control_max_ratio=0.62,
+    ),
+}
+
+DEFAULT_LAYOUT_THEME = LAYOUT_CLASSIC
+
+
+def get_layout_spec(theme_id: str) -> LayoutThemeSpec:
+    """按 id 取规格；未知 id 回落到经典布局，避免配置残留导致启动失败。"""
+    return LAYOUT_THEMES.get(theme_id or '', LAYOUT_THEMES[DEFAULT_LAYOUT_THEME])
+
+
+def available_layout_themes():
+    """按固定顺序返回全部规格，菜单与设置下拉都按这个顺序展示。"""
+    order = (LAYOUT_CLASSIC, LAYOUT_POTPLAYER, LAYOUT_MEDIACENTER, LAYOUT_MINIMAL)
+    return [LAYOUT_THEMES[key] for key in order]
