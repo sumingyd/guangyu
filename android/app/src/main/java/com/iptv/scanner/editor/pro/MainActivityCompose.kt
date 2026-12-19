@@ -39,6 +39,7 @@ import com.iptv.scanner.editor.pro.ui.*
 import com.iptv.scanner.editor.pro.ui.tv.BackAction
 import com.iptv.scanner.editor.pro.ui.tv.TvBackInput
 import com.iptv.scanner.editor.pro.ui.tv.TvKeyPolicy
+import com.iptv.scanner.editor.pro.ui.tv.TvOverlay
 
 /**
  * Compose 主入口 Activity。
@@ -770,11 +771,13 @@ class MainActivityCompose : ComponentActivity() {
                     // 让菜单项的 onClick / 频道列表的 onChannelClick 触发。
                     // 之前这里直接关闭侧边栏并消费事件，导致菜单项点击无效。
                     // 关闭侧边栏由 openOverlay（菜单项 onClick）或 BACK 键处理。
-                    if (viewModel.landscapeSidebarVisible.value) {
+                    // ② 覆盖层改读派生状态：Sidebar 即 landscapeSidebarVisible，
+                    // 语义与旧布尔一致（互斥关系由 TvOverlays.map 保证）。
+                    if (viewModel.tvOverlay is TvOverlay.Sidebar) {
                         return super.dispatchKeyEvent(event)
                     }
                     // 统一侧边栏仅全屏播放页可呼出；分屏模式 OK 键交给 Compose 焦点系统
-                    if (!viewModel.anyPanelOpen && isFullscreenPlayback()) {
+                    if (!viewModel.tvPanelOpen && isFullscreenPlayback()) {
                         // 零频道：OK 直达订阅源管理面板（初始焦点在 URL 输入框），
                         // 免去先进统一面板再逐项导航；有频道时行为保持不变
                         if (viewModel.isZeroChannelState()) {
@@ -787,7 +790,7 @@ class MainActivityCompose : ComponentActivity() {
                         return true
                     }
                 }
-                if (isDpad && !viewModel.anyPanelOpen) {
+                if (isDpad && !viewModel.tvPanelOpen) {
                     // 首页模式：直接放行走 View 树分发 → Compose 焦点系统（宫格/底栏/EPG 网格导航）。
                     // 注意不能走 onKeyDown —— 从 dispatchKeyEvent 中间调 super.onKeyDown 只是
                     // Activity 兜底逻辑，事件不会再进入焦点系统，遥控器在首页将无法移动焦点。

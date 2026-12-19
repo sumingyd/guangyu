@@ -18,6 +18,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.iptv.scanner.editor.pro.data.IptvChannel
+import com.iptv.scanner.editor.pro.ui.tv.TvOverlay
+import com.iptv.scanner.editor.pro.ui.tv.TvOverlayState
+import com.iptv.scanner.editor.pro.ui.tv.TvOverlays
 import com.iptv.scanner.editor.pro.data.GithubProxy
 import com.iptv.scanner.editor.pro.data.GithubProxySettings
 import com.iptv.scanner.editor.pro.data.IptvEpgList
@@ -2229,6 +2232,39 @@ internal var musicQueueRestored: Boolean = false
                 _recentPanelOpen.value || _clipExportPanelOpen.value ||
                 _audioVisualizerOpen.value || _lyricsOpen.value ||
                 _stylePickerOpen.value
+
+    /**
+     * TV 覆盖层快照（只读派生，不新增状态源）。
+     *
+     * [TvOverlayState.otherPanelOpen] = anyPanelOpen 去掉被单独建模的那几类，
+     * 保证"面板型覆盖层"与 anyPanelOpen 完全等价。
+     */
+    val tvOverlayState: TvOverlayState
+        get() = TvOverlayState(
+            exitConfirmOpen = _exitConfirmOpen.value,
+            stylePickerOpen = _stylePickerOpen.value,
+            menuPanelOpen = _menuPanelOpen.value,
+            sidebarVisible = _landscapeSidebarVisible.value,
+            unifiedPanelOpen = _tvUnifiedPanelOpen.value,
+            otherPanelOpen = anyPanelOpen &&
+                !_exitConfirmOpen.value && !_stylePickerOpen.value &&
+                !_menuPanelOpen.value && !_landscapeSidebarVisible.value &&
+                !_tvUnifiedPanelOpen.value,
+            controlsVisible = _controlsVisible.value,
+            multiViewActive = multiViewState.value.active,
+            catchupOrTimeshift = playbackState.value.mode.isCatchupOrTimeshift,
+            portraitFullscreen = _portraitFullscreen.value,
+            showHome = showHome.value,
+            splitMode = landscapeSplitMode.value
+        )
+
+    /** 当前最上层覆盖层。TV 分支改读它；手机/平板路径继续用原来的布尔。 */
+    val tvOverlay: TvOverlay
+        get() = TvOverlays.map(tvOverlayState)
+
+    /** 面板型覆盖层是否打开：与 anyPanelOpen 等价，供 TV 分支使用。 */
+    val tvPanelOpen: Boolean
+        get() = tvOverlay.blocksPanelKeys()
 
     /** 打开文件浏览器面板（SAF 不可用时的替代方案） */
     /** 打开应用内文件浏览器选择音视频文件播放（SAF 不可用时的兜底） */
