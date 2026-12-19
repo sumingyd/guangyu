@@ -741,6 +741,13 @@ class ConfigManager(Singleton):
     def load_layout_panel_state(self, theme_id):
         return self._window_layout_store.load_layout_panel_state(theme_id)
 
+    def load_layout_epg_width(self, theme_id):
+        """每套布局主题独立的 EPG 宽度。"""
+        return self._window_layout_store.load_layout_epg_width(theme_id)
+
+    def save_layout_epg_width(self, theme_id, width):
+        return self._window_layout_store.save_layout_epg_width(theme_id, width)
+
     def save_all_settings(self, settings_dict: dict):
         """保存所有设置"""
         for section, section_settings in settings_dict.items():

@@ -23,6 +23,7 @@ from core.log_manager import global_logger as logger
 from core.subscription_manager import global_subscription_manager, normalize_epg_url
 from services.m3u_parser import load_m3u_file
 from ui.floating_dialog import FloatingDialog
+from ui.layout_themes import clamp_epg_width
 from ui.styles import AppStyles
 from ui.theme_manager import get_theme_manager
 
@@ -693,7 +694,15 @@ class PlaylistFileOpsMixin:
         }
 
         if self.window.epg_dock:
-            floating_settings['epg_width'] = self.window.epg_dock.width()
+            engine = getattr(self.window, 'layout_engine', None)
+            epg_w = self.window.epg_dock.width()
+            if engine is not None:
+                try:
+                    epg_w = clamp_epg_width(epg_w, self.window.width())
+                    config.save_layout_epg_width(engine.current_theme, epg_w)
+                except Exception as e:
+                    logger.debug(f"保存主题 EPG 宽度失败: {e}")
+            floating_settings['epg_width'] = epg_w
         if self.window.playlist_dock:
             floating_settings['playlist_width'] = self.window.playlist_dock.width()
             # 只有用户亲手拖过宽度才值得记下来：旧版本把「页签行内容撑出来的宽度」

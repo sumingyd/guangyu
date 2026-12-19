@@ -946,10 +946,40 @@ class EventHandler:
                 self.window.playlist_visible = settings.get('playlist_visible', True)
                 self.window.floating_panel_visible = settings.get('floating_visible', True)
 
-                epg_w = 280
+                engine = getattr(self.window, 'layout_engine', None)
+                theme_id = getattr(engine, 'current_theme', 'classic') if engine else 'classic'
                 if hasattr(self.window, 'epg_dock') and self.window.epg_dock:
-                    epg_w = max(200, settings.get('epg_width', 280))
-                    self.window.epg_dock.setMinimumWidth(epg_w)
+                    try:
+                        lo, hi, default_w = engine.epg_width_limits() if engine else (320, 560, 340)
+                    except Exception:
+                        lo, hi, default_w = 320, 560, 340
+                    saved_w = None
+                    try:
+                        saved_w = config.load_layout_epg_width(theme_id)
+                    except Exception:
+                        saved_w = None
+                    if saved_w is None:
+                        # 仅 classic 允许迁移旧版全局 epg_width；其他主题不继承
+                        if theme_id == 'classic':
+                            try:
+                                saved_w = int(settings.get('epg_width', default_w))
+                            except (TypeError, ValueError):
+                                saved_w = None
+                    if saved_w is None:
+                        epg_w = default_w
+                    elif saved_w <= 0 or saved_w < lo or saved_w > hi:
+                        logger.warning(
+                            f"忽略非法 EPG 历史宽度 {saved_w}（theme={theme_id}，"
+                            f"合法范围 [{lo},{hi}]），使用默认 {default_w}")
+                        epg_w = default_w
+                        try:
+                            config.save_layout_epg_width(theme_id, epg_w)
+                        except Exception:
+                            pass
+                    else:
+                        epg_w = int(saved_w)
+                    self.window.epg_dock.setMinimumWidth(lo)
+                    self.window.epg_dock.setMaximumWidth(hi)
                     self.window.epg_dock.resize(epg_w, self.window.epg_dock.height())
                 if hasattr(self.window, 'playlist_dock') and self.window.playlist_dock:
                     # 只认用户亲手拖过的宽度：旧版本存下来的是页签行内容撑出来的

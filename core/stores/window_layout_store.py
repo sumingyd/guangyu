@@ -134,6 +134,31 @@ class WindowLayoutStore:
         value = self.load_layout_theme_raw()
         return value if value in LAYOUT_THEMES else DEFAULT_LAYOUT_THEME
 
+    def load_layout_epg_width(self, theme_id):
+        """读取某套布局主题自己的 EPG 宽度；没有返回 None。"""
+        from ui.layout_themes import LAYOUT_THEMES
+        if theme_id not in LAYOUT_THEMES:
+            return None
+        value = self._facade.get_value('Layout', f'epg_width_{theme_id}', None)
+        if value in (None, ''):
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    def save_layout_epg_width(self, theme_id, width):
+        """每个主题独立保存 EPG 宽度，切主题不互相继承。"""
+        from ui.layout_themes import LAYOUT_THEMES
+        if theme_id not in LAYOUT_THEMES:
+            return False
+        try:
+            value = int(width)
+        except (TypeError, ValueError):
+            return False
+        self._facade.set_value('Layout', f'epg_width_{theme_id}', str(value))
+        return self._facade.save_config()
+
     def save_layout_panel_state(self, theme_id: str, width, collapsed):
         """宽度/折叠状态按主题分别记：不同主题的侧栏内容宽度诉求不同。"""
         self._facade.set_value('Layout', f'width_{theme_id}', str(int(width)))

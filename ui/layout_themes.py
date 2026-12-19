@@ -299,3 +299,37 @@ def selectable_layout_themes():
 
 def is_layout_theme_selectable(theme_id) -> bool:
     return theme_id in SELECTABLE_LAYOUT_THEMES
+
+
+# 经典悬浮/停靠布局的节目单宽度约束。
+# 固定像素上下限 + 窗口占比上限双保险，避免历史配置或内容 sizeHint
+# 把节目单撑成半屏，视频区被挤没。
+EPG_WIDTH_MIN = 320
+EPG_WIDTH_MAX = 560
+EPG_WIDTH_DEFAULT = 340
+
+
+def epg_width_limits(window_width):
+    """返回 (min, max, default)，随窗口宽度收敛到 28%–42% 区间。"""
+    try:
+        width = int(window_width)
+    except (TypeError, ValueError):
+        width = 0
+    max_w = EPG_WIDTH_MAX
+    if width > 0:
+        max_w = min(EPG_WIDTH_MAX, max(EPG_WIDTH_MIN, int(width * 0.42)))
+    min_w = min(EPG_WIDTH_MIN, max_w)
+    default = min(max(EPG_WIDTH_DEFAULT, min_w), max_w)
+    return min_w, max_w, default
+
+
+def clamp_epg_width(width, window_width):
+    """把宽度收进合法区间；非数字/非正值返回默认值。"""
+    min_w, max_w, default = epg_width_limits(window_width)
+    try:
+        value = int(width)
+    except (TypeError, ValueError):
+        return default
+    if value <= 0:
+        return default
+    return min(max(value, min_w), max_w)

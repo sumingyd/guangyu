@@ -241,11 +241,24 @@ class WindowShellMixin(PlayerContextMixin):
             wayland_move(self.epg_dock, mw_x + gap, side_top)
             _sync_side_height(self.epg_dock)
 
-            # 宽度以当前值为基准固定：用户拖宽/拖窄后不被重置回首次捕获值
+            # 宽度按经典布局的合法区间收敛：历史配置/内容 sizeHint 不能把
+            # 节目单撑成半屏；窗口缩放后重新按 42% 上限计算。
+            try:
+                lo, hi, _default = engine.epg_width_limits() if engine is not None \
+                    else (320, 560, 340)
+            except Exception:
+                lo, hi, _default = 320, 560, 340
             epg_w = self.epg_dock.width()
-            if epg_w > 0:
-                self._epg_dock_w = epg_w
-                self.epg_dock.setFixedWidth(epg_w)
+            if epg_w <= 0:
+                epg_w = _default
+            epg_w = min(max(epg_w, lo), hi)
+            self._epg_dock_w = epg_w
+            if self.epg_dock.minimumWidth() != lo:
+                self.epg_dock.setMinimumWidth(lo)
+            if self.epg_dock.maximumWidth() != hi:
+                self.epg_dock.setMaximumWidth(hi)
+            if self.epg_dock.width() != epg_w:
+                self.epg_dock.resize(epg_w, self.epg_dock.height())
 
         if hasattr(self, 'playlist_dock') and self.playlist_dock and not sidebar_managed:
             if not self.playlist_dock.isFloating():

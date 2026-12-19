@@ -18,9 +18,10 @@ from PySide6.QtWidgets import (
 
 from core.log_manager import global_logger as logger
 from ui.layout_themes import (
-    CONTROL_COMPACT, EPG_FORM_MAIN_TIMELINE, EPG_FORM_OVERLAY, EPG_FORM_TAB,
-    EPG_FORM_TIMELINE, SIDEBAR_FLOATING, SIDEBAR_TABS, LayoutThemeSpec,
-    LAYOUT_CLASSIC, get_layout_spec,
+    CONTROL_COMPACT, EPG_FORM_DOCK, EPG_FORM_MAIN_TIMELINE, EPG_FORM_OVERLAY,
+    EPG_FORM_TAB, EPG_FORM_TIMELINE, SIDEBAR_FLOATING, SIDEBAR_TABS,
+    LayoutThemeSpec, LAYOUT_CLASSIC, clamp_epg_width, epg_width_limits,
+    get_layout_spec,
 )
 from ui.styles import AppStyles
 
@@ -331,6 +332,7 @@ class LayoutEngine(QObject):
         self._raise_timer.setInterval(0)
         self._raise_timer.timeout.connect(self._raise_overlays)
         self._shutdown = False
+        self._theme_applied = False
 
     # ------------------------------------------------------------------
     # 生命周期
@@ -459,6 +461,10 @@ class LayoutEngine(QObject):
         if not self._initialized:
             self.spec = spec
             return
+        # 先按旧主题保存它自己的 EPG 宽度，再拆壳；新主题只读自己的宽度，
+        # 避免 classic 继承 mediacenter/tivimate 等主题的历史宽度。
+        if self._theme_applied:
+            self._persist_epg_width()
         try:
             self._teardown()
             self.spec = spec
@@ -468,6 +474,7 @@ class LayoutEngine(QObject):
             self._teardown()
             self.spec = get_layout_spec(LAYOUT_CLASSIC)
             self._setup()
+        self._theme_applied = True
         if persist:
             try:
                 self.window.config.save_layout_theme(self.spec.id)
@@ -629,6 +636,9 @@ class LayoutEngine(QObject):
 
         self._setup_control_bar()
         self._apply_panel_defaults()
+        if spec.epg_form == EPG_FORM_DOCK:
+            # 每套主题用自己的 EPG 宽度，并在启动/切换时 clamp
+            self._apply_epg_width_for_theme(spec.id)
         if spec.id == 'winamp':
             self._setup_winamp_playlist()
         if self.chrome is not None:
@@ -844,6 +854,74 @@ class LayoutEngine(QObject):
         bar.hide()
         bar.setParent(None)
         bar.deleteLater()
+
+    def epg_width_limits(self):
+        return epg_width_limits(self.window.width())
+
+    def _persist_epg_width(self):
+        """退出某主题前保存它自己的 EPG 宽度（只存当前可见且合法的值）。"""
+        dock = getattr(self.window, 'epg_dock', None)
+        if dock is None:
+            return
+        try:
+            if not dock.isVisible() or dock.width() <= 0:
+                return
+            width = clamp_epg_width(dock.width(), self.window.width())
+            self.window.config.save_layout_epg_width(self.spec.id, width)
+        except Exception as e:
+            logger.debug(f"保存 EPG 宽度失败: {e}")
+
+    def _apply_epg_width_for_theme(self, theme_id):
+        """应用主题自己的 EPG 宽度；非法历史值丢弃并写日志。
+
+        classic 允许读取旧版全局 epg_width 做一次迁移，其他主题不读，
+        避免把 classic/其他皮肤的历史宽度带进来。
+        """
+        dock = getattr(self.window, 'epg_dock', None)
+        if dock is None:
+            return
+        min_w, max_w, default_w = self.epg_width_limits()
+        saved = None
+        source = 'theme'
+        try:
+            saved = self.window.config.load_layout_epg_width(theme_id)
+            if saved is None and theme_id == LAYOUT_CLASSIC:
+                source = 'legacy'
+                legacy = self.window.config.load_ui_settings(
+                    {'epg_width': default_w}).get('epg_width', default_w)
+                try:
+                    saved = int(legacy)
+                except (TypeError, ValueError):
+                    saved = None
+        except Exception as e:
+            logger.debug(f"读取 EPG 宽度失败: {e}")
+        width = saved
+        legacy_cleanup = False
+        if width is None:
+            width = default_w
+        elif width <= 0 or width < min_w or width > max_w:
+            logger.warning(
+                f"EPG 宽度 {width} 超出 [{min_w}, {max_w}]（theme={theme_id}, "
+                f"source={source}），已回退默认 {default_w} 并修正配置")
+            legacy_cleanup = source == 'legacy'
+            width = default_w
+        else:
+            width = int(width)
+        if source == 'legacy' and saved != width:
+            legacy_cleanup = True
+        try:
+            dock.setMinimumWidth(min_w)
+            dock.setMaximumWidth(max_w)
+            dock.resize(width, dock.height())
+            self.window.config.save_layout_epg_width(theme_id, width)
+            if legacy_cleanup:
+                # 只修正非法的旧全局 epg_width，不动其他布局配置
+                self.window.config.save_ui_settings({'epg_width': width})
+            logger.info(
+                f"EPG 宽度: theme={theme_id} source={source} saved={saved} "
+                f"applied={width} range=[{min_w},{max_w}] window={self.window.width()}")
+        except Exception as e:
+            logger.debug(f"应用 EPG 宽度失败: {e}")
 
     def apply_panel_defaults(self):
         """关闭主题要求默认收起的面板。
