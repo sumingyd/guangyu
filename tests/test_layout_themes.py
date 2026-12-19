@@ -13,7 +13,7 @@ from ui.layout_themes import (
     EPG_FORM_OVERLAY, EPG_FORM_TIMELINE, LAYOUT_CLASSIC, LAYOUT_KODI,
     LAYOUT_MEDIACENTER, LAYOUT_MINIMAL, LAYOUT_POTPLAYER, LAYOUT_TIVIMATE,
     LAYOUT_WINAMP, SIDEBAR_FLOATING, SIDEBAR_TABS, available_layout_themes,
-    get_layout_spec,
+    get_layout_spec, is_layout_theme_selectable, selectable_layout_themes,
 )
 
 VALID_CHROME = ('native', 'frameless')
@@ -51,6 +51,17 @@ def test_theme_registry_has_all_required_themes():
 
 def test_unknown_theme_falls_back_to_classic():
     assert get_layout_spec('not-a-theme').id == DEFAULT_LAYOUT_THEME
+
+
+def test_only_classic_is_selectable_while_others_are_parked():
+    # 其余皮肤代码保留，但暂时不能从菜单/设置进入
+    assert [spec.id for spec in selectable_layout_themes()] == [LAYOUT_CLASSIC]
+    assert is_layout_theme_selectable(LAYOUT_CLASSIC)
+    for spec in available_layout_themes():
+        if spec.id != LAYOUT_CLASSIC:
+            assert not is_layout_theme_selectable(spec.id), spec.id
+            # 规格仍在，后续插件化重做后可逐个放回
+            assert get_layout_spec(spec.id).id == spec.id
 
 
 def test_every_spec_uses_valid_window_skin_values():

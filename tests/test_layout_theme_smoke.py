@@ -382,3 +382,33 @@ def test_theme_override_does_not_persist():
 def test_bad_saved_theme_falls_back_to_classic():
     stdout = _run_child(_BAD_THEME_SCRIPT)
     assert 'BAD THEME OK' in stdout, stdout[-4000:]
+
+
+_HIDDEN_THEME_SCRIPT = _STARTUP_COMMON + r'''
+from PySide6.QtWidgets import QApplication
+app = QApplication.instance() or QApplication([])
+from core.config_manager import ConfigManager
+cfg = ConfigManager()
+# 旧版本保存的非 classic 主题：代码仍在，但当前不可选，应自动回退
+cfg.save_layout_theme('minimal')
+
+import pyqt_player
+from pyqt_player import IPTVPlayer
+for name in ('_check_for_updates_async', '_auto_start_server', 'start_subscription_timers'):
+    if hasattr(IPTVPlayer, name):
+        setattr(IPTVPlayer, name, lambda self, *a, **k: None)
+window = IPTVPlayer()
+app.processEvents()
+assert window.layout_engine.current_theme == 'classic', window.layout_engine.current_theme
+assert cfg.load_layout_theme_raw() == 'classic', '下架主题应被修正为 classic'
+assert window._custom_menu_bar.isVisible(), '回退 classic 后菜单应可见'
+print('HIDDEN THEME OK')
+import sys as _sys
+_sys.stdout.flush()
+os._exit(0)
+'''
+
+
+def test_hidden_saved_theme_falls_back_to_classic():
+    stdout = _run_child(_HIDDEN_THEME_SCRIPT)
+    assert 'HIDDEN THEME OK' in stdout, stdout[-4000:]
