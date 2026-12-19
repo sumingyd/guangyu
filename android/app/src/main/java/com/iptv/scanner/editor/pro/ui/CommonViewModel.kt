@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -42,8 +43,11 @@ import com.iptv.scanner.editor.pro.data.ScanStatus
 import com.iptv.scanner.editor.pro.data.SubtitleItem
 import com.iptv.scanner.editor.pro.player.detectColorVerdict
 import com.iptv.scanner.editor.pro.player.ColorInferenceState
+import com.iptv.scanner.editor.pro.player.HlgInference
+import com.iptv.scanner.editor.pro.player.HlgInferOutcome
 import com.iptv.scanner.editor.pro.player.HLG_INFER_COMPAT
 import com.iptv.scanner.editor.pro.player.HLG_INFER_NEVER
+import com.iptv.scanner.editor.pro.player.normalizeHlgInferMode
 import com.iptv.scanner.editor.pro.player.IPTV_HLG_SDR_WHITE
 import com.iptv.scanner.editor.pro.data.UserPrefs
 import com.iptv.scanner.editor.pro.mpv.MpvController
@@ -462,34 +466,107 @@ internal fun AppViewModel.setHlgInferMode(mode: String) {
 /**
  * HLG 自动推断：规则在共享 Python（utils/color_tags.py），Kotlin 只拿结论。
  *
- * 返回 true 表示已按 IPTV 推断的 HLG 接管渲染（调用方跳过 WCG/SDR 分支）。
- * applies=false 时绝不修改播放参数；命中但档位是“不推断”时只提示一次。
+ * 桥接调用**不再在主线程执行**：主线程只做缓存查询，未命中就转 [Dispatchers.IO]
+ * 算一次，算完回主线程校验 fileLoadSeq/url 仍是当前路再重新走一遍本函数（此时命中缓存）。
+ *
+ * 返回 PENDING 表示结论还没算出来，调用方本次先不下结论（避免先按 SDR/WCG 应用一遍
+ * 参数、结论回来再纠正，造成一段颜色错误）。
  */
 internal fun AppViewModel.applyHlgInferenceIfNeeded(
     mpv: Player,
     gamma: String,
     prim: String,
     cm: String,
-): Boolean {
+): HlgInferOutcome {
+    val t0 = SystemClock.elapsedRealtime()
     val pixelFormat = runCatching { mpv.getPropertyString("video-format") ?: "" }.getOrDefault("")
     val mode = com.iptv.scanner.editor.pro.player.normalizeHlgInferMode(_hlgInferMode.value)
-    val obj = runCatching {
-        val raw = com.chaquo.python.Python.getInstance()
-            .getModule("android_bridge")
-            .callAttr(
-                "hlg_infer_decide", prim, cm, gamma, pixelFormat,
-                mode, currentHlgInferOverride ?: "", 0
-            ).toString()
-        org.json.JSONObject(raw)
-    }.getOrNull()
-    if (obj == null || obj.has("error")) {
-        ColorInferenceState.active = false
-        ColorInferenceState.tier = ""
-        return false
+    val override = currentHlgInferOverride ?: ""
+    val key = hlgInferCache.keyOf(prim, cm, gamma, pixelFormat, mode, override)
+
+    val cached = hlgInferCache.get(key)
+    if (cached != null) {
+        Log.i(
+            AppViewModel.TAG,
+            "HLG 推断: 缓存命中 key=$key applies=${cached.applies} " +
+                "(读属性耗时=${SystemClock.elapsedRealtime() - t0}ms)"
+        )
+        return applyHlgDecision(mpv, cached)
     }
-    val applies = obj.optBoolean("applies", false)
+
+    // 同一个键已有请求在跑：不重复发起，本次也按 PENDING 处理
+    if (hlgInferPendingKey == key) {
+        Log.i(AppViewModel.TAG, "HLG 推断: 同键请求仍在后台计算，本次跳过 key=$key")
+        return HlgInferOutcome.PENDING
+    }
+    hlgInferPendingKey = key
+    val seq = mpvLoadSeq(mpv)
+    val url = mpvPathForCurrentFile(mpv, seq)
+    Log.i(AppViewModel.TAG, "HLG 推断: 缓存未命中，转后台计算 key=$key fileLoadSeq=$seq")
+    viewModelScope.launch {
+        val started = SystemClock.elapsedRealtime()
+        val decision = withContext(Dispatchers.IO) {
+            parseHlgInference(
+                runCatching {
+                    com.chaquo.python.Python.getInstance()
+                        .getModule("android_bridge")
+                        .callAttr("hlg_infer_decide", prim, cm, gamma, pixelFormat, mode, override, 0)
+                        .toString()
+                }.getOrNull()
+            )
+        }
+        val cost = SystemClock.elapsedRealtime() - started
+        hlgInferCache.put(key, decision)
+        if (hlgInferPendingKey == key) hlgInferPendingKey = null
+        Log.i(
+            AppViewModel.TAG,
+            "HLG 推断: python 调用耗时=${cost}ms key=$key ok=${decision.ok} " +
+                "applies=${decision.applies} tier=${decision.tier}"
+        )
+        // 结论回来时校验仍是当前这一路，避免旧结论挂到新频道
+        val stillCurrentSeq = mpvLoadSeq(mpv) == seq
+        val stillCurrentUrl = mpvPathForCurrentFile(mpv, seq) == url
+        if (!stillCurrentSeq || !stillCurrentUrl) {
+            Log.i(
+                AppViewModel.TAG,
+                "HLG 推断: 结论已过期，丢弃 key=$key " +
+                    "(seq $seq→${mpvLoadSeq(mpv)}, url 相同=$stillCurrentUrl)"
+            )
+            return@launch
+        }
+        // 走一遍完整判定：这次会命中缓存，滤镜/徽章/参数只应用一次
+        applyHdrOnFileLoaded(recheck = true)
+    }
+    return HlgInferOutcome.PENDING
+}
+
+/** 把 Python 返回的 JSON 解析成纯数据；解析失败按“桥接失败”处理 */
+private fun parseHlgInference(raw: String?): HlgInference {
+    if (raw.isNullOrBlank()) return HlgInference.FAILED
+    return runCatching {
+        val obj = org.json.JSONObject(raw)
+        if (obj.has("error")) return HlgInference.FAILED
+        val applies = obj.optBoolean("applies", false)
+        HlgInference(
+            ok = true,
+            applies = applies,
+            hit = obj.optBoolean("hit", false),
+            tier = if (applies) obj.optString("tier", "") else "",
+            mode = obj.optString("mode", ""),
+            bitDepth = obj.optInt("bit_depth", 0),
+            reasonText = obj.optString("reason_text", ""),
+        )
+    }.getOrDefault(HlgInference.FAILED)
+}
+
+/**
+ * 把结论落到播放参数上（只在主线程调用）：挂/摘 HLG 滤镜、必要时改 hwdec、更新徽章。
+ * 返回 true 表示已按 IPTV 推断的 HLG 接管渲染（调用方跳过 WCG/SDR 分支）。
+ */
+private fun AppViewModel.applyHlgDecision(mpv: Player, decision: HlgInference): HlgInferOutcome {
+    val applies = decision.ok && decision.applies
     ColorInferenceState.active = applies
-    ColorInferenceState.tier = if (applies) obj.optString("tier", "") else ""
+    ColorInferenceState.tier = if (applies) decision.tier else ""
     // 没命中就清掉上一条流留下的滤镜，避免跨频道串味
     if (!applies) {
         if (hlgInferFilterActive) {
@@ -497,8 +574,8 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
             hlgInferFilterActive = false
             Log.i(AppViewModel.TAG, "HLG 推断：取消滤镜（本片源不再命中）")
         }
-        val resolvedMode = obj.optString("mode", mode)
-        if (obj.optBoolean("hit", false) && resolvedMode == HLG_INFER_NEVER
+        val resolvedMode = decision.mode.ifEmpty { normalizeHlgInferMode(_hlgInferMode.value) }
+        if (decision.hit && resolvedMode == HLG_INFER_NEVER
             && currentHlgInferOverride.isNullOrEmpty()
             && !runCatching { userPrefs.isHlgInferHintShown() }.getOrDefault(true)
         ) {
@@ -507,7 +584,7 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
             showOsd("该流可能缺少 HLG 色彩标识", "可在播放器设置里把 HLG 推断改为“自动”")
             Log.i(AppViewModel.TAG, "HLG 推断：检测到疑似 HLG 流，但档位为不推断（仅提示一次）")
         }
-        return false
+        return HlgInferOutcome.NOT_APPLIED
     }
 
     if (!hlgInferFilterActive) {
@@ -520,16 +597,14 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
         runCatching { mpv.command(arrayOf("vf", "add", HLG_INFER_FILTER)) }
         hlgInferFilterActive = true
     }
-    val tier = obj.optString("tier", "")
-    if (tier == HLG_INFER_COMPAT) {
+    if (decision.tier == HLG_INFER_COMPAT) {
         showOsd("HLG（IPTV 推断·8bit 近似）", "暗部可能有轻微色带")
-        Log.w(AppViewModel.TAG, "HLG 推断命中 8 位近似档：${obj.optString("reason_text", "")}")
+        Log.w(AppViewModel.TAG, "HLG 推断命中 8 位近似档：${decision.reasonText}")
     } else {
         showOsd("HLG（IPTV 推断）")
-        Log.i(AppViewModel.TAG, "HLG 推断命中 ${obj.optInt("bit_depth", 0)}bit：" +
-            obj.optString("reason_text", ""))
+        Log.i(AppViewModel.TAG, "HLG 推断命中 ${decision.bitDepth}bit：${decision.reasonText}")
     }
-    return true
+    return HlgInferOutcome.APPLIED
 }
 
 internal fun AppViewModel.setVisualizerStyle(style: Int) {
@@ -559,6 +634,30 @@ internal fun AppViewModel.toggleMusicPlayMode() {
 
 /** 片源参数复查节奏（与 PC 端 MpvHdr._RECHECK_DELAYS_MS 保持一致） */
 private val HDR_RECHECK_DELAYS_MS = longArrayOf(700, 1600, 3200)
+
+/** HLG 推断结论缓存（进程内，避免同一片源反复跨语言调用） */
+private val hlgInferCache = com.iptv.scanner.editor.pro.player.HlgInferenceCache()
+
+/** 正在后台计算的缓存键，避免同一结论并发重复调用 */
+private var hlgInferPendingKey: String? = null
+
+/** 当前文件的 path 记忆：700/1600/3200ms 复查时不必每次再读一次 mpv 属性 */
+private var hdrPathMemoSeq: Int = Int.MIN_VALUE
+private var hdrPathMemo: String = ""
+
+/** 当前加载序号：只有 MpvController 暴露，Exo 返回 -1（不参与记忆） */
+private fun mpvLoadSeq(mpv: Player): Int =
+    (mpv as? com.iptv.scanner.editor.pro.mpv.MpvController)?.fileLoadSeq?.value ?: -1
+
+private fun AppViewModel.mpvPathForCurrentFile(mpv: Player, seq: Int): String {
+    if (seq != -1 && hdrPathMemoSeq == seq) return hdrPathMemo
+    val value = runCatching { mpv.getPropertyString("path") ?: "" }.getOrDefault("")
+    if (seq != -1) {
+        hdrPathMemoSeq = seq
+        hdrPathMemo = value
+    }
+    return value
+}
 
 // 杜比视界能力三态：探测不到时是 UNKNOWN，不能当成“支持”，也不能当成“不支持”后
 // 放心输出 DV；未知与不支持走同一条基础层安全路径。
@@ -656,7 +755,7 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
         } catch (_: Throwable) { "" }
         // 直写路径读不到杜比标记（硬件解码只报容器矩阵），profile 只能来自扫描阶段，
         // 否则 p5 永远进不了“必须单独处理”的分支。
-        val dvUrlEmbed = try { mpv.getPropertyString("path") ?: "" } catch (_: Throwable) { "" }
+        val dvUrlEmbed = mpvPathForCurrentFile(mpv, mpvLoadSeq(mpv))
         val profile = resolveDvProfile(dvUrlEmbed)
         val isDvEmbed = cmEmbed.contains("dolbyvision") || cmEmbed.contains("dovi") || profile != null
         // 直写路径不应用任何 HDR 参数，但杜比判定要拿到稳定后的 colormatrix。
@@ -695,11 +794,22 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
 
     try {
         // 检测视频是否 HDR（与 PC 端统一逻辑）
+        // 属性读取段单独计时：卡顿若发生在这里说明是 mpv 核心锁，而不是 Python GIL
+        val tRead = SystemClock.elapsedRealtime()
         val gamma = (mpv.getPropertyString("video-params/gamma") ?: "").lowercase()
         val prim = (mpv.getPropertyString("video-params/primaries") ?: "").lowercase()
         val cm = (mpv.getPropertyString("video-params/colormatrix") ?: "").lowercase()
         val peak = mpv.getPropertyDouble("video-params/sig-peak") ?: 0.0
-        val dvUrl = try { mpv.getPropertyString("path") ?: "" } catch (_: Throwable) { "" }
+        val dvUrl = mpvPathForCurrentFile(mpv, mpvLoadSeq(mpv))
+        val readCost = SystemClock.elapsedRealtime() - tRead
+        if (readCost > 50) {
+            Log.w(
+                AppViewModel.TAG,
+                "HDR 参数读取耗时=${readCost}ms（vo/gamma/prim/cm/peak/path，超过 50ms 说明 mpv 核心锁被占）"
+            )
+        } else {
+            Log.i(AppViewModel.TAG, "HDR 参数读取耗时=${readCost}ms")
+        }
 
         // FILE_LOADED 时 video-params 可能尚未就绪（gamma 为空但 primaries 已有值时
         // 极易被误判成 WCG/SDR）。空值直接下结论会把 HDR/杜比片源按 SDR 输出，
@@ -712,7 +822,17 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
         val verdict = detectColorVerdict(cm, gamma, peak, prim)
         // HLG 推断：规则本体在 utils/color_tags.py（通过桥接调用），命中也只加滤镜，
         // 不改模式设置；档位为“不推断”时最多提示一次。
-        val iptvHlg = applyHlgInferenceIfNeeded(mpv, gamma, prim, cm)
+        // 桥接已转后台：结论未就绪时返回 PENDING，本次先不下结论，等结论回来重走一遍，
+        // 避免“先按 SDR/WCG 应用一遍、再被 HLG 纠正”造成一段颜色错误。
+        val hlgOutcome = applyHlgInferenceIfNeeded(mpv, gamma, prim, cm)
+        if (hlgOutcome == HlgInferOutcome.PENDING) {
+            Log.i(
+                AppViewModel.TAG,
+                "HDR 检测: HLG 推断已转后台，本次不应用参数（gamma=$gamma prim=$prim cm=$cm）"
+            )
+            return
+        }
+        val iptvHlg = hlgOutcome == HlgInferOutcome.APPLIED
         val isPq = !iptvHlg && verdict.baseTransfer == "pq"
         val isHlg = iptvHlg || verdict.baseTransfer == "hlg"
         val isHdr = iptvHlg || verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" ||
