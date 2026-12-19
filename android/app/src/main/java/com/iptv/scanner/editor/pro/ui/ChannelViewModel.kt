@@ -1647,8 +1647,9 @@ internal fun AppViewModel.captureChannelThumbnail() {
         TraceLog.event("thumb", "跳过抓帧：频道地址为空 name=${channel.name}")
         return
     }
-    Log.i(AppViewModel.TAG, "captureChannelThumbnail: 进入 name=${channel.name} url=$url")
-    TraceLog.event("thumb", "进入抓帧 name=${channel.name} idx=$idx", url)
+    val switchGen = playAttemptGeneration
+    Log.i(AppViewModel.TAG, "captureChannelThumbnail: 进入 name=${channel.name} url=$url gen=$switchGen")
+    TraceLog.event("thumb", "进入抓帧 name=${channel.name} idx=$idx switchGen=$switchGen", url)
 
     thumbnailJob?.cancel()
     thumbnailJob = viewModelScope.launch {
@@ -1690,18 +1691,45 @@ internal fun AppViewModel.captureChannelThumbnail() {
         try {
             val app = getApplication<Application>()
             val cacheFile = File(app.cacheDir, "thumb_${System.currentTimeMillis()}.png")
+            val debugLabel = "idx=$idx switchGen=$switchGen"
             // saveThumbnail 是同步的（抓帧 + 校验 + 缩放 + 编码 + 落盘），返回时文件已写好
+            val grabStart = SystemClock.elapsedRealtime()
             var grab = withContext(Dispatchers.IO) {
-                controller.saveThumbnail(cacheFile.absolutePath, THUMBNAIL_MAX_DIMENSION)
+                controller.saveThumbnail(
+                    cacheFile.absolutePath,
+                    THUMBNAIL_MAX_DIMENSION,
+                    debugLabel,
+                    switchGen,
+                ) { playAttemptGeneration }
             }
+            TraceLog.event(
+                "thumb",
+                "抓帧返回 result=$grab 耗时=${SystemClock.elapsedRealtime() - grabStart}ms " +
+                    "idx=$idx switchGen=$switchGen currentGen=$playAttemptGeneration " +
+                    "overlap=${playAttemptGeneration != switchGen}",
+                url
+            )
             if (grab != ThumbnailResult.OK) {
                 // 空帧/全黑/尺寸异常都不写文件；只重试一次，不循环
                 Log.w(AppViewModel.TAG, "captureChannelThumbnail: 抓帧失败($grab)，重试一次 $url")
-                TraceLog.warn("thumb", "抓帧失败($grab)，重试一次", url)
+                TraceLog.warn("thumb", "抓帧失败($grab)，重试一次 $debugLabel", url)
                 delay(THUMBNAIL_RETRY_DELAY_MS)
+                val retryStart = SystemClock.elapsedRealtime()
                 grab = withContext(Dispatchers.IO) {
-                    controller.saveThumbnail(cacheFile.absolutePath, THUMBNAIL_MAX_DIMENSION)
+                    controller.saveThumbnail(
+                        cacheFile.absolutePath,
+                        THUMBNAIL_MAX_DIMENSION,
+                        debugLabel,
+                        switchGen,
+                    ) { playAttemptGeneration }
                 }
+                TraceLog.event(
+                    "thumb",
+                    "抓帧重试返回 result=$grab 耗时=${SystemClock.elapsedRealtime() - retryStart}ms " +
+                        "idx=$idx switchGen=$switchGen currentGen=$playAttemptGeneration " +
+                        "overlap=${playAttemptGeneration != switchGen}",
+                    url
+                )
             }
             if (grab != ThumbnailResult.OK) {
                 cacheFile.delete()

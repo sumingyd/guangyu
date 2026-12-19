@@ -1613,7 +1613,15 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     override fun screenshotToFile(path: String, mode: String): Boolean = screenshotController.screenshotToFile(path, mode)
 
     /** 小尺寸缩略图（grabThumbnail + 编码落盘），调用方需在 IO 线程执行。 */
-    fun saveThumbnail(path: String, maxDimension: Int): ThumbnailResult = screenshotController.saveThumbnail(path, maxDimension)
+    fun saveThumbnail(
+        path: String,
+        maxDimension: Int,
+        debugLabel: String = "",
+        switchGen: Long = -1L,
+        currentSwitchGen: () -> Long = { -1L },
+    ): ThumbnailResult = screenshotController.saveThumbnail(
+        path, maxDimension, debugLabel, switchGen, currentSwitchGen
+    )
 
     /** 当前换台代次：每次 playFile/换台自增，用于判断 VO 是否还在重建。 */
     val switchGeneration: Long get() = playbackController.switchGeneration

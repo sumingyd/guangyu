@@ -1,6 +1,8 @@
 package com.iptv.scanner.editor.pro.mpv.controller
 
 import android.graphics.Bitmap
+import android.os.SystemClock
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import `is`.xyz.mpv.MPVLib
 import java.io.File
 import java.io.FileOutputStream
@@ -42,22 +44,62 @@ class MpvScreenshotController(private val host: MpvControllerHost) {
      *
      * 拿不到帧、拿到全黑帧或尺寸异常时**不写文件**，直接把原因返回给调用方。
      */
-    fun saveThumbnail(path: String, maxDimension: Int): ThumbnailResult {
-        val bitmap: Bitmap = MPVLib.grabThumbnail(maxDimension) ?: return ThumbnailResult.NO_FRAME
-        return try {
-            if (bitmap.width != maxDimension || bitmap.height != maxDimension) {
-                return ThumbnailResult.BAD_SIZE
+    fun saveThumbnail(
+        path: String,
+        maxDimension: Int,
+        debugLabel: String = "",
+        switchGen: Long = -1L,
+        currentSwitchGen: () -> Long = { -1L },
+    ): ThumbnailResult {
+        val totalStart = SystemClock.elapsedRealtime()
+        TraceLog.event(
+            "thumb",
+            "grabThumbnail 开始 max=$maxDimension switchGen=$switchGen $debugLabel"
+        )
+        val grabStart = SystemClock.elapsedRealtime()
+        val bitmap: Bitmap? = MPVLib.grabThumbnail(maxDimension)
+        TraceLog.event(
+            "thumb",
+            "grabThumbnail 结束 耗时=${SystemClock.elapsedRealtime() - grabStart}ms " +
+                "bitmap=${bitmap?.width ?: 0}x${bitmap?.height ?: 0} max=$maxDimension " +
+                "switchGen=$switchGen currentGen=${currentSwitchGen()} " +
+                "overlap=${currentSwitchGen() != switchGen} $debugLabel"
+        )
+        if (bitmap == null) {
+            TraceLog.warn(
+                "thumb",
+                "saveThumbnail 完成 result=${ThumbnailResult.NO_FRAME} " +
+                    "总耗时=${SystemClock.elapsedRealtime() - totalStart}ms " +
+                    "switchGen=$switchGen currentGen=${currentSwitchGen()} " +
+                    "overlap=${currentSwitchGen() != switchGen} $debugLabel"
+            )
+            return ThumbnailResult.NO_FRAME
+        }
+        var result = ThumbnailResult.IO_ERROR
+        val bitmapSize = "${bitmap.width}x${bitmap.height}"
+        try {
+            result = when {
+                bitmap.width != maxDimension || bitmap.height != maxDimension -> ThumbnailResult.BAD_SIZE
+                // VO 刚重建/未接管时 grabThumbnail 会返回一张全黑图，写进去会把频道卡片刷成黑块
+                isBlackFrame(bitmap) -> ThumbnailResult.BLACK_FRAME
+                else -> {
+                    FileOutputStream(path).use { bitmap.compress(Bitmap.CompressFormat.PNG, 80, it) }
+                    if (File(path).length() > 0) ThumbnailResult.OK else ThumbnailResult.IO_ERROR
+                }
             }
-            // VO 刚重建/未接管时 grabThumbnail 会返回一张全黑图，写进去会把频道卡片刷成黑块
-            if (isBlackFrame(bitmap)) return ThumbnailResult.BLACK_FRAME
-            FileOutputStream(path).use { bitmap.compress(Bitmap.CompressFormat.PNG, 80, it) }
-            if (File(path).length() > 0) ThumbnailResult.OK else ThumbnailResult.IO_ERROR
         } catch (_: Exception) {
             File(path).delete()
-            ThumbnailResult.IO_ERROR
+            result = ThumbnailResult.IO_ERROR
         } finally {
             bitmap.recycle()
+            TraceLog.event(
+                "thumb",
+                "saveThumbnail 完成 result=$result 总耗时=${SystemClock.elapsedRealtime() - totalStart}ms " +
+                    "bitmap=$bitmapSize switchGen=$switchGen currentGen=${currentSwitchGen()} " +
+                    "overlap=${currentSwitchGen() != switchGen} $debugLabel"
+            )
         }
+        return result
     }
 
     /** 缩到 16x16 采样，最大亮度低于阈值即判定为全黑（亮度按 BT.601 加权）。 */
