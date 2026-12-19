@@ -13,7 +13,8 @@ from ui.layout_themes import (
     EPG_FORM_OVERLAY, EPG_FORM_TIMELINE, LAYOUT_CLASSIC, LAYOUT_KODI,
     LAYOUT_MEDIACENTER, LAYOUT_MINIMAL, LAYOUT_POTPLAYER, LAYOUT_TIVIMATE,
     LAYOUT_WINAMP, SIDEBAR_FLOATING, SIDEBAR_TABS, available_layout_themes,
-    get_layout_spec, is_layout_theme_selectable, selectable_layout_themes,
+    clamp_epg_width, epg_width_limits, get_layout_spec,
+    is_layout_theme_selectable, selectable_layout_themes,
 )
 
 VALID_CHROME = ('native', 'frameless')
@@ -246,6 +247,33 @@ def test_layout_state_roundtrip_per_theme():
     assert store.load_layout_panel_state(LAYOUT_MEDIACENTER) == (300, False)
     # 未保存过的主题返回空值，由规格给默认宽度
     assert store.load_layout_panel_state(LAYOUT_MINIMAL) == (None, None)
+
+
+def test_epg_width_limits_and_clamp():
+    # 1024 窗口：上限按 42% 收敛到 430，默认 340
+    lo, hi, default = epg_width_limits(1024)
+    assert (lo, hi, default) == (320, 430, 340)
+    assert clamp_epg_width(900, 1024) == hi
+    assert clamp_epg_width(100, 1024) == lo
+    assert clamp_epg_width(400, 1024) == 400
+    assert clamp_epg_width('bad', 1024) == default
+    # 大窗口仍不超过 560
+    assert epg_width_limits(3840)[1] == 560
+    assert clamp_epg_width(900, 3840) == 560
+
+
+def test_layout_store_epg_width_is_per_theme():
+    from core.stores.window_layout_store import WindowLayoutStore
+
+    store = WindowLayoutStore(_FakeFacade())
+    assert store.load_layout_epg_width('classic') is None
+    store.save_layout_epg_width('classic', 360)
+    store.save_layout_epg_width('minimal', 900)
+    assert store.load_layout_epg_width('classic') == 360
+    assert store.load_layout_epg_width('minimal') == 900
+    # 不存在的主题不读写
+    store.save_layout_epg_width('not-a-theme', 400)
+    assert store.load_layout_epg_width('not-a-theme') is None
 
 
 def test_native_chrome_override_roundtrip():
