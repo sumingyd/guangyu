@@ -194,6 +194,8 @@ class LayoutInfoBar(QFrame):
         self.setObjectName("layoutInfoBar")
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
         self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors)
+        # 纯展示信息条：不能拦截视频区鼠标（尤其 Windows 原生子窗口）
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setFixedHeight(54)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 4, 16, 4)
@@ -267,6 +269,8 @@ class SpectrumPlaceholder(QWidget):
         self.setObjectName("spectrumPlaceholder")
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
         self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors)
+        # 纯装饰频谱：鼠标穿透，避免盖住控制条/视频
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setMinimumHeight(34)
         self.setMaximumHeight(42)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)

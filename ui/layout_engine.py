@@ -354,19 +354,19 @@ class LayoutEngine(QObject):
             logger.debug(f"读取布局主题失败，使用经典布局: {e}")
         # `--theme classic`（或任意合法主题）只强制本次启动，不写回配置
         import os
-        from ui.layout_themes import LAYOUT_THEMES
+        from ui.layout_themes import SELECTABLE_LAYOUT_THEMES
         from ui.theme_startup import resolve_startup_theme
         # pop：只对本次进程生效，更新重启时不会把覆盖值带给新进程
         override = os.environ.pop('GUANGYU_STARTUP_THEME', '')
         theme_id, reason = resolve_startup_theme(
-            saved_theme, override, LAYOUT_THEMES.keys(), default=LAYOUT_CLASSIC)
+            saved_theme, override, SELECTABLE_LAYOUT_THEMES, default=LAYOUT_CLASSIC)
         if reason == 'override':
             logger.info(f"启动参数指定布局主题 {theme_id}（本次启动，不写回配置）")
         elif reason == 'invalid-override':
-            logger.warning(f"启动参数 --theme {override} 不是合法布局主题，回退 classic")
+            logger.warning(f"启动参数 --theme {override} 当前不可用，回退 classic")
         elif reason == 'invalid-saved':
             logger.warning(
-                f"配置中的布局主题 {saved_theme!r} 不存在，已回退 classic 并修正配置")
+                f"配置中的布局主题 {saved_theme!r} 当前不可用，已回退 classic 并修正配置")
             try:
                 self.window.config.save_layout_theme(LAYOUT_CLASSIC)
             except Exception as e:
@@ -386,15 +386,11 @@ class LayoutEngine(QObject):
         self._splitter.setHandleWidth(5)
         self._splitter.setStyleSheet(self._splitter_style())
 
-        self._sidebar = LayoutSidebar(w, self._splitter)
-        self._sidebar.tab_requested.connect(self._on_tab_requested)
-        self._sidebar.collapse_changed.connect(self._on_collapse_changed)
-
         host = getattr(w, 'video_host', None)
         if host is not None:
             w.top_layout.removeWidget(host)
             self._splitter.addWidget(host)
-        self._splitter.addWidget(self._sidebar)
+        self._ensure_sidebar()
         w.top_layout.addWidget(self._splitter, 1)
         self._splitter.splitterMoved.connect(self._on_splitter_moved)
         self._sidebar.hide()
@@ -493,32 +489,30 @@ class LayoutEngine(QObject):
         self.layout_theme_changed.emit(self.spec.id)
 
     def _teardown(self):
+        """完整拆除上一套皮肤：移出布局 → hide → 清引用 → deleteLater。
+
+        只 hide 不销毁时，Windows 上的原生/覆盖控件或残留容器可能继续
+        拦截鼠标；这里强制整壳重建，避免旧壳盖在新壳上。
+        """
         for key in list(self._embedded):
-            self._detach_panel(key)
-        self._teardown_main_timeline()
-        if self._sidebar is not None:
-            self._sidebar.update_open_tabs(set())
-            self._sidebar.hide()
-        if self._nav_rail is not None:
-            self._nav_rail.hide()
             try:
-                self.window.top_layout.removeWidget(self._nav_rail)
-            except Exception:
-                pass
-        for widget in (self._top_nav, self._card_band):
-            if widget is not None:
-                widget.hide()
-                try:
-                    self.window.content_layout.removeWidget(widget)
-                except Exception:
-                    pass
-        for widget in (self._info_bar, self._spectrum):
-            if widget is not None:
-                widget.hide()
-        if self._timeline is not None:
-            self._timeline.hide()
-        self._teardown_control_bar()
-        self._teardown_winamp_playlist()
+                self._detach_panel(key)
+            except Exception as e:
+                logger.debug(f"拆出侧栏面板 {key} 失败: {e}")
+        self._embedded.clear()
+        for step in (self._teardown_main_timeline, self._teardown_control_bar,
+                     self._teardown_winamp_playlist):
+            try:
+                step()
+            except Exception as e:
+                logger.debug(f"拆壳步骤 {getattr(step, '__name__', step)} 失败: {e}")
+        for attr in ('_top_nav', '_card_band', '_info_bar', '_spectrum',
+                     '_timeline', '_nav_rail', '_tivimate_canvas', '_sidebar'):
+            widget = getattr(self, attr, None)
+            setattr(self, attr, None)
+            self._destroy_widget(widget)
+        # 兜底：按 objectName 清掉任何没有被引用到的旧皮肤控件
+        self._sweep_stale_shell()
         try:
             self.window.panel_vis.clear_panel_handlers()
         except Exception:
@@ -527,11 +521,79 @@ class LayoutEngine(QObject):
             self.window.set_control_bar_density(False)
         except Exception:
             pass
+        # 真正处理 DeferredDelete，确保下一套壳构建时旧壳已经不存在
+        self._flush_deferred_deletes()
+
+    def _destroy_widget(self, widget):
+        if widget is None:
+            return
+        try:
+            for layout in (getattr(self.window, 'content_layout', None),
+                           getattr(self.window, 'top_layout', None)):
+                if layout is not None and layout.indexOf(widget) >= 0:
+                    layout.removeWidget(widget)
+            if self._splitter is not None and self._splitter.indexOf(widget) >= 0:
+                widget.setParent(None)
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+        except RuntimeError:
+            pass
+        except Exception as e:
+            logger.debug(f"销毁旧皮肤控件失败: {e}")
+
+    def _sweep_stale_shell(self):
+        """旧壳引用丢失时的兜底清理：按 objectName 找残留并销毁。"""
+        names = {'layoutTopNav', 'layoutCardBand', 'layoutInfoBar',
+                 'spectrumPlaceholder', 'epgTimelineStrip', 'tivimateCanvas',
+                 'themeControlBar', 'layoutNavRail', 'layoutSidebar'}
+        try:
+            for widget in self.window.central_widget.findChildren(QWidget):
+                if widget.objectName() in names:
+                    self._destroy_widget(widget)
+        except RuntimeError:
+            pass
+        except Exception as e:
+            logger.debug(f"清理残留皮肤控件失败: {e}")
+
+    @staticmethod
+    def _flush_deferred_deletes():
+        try:
+            from PySide6.QtCore import QCoreApplication, QEvent
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        except Exception:
+            pass
+
+    def _ensure_sidebar(self):
+        if self._sidebar is not None:
+            return self._sidebar
+        sidebar = LayoutSidebar(self.window, self._splitter)
+        sidebar.tab_requested.connect(self._on_tab_requested)
+        sidebar.collapse_changed.connect(self._on_collapse_changed)
+        self._splitter.addWidget(sidebar)
+        sidebar.hide()
+        self._sidebar = sidebar
+        return sidebar
 
     def _setup(self):
         w = self.window
         spec = self.spec
         w.set_control_bar_density(spec.control_density == CONTROL_COMPACT)
+        # 中央视频区必须可聚焦、可点击；启动画面只是装饰，不能挡鼠标
+        frame = getattr(w, 'video_frame', None)
+        if frame is not None:
+            try:
+                frame.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                frame.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+            except RuntimeError:
+                pass
+        placeholder = getattr(w, 'video_placeholder', None)
+        if placeholder is not None:
+            try:
+                placeholder.setAttribute(
+                    Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            except RuntimeError:
+                pass
 
         if spec.sidebar_mode == SIDEBAR_TABS:
             self._setup_sidebar()
@@ -585,7 +647,7 @@ class LayoutEngine(QObject):
     def _setup_sidebar(self):
         w = self.window
         spec = self.spec
-        sidebar = self._sidebar
+        sidebar = self._ensure_sidebar()
         sidebar.set_width_limits(spec.sidebar_min_width, spec.sidebar_max_width)
         sidebar.configure(spec.sidebar_tabs)
         for key in spec.sidebar_tabs:

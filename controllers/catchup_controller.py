@@ -1019,7 +1019,8 @@ class CatchupController:
             w.video_placeholder.hide()
         if hasattr(w, 'video_widget') and w.video_widget and w.video_frame:
             w.video_widget.setGeometry(0, 0, w.video_frame.width(), w.video_frame.height())
-        if hasattr(w, 'floating_panel') and w.floating_panel:
+        if hasattr(w, 'floating_panel') and w.floating_panel \
+                and not getattr(w, '_floating_control_suppressed', False):
             if not w.floating_panel.isVisible():
                 w.floating_panel.show()
 
