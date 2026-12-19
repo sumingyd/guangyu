@@ -125,9 +125,13 @@ class WindowLayoutStore:
         except (ValueError, TypeError):
             return False
 
+    def load_layout_theme_raw(self) -> str:
+        """原始配置值：用于区分「没配过」和「配了坏 id」。"""
+        return str(self._facade.get_value('Layout', 'current_theme', '') or '').strip()
+
     def load_layout_theme(self) -> str:
         from ui.layout_themes import DEFAULT_LAYOUT_THEME, LAYOUT_THEMES
-        value = self._facade.get_value('Layout', 'current_theme', '') or ''
+        value = self.load_layout_theme_raw()
         return value if value in LAYOUT_THEMES else DEFAULT_LAYOUT_THEME
 
     def save_layout_panel_state(self, theme_id: str, width, collapsed):

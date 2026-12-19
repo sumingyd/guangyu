@@ -731,6 +731,10 @@ class ConfigManager(Singleton):
     def load_layout_theme(self):
         return self._window_layout_store.load_layout_theme()
 
+    def load_layout_theme_raw(self):
+        """配置里的原始主题 id，供启动时校验坏值并回退。"""
+        return self._window_layout_store.load_layout_theme_raw()
+
     def save_layout_panel_state(self, theme_id, width, collapsed):
         return self._window_layout_store.save_layout_panel_state(theme_id, width, collapsed)
 

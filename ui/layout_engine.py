@@ -347,11 +347,30 @@ class LayoutEngine(QObject):
             self._force_native_chrome = bool(self.window.config.load_chrome_override())
         except Exception:
             pass
-        theme_id = LAYOUT_CLASSIC
+        saved_theme = ''
         try:
-            theme_id = self.window.config.load_layout_theme()
+            saved_theme = self.window.config.load_layout_theme_raw()
         except Exception as e:
             logger.debug(f"读取布局主题失败，使用经典布局: {e}")
+        # `--theme classic`（或任意合法主题）只强制本次启动，不写回配置
+        import os
+        from ui.layout_themes import LAYOUT_THEMES
+        from ui.theme_startup import resolve_startup_theme
+        # pop：只对本次进程生效，更新重启时不会把覆盖值带给新进程
+        override = os.environ.pop('GUANGYU_STARTUP_THEME', '')
+        theme_id, reason = resolve_startup_theme(
+            saved_theme, override, LAYOUT_THEMES.keys(), default=LAYOUT_CLASSIC)
+        if reason == 'override':
+            logger.info(f"启动参数指定布局主题 {theme_id}（本次启动，不写回配置）")
+        elif reason == 'invalid-override':
+            logger.warning(f"启动参数 --theme {override} 不是合法布局主题，回退 classic")
+        elif reason == 'invalid-saved':
+            logger.warning(
+                f"配置中的布局主题 {saved_theme!r} 不存在，已回退 classic 并修正配置")
+            try:
+                self.window.config.save_layout_theme(LAYOUT_CLASSIC)
+            except Exception as e:
+                logger.debug(f"修正非法布局主题失败: {e}")
         self.apply_theme(theme_id, persist=False)
         try:
             from ui.theme_manager import get_theme_manager
@@ -430,6 +449,17 @@ class LayoutEngine(QObject):
 
     def apply_theme(self, theme_id, persist=True):
         spec = get_layout_spec(theme_id)
+        # 菜单可读性兜底：当前调色板连安全黑白都达不到 4.5:1 时，
+        # 不冒险套新皮肤，直接回退 classic 并说明原因。
+        try:
+            if not AppStyles.menu_contrast_ok():
+                logger.warning(
+                    f"菜单对比度校验失败（layout={theme_id}, "
+                    f"color_mode={AppStyles._get_effective_color_mode()}, "
+                    f"style={AppStyles._visual_style}），回退 classic")
+                spec = get_layout_spec(LAYOUT_CLASSIC)
+        except Exception as e:
+            logger.debug(f"菜单对比度校验异常，继续使用当前主题: {e}")
         if not self._initialized:
             self.spec = spec
             return

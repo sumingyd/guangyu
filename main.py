@@ -368,6 +368,13 @@ def main():
 
     from pyqt_player import IPTVPlayer
 
+    # `--theme classic`：只影响本次启动的布局主题，不写回 config.ini。
+    # 用环境变量传给 LayoutEngine，避免在构造窗口前读写配置。
+    from ui.theme_startup import parse_theme_argument, strip_theme_argument
+    theme_override = parse_theme_argument(sys.argv[1:])
+    if theme_override:
+        os.environ['GUANGYU_STARTUP_THEME'] = theme_override
+
     smoke_test = _smoke_test_requested()
     player = IPTVPlayer()
 
@@ -396,8 +403,10 @@ def main():
 
     if smoke_test:
         _install_smoke_test(player)
-    elif len(sys.argv) > 1:
-        _open_path_from_os(player, sys.argv[1])
+    else:
+        file_args = strip_theme_argument(sys.argv[1:])
+        if file_args:
+            _open_path_from_os(player, file_args[0])
 
     exit_code = app.exec()
 
