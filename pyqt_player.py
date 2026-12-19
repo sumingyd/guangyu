@@ -381,6 +381,8 @@ class IPTVPlayer(
         self.video_frame = None
         self.video_widget = None
         self.video_placeholder = None
+        self.video_host = None
+        self.layout_engine = None
         self.top_layout = None
 
         self.status_bar = None
@@ -562,6 +564,12 @@ class IPTVPlayer(
         self._create_bottom_panel(show=False)
         _QApp.instance().processEvents()
 
+        # 布局主题引擎：三块面板都已存在，按保存的布局主题重组结构
+        from ui.layout_engine import LayoutEngine
+        self.layout_engine = LayoutEngine(self)
+        self.layout_engine.initialize()
+        _QApp.instance().processEvents()
+
         # 空闲停绘：此时三个悬浮面板均已创建，可以采集"面板是否打开"
         self._setup_idle_render()
         # 屏保：依赖 video_frame 与上面的空闲控制器
@@ -697,8 +705,17 @@ class IPTVPlayer(
         self._audio_visual_widget = AudioVisualWidget(self.video_frame, player_controller=None)
         self._audio_visual_widget.hide()
 
+        # 视频区放在独立宿主里：布局主题可以把宿主放进 QSplitter，
+        # 多画面替换逻辑仍然只需在宿主内部换掉 video_frame，不必感知侧栏结构。
+        self.video_host = QWidget()
+        self.video_host.setObjectName("videoHost")
+        host_layout = QVBoxLayout(self.video_host)
+        host_layout.setContentsMargins(0, 0, 0, 0)
+        host_layout.setSpacing(0)
+        host_layout.addWidget(self.video_frame)
+
         # 添加视频区域到布局
-        self.top_layout.addWidget(self.video_frame, 1)
+        self.top_layout.addWidget(self.video_host, 1)
         self.content_layout.addLayout(self.top_layout, 1)
 
 
@@ -1024,10 +1041,12 @@ class IPTVPlayer(
         # 1. 定位（_position_floating_docks 已改为不依赖 isVisible）
         self.update_floating_position()
 
-        # 2. 按初始状态决定是否 show
-        if getattr(self, 'epg_visible', True) and getattr(self, 'epg_panel', None):
+        # 2. 按初始状态决定是否 show（已被布局主题接管的面板不再单独显示）
+        engine = getattr(self, 'layout_engine', None)
+        allow = engine.dock_visible if engine is not None else (lambda key: True)
+        if getattr(self, 'epg_visible', True) and getattr(self, 'epg_panel', None) and allow('epg'):
             self.epg_panel.show()
-        if getattr(self, 'playlist_visible', True) and getattr(self, 'playlist_panel', None):
+        if getattr(self, 'playlist_visible', True) and getattr(self, 'playlist_panel', None) and allow('playlist'):
             self.playlist_panel.show()
         if getattr(self, 'floating_panel_visible', True) and getattr(self, 'floating_panel', None):
             self.floating_panel.show()

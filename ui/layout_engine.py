@@ -1,0 +1,748 @@
+"""布局级主题引擎。
+
+颜色/视觉风格只作用于 QSS；本引擎负责结构层：把「视频区 + 侧栏 + 导航栏 +
+节目单形态」按 ui/layout_themes.py 的规格重新组装。
+
+约束：
+* 不碰播放链路，只搬动既有面板容器（播放列表/节目单容器、控制条 dock）；
+* 切换主题时先还原结构，再按新规格重组，避免上一次的页签/处理器残留；
+* 所有面板容器都来自原有 dock，切回「经典悬浮」时原样放回，功能零缺失。
+"""
+
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import (
+    QHBoxLayout, QSizePolicy, QSplitter, QStackedWidget, QToolButton,
+    QVBoxLayout, QWidget,
+)
+
+from core.log_manager import global_logger as logger
+from ui.layout_themes import (
+    CONTROL_COMPACT, EPG_FORM_OVERLAY, EPG_FORM_TAB, EPG_FORM_TIMELINE,
+    SIDEBAR_TABS, LayoutThemeSpec, LAYOUT_CLASSIC, get_layout_spec,
+)
+from ui.styles import AppStyles
+
+
+def _tr(window, key, default):
+    try:
+        return window.language_manager.tr(key, default)
+    except Exception:
+        return default
+
+
+class LayoutSidebar(QWidget):
+    """窗口内固定侧栏：顶部页签 + 可折叠内容区。
+
+    内容区是 QStackedWidget，页面直接来自原有面板容器（不复制控件），
+    因此频道搜索、分组、EPG 翻日等行为与悬浮面板完全一致。
+    """
+
+    COLLAPSED_WIDTH = 34
+
+    tab_requested = Signal(str)
+    collapse_changed = Signal(bool)
+
+    def __init__(self, window, parent=None):
+        super().__init__(parent)
+        self.window = window
+        self.setObjectName("layoutSidebar")
+        self._tabs = []
+        self._buttons = {}
+        self._open_tabs = set()
+        self._current = ''
+        self._collapsed = False
+        self._icon_px = 14
+
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(6, 6, 6, 6)
+        self._layout.setSpacing(4)
+
+        self._header = QHBoxLayout()
+        self._header.setContentsMargins(0, 0, 0, 0)
+        self._header.setSpacing(4)
+        self._layout.addLayout(self._header)
+
+        self._stack = QStackedWidget()
+        self._stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._layout.addWidget(self._stack, 1)
+
+        self._collapse_btn = QToolButton()
+        self._collapse_btn.setFixedSize(24, 22)
+        self._collapse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._collapse_btn.clicked.connect(lambda: self.set_collapsed(not self._collapsed))
+        self._header.addWidget(self._collapse_btn)
+        self._layout.addStretch(0)
+
+        self.refresh_style()
+
+    # ---- 外观 ----
+    def refresh_style(self):
+        c = AppStyles._get_colors()
+        r = AppStyles._get_style_border_radius()
+        bg = c.get('player_panel', c.get('window', '#1e1e1e'))
+        border = c.get('border_thin', c.get('mid', '#3a3a3a'))
+        self.setStyleSheet(
+            f"QWidget#layoutSidebar {{"
+            f" background-color: {bg};"
+            f" border: 1px solid {border};"
+            f" border-radius: {r}px;"
+            f" }}"
+        )
+        icon_color = AppStyles.get_color('player_panel_text')
+        accent = AppStyles.get_color('accent')
+        for key, btn in self._buttons.items():
+            btn.setStyleSheet(AppStyles.tab_button_style(icon_color, accent))
+        self._update_collapse_icon()
+        self._collapse_btn.setStyleSheet(AppStyles.player_button_style())
+
+    def _update_collapse_icon(self):
+        color = AppStyles.get_color('player_panel_text')
+        # 右侧栏：折叠时箭头朝右（收起来），展开时朝左（收回侧栏）
+        name = 'chevron_left' if self._collapsed else 'chevron_right'
+        path = AppStyles.get_icon(name, color, 14)
+        if path:
+            self._collapse_btn.setIcon(QIcon(path))
+            self._collapse_btn.setIconSize(QSize(14, 14))
+        self._collapse_btn.setText('' if path else ('‹' if self._collapsed else '›'))
+
+    # ---- 页签 ----
+    def configure(self, tabs):
+        """重建页签按钮；tabs 为有序的面板 key 列表。"""
+        for btn in self._buttons.values():
+            self._header.removeWidget(btn)
+            btn.deleteLater()
+        self._buttons = {}
+        self._tabs = list(tabs)
+        icon_color = AppStyles.get_color('player_panel_text')
+        accent = AppStyles.get_color('accent')
+
+        def _label(key, default):
+            return _tr(self.window, key, default)
+
+        labels = {
+            'playlist': (_label('playlist_title', '频道列表'), 'list_view'),
+            'epg': (_label('epg_title', '节目单'), 'calendar'),
+        }
+        for key in self._tabs:
+            text, icon_name = labels.get(key, (key, 'list_view'))
+            btn = QToolButton()
+            btn.setCheckable(True)
+            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            path = AppStyles.get_icon(icon_name, icon_color, self._icon_px)
+            if path:
+                btn.setIcon(QIcon(path))
+            btn.setIconSize(QSize(self._icon_px, self._icon_px))
+            btn.setText(text)
+            btn.setFixedHeight(24)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn.setStyleSheet(AppStyles.tab_button_style(icon_color, accent))
+            btn.clicked.connect(lambda checked=False, k=key: self.tab_requested.emit(k))
+            # 插入到折叠按钮之前
+            self._header.insertWidget(self._header.count() - 1, btn)
+            self._buttons[key] = btn
+
+    def update_open_tabs(self, open_tabs):
+        self._open_tabs = set(open_tabs)
+        for key, btn in self._buttons.items():
+            btn.setVisible(key in self._open_tabs and not self._collapsed)
+        if self._current not in self._open_tabs:
+            self._current = next(iter(self._open_tabs), '')
+        self._sync_view()
+
+    def set_current(self, key):
+        self._current = key if key in self._open_tabs else self._current
+        self._sync_view()
+
+    @property
+    def current_tab(self):
+        return self._current
+
+    def _sync_view(self):
+        for key, btn in self._buttons.items():
+            btn.blockSignals(True)
+            btn.setChecked(key == self._current)
+            btn.setEnabled(key in self._open_tabs)
+            btn.blockSignals(False)
+        for key in self._tabs:
+            page = self._page(key)
+            if page is not None and key == self._current:
+                self._stack.setCurrentWidget(page)
+
+    def _page(self, key):
+        for index in range(self._stack.count()):
+            page = self._stack.widget(index)
+            if page is not None and page.objectName().endswith(f"__{key}"):
+                return page
+        return None
+
+    # ---- 页面容器（由引擎搬入/搬出） ----
+    def add_page(self, key, widget):
+        widget.setObjectName(f"layoutPage__{key}")
+        self._stack.addWidget(widget)
+
+    def remove_page(self, key):
+        page = self._page(key)
+        if page is None:
+            return None
+        self._stack.removeWidget(page)
+        page.setObjectName("panelContainer")
+        return page
+
+    # ---- 折叠 ----
+    def set_collapsed(self, collapsed, notify=True):
+        collapsed = bool(collapsed)
+        if collapsed == self._collapsed:
+            return
+        self._collapsed = collapsed
+        for btn in self._buttons.values():
+            btn.setVisible(not collapsed and btn.isEnabled())
+        self._stack.setVisible(not collapsed)
+        if collapsed:
+            self.setMinimumWidth(self.COLLAPSED_WIDTH)
+            self.setMaximumWidth(self.COLLAPSED_WIDTH)
+        else:
+            self.setMinimumWidth(self._min_width)
+            self.setMaximumWidth(self._max_width)
+        self._update_collapse_icon()
+        if notify:
+            self.collapse_changed.emit(collapsed)
+
+    @property
+    def collapsed(self):
+        return self._collapsed
+
+    def set_width_limits(self, min_width, max_width):
+        self._min_width = min_width
+        self._max_width = max_width
+        if not self._collapsed:
+            self.setMinimumWidth(min_width)
+            self.setMaximumWidth(max_width)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not hasattr(self, '_min_width'):
+            self.set_width_limits(220, 560)
+
+
+class LayoutNavRail(QWidget):
+    """媒体中心式左侧图标导航栏（Jellyfin/Plex 的窄轨）。"""
+
+    playlist_requested = Signal()
+    epg_requested = Signal()
+    settings_requested = Signal()
+    fullscreen_requested = Signal()
+
+    def __init__(self, window, parent=None):
+        super().__init__(parent)
+        self.window = window
+        self.setObjectName("layoutNavRail")
+        self.setFixedWidth(52)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 8, 6, 8)
+        layout.setSpacing(8)
+        self._buttons = []
+        for name, icon, signal, key, default in (
+            ('playlist', 'list_view', self.playlist_requested, 'nav_channels', '频道'),
+            ('epg', 'calendar', self.epg_requested, 'nav_guide', '节目单'),
+            ('settings', 'settings', self.settings_requested, 'nav_settings', '设置'),
+            ('fullscreen', 'fullscreen', self.fullscreen_requested, 'nav_fullscreen', '全屏'),
+        ):
+            btn = QToolButton()
+            btn.setFixedSize(40, 40)
+            btn.setToolTip(_tr(window, key, default))
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            path = AppStyles.get_icon(icon, AppStyles.get_color('player_panel_text'), 20)
+            if path:
+                btn.setIcon(QIcon(path))
+                btn.setIconSize(QSize(20, 20))
+            else:
+                btn.setText(default[:1])
+            btn.clicked.connect(signal.emit)
+            layout.addWidget(btn)
+            self._buttons.append(btn)
+        layout.addStretch(1)
+        self.refresh_style()
+
+    def refresh_style(self):
+        c = AppStyles._get_colors()
+        r = AppStyles._get_style_border_radius()
+        self.setStyleSheet(
+            f"QWidget#layoutNavRail {{"
+            f" background-color: {c.get('player_panel', c.get('window', '#1e1e1e'))};"
+            f" border-right: 1px solid {c.get('border_thin', c.get('mid', '#3a3a3a'))};"
+            f" border-top-left-radius: {r}px; border-bottom-left-radius: {r}px;"
+            f" }}"
+        )
+        for btn in self._buttons:
+            btn.setStyleSheet(AppStyles.player_button_style())
+
+
+class LayoutEngine(QObject):
+    """把布局规格落到真实控件结构上。"""
+
+    layout_theme_changed = Signal(str)
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self.spec: LayoutThemeSpec = get_layout_spec(LAYOUT_CLASSIC)
+        self._initialized = False
+        self._splitter = None
+        self._sidebar = None
+        self._nav_rail = None
+        self._timeline = None
+        self._embedded = {}
+        self._current_width = self.spec.sidebar_width
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(400)
+        self._save_timer.timeout.connect(self._persist_state)
+        # 定宽定时器必须挂在引擎下：窗口销毁/测试关闭时可以显式停掉，
+        # 避免回调再去访问已经析构的 splitter/sidebar。
+        self._size_timer = QTimer(self)
+        self._size_timer.setSingleShot(True)
+        self._size_timer.setInterval(0)
+        self._size_timer.timeout.connect(self._apply_splitter_sizes)
+        self._size_timer_late = QTimer(self)
+        self._size_timer_late.setSingleShot(True)
+        self._size_timer_late.setInterval(120)
+        self._size_timer_late.timeout.connect(self._apply_splitter_sizes)
+        self._shutdown = False
+
+    # ------------------------------------------------------------------
+    # 生命周期
+    # ------------------------------------------------------------------
+    def initialize(self):
+        if self._initialized:
+            return
+        self._initialized = True
+        self._build_splitter()
+        theme_id = LAYOUT_CLASSIC
+        try:
+            theme_id = self.window.config.load_layout_theme()
+        except Exception as e:
+            logger.debug(f"读取布局主题失败，使用经典布局: {e}")
+        self.apply_theme(theme_id, persist=False)
+        try:
+            from ui.theme_manager import get_theme_manager
+            get_theme_manager().theme_changed.connect(self._on_color_theme_changed)
+        except Exception as e:
+            logger.debug(f"布局主题订阅配色变更失败: {e}")
+
+    def _build_splitter(self):
+        w = self.window
+        self._splitter = QSplitter(Qt.Orientation.Horizontal, w.central_widget)
+        self._splitter.setObjectName("layoutSplitter")
+        self._splitter.setChildrenCollapsible(False)
+        self._splitter.setHandleWidth(5)
+        self._splitter.setStyleSheet(self._splitter_style())
+
+        self._sidebar = LayoutSidebar(w, self._splitter)
+        self._sidebar.tab_requested.connect(self._on_tab_requested)
+        self._sidebar.collapse_changed.connect(self._on_collapse_changed)
+
+        host = getattr(w, 'video_host', None)
+        if host is not None:
+            w.top_layout.removeWidget(host)
+            self._splitter.addWidget(host)
+        self._splitter.addWidget(self._sidebar)
+        w.top_layout.addWidget(self._splitter, 1)
+        self._splitter.splitterMoved.connect(self._on_splitter_moved)
+        self._sidebar.hide()
+
+    def _splitter_style(self):
+        c = AppStyles._get_colors()
+        accent = c.get('accent', '#4a9eff')
+        return (
+            "QSplitter::handle { background: transparent; }"
+            f"QSplitter::handle:hover {{ background: {accent}; }}"
+            "QSplitter::handle:pressed { background: %s; }" % accent
+        )
+
+    # ------------------------------------------------------------------
+    # 主题应用
+    # ------------------------------------------------------------------
+    @property
+    def current_theme(self):
+        return self.spec.id
+
+    def panel_embedded(self, key) -> bool:
+        return key in self._embedded
+
+    def sidebar_visible(self) -> bool:
+        return bool(self._sidebar is not None and self._sidebar.isVisible())
+
+    def dock_visible(self, key) -> bool:
+        """该面板在当前布局下是否仍以独立浮窗形态出现。
+
+        侧栏页签/底部时间轴会接管节目单，直接 show() 浮窗会出现两份面板。
+        """
+        if key in self._embedded:
+            return False
+        if key == 'epg' and self.spec.epg_form in (EPG_FORM_TAB, EPG_FORM_TIMELINE):
+            return False
+        return True
+
+    def is_compact_control(self) -> bool:
+        return self.spec.control_density == CONTROL_COMPACT
+
+    def apply_theme(self, theme_id, persist=True):
+        spec = get_layout_spec(theme_id)
+        if not self._initialized:
+            self.spec = spec
+            return
+        try:
+            self._teardown()
+            self.spec = spec
+            self._setup()
+        except Exception as e:
+            logger.error(f"应用布局主题 {theme_id} 失败，回退经典布局: {e}", exc_info=True)
+            self._teardown()
+            self.spec = get_layout_spec(LAYOUT_CLASSIC)
+            self._setup()
+        if persist:
+            try:
+                self.window.config.save_layout_theme(self.spec.id)
+            except Exception as e:
+                logger.debug(f"保存布局主题失败: {e}")
+            self._persist_state()
+            # 显式切换布局主题时套用该主题建议的配色（如 PotPlayer 的深色中性），
+            # 只在主动切换时生效一次，不覆盖重启后用户自行调整的配色。
+            preferred = self.spec.preferred_color_mode
+            if preferred:
+                try:
+                    from ui.theme_manager import get_theme_manager
+                    if get_theme_manager().get_color_mode() != preferred:
+                        self.window.set_color_mode(preferred)
+                except Exception as e:
+                    logger.debug(f"套用布局主题建议配色失败: {e}")
+        self.layout_theme_changed.emit(self.spec.id)
+
+    def _teardown(self):
+        for key in list(self._embedded):
+            self._detach_panel(key)
+        if self._sidebar is not None:
+            self._sidebar.update_open_tabs(set())
+            self._sidebar.hide()
+        if self._nav_rail is not None:
+            self._nav_rail.hide()
+            try:
+                self.window.top_layout.removeWidget(self._nav_rail)
+            except Exception:
+                pass
+        if self._timeline is not None:
+            self._timeline.hide()
+        try:
+            self.window.panel_vis.clear_panel_handlers()
+        except Exception:
+            pass
+        try:
+            self.window.set_control_bar_density(False)
+        except Exception:
+            pass
+
+    def _setup(self):
+        w = self.window
+        spec = self.spec
+        w.set_control_bar_density(spec.control_density == CONTROL_COMPACT)
+
+        if spec.sidebar_mode == SIDEBAR_TABS:
+            self._setup_sidebar()
+        else:
+            self._splitter.setSizes([max(1, self._splitter.width()), 0])
+
+        if spec.nav_rail:
+            self._ensure_nav_rail()
+
+        if spec.epg_form == EPG_FORM_TIMELINE:
+            self._setup_timeline()
+        elif spec.epg_form == EPG_FORM_OVERLAY:
+            self._setup_overlay()
+
+        # 结构变化后按当前状态同步一次菜单勾选，再重排浮层
+        try:
+            w._sync_panel_actions()
+        except Exception:
+            pass
+        w.update_floating_position()
+
+    def _setup_sidebar(self):
+        w = self.window
+        spec = self.spec
+        sidebar = self._sidebar
+        sidebar.set_width_limits(spec.sidebar_min_width, spec.sidebar_max_width)
+        sidebar.configure(spec.sidebar_tabs)
+        for key in spec.sidebar_tabs:
+            self._attach_panel(key)
+
+        open_tabs = {k for k in spec.sidebar_tabs if w.panel_vis.get_visible(k)}
+        if not open_tabs:
+            open_tabs = {spec.sidebar_tabs[0]}
+        current = spec.sidebar_default_tab or spec.sidebar_tabs[0]
+        if current not in open_tabs:
+            current = next(iter(open_tabs))
+
+        width, collapsed = self._load_state()
+        self._current_width = spec.clamp_width(width if width is not None else spec.sidebar_width)
+        sidebar.update_open_tabs(open_tabs)
+        sidebar.set_current(current)
+        sidebar.set_collapsed(bool(collapsed))
+        sidebar.show()
+
+        for key in spec.sidebar_tabs:
+            w.panel_vis.set_panel_handler(key, self._make_sidebar_handler(key))
+        self._apply_splitter_sizes()
+        self._schedule_apply_sizes()
+
+    def _setup_timeline(self):
+        w = self.window
+        timeline = self._ensure_timeline()
+        # 时间轴形态下不再使用左侧节目单浮窗，否则两份节目单会同时占屏
+        dock = getattr(w, 'epg_dock', None)
+        if dock is not None:
+            dock.hide()
+        visible = w.panel_vis.get_visible('epg')
+        timeline.setVisible(visible)
+        if visible:
+            timeline.refresh()
+        w.panel_vis.set_panel_handler('epg', self._on_epg_visibility)
+
+    def _setup_overlay(self):
+        # 极简主题沿用节目单面板，只把它重新定位成视频区覆盖卡片
+        self.window.panel_vis.clear_panel_handlers()
+        dock = getattr(self.window, 'epg_dock', None)
+        if dock is not None:
+            self._release_dock_size_limits(dock)
+            if self.window.panel_vis.get_visible('epg'):
+                dock.show()
+            else:
+                dock.hide()
+
+    @staticmethod
+    def _release_dock_size_limits(dock):
+        """浮窗定位逻辑会给侧栏 dock 上固定宽/最小高，覆盖卡片形态需要先解除。"""
+        try:
+            dock.setMinimumWidth(0)
+            dock.setMaximumWidth(16777215)
+            dock.setMinimumHeight(0)
+            dock.setMaximumHeight(16777215)
+        except Exception:
+            pass
+
+    def _ensure_nav_rail(self):
+        w = self.window
+        if self._nav_rail is None:
+            rail = LayoutNavRail(w, w.central_widget)
+            rail.playlist_requested.connect(lambda: self._show_panel('playlist'))
+            rail.epg_requested.connect(lambda: self._show_panel('epg'))
+            rail.settings_requested.connect(lambda: w.player_settings())
+            rail.fullscreen_requested.connect(lambda: w.toggle_fullscreen() if hasattr(w, 'toggle_fullscreen') else None)
+            self._nav_rail = rail
+        if self._nav_rail.parent() is None:
+            self._nav_rail.setParent(w.central_widget)
+        if w.top_layout.indexOf(self._nav_rail) < 0:
+            w.top_layout.insertWidget(0, self._nav_rail)
+        self._nav_rail.show()
+
+    def _ensure_timeline(self):
+        if self._timeline is None:
+            from ui.epg_timeline_strip import EpgTimelineStrip
+            self._timeline = EpgTimelineStrip(self.window, self.window.video_frame)
+        return self._timeline
+
+    # ------------------------------------------------------------------
+    # 面板搬入/搬出侧栏
+    # ------------------------------------------------------------------
+    def _dock_and_container(self, key):
+        w = self.window
+        dock = getattr(w, f'{key}_dock', None)
+        if dock is None:
+            dock = getattr(w, f'{key}_panel', None)
+        container = dock.widget() if dock is not None else None
+        return dock, container
+
+    def _attach_panel(self, key):
+        if key in self._embedded:
+            return
+        dock, container = self._dock_and_container(key)
+        if container is None:
+            return
+        visible = self.window.panel_vis.get_visible(key)
+        self._embedded[key] = (dock, container, visible)
+        self._sidebar.add_page(key, container)
+        dock.hide()
+
+    def _detach_panel(self, key):
+        entry = self._embedded.pop(key, None)
+        if entry is None:
+            return
+        dock, container, visible = entry
+        self._sidebar.remove_page(key)
+        if dock is not None:
+            dock.setWidget(container)
+            dock.setFloating(True)
+            dock.setVisible(bool(visible))
+
+    def _make_sidebar_handler(self, key):
+        def _handler(visible):
+            self._on_sidebar_panel_visibility(key, visible)
+        return _handler
+
+    def _on_sidebar_panel_visibility(self, key, visible):
+        w = self.window
+        sidebar = self._sidebar
+        open_tabs = set(sidebar._open_tabs)
+        if visible:
+            open_tabs.add(key)
+            sidebar.update_open_tabs(open_tabs)
+            sidebar.set_current(key)
+            if sidebar.collapsed:
+                sidebar.set_collapsed(False)
+            sidebar.show()
+            self._apply_splitter_sizes()
+        else:
+            open_tabs.discard(key)
+            sidebar.update_open_tabs(open_tabs)
+            if open_tabs:
+                sidebar.set_current(next(iter(open_tabs)))
+                self._apply_splitter_sizes()
+            else:
+                sidebar.hide()
+        w.update_floating_position()
+
+    def _on_tab_requested(self, key):
+        # 点页签等于「打开这个面板」：折叠状态下也展开，否则点了没反应
+        if self._sidebar.collapsed:
+            self._sidebar.set_collapsed(False)
+        self.window.panel_vis.set_visible(key, True)
+        self._sidebar.set_current(key)
+        self._apply_splitter_sizes()
+
+    def _on_epg_visibility(self, visible):
+        if self._timeline is not None:
+            self._timeline.setVisible(bool(visible))
+            if visible:
+                self._timeline.refresh()
+                self.position_panels()
+        self.window.update_floating_position()
+
+    def _show_panel(self, key):
+        self.window.panel_vis.set_visible(key, True)
+
+    # ------------------------------------------------------------------
+    # 几何 / 持久化
+    # ------------------------------------------------------------------
+    def _apply_splitter_sizes(self):
+        if self._shutdown or self._splitter is None or self._sidebar is None:
+            return
+        try:
+            from shiboken6 import isValid
+            if not isValid(self._splitter) or not isValid(self._sidebar):
+                return
+        except Exception:
+            pass
+        if not self._sidebar.isVisible():
+            return
+        total = self._splitter.width()
+        if total <= 0:
+            return
+        handle = self._splitter.handleWidth()
+        width = LayoutSidebar.COLLAPSED_WIDTH if self._sidebar.collapsed else self._current_width
+        width = min(width, max(LayoutSidebar.COLLAPSED_WIDTH, total - handle - 200))
+        self._splitter.setSizes([max(1, total - handle - width), width])
+
+    def _schedule_apply_sizes(self):
+        # 首帧时 splitter 宽度还是 0，布局激活后再定宽
+        if self._shutdown:
+            return
+        self._size_timer.start()
+        self._size_timer_late.start()
+
+    def shutdown(self):
+        """窗口关闭/测试销毁前停止延迟任务，避免回调访问已析构控件。"""
+        self._shutdown = True
+        for timer in (self._save_timer, self._size_timer, self._size_timer_late):
+            try:
+                timer.stop()
+            except RuntimeError:
+                pass
+        try:
+            self.window.panel_vis.clear_panel_handlers()
+        except Exception:
+            pass
+
+    def _on_splitter_moved(self, pos, index):
+        if self._sidebar is None or not self._sidebar.isVisible():
+            return
+        if self._sidebar.collapsed:
+            return
+        width = self._sidebar.width()
+        if width <= 0:
+            return
+        self._current_width = self.spec.clamp_width(width)
+        self._save_timer.start()
+
+    def _on_collapse_changed(self, collapsed):
+        self._apply_splitter_sizes()
+        self._save_timer.start()
+
+    def _load_state(self):
+        try:
+            return self.window.config.load_layout_panel_state(self.spec.id)
+        except Exception as e:
+            logger.debug(f"读取布局面板状态失败: {e}")
+            return None, None
+
+    def _persist_state(self):
+        if self.spec.sidebar_mode != SIDEBAR_TABS:
+            return
+        try:
+            width = self._current_width
+            collapsed = bool(self._sidebar and self._sidebar.collapsed)
+            self.window.config.save_layout_panel_state(self.spec.id, width, collapsed)
+        except Exception as e:
+            logger.debug(f"保存布局面板状态失败: {e}")
+
+    def position_panels(self):
+        """窗口几何变化后，定位窗口内的节目单覆盖层与极简主题的居中节目单。"""
+        w = self.window
+        frame = getattr(w, 'video_frame', None)
+        if frame is None:
+            return
+        if self.spec.epg_form == EPG_FORM_TIMELINE and self._timeline is not None:
+            if self._timeline.isVisible():
+                vw, vh = frame.width(), frame.height()
+                h = self._timeline.preferred_height()
+                offset = getattr(w, '_last_control_panel_h', 0) + 16
+                y = max(8, vh - h - offset)
+                self._timeline.setGeometry(12, y, max(200, vw - 24), h)
+        elif self.spec.epg_form == EPG_FORM_OVERLAY:
+            dock = getattr(w, 'epg_dock', None)
+            if dock is not None and dock.isVisible() and dock.isFloating():
+                origin = frame.mapToGlobal(frame.rect().topLeft())
+                vw, vh = frame.width(), frame.height()
+                ow = min(460, max(260, vw - 80))
+                oh = min(420, max(240, vh - 120))
+                self._release_dock_size_limits(dock)
+                dock.resize(ow, oh)
+                dock.move(origin.x() + (vw - ow) // 2, origin.y() + (vh - oh) // 2)
+        self._apply_splitter_sizes()
+
+    def refresh_epg_panels(self):
+        """当前频道/日期变化后刷新时间轴覆盖层。"""
+        if self._timeline is not None and self._timeline.isVisible():
+            self._timeline.refresh()
+
+    def refresh_styles(self):
+        if self._sidebar is not None:
+            self._sidebar.refresh_style()
+        if self._nav_rail is not None:
+            self._nav_rail.refresh_style()
+        if self._splitter is not None:
+            self._splitter.setStyleSheet(self._splitter_style())
+        if self._timeline is not None:
+            self._timeline.refresh_style()
+
+    def _on_color_theme_changed(self, *_args):
+        self.refresh_styles()

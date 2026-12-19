@@ -23,6 +23,8 @@ class PanelVisibilityManager:
         self._auto_hide_saved: Dict[str, bool] = {}
         self._lock = threading.RLock()
         self._listeners = []
+        # 布局主题可临时接管某个面板的显隐：例如侧栏页签不再对应 dock 的 show/hide
+        self._handlers: Dict[str, Callable[[bool], None]] = {}
 
     @property
     def epg_visible(self) -> bool:
@@ -219,13 +221,18 @@ class PanelVisibilityManager:
             'floating': ('floating_panel', None),
         }
         attrs = panel_map.get(panel, ())
+        handler = self._handlers.get(panel)
 
         def _do_apply():
-            for attr in attrs:
-                if attr and hasattr(w, attr):
-                    widget = getattr(w, attr)
-                    if widget:
-                        widget.setVisible(visible)
+            if handler is not None:
+                # 布局主题接管：由引擎把「显示节目单」翻译成页签/时间轴/覆盖层
+                handler(visible)
+            else:
+                for attr in attrs:
+                    if attr and hasattr(w, attr):
+                        widget = getattr(w, attr)
+                        if widget:
+                            widget.setVisible(visible)
 
             if panel in self.PANELS and hasattr(w, '_sync_panel_actions'):
                 w._sync_panel_actions()
@@ -241,6 +248,25 @@ class PanelVisibilityManager:
             invoke_on_thread(w, _do_apply)
         else:
             _do_apply()
+
+    def set_panel_handler(self, panel: str, handler: Callable[[bool], None]):
+        """设置/替换面板显隐处理器；传 None 恢复默认的 widget.setVisible 行为。"""
+        with self._lock:
+            if handler is None:
+                self._handlers.pop(panel, None)
+            else:
+                self._handlers[panel] = handler
+
+    def clear_panel_handlers(self):
+        with self._lock:
+            self._handlers.clear()
+
+    def reapply_all(self):
+        """结构变化后按当前状态重放一次显隐，让新处理器接管现有面板。"""
+        with self._lock:
+            states = dict(self._visible)
+        for panel, visible in states.items():
+            self._apply_panel(panel, visible)
 
     def add_listener(self, callback: Callable[[str, bool], None]):
         with self._lock:

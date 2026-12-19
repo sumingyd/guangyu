@@ -603,6 +603,14 @@ class EPGController:
             self._show_epg_empty('epg_loading' if self._epg_loading() else 'no_program')
             logger.debug(f"频道 {channel_name} 无EPG数据（加载中={self._epg_loading()}）")
 
+        # 布局主题的节目单形态（底部时间轴/覆盖层）跟随当前频道与日期刷新
+        engine = getattr(self.window, 'layout_engine', None)
+        if engine is not None:
+            try:
+                engine.refresh_epg_panels()
+            except Exception as e:
+                logger.debug(f"刷新布局节目单失败: {e}")
+
     def _epg_loading(self) -> bool:
         """EPG 是否仍在下载/解析（多源合并期间后续源还没发布）"""
         parser = getattr(self.window, 'epg_parser', None)

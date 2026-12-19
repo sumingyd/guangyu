@@ -86,6 +86,10 @@ class DockPanelMixin(PlayerContextMixin):
     _epg_add_btn = None
     _editing_playlist_index = -1
     _editing_epg_index = -1
+    # 紧凑控制条会临时隐藏这些行，需保留引用以便切回完整形态时恢复
+    _media_sep = None
+    _info_sep = None
+    _control_bar_compact = False
 
     # ---------------------------------------------------------------
     # 底部控制台：媒体徽章、节目信息与控制行
@@ -197,6 +201,43 @@ class DockPanelMixin(PlayerContextMixin):
         if row is not None and not is_android():
             row.setSpacing(metrics['spacing'])
 
+    def set_control_bar_density(self, compact: bool):
+        """切换控制条密度：紧凑形态隐藏媒体徽章行与简介行，只留频道信息与控制行。
+
+        布局主题（PotPlayer/媒体中心/极简）用它把底栏压成一条细控制条；
+        控件本身不销毁，切回经典主题时原样恢复。
+        """
+        compact = bool(compact)
+        if getattr(self, '_control_bar_compact', False) == compact:
+            return
+        self._control_bar_compact = compact
+        chips = getattr(self, 'media_chips', None)
+        if chips is not None:
+            chips.setVisible(not compact)
+        for name in ('_media_sep', '_info_sep'):
+            sep = getattr(self, name, None)
+            if sep is not None:
+                sep.setVisible(not compact)
+        desc = getattr(self, 'program_desc', None)
+        if desc is not None:
+            desc.setVisible(not compact)
+        layout = getattr(self, 'floating_layout', None)
+        if layout is not None:
+            layout.setContentsMargins(*((4, 4, 4, 4) if compact else (8, 8, 8, 8)))
+            layout.setSpacing(2 if compact else 3)
+        dock = getattr(self, 'floating_dock', None)
+        container = dock.widget() if dock is not None else None
+        if container is not None:
+            container.setMinimumHeight(0 if compact else 120)
+        row = getattr(self, 'control_row', None)
+        if row is not None:
+            row.setSpacing(4 if compact else (8 if is_android() else 6))
+        self._on_media_chips_height_changed(0)
+        try:
+            self.update_floating_position()
+        except Exception as e:
+            logger.debug(f"切换控制条密度后重排失败: {e}")
+
     def _on_media_chips_height_changed(self, height):
         """徽章行从一行变两行（或反过来）时，浮动底栏要跟着长/缩。
 
@@ -278,6 +319,7 @@ class DockPanelMixin(PlayerContextMixin):
         line1 = QFrame()
         line1.setFrameShape(QFrame.Shape.HLine)
         line1.setStyleSheet(AppStyles.player_line_style())
+        self._media_sep = line1
         self.floating_layout.addWidget(line1)
 
         self._create_info_row()
@@ -376,6 +418,7 @@ class DockPanelMixin(PlayerContextMixin):
         line2 = QFrame()
         line2.setFrameShape(QFrame.Shape.HLine)
         line2.setStyleSheet(AppStyles.player_line_style())
+        self._info_sep = line2
         self.floating_layout.addWidget(line2)
 
         self._create_control_row()

@@ -219,7 +219,14 @@ class WindowShellMixin(PlayerContextMixin):
             if dock.height() > side_h:
                 dock.resize(dock.width(), side_h)
 
-        if hasattr(self, 'epg_dock') and self.epg_dock:
+        # 布局主题接管侧栏后，这两块 dock 已被隐藏/搬进窗口内，不能再按浮窗定位；
+        # 极简主题的节目单是居中覆盖卡片，也由引擎自己定位。
+        engine = getattr(self, 'layout_engine', None)
+        layout_spec = engine.spec if engine is not None else None
+        sidebar_managed = bool(layout_spec is not None and layout_spec.uses_sidebar)
+        overlay_epg = bool(layout_spec is not None and layout_spec.epg_form == 'overlay')
+
+        if hasattr(self, 'epg_dock') and self.epg_dock and not sidebar_managed and not overlay_epg:
             if not self.epg_dock.isFloating():
                 self.epg_dock.setFloating(True)
             wayland_move(self.epg_dock, mw_x + gap, side_top)
@@ -231,7 +238,7 @@ class WindowShellMixin(PlayerContextMixin):
                 self._epg_dock_w = epg_w
                 self.epg_dock.setFixedWidth(epg_w)
 
-        if hasattr(self, 'playlist_dock') and self.playlist_dock:
+        if hasattr(self, 'playlist_dock') and self.playlist_dock and not sidebar_managed:
             if not self.playlist_dock.isFloating():
                 self.playlist_dock.setFloating(True)
             pl_w = self.playlist_dock.width()
@@ -250,18 +257,46 @@ class WindowShellMixin(PlayerContextMixin):
             # 底栏宽度按窗口比例与屏宽因子推导，不再写死固定像素；
             # 全屏与窗口模式同一套控件，宽度也按同一公式，否则全屏下控件会被挤掉
             scale = get_ui_scale()
-            fl_w = max(int(round(720 * scale)), int(mw_w * 0.7))
+            frame = getattr(self, 'video_frame', None)
+            sidebar_host = bool(
+                engine is not None and layout_spec is not None
+                and layout_spec.uses_sidebar and engine.sidebar_visible()
+            )
+            if getattr(self, '_control_bar_compact', False):
+                # 紧凑控制条：按主题给的最大占比收窄，两侧留出更多视频
+                ratio = layout_spec.compact_control_max_ratio if layout_spec is not None else 0.6
+                if sidebar_host and frame is not None:
+                    # 有侧栏时只在视频区内居中，避免控制条压到侧栏上
+                    avail_w = max(0, frame.width() - gap * 2)
+                fl_w = max(int(round(460 * scale)), int(avail_w * ratio))
+            else:
+                fl_w = max(int(round(720 * scale)), int(mw_w * 0.7))
             fl_w = min(avail_w, fl_w)
             if fl_w > 0 and self.floating_dock.minimumWidth() != fl_w:
                 self.floating_dock.setMinimumWidth(fl_w)
+            if getattr(self, '_control_bar_compact', False) and fl_w > 0 \
+                    and self.floating_dock.width() != fl_w:
+                # 紧凑形态宽度由公式决定；旧宽度可能来自完整形态，必须显式收回
+                self.floating_dock.resize(fl_w, self.floating_dock.height())
             # 用户之前拖宽过 / 全屏留下的宽度可能超过窗口，必须先收回来，
             # 否则底栏会伸出窗口右侧，文字看起来被硬裁。
             if self.floating_dock.width() > avail_w and avail_w > 0:
                 self.floating_dock.resize(avail_w, self.floating_dock.height())
-            fl_x = mw_x + (mw_w - self.floating_dock.width()) // 2
+            if sidebar_host and frame is not None:
+                origin = frame.mapToGlobal(frame.rect().topLeft())
+                fl_x = origin.x() + (frame.width() - self.floating_dock.width()) // 2
+            else:
+                fl_x = mw_x + (mw_w - self.floating_dock.width()) // 2
             fl_y = mw_y + mw_h - control_panel_h - status_bar_h - gap
             wayland_move(self.floating_dock, fl_x, fl_y)
         self._remember_main_window_anchor()
+        # 布局主题的窗口内覆盖层（时间轴/居中节目单）依赖窗口几何，统一在这之后定位
+        engine = getattr(self, 'layout_engine', None)
+        if engine is not None:
+            try:
+                engine.position_panels()
+            except Exception as e:
+                logger.debug(f"布局主题覆盖层定位失败: {e}")
 
     def _sync_floating_dock_width(self):
         """按当前窗口宽度把底栏收/放到目标宽度（全屏与窗口模式同一公式）。
@@ -1026,11 +1061,13 @@ class WindowShellMixin(PlayerContextMixin):
     def raise_floating_panels(self):
         self.raise_()
         self.update_floating_position()
-        if hasattr(self, 'epg_panel') and self.epg_panel and self.epg_visible:
+        engine = getattr(self, 'layout_engine', None)
+        allow = engine.dock_visible if engine is not None else (lambda key: True)
+        if hasattr(self, 'epg_panel') and self.epg_panel and self.epg_visible and allow('epg'):
             if not self.epg_panel.isVisible():
                 self.epg_panel.show()
             self.epg_panel.raise_()
-        if hasattr(self, 'playlist_panel') and self.playlist_panel and self.playlist_visible:
+        if hasattr(self, 'playlist_panel') and self.playlist_panel and self.playlist_visible and allow('playlist'):
             if not self.playlist_panel.isVisible():
                 self.playlist_panel.show()
             self.playlist_panel.raise_()
