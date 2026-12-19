@@ -1,6 +1,7 @@
 package com.iptv.scanner.editor.pro.player
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -106,7 +107,41 @@ class HlgPixelFormatTest {
     @Test
     fun `mediacodec 没有 hw-pixelformat 时保持未知`() {
         val fmt = HlgPixelFormat.resolve("mediacodec", null, "hevc")
-        assertEquals("mediacodec", fmt)
+        // mediacodec 是编解码器名而不是像素格式：拿不到底层格式就按未知处理
+        assertEquals("", fmt)
         assertEquals(0, HlgPixelFormat.bitDepth(fmt))
+    }
+
+    @Test
+    fun `describe 区分属性不可用与读到空值`() {
+        val unavailable = HlgPixelFormat.describe(
+            pixelFormatProp = null,
+            hwPixelFormatProp = null,
+            hwRequested = true,
+            videoFormatProp = "hevc",
+        )
+        assertEquals(HlgPixelFormat.PropState.UNAVAILABLE, unavailable.pixelState)
+        assertEquals(HlgPixelFormat.PropState.UNAVAILABLE, unavailable.hwState)
+        assertTrue(unavailable.logText().contains("unavailable"))
+
+        val empty = HlgPixelFormat.describe(
+            pixelFormatProp = "mediacodec",
+            hwPixelFormatProp = "",
+            hwRequested = true,
+            videoFormatProp = "hevc",
+        )
+        assertEquals(HlgPixelFormat.PropState.OK, empty.pixelState)
+        assertEquals(HlgPixelFormat.PropState.EMPTY, empty.hwState)
+        assertTrue(empty.logText().contains("hwPixel=''(empty)"))
+        assertTrue(empty.logText().contains("fmt=''"))
+
+        val notRequested = HlgPixelFormat.describe(
+            pixelFormatProp = "yuv420p10",
+            hwPixelFormatProp = null,
+            hwRequested = false,
+            videoFormatProp = "hevc",
+        )
+        assertEquals(HlgPixelFormat.PropState.NOT_REQUESTED, notRequested.hwState)
+        assertEquals("yuv420p10", notRequested.resolved)
     }
 }

@@ -196,6 +196,8 @@ libs/
 # Android 源代码中的 mpv 包不应被忽略
 !android/app/src/main/java/com/iptv/scanner/editor/pro/mpv/
 !android/app/src/main/java/is/xyz/mpv/
+# Android mpv 相关单测目录同样需要纳入版本管理
+!android/app/src/test/java/com/iptv/scanner/editor/pro/mpv/
 
 # 日志文件
 *.log

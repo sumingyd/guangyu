@@ -466,21 +466,33 @@ internal fun AppViewModel.setHlgInferMode(mode: String) {
 }
 
 /**
- * 读取 HLG 推断用的像素格式。
+ * 读取 HLG 推断用的像素格式（保留原始值与属性状态）。
  *
  * 硬解时 `video-params/pixelformat` 只返回 `mediacodec`，位深在
  * `video-params/hw-pixelformat`（mpv v0.42.0 的底层硬解格式，如 p010/nv12）。
  * 只有主格式是 mediacodec 时才多读一次，软件格式保持原路径。
+ *
+ * `mediacodec` 是编解码器名而不是像素格式：hw-pixelformat 也拿不到时按未知处理，
+ * 位深为 0，不再拿它去算位深。
  */
-private fun resolveHlgPixelFormat(mpv: Player): String = runCatching {
+private fun resolveHlgPixelFormat(mpv: Player): HlgPixelFormat.Source = runCatching {
     val primary = mpv.getPropertyString("video-params/pixelformat")
-    val hardware = if (primary?.trim()?.lowercase() == "mediacodec") {
+    val hwRequested = primary?.trim()?.lowercase() == "mediacodec"
+    val hardware = if (hwRequested) {
         mpv.getPropertyString("video-params/hw-pixelformat")
     } else {
         null
     }
-    HlgPixelFormat.resolve(primary, hardware, mpv.getPropertyString("video-format"))
-}.getOrDefault("")
+    HlgPixelFormat.describe(primary, hardware, hwRequested, mpv.getPropertyString("video-format"))
+}.getOrDefault(
+    HlgPixelFormat.Source(
+        pixelRaw = null,
+        hwRaw = null,
+        pixelState = HlgPixelFormat.PropState.UNAVAILABLE,
+        hwState = HlgPixelFormat.PropState.NOT_REQUESTED,
+        resolved = "",
+    )
+)
 
 /**
  * HLG 自动推断：规则在共享 Python（utils/color_tags.py），Kotlin 只拿结论。
@@ -500,7 +512,8 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
     val t0 = SystemClock.elapsedRealtime()
     // video-format 是编码名（hevc/h264），位深要看 video-params/pixelformat；
     // mediacodec 硬解时再退到 video-params/hw-pixelformat
-    val pixelFormat = resolveHlgPixelFormat(mpv)
+    val pixelSource = resolveHlgPixelFormat(mpv)
+    val pixelFormat = pixelSource.resolved
     val bitDepth = HlgPixelFormat.bitDepth(pixelFormat)
     val mode = com.iptv.scanner.editor.pro.player.normalizeHlgInferMode(_hlgInferMode.value)
     val override = currentHlgInferOverride ?: ""
@@ -531,6 +544,10 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
     val seq = mpvLoadSeq(mpv)
     val url = mpvPathForCurrentFile(mpv, seq)
     Log.i(AppViewModel.TAG, "HLG 推断: 缓存未命中，转后台计算 key=$key fileLoadSeq=$seq")
+    TraceLog.event(
+        "hdr",
+        "HLG 像素格式 原始值 ${pixelSource.logText()} fileLoadSeq=$seq"
+    )
     TraceLog.event(
         "hdr",
         "HLG 推断 缓存未命中 key=$key fileLoadSeq=$seq prim=$prim cm=$cm gamma=$gamma " +
@@ -1056,7 +1073,8 @@ internal fun AppViewModel.applyVideoEnhancementsOnFileLoaded() {
     val mpv = this.mpv
     if (!mpv.fileLoaded.value) return
     val prefs = userPrefs
-    val currentVo = try { mpv.getPropertyString("vo") ?: "" } catch (_: Throwable) { "" }
+    // 渲染路径用缓存值判断：主线程同步 getPropertyString("vo") 会等 mpv 核心锁
+    val currentVo = mpv.currentVo()
     // 直写 Surface 播放不支持 vf；不能静默跳过，否则面板仍显示「已开启」
     if (currentVo == "mediacodec_embed") {
         onEnhancementsSkippedOnEmbed(prefs.getVideoMcStrength(), prefs.getVideoSrDetail())
@@ -1300,7 +1318,7 @@ private fun AppViewModel.detectHlgOnEmbed(mpv: Player) {
     val cm = runCatching {
         (mpv.getPropertyString("video-params/colormatrix") ?: "").lowercase()
     }.getOrDefault("")
-    val pixelFormat = resolveHlgPixelFormat(mpv)
+    val pixelFormat = resolveHlgPixelFormat(mpv).resolved
     val obj = runCatching {
         val raw = com.chaquo.python.Python.getInstance()
             .getModule("android_bridge")

@@ -1,0 +1,213 @@
+package com.iptv.scanner.editor.pro.mpv
+
+import android.os.Looper
+import android.util.Log
+import com.iptv.scanner.editor.pro.BuildConfig
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
+import `is`.xyz.mpv.MPVLib
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 可替换的任务调度器。
+ *
+ * 生产用单线程 [ScheduledThreadPoolExecutor]（线程名 mpv-io）；单测用手动队列，
+ * 以便确定性地验证「提交顺序」「代次过期丢弃」「连续换台只执行最新」。
+ */
+internal interface MpvTaskScheduler {
+    fun execute(task: Runnable)
+    fun schedule(delayMs: Long, task: Runnable)
+}
+
+/**
+ * 播放链路唯一的 mpv I/O 串行执行器。
+ *
+ * 规则：主线程不再同步调用 `MPVLib.getProperty* / setProperty* / command`。
+ * 所有会等 mpv 核心锁的调用都投递到这里，按提交顺序串行执行
+ * （pre-load → loadfile → pause → 滤镜挂载/校验），主线程只接收结果并更新 UI。
+ *
+ * 同时提供 debug 构建下的「主线程违规调用」守卫：任何仍然从主线程进来的
+ * 同步调用都会记一条 `[mpv-main-violation]` + 调用栈（全局限量，避免刷屏），
+ * 下一份现场日志据此抓漏网调用。
+ */
+internal class MpvIo(
+    private val scheduler: MpvTaskScheduler,
+    private val mainThreadProbe: () -> Boolean = { false },
+    private val violationSink: (String) -> Unit = {},
+    private val guardEnabled: Boolean = false,
+) {
+    private val violationTotal = AtomicInteger()
+    private val violationPerApi = ConcurrentHashMap<String, AtomicInteger>()
+
+    fun isOnMainThread(): Boolean = try {
+        mainThreadProbe()
+    } catch (_: Throwable) {
+        false
+    }
+
+    /**
+     * 主线程违规守卫。只报「当前确实在主线程」的同步 mpv 调用；
+     * 全局最多 [MAX_VIOLATIONS] 条、每个 API 最多 [MAX_PER_API] 条，
+     * 保证漏网调用被记录但不会刷满 app.log。
+     */
+    fun checkThread(api: String) {
+        if (!guardEnabled) return
+        if (!isOnMainThread()) return
+        if (violationTotal.get() >= MAX_VIOLATIONS) return
+        val perApi = violationPerApi.computeIfAbsent(api) { AtomicInteger() }
+        if (perApi.get() >= MAX_PER_API) return
+        perApi.incrementAndGet()
+        val seq = violationTotal.incrementAndGet()
+        val frames = Thread.currentThread().stackTrace
+            .dropWhile { it.className.contains("MpvIo") }
+            .take(MAX_STACK_FRAMES)
+            .joinToString("\n") { "    at $it" }
+        violationSink(
+            "[mpv-main-violation] api=$api thread=${Thread.currentThread().name} " +
+                "n=$seq/$MAX_VIOLATIONS\n$frames"
+        )
+    }
+
+    /** 无代次语义的投递（滤镜、音量、字幕等）。 */
+    fun enqueue(block: () -> Unit) = submit(null, null, block)
+
+    /**
+     * 投递到 mpv-io。带 [gen] + [currentGen] 时，执行前再校验一次代次，
+     * 已被更新换台取代的任务直接丢弃（与原来的 pre-load 队列语义一致）。
+     */
+    fun submit(gen: Long?, currentGen: (() -> Long)?, block: () -> Unit) {
+        scheduler.execute {
+            if (gen != null && currentGen != null && currentGen() != gen) return@execute
+            runGuarded(block)
+        }
+    }
+
+    /** 延迟投递（滤镜 1.5s 复查等），仍在 mpv-io 线程上按到期顺序执行。 */
+    fun schedule(delayMs: Long, gen: Long?, currentGen: (() -> Long)?, block: () -> Unit) {
+        scheduler.schedule(delayMs) {
+            if (gen != null && currentGen != null && currentGen() != gen) return@schedule
+            runGuarded(block)
+        }
+    }
+
+    private fun runGuarded(block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            // 任务失败不能拖垮执行器；日志本身也可能在单测环境不可用
+            runCatching { Log.w(TAG, "mpv-io task failed: ${t.message}", t) }
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // 同步原语：只允许在 mpv-io 线程调用，主线程调用会被守卫记录。
+    // -----------------------------------------------------------------
+    fun command(args: Array<out String>) {
+        checkThread("command")
+        MPVLib.command(args)
+    }
+
+    fun observeProperty(name: String, format: Int) {
+        checkThread("observeProperty")
+        MPVLib.observeProperty(name, format)
+    }
+
+    fun getString(name: String): String? {
+        checkThread("getPropertyString")
+        return MPVLib.getPropertyString(name)
+    }
+
+    fun getInt(name: String): Int? {
+        checkThread("getPropertyInt")
+        return MPVLib.getPropertyInt(name)
+    }
+
+    fun getDouble(name: String): Double? {
+        checkThread("getPropertyDouble")
+        return MPVLib.getPropertyDouble(name)
+    }
+
+    fun getBoolean(name: String): Boolean? {
+        checkThread("getPropertyBoolean")
+        return MPVLib.getPropertyBoolean(name)
+    }
+
+    fun setString(name: String, value: String) {
+        checkThread("setPropertyString")
+        MPVLib.setPropertyString(name, value)
+    }
+
+    fun setInt(name: String, value: Int) {
+        checkThread("setPropertyInt")
+        MPVLib.setPropertyInt(name, value)
+    }
+
+    fun setDouble(name: String, value: Double) {
+        checkThread("setPropertyDouble")
+        MPVLib.setPropertyDouble(name, value)
+    }
+
+    fun setBoolean(name: String, value: Boolean) {
+        checkThread("setPropertyBoolean")
+        MPVLib.setPropertyBoolean(name, value)
+    }
+
+    companion object {
+        private const val TAG = "MpvIo"
+        private const val MAX_VIOLATIONS = 20
+        private const val MAX_PER_API = 3
+        private const val MAX_STACK_FRAMES = 14
+
+        private val productionScheduler = object : MpvTaskScheduler {
+            private val executor: ScheduledExecutorService =
+                ScheduledThreadPoolExecutor(1) { runnable ->
+                    Thread(runnable, "mpv-io").apply { isDaemon = true }
+                }
+
+            override fun execute(task: Runnable) = executor.execute(task)
+
+            override fun schedule(delayMs: Long, task: Runnable) {
+                executor.schedule(task, delayMs, TimeUnit.MILLISECONDS)
+            }
+        }
+
+        private fun defaultMainThreadProbe(): Boolean {
+            val looper = Looper.myLooper() ?: return false
+            return looper == Looper.getMainLooper()
+        }
+
+        private fun defaultViolationSink(text: String) {
+            Log.w(TAG, text)
+            TraceLog.warn("mpv-main-violation", text)
+        }
+
+        val shared = MpvIo(
+            scheduler = productionScheduler,
+            mainThreadProbe = ::defaultMainThreadProbe,
+            violationSink = ::defaultViolationSink,
+            guardEnabled = BuildConfig.DEBUG,
+        )
+
+        fun enqueue(block: () -> Unit) = shared.enqueue(block)
+
+        fun submit(gen: Long?, currentGen: (() -> Long)?, block: () -> Unit) =
+            shared.submit(gen, currentGen, block)
+
+        fun schedule(delayMs: Long, gen: Long?, currentGen: (() -> Long)?, block: () -> Unit) =
+            shared.schedule(delayMs, gen, currentGen, block)
+
+        fun command(args: Array<out String>) = shared.command(args)
+        fun observeProperty(name: String, format: Int) = shared.observeProperty(name, format)
+        fun getString(name: String): String? = shared.getString(name)
+        fun getInt(name: String): Int? = shared.getInt(name)
+        fun getDouble(name: String): Double? = shared.getDouble(name)
+        fun getBoolean(name: String): Boolean? = shared.getBoolean(name)
+        fun setString(name: String, value: String) = shared.setString(name, value)
+        fun setInt(name: String, value: Int) = shared.setInt(name, value)
+        fun setDouble(name: String, value: Double) = shared.setDouble(name, value)
+        fun setBoolean(name: String, value: Boolean) = shared.setBoolean(name, value)
+    }
+}

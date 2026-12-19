@@ -37,4 +37,7 @@ interface MpvControllerHost {
 
     /** 滤镜挂载后回读 vf / hwdec-current 的结果，用于消除「面板显示已开启但实际没挂上」 */
     fun notifyFilterApplyChecked(check: FilterApplyCheck)
+
+    /** 当前换台代次，仅用于把滤镜校验/loadfile 日志与具体换台关联 */
+    fun currentSwitchGeneration(): Long
 }

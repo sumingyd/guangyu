@@ -13,6 +13,35 @@ package com.iptv.scanner.editor.pro.player
  */
 object HlgPixelFormat {
 
+    /** 属性读取结果的原始状态，用于区分「属性不可用」和「读到空值」。 */
+    enum class PropState(val logName: String) {
+        OK("ok"),
+        EMPTY("empty"),
+        UNAVAILABLE("unavailable"),
+        NOT_REQUESTED("not-requested"),
+    }
+
+    /**
+     * 一次像素格式解析的完整现场。
+     *
+     * [pixelRaw] / [hwRaw] 为 `getPropertyString` 的原始返回（null 表示读取失败或属性不存在），
+     * 日志里必须保留原样，不能再把 `mediacodec` 当成像素格式。
+     */
+    data class Source(
+        val pixelRaw: String?,
+        val hwRaw: String?,
+        val pixelState: PropState,
+        val hwState: PropState,
+        val resolved: String,
+    ) {
+        fun logText(): String {
+            val pixel = pixelRaw?.let { "'$it'" } ?: "<null>"
+            val hw = hwRaw?.let { "'$it'" } ?: "<null>"
+            return "pixel=$pixel(${pixelState.logName}) hwPixel=$hw(${hwState.logName}) " +
+                "fmt='$resolved' bit=${bitDepth(resolved)}"
+        }
+    }
+
     /** 明确给出位深的常见格式（无后缀，正则认不出）。 */
     private val PIXFMT_DEPTH = mapOf(
         "nv12" to 8, "nv21" to 8, "yuv420p" to 8, "yuv422p" to 8, "yuv444p" to 8,
@@ -35,7 +64,9 @@ object HlgPixelFormat {
     /**
      * 硬解时 `video-params/pixelformat` 只返回 `mediacodec`，位深要看
      * `video-params/hw-pixelformat`（mpv 文档中的底层硬解像素格式，如 p010/nv12）。
-     * 软件格式仍优先用 `video-params/pixelformat`，避免被底层格式覆盖。
+     *
+     * 关键：`mediacodec` 是编解码器名，不是像素格式。hw-pixelformat 也拿不到时
+     * 返回空串（位深按未知 = 0 处理），绝不把 `mediacodec` 当格式去算位深。
      */
     fun resolve(
         pixelFormatProp: String?,
@@ -46,8 +77,39 @@ object HlgPixelFormat {
         val hwPixel = (hwPixelFormatProp ?: "").trim().lowercase()
         if (pixel.isNotEmpty() && pixel != "mediacodec") return pixel
         if (hwPixel.isNotEmpty()) return hwPixel
-        if (pixel.isNotEmpty()) return pixel
+        if (pixel.isNotEmpty()) return ""
         return (videoFormatProp ?: "").trim().lowercase()
+    }
+
+    /**
+     * 解析并保留原始值/属性状态，供日志区分「属性不可用」与「读到空值」。
+     *
+     * @param hwRequested 是否真的发起了 hw-pixelformat 读取（仅主格式为 mediacodec 时才读）
+     */
+    fun describe(
+        pixelFormatProp: String?,
+        hwPixelFormatProp: String?,
+        hwRequested: Boolean,
+        videoFormatProp: String?,
+    ): Source {
+        val pixelState = when {
+            pixelFormatProp == null -> PropState.UNAVAILABLE
+            pixelFormatProp.isBlank() -> PropState.EMPTY
+            else -> PropState.OK
+        }
+        val hwState = when {
+            !hwRequested -> PropState.NOT_REQUESTED
+            hwPixelFormatProp == null -> PropState.UNAVAILABLE
+            hwPixelFormatProp.isBlank() -> PropState.EMPTY
+            else -> PropState.OK
+        }
+        return Source(
+            pixelRaw = pixelFormatProp,
+            hwRaw = hwPixelFormatProp,
+            pixelState = pixelState,
+            hwState = hwState,
+            resolved = resolve(pixelFormatProp, hwPixelFormatProp, videoFormatProp),
+        )
     }
 
     /** 从像素格式推断位深；认不出返回 0（不猜），与 Python 行为一致。 */

@@ -332,19 +332,22 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         // 让 attach 具备幂等性。
         MPVLib.removeObserver(this)
         MPVLib.addObserver(this)
-        try {
-            MPVLib.observeProperty("chapter", MPVLib.MpvFormat.MPV_FORMAT_INT64)
-            MPVLib.observeProperty("chapter-count", MPVLib.MpvFormat.MPV_FORMAT_INT64)
-            MPVLib.observeProperty("width", MPVLib.MpvFormat.MPV_FORMAT_INT64)
-            MPVLib.observeProperty("height", MPVLib.MpvFormat.MPV_FORMAT_INT64)
-            MPVLib.observeProperty("speed", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
-            MPVLib.observeProperty("path", MPVLib.MpvFormat.MPV_FORMAT_STRING)
-            MPVLib.observeProperty("sub-visibility", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
-            MPVLib.observeProperty("hwdec-current", MPVLib.MpvFormat.MPV_FORMAT_STRING)
-            // 自动帧率：内容帧率变化时重新投票（直播/点播开关在设置里）
-            MPVLib.observeProperty("container-fps", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
-        } catch (e: Throwable) {
-            Log.w(TAG, "observeProperty failed: ${e.message}")
+        // observeProperty 是同步 JNI：投到 mpv-io 注册，主线程不碰 mpv 核心锁
+        MpvIo.enqueue {
+            try {
+                MpvIo.observeProperty("chapter", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+                MpvIo.observeProperty("chapter-count", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+                MpvIo.observeProperty("width", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+                MpvIo.observeProperty("height", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+                MpvIo.observeProperty("speed", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+                MpvIo.observeProperty("path", MPVLib.MpvFormat.MPV_FORMAT_STRING)
+                MpvIo.observeProperty("sub-visibility", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+                MpvIo.observeProperty("hwdec-current", MPVLib.MpvFormat.MPV_FORMAT_STRING)
+                // 自动帧率：内容帧率变化时重新投票（直播/点播开关在设置里）
+                MpvIo.observeProperty("container-fps", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+            } catch (e: Throwable) {
+                Log.w(TAG, "observeProperty failed: ${e.message}")
+            }
         }
 
         try {
@@ -361,30 +364,35 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
             Log.w(TAG, "attach: read hwdec blacklist failed: ${e.message}")
         }
 
-        try {
-            val currentPause = MPVLib.getPropertyBoolean("pause") ?: true
-            _paused.value = currentPause
-            Log.i(TAG, "attach: synced pause state from mpv: $currentPause")
-        } catch (e: Throwable) {
-            Log.w(TAG, "attach: sync pause state failed: ${e.message}")
+        // pause 状态回读是同步 JNI：放到 mpv-io，读到后回写 StateFlow（线程安全）
+        MpvIo.enqueue {
+            try {
+                val currentPause = MpvIo.getBoolean("pause") ?: true
+                _paused.value = currentPause
+                Log.i(TAG, "attach: synced pause state from mpv: $currentPause")
+            } catch (e: Throwable) {
+                Log.w(TAG, "attach: sync pause state failed: ${e.message}")
+            }
         }
 
         videoEqController.setDeinterlace(UserPrefs.getInstance().getDeinterlace())
 
         view.onInstanceRecreated = {
             Log.i(TAG, "onInstanceRecreated: re-observing properties after mpv core re-creation")
-            try {
-                MPVLib.observeProperty("chapter", MPVLib.MpvFormat.MPV_FORMAT_INT64)
-                MPVLib.observeProperty("chapter-count", MPVLib.MpvFormat.MPV_FORMAT_INT64)
-                MPVLib.observeProperty("width", MPVLib.MpvFormat.MPV_FORMAT_INT64)
-                MPVLib.observeProperty("height", MPVLib.MpvFormat.MPV_FORMAT_INT64)
-                MPVLib.observeProperty("speed", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
-                MPVLib.observeProperty("path", MPVLib.MpvFormat.MPV_FORMAT_STRING)
-                MPVLib.observeProperty("sub-visibility", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
-                MPVLib.observeProperty("hwdec-current", MPVLib.MpvFormat.MPV_FORMAT_STRING)
-                MPVLib.observeProperty("container-fps", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
-            } catch (e: Throwable) {
-                Log.w(TAG, "onInstanceRecreated: observeProperty failed: ${e.message}")
+            MpvIo.enqueue {
+                try {
+                    MpvIo.observeProperty("chapter", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+                    MpvIo.observeProperty("chapter-count", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+                    MpvIo.observeProperty("width", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+                    MpvIo.observeProperty("height", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+                    MpvIo.observeProperty("speed", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+                    MpvIo.observeProperty("path", MPVLib.MpvFormat.MPV_FORMAT_STRING)
+                    MpvIo.observeProperty("sub-visibility", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+                    MpvIo.observeProperty("hwdec-current", MPVLib.MpvFormat.MPV_FORMAT_STRING)
+                    MpvIo.observeProperty("container-fps", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "onInstanceRecreated: observeProperty failed: ${e.message}")
+                }
             }
             videoEqController.setDeinterlace(UserPrefs.getInstance().getDeinterlace())
         }
@@ -518,10 +526,17 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         _renderPathReason.value = null
         // houdini 转译层（x86 模拟器）强制软解：硬解码器 teardown 会 SIGSEGV
         val effectiveHwdec = MPVView.sanitizeHwdec(hwdec, vo)
-        postOnUiThread {
+        // hwdec 是同步 JNI：先投到 mpv-io 写，再回主线程做 Surface 重建/重挂，
+        // 既保证「先写 hwdec 再重建」的顺序，又不让主线程等 mpv 核心锁。
+        MpvIo.enqueue {
             try {
-                MPVLib.setPropertyString("hwdec", effectiveHwdec)
+                MpvIo.setString("hwdec", effectiveHwdec)
                 _hwdecCache = effectiveHwdec
+            } catch (e: Throwable) {
+                Log.w(TAG, "setVoAndHwdec: set hwdec failed: ${e.message}")
+            }
+            postOnUiThread {
+            try {
                 // 立刻把新 hwdec 记进会话标记：硬解在一些车机上切换后几百毫秒内就会
                 // SIGSEGV，等到 file-loaded 再写就来不及，下次启动会误判成「软解崩的」，
                 // 于是又用崩溃值启动一次、多崩一轮才进黑名单。
@@ -543,23 +558,32 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     return@postOnUiThread
                 }
 
-                val path = MPVLib.getPropertyString("path")
-                // 保守处理换台时序：抑制标记，或已有新的 loadfile 在途时，
-                // 都不对旧 URL 二次 loadfile，交给随后的 playFile 一次性加载新 URL。
+                // path 回读 / 旧 URL 重载同样不在主线程做：投递到 mpv-io 串行队列
                 val suppressed = voReloadSuppressed
-                val superseded = playbackController.switchingChannel &&
-                        playbackController.pendingLoadUrl.isNotEmpty() &&
-                        playbackController.pendingLoadUrl != path
-                if (suppressed || superseded) {
-                    Log.i(TAG, "setVoAndHwdec: 换台在途，跳过对旧 URL 的重载 (path=$path, pending=${playbackController.pendingLoadUrl})")
-                } else if (path != null && path.isNotEmpty()) {
-                    MPVLib.command(arrayOf("loadfile", path))
-                    MPVLib.setPropertyBoolean("pause", false)
+                val pendingUrl = playbackController.pendingLoadUrl
+                MpvIo.enqueue {
+                    try {
+                        val path = try { MpvIo.getString("path") } catch (_: Throwable) { null }
+                        // 保守处理换台时序：抑制标记，或已有新的 loadfile 在途时，
+                        // 都不对旧 URL 二次 loadfile，交给随后的 playFile 一次性加载新 URL。
+                        val superseded = playbackController.switchingChannel &&
+                                pendingUrl.isNotEmpty() &&
+                                pendingUrl != path
+                        if (suppressed || superseded) {
+                            Log.i(TAG, "setVoAndHwdec: 换台在途，跳过对旧 URL 的重载 (path=$path, pending=$pendingUrl)")
+                        } else if (path != null && path.isNotEmpty()) {
+                            MpvIo.command(arrayOf("loadfile", path))
+                            MpvIo.setBoolean("pause", false)
+                        }
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "setVoAndHwdec: reload old url failed: ${e.message}")
+                    }
                 }
                 Log.i(TAG, "setVoAndHwdec: vo=$vo, hwdec=$hwdec, hasFile=$hasFile")
                 Log.i(TAG, "diagnostic: ${mpvView?.getDiagnosticInfo()}")
             } catch (e: Throwable) {
                 Log.e(TAG, "setVoAndHwdec failed", e)
+            }
             }
         }
         return if (hasFile) "reloaded" else null
@@ -585,9 +609,9 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         _hwdecCache = effective
         Log.w(TAG, "retryHardwareDecode: trigger=$trigger, retry=$hwdecRetryCount, desired=$desired, effective=$effective")
         if (effective == "no") return
-        postOnUiThread {
+        MpvIo.enqueue {
             try {
-                MPVLib.setPropertyString("hwdec", effective)
+                MpvIo.setString("hwdec", effective)
             } catch (e: Throwable) {
                 Log.w(TAG, "retryHardwareDecode: set hwdec failed: ${e.message}")
             }
@@ -1198,9 +1222,14 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         Log.w(TAG, "vo auto-fallback: ${reason}, vo=gpu, hwdec=$fallbackHwdec")
         TraceLog.warn("render", "默认渲染路径回退: ${reason} -> vo=gpu hwdec=$fallbackHwdec")
         suppressFileError()
-        postOnUiThread {
+        MpvIo.enqueue {
             try {
-                MPVLib.setPropertyString("hwdec", fallbackHwdec)
+                MpvIo.setString("hwdec", fallbackHwdec)
+            } catch (e: Throwable) {
+                Log.w(TAG, "vo auto-fallback: set hwdec failed: ${e.message}")
+            }
+            postOnUiThread {
+            try {
                 // arm32 电视运行中切 vo 必崩：只落盘，下次启动以 gpu + 软解 起播
                 if (isTvEmbedDevice()) {
                     try {
@@ -1215,14 +1244,16 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 val rebuilt = rebuildWithVo("gpu", fallbackHwdec)
                 if (!rebuilt) {
                     mpvView?.reattachSurfaceWithVo("gpu")
-                    val path = try { MPVLib.getPropertyString("path") } catch (_: Throwable) { null }
-                    if (!path.isNullOrEmpty()) mpvView?.playFile(path)
+                    // 用已记录的上一次加载 URL 重放，避免主线程再同步读 mpv 的 path
+                    val path = playbackController.lastLoadedUrl
+                    if (path.isNotEmpty()) mpvView?.playFile(path)
                 }
                 Log.i(TAG, "vo auto-fallback applied: vo=gpu, hwdec=$fallbackHwdec, rebuilt=$rebuilt")
             } catch (e: Throwable) {
                 Log.e(TAG, "vo auto-fallback apply failed", e)
             }
             onVoAutoFallback?.invoke("gpu")
+            }
         }
         clearSuppressFileError(1500)
         return true
@@ -1301,20 +1332,27 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         _hwdecCache = "no"
         _actualVo.value = "gpu"
         suppressFileError()
-        postOnUiThread {
+        MpvIo.enqueue {
             try {
-                MPVLib.setPropertyString("hwdec", "no")
+                MpvIo.setString("hwdec", "no")
+            } catch (e: Throwable) {
+                Log.w(TAG, "embed hwdec failure: set hwdec failed: ${e.message}")
+            }
+            postOnUiThread {
+            try {
                 // 不在运行中重建 MPVView：销毁旧 View 会在 MTK/arm32 上触发
                 // vo_mediacodec_embed preinit 断言（WinID=0）直接 SIGABRT。
                 // 改用“原地 detach → vo=null → attach → vo=gpu”并重放当前 URL。
                 mpvView?.reattachSurfaceWithVo("gpu")
-                val path = try { MPVLib.getPropertyString("path") } catch (_: Throwable) { null }
-                if (!path.isNullOrEmpty()) mpvView?.playFile(path)
+                // 用已记录的上一次加载 URL 重放，避免主线程再同步读 mpv 的 path
+                val path = playbackController.lastLoadedUrl
+                if (path.isNotEmpty()) mpvView?.playFile(path)
                 Log.i(TAG, "embed hwdec failure: fallback applied, vo=gpu, hwdec=no, replay=$path")
             } catch (e: Throwable) {
                 Log.e(TAG, "embed hwdec failure: apply failed", e)
             }
             onVoAutoFallback?.invoke("gpu")
+            }
         }
         clearSuppressFileError(1500)
     }
@@ -1355,7 +1393,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     private fun applyVoSwitch(vo: String, hwdec: String) {
         try {
             if (hwdec != _hwdecCache) {
-                MPVLib.setPropertyString("hwdec", hwdec)
+                MpvIo.enqueue { MpvIo.setString("hwdec", hwdec) }
                 _hwdecCache = hwdec
             }
             if (_voCache != vo || mpvView == null) {
@@ -1597,6 +1635,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         onFilterApplyCheck?.invoke(check)
     }
 
+    override fun currentSwitchGeneration(): Long = playbackController.switchGeneration
+
     /**
      * 硬解失败后的会话级降级。
      *
@@ -1605,27 +1645,24 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
      * 并同步到 MPVView 的会话覆盖值，后续换台不再使用硬解。
      */
     private fun degradeHwdecOnLoadFailure() {
-        try {
-            // 用 hwdec-current（实际生效值）判断：hwdec 是“期望值”，
-            // 在已被降级/被黑名单接管时仍是 auto-copy，会导致降级逻辑重复执行。
-            val current = try { MPVLib.getPropertyString("hwdec-current") } catch (_: Throwable) { null }
-                ?: MPVLib.getPropertyString("hwdec") ?: ""
-            if (current.isEmpty() || current == "no") return
-            consecutiveLoadFailures++
-            Log.w(TAG, "playback failure #$consecutiveLoadFailures (hwdec-current=$current)")
-            if (consecutiveLoadFailures < 2) return
-            consecutiveLoadFailures = 0
-            MPVView.forceSoftwareDecodeForSession("repeated playback failures with hwdec-current=$current")
-            postOnUiThread {
-                try {
-                    MPVLib.setPropertyString("hwdec", "no")
-                    _hwdecCache = "no"
-                } catch (e: Throwable) {
-                    Log.w(TAG, "degrade hwdec runtime apply failed: ${e.message}")
-                }
+        // 读 hwdec-current / 写 hwdec 都是同步 JNI，全部放到 mpv-io，避免主线程等核心锁
+        MpvIo.enqueue {
+            try {
+                // 用 hwdec-current（实际生效值）判断：hwdec 是“期望值”，
+                // 在已被降级/被黑名单接管时仍是 auto-copy，会导致降级逻辑重复执行。
+                val current = try { MpvIo.getString("hwdec-current") } catch (_: Throwable) { null }
+                    ?: MpvIo.getString("hwdec") ?: ""
+                if (current.isEmpty() || current == "no") return@enqueue
+                consecutiveLoadFailures++
+                Log.w(TAG, "playback failure #$consecutiveLoadFailures (hwdec-current=$current)")
+                if (consecutiveLoadFailures < 2) return@enqueue
+                consecutiveLoadFailures = 0
+                MPVView.forceSoftwareDecodeForSession("repeated playback failures with hwdec-current=$current")
+                MpvIo.setString("hwdec", "no")
+                _hwdecCache = "no"
+            } catch (e: Throwable) {
+                Log.w(TAG, "degrade hwdec runtime apply failed: ${e.message}")
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "degradeHwdecOnLoadFailure failed: ${e.message}")
         }
     }
 
@@ -1796,32 +1833,38 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
 
     // -----------------------------------------------------------------
     // 通用 API
+    //
+    // 规则：主线程不碰 MPVLib。写操作/命令一律投递到 mpv-io 串行执行器；
+    // 读操作只能从后台线程发起（主线程调用会被 MpvIo 守卫记 [mpv-main-violation]）。
     // -----------------------------------------------------------------
     override fun setPropertyString(name: String, value: String) =
-        postOnUiThread { MPVLib.setPropertyString(name, value) }
+        MpvIo.enqueue { MpvIo.setString(name, value) }
 
     override fun setPropertyInt(name: String, value: Int) =
-        postOnUiThread { MPVLib.setPropertyInt(name, value) }
+        MpvIo.enqueue { MpvIo.setInt(name, value) }
 
     override fun setPropertyDouble(name: String, value: Double) =
-        postOnUiThread { MPVLib.setPropertyDouble(name, value) }
+        MpvIo.enqueue { MpvIo.setDouble(name, value) }
 
     override fun setPropertyBoolean(name: String, value: Boolean) =
-        postOnUiThread { MPVLib.setPropertyBoolean(name, value) }
+        MpvIo.enqueue { MpvIo.setBoolean(name, value) }
 
     override fun getPropertyString(name: String): String? =
-        if (mpvView != null) { try { MPVLib.getPropertyString(name) } catch (e: Throwable) { null } } else null
+        if (mpvView != null) { try { MpvIo.getString(name) } catch (e: Throwable) { null } } else null
 
     override fun getPropertyInt(name: String): Int? =
-        if (mpvView != null) { try { MPVLib.getPropertyInt(name) } catch (e: Throwable) { null } } else null
+        if (mpvView != null) { try { MpvIo.getInt(name) } catch (e: Throwable) { null } } else null
 
     override fun getPropertyDouble(name: String): Double? =
-        if (mpvView != null) { try { MPVLib.getPropertyDouble(name) } catch (e: Throwable) { null } } else null
+        if (mpvView != null) { try { MpvIo.getDouble(name) } catch (e: Throwable) { null } } else null
 
     override fun getPropertyBoolean(name: String): Boolean? =
-        if (mpvView != null) { try { MPVLib.getPropertyBoolean(name) } catch (e: Throwable) { null } } else null
+        if (mpvView != null) { try { MpvIo.getBoolean(name) } catch (e: Throwable) { null } } else null
 
-    override fun command(args: Array<String>) = postOnUiThread { MPVLib.command(args) }
+    override fun command(args: Array<String>) = MpvIo.enqueue { MpvIo.command(args) }
+
+    /** 渲染路径缓存值（不读 mpv，主线程安全） */
+    override fun currentVo(): String = _voCache
 
     // -----------------------------------------------------------------
     // 媒体信息

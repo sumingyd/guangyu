@@ -189,6 +189,14 @@ interface MpvSpecificPlayer {
     fun setPropertyDouble(name: String, value: Double) {}
     fun setPropertyBoolean(name: String, value: Boolean) {}
     fun command(args: Array<String>) {}
+
+    /**
+     * 当前渲染路径（vo）的缓存值。
+     *
+     * 只读内存缓存、不触发同步 JNI，主线程可以安全调用；用于替代
+     * `getPropertyString("vo")` 这类会让主线程等 mpv 核心锁的读取。
+     */
+    fun currentVo(): String = ""
 }
 
 interface Player : BasicPlayer, VideoEqPlayer, AudioEqPlayer, AdvancedPlayer, MpvSpecificPlayer

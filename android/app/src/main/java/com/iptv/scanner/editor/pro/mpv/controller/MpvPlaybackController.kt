@@ -2,16 +2,15 @@ package com.iptv.scanner.editor.pro.mpv.controller
 
 import android.os.SystemClock
 import android.util.Log
-import `is`.xyz.mpv.MPVLib
 import com.iptv.scanner.editor.pro.data.UserPrefs
 import com.iptv.scanner.editor.pro.data.store.formatHttpHeaderFields
 import com.iptv.scanner.editor.pro.data.store.isValidHttpProxy
 import com.iptv.scanner.editor.pro.diagnostics.TraceLog
+import com.iptv.scanner.editor.pro.mpv.MpvIo
 import com.iptv.scanner.editor.pro.mpv.MpvProtocolConstants
 import com.iptv.scanner.editor.pro.mpv.SwitchPerf
 import com.iptv.scanner.editor.pro.player.FccHelper
 import com.iptv.scanner.editor.pro.player.StreamGuardBridge
-import java.util.concurrent.Executors
 
 /**
  * 播放控制子控制器：playFile/stop/pause/seek/volume/mute/speed/音轨字幕切换/章节/AB循环/逐帧。
@@ -50,18 +49,6 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         private set
 
     /**
-     * pre-load 任务专用单线程：setupProtocolOptions 里的同步 MPVLib.setPropertyString
-     * 全部从这里执行，主线程只负责发起和接收结果。
-     */
-    private val preLoadExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "mpv-preload").apply { isDaemon = true }
-    }
-
-    private val preLoadQueue = SerialPreLoadQueue(preLoadExecutor) { gen ->
-        switchGeneration == gen
-    }
-
-    /**
      * 旧换台任务在属性写入之间发现代次已变化时抛出，直接放弃后续写入与 loadfile。
      */
     private class SwitchSupersededException : RuntimeException()
@@ -87,71 +74,62 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         loadingUrl = url
         pendingLoadUrl = url
         switchingChannel = true
-        host.postOnUiThread {
-            if (switchGeneration != gen) {
-                Log.i(TAG, "playFile: skipped, superseded (gen=$gen, now=$switchGeneration, this=$url)")
-                return@postOnUiThread
-            }
+        // 主线程只做状态登记；pre-load → loadfile → pause 全部在 mpv-io 串行执行。
+        MpvIo.submit(gen, { switchGeneration }) {
             val needPreStopSnapshot = needPreStop
             val fileLoadedSnapshot = host.isFileLoaded()
-            preLoadQueue.submit(gen) { currentGen ->
-                val preLoadStart = SystemClock.elapsedRealtime()
-                try {
-                    if (needPreStopSnapshot) {
-                        try {
-                            MPVLib.command(arrayOf("stop"))
-                            MPVLib.command(arrayOf("playlist-clear"))
-                            Log.i(TAG, "playFile: pre-stop + playlist-clear (recovering from error)")
-                        } catch (e: Throwable) {
-                            Log.w(TAG, "playFile: pre-stop failed: ${e.message}")
-                        }
-                        needPreStop = false
+            val preLoadStart = SystemClock.elapsedRealtime()
+            try {
+                if (needPreStopSnapshot) {
+                    try {
+                        MpvIo.command(arrayOf("stop"))
+                        MpvIo.command(arrayOf("playlist-clear"))
+                        Log.i(TAG, "playFile: pre-stop + playlist-clear (recovering from error)")
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "playFile: pre-stop failed: ${e.message}")
                     }
-                    if (fileLoadedSnapshot) {
-                        TraceLog.event(
-                            "playback",
-                            "playFile: 跳过换台前冗余写入 demuxer-max-bytes=" +
-                                "${MpvProtocolConstants.DEMUXER_MAX_BYTES_DEFAULT}（初始化已设，FILE_LOADED 后仍会再设）",
-                            url
-                        )
-                    }
-                    // setupProtocolOptions 的所有同步属性写入都在 pre-load 单线程完成。
-                    setupProtocolOptions(url, currentGen, logProperties = currentGen > 1)
-                } catch (e: SwitchSupersededException) {
+                    needPreStop = false
+                }
+                if (fileLoadedSnapshot) {
                     TraceLog.event(
                         "playback",
-                        "playFile: pre-load 放弃，已被新换台取代 gen=$currentGen now=$switchGeneration",
+                        "playFile: 跳过换台前冗余写入 demuxer-max-bytes=" +
+                            "${MpvProtocolConstants.DEMUXER_MAX_BYTES_DEFAULT}（初始化已设，FILE_LOADED 后仍会再设）",
                         url
                     )
-                    return@submit
-                } catch (e: Throwable) {
-                    Log.w(TAG, "playFile: pre-load failed: ${e.message}")
                 }
-                if (switchGeneration != currentGen) {
-                    TraceLog.event(
-                        "playback",
-                        "playFile: pre-load 完成但已被新换台取代 gen=$currentGen now=$switchGeneration",
-                        url
-                    )
-                    return@submit
-                }
-                val preLoadCost = SystemClock.elapsedRealtime() - preLoadStart
-                if (currentGen > 1) {
-                    TraceLog.event("playback", "playFile: pre-load 完成 耗时=${preLoadCost}ms gen=$currentGen", url)
-                }
-                host.postOnUiThread {
-                    if (switchGeneration != currentGen) {
-                        Log.i(TAG, "playFile: skipped before load, superseded (gen=$currentGen, now=$switchGeneration)")
-                        return@postOnUiThread
-                    }
-                    doLoadFile(url, currentGen)
-                }
+                // setupProtocolOptions 的所有同步属性写入都在 mpv-io 完成。
+                setupProtocolOptions(url, gen, logProperties = gen > 1)
+            } catch (e: SwitchSupersededException) {
+                TraceLog.event(
+                    "playback",
+                    "playFile: pre-load 放弃，已被新换台取代 gen=$gen now=$switchGeneration",
+                    url
+                )
+                return@submit
+            } catch (e: Throwable) {
+                Log.w(TAG, "playFile: pre-load failed: ${e.message}")
             }
+            if (switchGeneration != gen) {
+                TraceLog.event(
+                    "playback",
+                    "playFile: pre-load 完成但已被新换台取代 gen=$gen now=$switchGeneration",
+                    url
+                )
+                return@submit
+            }
+            val preLoadCost = SystemClock.elapsedRealtime() - preLoadStart
+            if (gen > 1) {
+                TraceLog.event("playback", "playFile: pre-load 完成 耗时=${preLoadCost}ms gen=$gen", url)
+            }
+            // 同一个串行任务里接着 loadfile + pause：顺序与 pre-load 严格一致，
+            // 且不再回到主线程。
+            doLoadFile(url, gen)
         }
     }
 
     /**
-     * 真正的 loadfile 仍在主线程执行；pre-load 属性写入已经在后台完成。
+     * loadfile / pause 在 mpv-io 线程执行（由 [playFile] 的串行任务调用）。
      * load 前再次校验代次，旧频道不会在最后一步被加载进来。
      */
     private fun doLoadFile(url: String, gen: Long) {
@@ -159,6 +137,7 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
             Log.i(TAG, "playFile: skipped loadfile, superseded (gen=$gen, now=$switchGeneration)")
             return
         }
+        val started = SystemClock.elapsedRealtime()
         try {
             // SAF content:// → fd://（零拷贝）；其它 URL 原样交给 mpv。
             // 注意：loadingUrl/pendingLoadUrl 仍保留原始 URL，用于换台竞态与续播比较。
@@ -169,11 +148,24 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                 // 否则这个 fd 会一直挂到下次打开 content:// 或 stop 才释放。
                 com.iptv.scanner.editor.pro.player.LocalMediaStreams.retireActive()
             }
+            MpvIo.command(arrayOf("loadfile", loadUrl))
+            val loadCost = SystemClock.elapsedRealtime() - started
+            MpvIo.setBoolean("pause", false)
+            val totalCost = SystemClock.elapsedRealtime() - started
             Log.i(TAG, "playFile: loadfile $loadUrl (from $url, surface=${host.getMpvView()?.isSurfaceValid})")
-            MPVLib.command(arrayOf("loadfile", loadUrl))
-            MPVLib.setPropertyBoolean("pause", false)
+            TraceLog.event(
+                "playback",
+                "playFile: loadfile gen=$gen loadfile耗时=${loadCost}ms " +
+                    "pause耗时=${totalCost - loadCost}ms 合计=${totalCost}ms load=$loadUrl",
+                url
+            )
         } catch (e: Throwable) {
             Log.w(TAG, "playFile: loadfile failed: ${e.message}")
+            TraceLog.warn(
+                "playback",
+                "playFile: loadfile 失败 gen=$gen 耗时=${SystemClock.elapsedRealtime() - started}ms err=${e.message}",
+                url
+            )
         }
     }
 
@@ -184,7 +176,7 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
 
     fun getPath(): String {
         return try {
-            MPVLib.getPropertyString("path") ?: ""
+            MpvIo.getString("path") ?: ""
         } catch (e: Throwable) {
             Log.w(TAG, "getPath failed: ${e.message}")
             ""
@@ -200,48 +192,48 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         }
     }
 
-    fun togglePause() = host.postOnUiThread { MPVLib.command(arrayOf("cycle", "pause")) }
-    fun setPause(p: Boolean) = host.postOnUiThread { MPVLib.setPropertyBoolean("pause", p) }
+    fun togglePause() = MpvIo.enqueue { MpvIo.command(arrayOf("cycle", "pause")) }
+    fun setPause(p: Boolean) = MpvIo.enqueue { MpvIo.setBoolean("pause", p) }
 
     fun seekTo(seconds: Double) =
-        host.postOnUiThread { MPVLib.setPropertyDouble("time-pos", seconds) }
+        MpvIo.enqueue { MpvIo.setDouble("time-pos", seconds) }
 
     fun seekRelative(seconds: Double) =
-        host.postOnUiThread { MPVLib.command(arrayOf("seek", seconds.toString(), "relative")) }
+        MpvIo.enqueue { MpvIo.command(arrayOf("seek", seconds.toString(), "relative")) }
 
     fun seekAbsolute(seconds: Double) =
-        host.postOnUiThread { MPVLib.command(arrayOf("seek", seconds.toString(), "absolute")) }
+        MpvIo.enqueue { MpvIo.command(arrayOf("seek", seconds.toString(), "absolute")) }
 
     fun setVolume(v: Int) =
-        host.postOnUiThread { MPVLib.setPropertyInt("volume", v.coerceIn(0, 130)) }
+        MpvIo.enqueue { MpvIo.setInt("volume", v.coerceIn(0, 130)) }
 
     fun adjustVolume(delta: Int) {
         val cur = host.getCurrentVolume()
         setVolume(cur + delta)
     }
 
-    fun toggleMute() = host.postOnUiThread { MPVLib.command(arrayOf("cycle", "mute")) }
-    fun setMute(m: Boolean) = host.postOnUiThread { MPVLib.setPropertyBoolean("mute", m) }
+    fun toggleMute() = MpvIo.enqueue { MpvIo.command(arrayOf("cycle", "mute")) }
+    fun setMute(m: Boolean) = MpvIo.enqueue { MpvIo.setBoolean("mute", m) }
 
     fun setSpeed(s: Double) =
-        host.postOnUiThread { MPVLib.setPropertyDouble("speed", s.coerceIn(0.01, 100.0)) }
+        MpvIo.enqueue { MpvIo.setDouble("speed", s.coerceIn(0.01, 100.0)) }
 
-    fun cycleAudio() = host.postOnUiThread { MPVLib.command(arrayOf("cycle", "audio")) }
-    fun cycleSub() = host.postOnUiThread { MPVLib.command(arrayOf("cycle", "sub")) }
+    fun cycleAudio() = MpvIo.enqueue { MpvIo.command(arrayOf("cycle", "audio")) }
+    fun cycleSub() = MpvIo.enqueue { MpvIo.command(arrayOf("cycle", "sub")) }
 
-    fun setAudioTrack(id: Int) = host.postOnUiThread {
+    fun setAudioTrack(id: Int) = MpvIo.enqueue {
         try {
-            MPVLib.setPropertyInt("aid", id)
+            MpvIo.setInt("aid", id)
         } catch (e: Exception) {
-            MPVLib.command(arrayOf("set", "aid", id.toString()))
+            MpvIo.command(arrayOf("set", "aid", id.toString()))
         }
     }
 
-    fun setSubTrack(id: Int) = host.postOnUiThread {
+    fun setSubTrack(id: Int) = MpvIo.enqueue {
         try {
-            MPVLib.setPropertyInt("sid", id)
+            MpvIo.setInt("sid", id)
         } catch (e: Exception) {
-            MPVLib.command(arrayOf("set", "sid", id.toString()))
+            MpvIo.command(arrayOf("set", "sid", id.toString()))
         }
     }
 
@@ -258,76 +250,76 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
             Log.w(TAG, "addSubtitleFile: no file loaded, skip sub-add $path")
             return false
         }
-        host.postOnUiThread { MPVLib.command(arrayOf("sub-add", path, "select")) }
+        MpvIo.enqueue { MpvIo.command(arrayOf("sub-add", path, "select")) }
         return true
     }
 
     fun setChapter(idx: Int): Boolean {
-        host.postOnUiThread {
+        MpvIo.enqueue {
             try {
-                MPVLib.setPropertyInt("chapter", idx)
+                MpvIo.setInt("chapter", idx)
             } catch (e: Exception) {
-                MPVLib.command(arrayOf("set", "chapter", idx.toString()))
+                MpvIo.command(arrayOf("set", "chapter", idx.toString()))
             }
         }
         return true
     }
 
     fun chapterNext(): Boolean {
-        host.postOnUiThread { MPVLib.command(arrayOf("add", "chapter", "1")) }
+        MpvIo.enqueue { MpvIo.command(arrayOf("add", "chapter", "1")) }
         return true
     }
 
     fun chapterPrev(): Boolean {
-        host.postOnUiThread { MPVLib.command(arrayOf("add", "chapter", "-1")) }
+        MpvIo.enqueue { MpvIo.command(arrayOf("add", "chapter", "-1")) }
         return true
     }
 
     fun setAbLoopA(): Boolean {
-        host.postOnUiThread {
-            val t = MPVLib.getPropertyDouble("time-pos") ?: 0.0
-            MPVLib.setPropertyDouble("ab-loop-a", t)
+        MpvIo.enqueue {
+            val t = MpvIo.getDouble("time-pos") ?: 0.0
+            MpvIo.setDouble("ab-loop-a", t)
         }
         return true
     }
 
     fun setAbLoopB(): Boolean {
-        host.postOnUiThread {
-            val t = MPVLib.getPropertyDouble("time-pos") ?: 0.0
-            MPVLib.setPropertyDouble("ab-loop-b", t)
+        MpvIo.enqueue {
+            val t = MpvIo.getDouble("time-pos") ?: 0.0
+            MpvIo.setDouble("ab-loop-b", t)
         }
         return true
     }
 
     fun clearAbLoop() {
-        host.postOnUiThread {
-            MPVLib.setPropertyString("ab-loop-a", "no")
-            MPVLib.setPropertyString("ab-loop-b", "no")
+        MpvIo.enqueue {
+            MpvIo.setString("ab-loop-a", "no")
+            MpvIo.setString("ab-loop-b", "no")
         }
     }
 
     fun setLoopFile(mode: String): Boolean {
-        host.postOnUiThread { MPVLib.setPropertyString("loop-file", mode) }
+        MpvIo.enqueue { MpvIo.setString("loop-file", mode) }
         return true
     }
 
     fun setLoopPlaylist(mode: String): Boolean {
-        host.postOnUiThread { MPVLib.setPropertyString("loop-playlist", mode) }
+        MpvIo.enqueue { MpvIo.setString("loop-playlist", mode) }
         return true
     }
 
     fun frameStep(): Boolean {
-        host.postOnUiThread { MPVLib.command(arrayOf("frame-step")) }
+        MpvIo.enqueue { MpvIo.command(arrayOf("frame-step")) }
         return true
     }
 
     fun frameBackStep(): Boolean {
-        host.postOnUiThread { MPVLib.command(arrayOf("frame-back-step")) }
+        MpvIo.enqueue { MpvIo.command(arrayOf("frame-back-step")) }
         return true
     }
 
     fun showOsd(text: String, durationMs: Int) {
-        host.postOnUiThread { MPVLib.command(arrayOf("show-text", text, durationMs.toString())) }
+        MpvIo.enqueue { MpvIo.command(arrayOf("show-text", text, durationMs.toString())) }
     }
 
     /** 由 event() 在 FILE_LOADED 事件中调用，更新 lastLoadedUrl */
@@ -654,7 +646,7 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
     private fun setProtocolString(gen: Long, name: String, value: String, logProperties: Boolean) {
         ensureCurrent(gen)
         val start = SystemClock.elapsedRealtime()
-        MPVLib.setPropertyString(name, value)
+        MpvIo.setString(name, value)
         val cost = SystemClock.elapsedRealtime() - start
         if (logProperties) {
             val message = "setupProtocolOptions 属性=$name 耗时=${cost}ms gen=$gen"

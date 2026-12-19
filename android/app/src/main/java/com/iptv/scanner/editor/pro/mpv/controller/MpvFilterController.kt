@@ -1,7 +1,9 @@
 package com.iptv.scanner.editor.pro.mpv.controller
 
+import android.os.SystemClock
 import android.util.Log
-import `is`.xyz.mpv.MPVLib
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
+import com.iptv.scanner.editor.pro.mpv.MpvIo
 import org.json.JSONObject
 
 enum class FilterApplyStatus { APPLIED, NOT_APPLIED, UNKNOWN, CLEARED }
@@ -26,6 +28,10 @@ data class FilterApplyCheck(
 
 /**
  * 滤镜子控制器：视频滤镜清理/360°视角/运动补偿/超分辨率/用户着色器。
+ *
+ * 线程规则：本类所有 mpv 调用（vf add/remove、scale 写入、vo/hwdec-current/vf 回读）
+ * 一律投递到 [MpvIo] 的串行执行器，主线程只负责发起与接收结果。
+ * 同一次滤镜操作里的「写入 → 回读校验」在同一个任务内完成，顺序天然一致。
  */
 class MpvFilterController(private val host: MpvControllerHost) {
 
@@ -50,35 +56,34 @@ class MpvFilterController(private val host: MpvControllerHost) {
     /** 每个滤镜的请求代次：延迟复查时若已被关闭/重设，丢弃旧结果，避免误报 */
     private val verifyGenerations = mutableMapOf<String, Int>()
 
-    fun clearAllVideoFilters() {
-        host.postOnUiThread {
-            MPVLib.command(arrayOf("vf", "remove", "@iptv_flip"))
-            MPVLib.command(arrayOf("vf", "remove", "@iptv_crop"))
-            MPVLib.command(arrayOf("vf", "remove", "@iptv_360"))
-            MPVLib.command(arrayOf("vf", "remove", "@iptv_mc"))
-            MPVLib.command(arrayOf("vf", "remove", "@iptv_sr"))
-            // 关闭/停止时同步清除界面的「未生效」状态
-            notifyCleared(LABEL_MC)
-            notifyCleared(LABEL_SR)
-        }
+    fun clearAllVideoFilters() = io {
+        MpvIo.command(arrayOf("vf", "remove", "@iptv_flip"))
+        MpvIo.command(arrayOf("vf", "remove", "@iptv_crop"))
+        MpvIo.command(arrayOf("vf", "remove", "@iptv_360"))
+        MpvIo.command(arrayOf("vf", "remove", "@iptv_mc"))
+        MpvIo.command(arrayOf("vf", "remove", "@iptv_sr"))
+        // 关闭/停止时同步清除界面的「未生效」状态
+        notifyCleared(LABEL_MC, SystemClock.elapsedRealtime())
+        notifyCleared(LABEL_SR, SystemClock.elapsedRealtime())
     }
 
     fun set360View(yaw: Double, pitch: Double, roll: Double, projection: String): Boolean {
-        host.postOnUiThread {
-            MPVLib.command(arrayOf("vf", "remove", "@iptv_360"))
+        io {
+            MpvIo.command(arrayOf("vf", "remove", "@iptv_360"))
             val expr = "lavfi=[panorama=e=$projection:yaw=$yaw:pitch=$pitch:roll=$roll]"
-            MPVLib.command(arrayOf("vf", "add", "@iptv_360:$expr"))
+            MpvIo.command(arrayOf("vf", "add", "@iptv_360:$expr"))
         }
         return true
     }
 
     fun clear360Filter() {
-        host.postOnUiThread { MPVLib.command(arrayOf("vf", "remove", "@iptv_360")) }
+        io { MpvIo.command(arrayOf("vf", "remove", "@iptv_360")) }
     }
 
     fun setMotionCompensation(strength: String, targetFps: Int): Boolean {
-        host.postOnUiThread {
-            MPVLib.command(arrayOf("vf", "remove", "@iptv_mc"))
+        io {
+            val started = SystemClock.elapsedRealtime()
+            MpvIo.command(arrayOf("vf", "remove", "@iptv_mc"))
             val preset = when (strength) {
                 "low" -> "mi_mode=blend"
                 "medium" -> "mi_mode=mci:mc_mode=obmc:me=dsr"
@@ -86,69 +91,71 @@ class MpvFilterController(private val host: MpvControllerHost) {
                 else -> null
             }
             if (preset == null) {
-                notifyCleared(LABEL_MC)
-                return@postOnUiThread
+                notifyCleared(LABEL_MC, started)
+                return@io
             }
             val fps = if (targetFps in listOf(50, 60, 90, 120, 144, 240)) targetFps else 60
             // 直写 Surface 不过 mpv 的画面/滤镜层，不发起注定失败的 vf add，
             // 直接回读并上报「未生效」，由界面给出切换入口（不自动切 vo）
             if (readString("vo") == "mediacodec_embed") {
                 Log.i(TAG, "motion compensation skipped: vo=mediacodec_embed cannot host lavfi (fps=$fps)")
-                reportCheck(LABEL_MC, requested = true)
-                return@postOnUiThread
+                reportCheck(LABEL_MC, requested = true, startedAt = started)
+                return@io
             }
-            val w = try { MPVLib.getPropertyInt("width") ?: 0 } catch (_: Throwable) { 0 }
-            val h = try { MPVLib.getPropertyInt("height") ?: 0 } catch (_: Throwable) { 0 }
+            val w = MpvIo.getInt("width") ?: 0
+            val h = MpvIo.getInt("height") ?: 0
             val is4k = w >= 3840 || h >= 2160
             val filterStr = if (is4k) {
                 "@iptv_mc:lavfi=[scale=1920:1080:flags=fast_bilinear,minterpolate=fps=$fps:$preset]"
             } else {
                 "@iptv_mc:lavfi=[minterpolate=fps=$fps:$preset]"
             }
-            MPVLib.command(arrayOf("vf", "add", filterStr))
-            reportCheck(LABEL_MC, requested = true)
+            MpvIo.command(arrayOf("vf", "add", filterStr))
+            reportCheck(LABEL_MC, requested = true, startedAt = started)
         }
         return true
     }
 
     fun clearMotionCompensation() {
-        host.postOnUiThread {
-            MPVLib.command(arrayOf("vf", "remove", "@iptv_mc"))
-            notifyCleared(LABEL_MC)
+        io {
+            val started = SystemClock.elapsedRealtime()
+            MpvIo.command(arrayOf("vf", "remove", "@iptv_mc"))
+            notifyCleared(LABEL_MC, started)
         }
     }
 
     fun setSuperResolution(scaleAlgo: String, detailEnhance: Int): Boolean {
-        host.postOnUiThread {
+        io {
+            val started = SystemClock.elapsedRealtime()
             val validAlgos = listOf("bilinear", "bicubic", "lanczos", "spline", "ewa_lanczos", "ewa_lanczossharp")
-            val w = try { MPVLib.getPropertyInt("width") ?: 0 } catch (_: Throwable) { 0 }
-            val h = try { MPVLib.getPropertyInt("height") ?: 0 } catch (_: Throwable) { 0 }
+            val w = MpvIo.getInt("width") ?: 0
+            val h = MpvIo.getInt("height") ?: 0
             val is4k = w >= 3840 || h >= 2160
             var algo = scaleAlgo
             if (is4k && algo in listOf("ewa_lanczos", "ewa_lanczossharp")) {
                 algo = "lanczos"
             }
             if (algo in validAlgos) {
-                MPVLib.setPropertyString("scale", algo)
-                MPVLib.setPropertyString("cscale", algo)
+                MpvIo.setString("scale", algo)
+                MpvIo.setString("cscale", algo)
                 val dscale = if (algo == "ewa_lanczossharp") "ewa_lanczos" else algo
-                MPVLib.setPropertyString("dscale", dscale)
+                MpvIo.setString("dscale", dscale)
             } else {
                 // 恢复 mpv 默认缩放（scale=lanczos，cscale/dscale=bilinear），不能写 bilinear 降画质
-                MPVLib.setPropertyString("scale", "lanczos")
-                MPVLib.setPropertyString("cscale", "bilinear")
-                MPVLib.setPropertyString("dscale", "bilinear")
+                MpvIo.setString("scale", "lanczos")
+                MpvIo.setString("cscale", "bilinear")
+                MpvIo.setString("dscale", "bilinear")
             }
-            MPVLib.command(arrayOf("vf", "remove", "@iptv_sr"))
+            MpvIo.command(arrayOf("vf", "remove", "@iptv_sr"))
             val detail = detailEnhance.coerceIn(0, 100)
             if (detail <= 0) {
-                notifyCleared(LABEL_SR)
-                return@postOnUiThread
+                notifyCleared(LABEL_SR, started)
+                return@io
             }
             if (readString("vo") == "mediacodec_embed") {
                 Log.i(TAG, "detail enhance skipped: vo=mediacodec_embed cannot host lavfi (detail=$detail)")
-                reportCheck(LABEL_SR, requested = true)
-                return@postOnUiThread
+                reportCheck(LABEL_SR, requested = true, startedAt = started)
+                return@io
             }
             val amount = String.format("%.3f", detail / 100.0 * 1.5)
             val filterStr = if (is4k) {
@@ -156,20 +163,21 @@ class MpvFilterController(private val host: MpvControllerHost) {
             } else {
                 "@iptv_sr:lavfi=[unsharp=5:5:$amount:5:5:0.0]"
             }
-            MPVLib.command(arrayOf("vf", "add", filterStr))
-            reportCheck(LABEL_SR, requested = true)
+            MpvIo.command(arrayOf("vf", "add", filterStr))
+            reportCheck(LABEL_SR, requested = true, startedAt = started)
         }
         return true
     }
 
     fun clearSuperResolution() {
-        host.postOnUiThread {
+        io {
+            val started = SystemClock.elapsedRealtime()
             // 恢复 mpv 默认缩放（scale=lanczos，cscale/dscale=bilinear），与“关闭”路径保持一致
-            MPVLib.setPropertyString("scale", "lanczos")
-            MPVLib.setPropertyString("cscale", "bilinear")
-            MPVLib.setPropertyString("dscale", "bilinear")
-            MPVLib.command(arrayOf("vf", "remove", "@iptv_sr"))
-            notifyCleared(LABEL_SR)
+            MpvIo.setString("scale", "lanczos")
+            MpvIo.setString("cscale", "bilinear")
+            MpvIo.setString("dscale", "bilinear")
+            MpvIo.command(arrayOf("vf", "remove", "@iptv_sr"))
+            notifyCleared(LABEL_SR, started)
         }
     }
 
@@ -178,16 +186,15 @@ class MpvFilterController(private val host: MpvControllerHost) {
             clearUserShader()
             return true
         }
-        host.postOnUiThread {
-            val shaderPaths: List<String>
-            if (java.io.File(preset).isFile) {
-                shaderPaths = listOf(preset)
+        io {
+            val shaderPaths: List<String> = if (java.io.File(preset).isFile) {
+                listOf(preset)
             } else {
-                shaderPaths = findShaderFiles(preset)
+                findShaderFiles(preset)
             }
             if (shaderPaths.isNotEmpty()) {
                 val shaderStr = shaderPaths.joinToString(",")
-                MPVLib.setPropertyString("glsl-shaders", shaderStr)
+                MpvIo.setString("glsl-shaders", shaderStr)
                 Log.i(TAG, "用户着色器已加载: $preset -> $shaderStr")
             } else {
                 Log.w(TAG, "着色器文件未找到: preset=$preset，请在 shaders/ 目录放置对应文件")
@@ -197,8 +204,14 @@ class MpvFilterController(private val host: MpvControllerHost) {
     }
 
     fun clearUserShader() {
-        host.postOnUiThread {
-            MPVLib.setPropertyString("glsl-shaders", "")
+        io { MpvIo.setString("glsl-shaders", "") }
+    }
+
+    /** 投递到 mpv-io；view 已摘除时直接丢弃，避免对未初始化的 mpv 发命令。 */
+    private fun io(block: () -> Unit) {
+        MpvIo.enqueue {
+            if (host.getMpvView() == null) return@enqueue
+            block()
         }
     }
 
@@ -206,20 +219,22 @@ class MpvFilterController(private val host: MpvControllerHost) {
      * 回读 vf / hwdec-current 后上报结果。
      *
      * 部分设备在文件刚加载时 hwdec-current 仍为空，此时状态记为 UNKNOWN 并在 1.5s 后复查一次；
-     * 复查前若用户已关闭/重设该滤镜，代次变化会丢弃旧结果。
+     * 复查前若用户已关闭/重设该滤镜，代次变化会丢弃旧结果。复查同样在 mpv-io 上执行。
      */
-    private fun reportCheck(label: String, requested: Boolean) {
+    private fun reportCheck(label: String, requested: Boolean, startedAt: Long) {
         val generation = nextGeneration(label)
         val check = buildCheck(label, requested)
-        logCheck("filter verify", check)
-        host.notifyFilterApplyChecked(check)
+        logCheck("filter verify", check, startedAt)
+        host.postOnUiThread { host.notifyFilterApplyChecked(check) }
         if (requested && check.status == FilterApplyStatus.UNKNOWN) {
-            host.getMpvView()?.asView()?.postDelayed({
-                if (verifyGenerations[label] != generation) return@postDelayed
+            MpvIo.schedule(VERIFY_RETRY_MS, null, null) {
+                if (verifyGenerations[label] != generation) return@schedule
+                if (host.getMpvView() == null) return@schedule
+                val retryStart = SystemClock.elapsedRealtime()
                 val retry = buildCheck(label, requested = true)
-                logCheck("filter verify(retry)", retry)
-                host.notifyFilterApplyChecked(retry)
-            }, 1500)
+                logCheck("filter verify(retry)", retry, retryStart)
+                host.postOnUiThread { host.notifyFilterApplyChecked(retry) }
+            }
         }
     }
 
@@ -237,7 +252,7 @@ class MpvFilterController(private val host: MpvControllerHost) {
         return FilterApplyCheck(label, requested, status, vo, hwdec, vf)
     }
 
-    private fun notifyCleared(label: String) {
+    private fun notifyCleared(label: String, startedAt: Long) {
         nextGeneration(label)
         val check = FilterApplyCheck(
             label = label,
@@ -247,8 +262,8 @@ class MpvFilterController(private val host: MpvControllerHost) {
             hwdecCurrent = readString("hwdec-current"),
             vf = readString("vf")
         )
-        logCheck("filter verify", check)
-        host.notifyFilterApplyChecked(check)
+        logCheck("filter verify", check, startedAt)
+        host.postOnUiThread { host.notifyFilterApplyChecked(check) }
     }
 
     private fun nextGeneration(label: String): Int {
@@ -258,7 +273,7 @@ class MpvFilterController(private val host: MpvControllerHost) {
     }
 
     private fun readString(name: String): String {
-        return try { MPVLib.getPropertyString(name) ?: "" } catch (_: Throwable) { "" }
+        return try { MpvIo.getString(name) ?: "" } catch (_: Throwable) { "" }
     }
 
     /** vf 属性里的 label 可能带或不带 @ 前缀，两种都接受 */
@@ -285,12 +300,17 @@ class MpvFilterController(private val host: MpvControllerHost) {
         return value == "mediacodec" || value == "mediacodec_embed"
     }
 
-    private fun logCheck(prefix: String, check: FilterApplyCheck) {
-        Log.i(
-            TAG,
-            "$prefix: label=${check.label} requested=${check.requested} status=${check.status} " +
-                "vo='${check.vo}' hwdec-current='${check.hwdecCurrent}' vf=${check.vf.take(300)}"
-        )
+    private fun logCheck(prefix: String, check: FilterApplyCheck, startedAt: Long) {
+        val cost = SystemClock.elapsedRealtime() - startedAt
+        val message = "$prefix label=${check.label} requested=${check.requested} status=${check.status} " +
+            "vo='${check.vo}' hwdec-current='${check.hwdecCurrent}' vf=${check.vf.take(300)} " +
+            "耗时=${cost}ms gen=${host.currentSwitchGeneration()}"
+        Log.i(TAG, message)
+        if (check.requested && check.status == FilterApplyStatus.NOT_APPLIED) {
+            TraceLog.warn("playback", message)
+        } else {
+            TraceLog.event("playback", message)
+        }
     }
 
     private fun findShaderFiles(preset: String): List<String> {
@@ -304,7 +324,9 @@ class MpvFilterController(private val host: MpvControllerHost) {
                 val f = java.io.File(shadersDir, fname)
                 if (f.isFile) f.absolutePath else null
             }
-            if (paths.isNotEmpty()) return paths
+            if (paths.isNotEmpty()) {
+                return paths
+            }
         }
 
         val extensions = arrayOf(".glsl", ".hook", ".glsl.hook")
@@ -326,5 +348,8 @@ class MpvFilterController(private val host: MpvControllerHost) {
         private const val TAG = "MpvController"
         private const val LABEL_MC = "@iptv_mc"
         private const val LABEL_SR = "@iptv_sr"
+
+        /** hwdec-current 尚未就绪时的复查间隔 */
+        private const val VERIFY_RETRY_MS = 1500L
     }
 }

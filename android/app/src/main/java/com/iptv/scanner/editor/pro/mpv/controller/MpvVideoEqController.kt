@@ -1,7 +1,7 @@
 package com.iptv.scanner.editor.pro.mpv.controller
 
 import android.util.Log
-import `is`.xyz.mpv.MPVLib
+import com.iptv.scanner.editor.pro.mpv.MpvIo
 
 /**
  * 视频均衡子控制器：亮度/对比度/饱和度/色相/Gamma/反交错/旋转/翻转/裁剪/3D立体模式。
@@ -16,9 +16,9 @@ class MpvVideoEqController(private val host: MpvControllerHost) {
             "yes" -> "yes"
             else -> "no"
         }
-        host.postOnUiThread {
+        MpvIo.enqueue {
             try {
-                MPVLib.setPropertyString("deinterlace", mpvValue)
+                MpvIo.setString("deinterlace", mpvValue)
                 Log.i(TAG, "setDeinterlace: value=$value → mpv=$mpvValue")
             } catch (e: Throwable) {
                 Log.e(TAG, "setDeinterlace failed", e)
@@ -27,38 +27,38 @@ class MpvVideoEqController(private val host: MpvControllerHost) {
     }
 
     fun setBrightness(v: Int): Boolean {
-        host.postOnUiThread { MPVLib.setPropertyInt("brightness", v.coerceIn(-100, 100)) }
+        MpvIo.enqueue { MpvIo.setInt("brightness", v.coerceIn(-100, 100)) }
         return true
     }
 
     fun setContrast(v: Int): Boolean {
-        host.postOnUiThread { MPVLib.setPropertyInt("contrast", v.coerceIn(-100, 100)) }
+        MpvIo.enqueue { MpvIo.setInt("contrast", v.coerceIn(-100, 100)) }
         return true
     }
 
     fun setSaturation(v: Int): Boolean {
-        host.postOnUiThread { MPVLib.setPropertyInt("saturation", v.coerceIn(-100, 100)) }
+        MpvIo.enqueue { MpvIo.setInt("saturation", v.coerceIn(-100, 100)) }
         return true
     }
 
     fun setHue(v: Int): Boolean {
-        host.postOnUiThread { MPVLib.setPropertyInt("hue", v.coerceIn(-100, 100)) }
+        MpvIo.enqueue { MpvIo.setInt("hue", v.coerceIn(-100, 100)) }
         return true
     }
 
     fun setGamma(v: Int): Boolean {
-        host.postOnUiThread { MPVLib.setPropertyInt("gamma", v.coerceIn(-100, 100)) }
+        MpvIo.enqueue { MpvIo.setInt("gamma", v.coerceIn(-100, 100)) }
         return true
     }
 
     fun setVideoRotate(degree: Int): Boolean {
-        host.postOnUiThread { MPVLib.setPropertyInt("video-rotate", degree) }
+        MpvIo.enqueue { MpvIo.setInt("video-rotate", degree) }
         return true
     }
 
     fun setVideoFlip(mode: String): Boolean {
-        host.postOnUiThread {
-            MPVLib.command(arrayOf("vf", "remove", "@iptv_flip"))
+        MpvIo.enqueue {
+            MpvIo.command(arrayOf("vf", "remove", "@iptv_flip"))
             val filters = when (mode) {
                 "horizontal" -> listOf("hflip")
                 "vertical" -> listOf("vflip")
@@ -67,33 +67,33 @@ class MpvVideoEqController(private val host: MpvControllerHost) {
             }
             if (filters.isNotEmpty()) {
                 val expr = "lavfi=[" + filters.joinToString(",") + "]"
-                MPVLib.command(arrayOf("vf", "add", "@iptv_flip:$expr"))
+                MpvIo.command(arrayOf("vf", "add", "@iptv_flip:$expr"))
             }
         }
         return true
     }
 
     fun setVideoCrop(x: Int, y: Int, w: Int, h: Int): Boolean {
-        host.postOnUiThread {
-            MPVLib.command(arrayOf("vf", "remove", "@iptv_crop"))
+        MpvIo.enqueue {
+            MpvIo.command(arrayOf("vf", "remove", "@iptv_crop"))
             if (w > 0 && h > 0) {
-                MPVLib.command(arrayOf("vf", "add", "@iptv_crop:crop=$w:$h:$x:$y"))
+                MpvIo.command(arrayOf("vf", "add", "@iptv_crop:crop=$w:$h:$x:$y"))
             }
         }
         return true
     }
 
     fun clearVideoCrop() {
-        host.postOnUiThread { MPVLib.command(arrayOf("vf", "remove", "@iptv_crop")) }
+        MpvIo.enqueue { MpvIo.command(arrayOf("vf", "remove", "@iptv_crop")) }
     }
 
     fun setVideoStereoMode(mode: String): Boolean {
-        host.postOnUiThread { MPVLib.setPropertyString("video-stereo-mode", mode) }
+        MpvIo.enqueue { MpvIo.setString("video-stereo-mode", mode) }
         return true
     }
 
     fun getVideoStereoMode(): String? {
-        return MPVLib.getPropertyString("video-stereo-mode")
+        return MpvIo.getString("video-stereo-mode")
     }
 
     companion object {
