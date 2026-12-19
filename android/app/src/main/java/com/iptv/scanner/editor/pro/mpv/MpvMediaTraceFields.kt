@@ -8,18 +8,35 @@ import `is`.xyz.mpv.MPVLib
  * 只在已有事件行上追加字段，不新增日志条数。调用方应位于后台线程；
  * getProperty* 是同步 JNI，避免放到主线程。
  */
-internal fun mpvMediaTraceFields(includeSize: Boolean = false): String {
-    fun text(name: String): String = runCatching {
-        MPVLib.getPropertyString(name)
-    }.getOrNull().orEmpty().ifBlank { "?" }
+internal fun mpvMediaTraceFields(
+    includeSize: Boolean = false,
+    canRead: (() -> Boolean)? = null,
+): String {
+    fun allowed(): Boolean = canRead?.invoke() != false
 
-    fun number(name: String): Int = runCatching {
-        MPVLib.getPropertyInt(name)
-    }.getOrNull() ?: 0
+    fun text(name: String): String = if (!allowed()) {
+        "?"
+    } else {
+        runCatching {
+            MPVLib.getPropertyString(name)
+        }.getOrNull().orEmpty().ifBlank { "?" }
+    }
 
-    val voConfigured = runCatching {
-        MPVLib.getPropertyBoolean("vo-configured")
-    }.getOrNull()?.toString() ?: "?"
+    fun number(name: String): Int = if (!allowed()) {
+        0
+    } else {
+        runCatching {
+            MPVLib.getPropertyInt(name)
+        }.getOrNull() ?: 0
+    }
+
+    val voConfigured = if (!allowed()) {
+        "?"
+    } else {
+        runCatching {
+            MPVLib.getPropertyBoolean("vo-configured")
+        }.getOrNull()?.toString() ?: "?"
+    }
 
     val base = "pixel=${text("video-params/pixelformat")} " +
         "hwPixel=${text("video-params/hw-pixelformat")} " +

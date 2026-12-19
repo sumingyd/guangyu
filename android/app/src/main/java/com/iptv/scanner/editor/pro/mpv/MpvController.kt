@@ -219,7 +219,13 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     private var firstFramePerfRunnable: Runnable? = null
 
     /** 4K 复用 Surface 的 configure 探测任务（见 armSurfaceReuse4kProbe） */
+    @Volatile
     private var surfaceReuse4kRunnable: Runnable? = null
+
+    private val surfaceReuseProbeGuard = SurfaceReuseProbeGuard()
+
+    /** 换台窗口内后台采样跳过的次数，窗口结束时合并成一条日志 */
+    private val switchSamplingSkips = java.util.concurrent.atomic.AtomicInteger(0)
 
     /**
      * mpv 属性探测专用后台线程。
@@ -302,6 +308,19 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     override fun isFileLoaded(): Boolean = _fileLoaded.value
 
     override fun getCurrentVolume(): Int = _volume.value
+
+    override fun isSwitchInProgress(): Boolean = playbackController.switchingChannel
+
+    override fun noteSwitchSamplingSkipped() {
+        switchSamplingSkips.incrementAndGet()
+    }
+
+    override fun finishSwitchSamplingWindow() {
+        val skipped = switchSamplingSkips.getAndSet(0)
+        if (skipped > 0) {
+            TraceLog.event("playback", "换台期间跳过采样 ${skipped} 次")
+        }
+    }
 
     // -----------------------------------------------------------------
     // 生命周期
@@ -749,12 +768,13 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         url: String,
         onResult: (SurfaceReuse4kVerdict, String) -> Unit
     ) {
-        cancelSurfaceReuse4kProbe()
+        cancelSurfaceReuse4kProbe("new probe")
         if (mpvView == null) {
             onResult(SurfaceReuse4kVerdict.INCONCLUSIVE, "mpvView 为空")
             return
         }
         val gen = playbackController.switchGeneration
+        val token = surfaceReuseProbeGuard.begin(gen)
         val deadline = android.os.SystemClock.elapsedRealtime() + REUSE_4K_TIMEOUT_MS
         Log.i(TAG, "surface-reuse-4k: 开始在原 Surface 上尝试 4K 配置 url=$url 首帧上限=${REUSE_4K_TIMEOUT_MS}ms")
         TraceLog.event(
@@ -764,9 +784,19 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         )
         val runnable = object : Runnable {
             override fun run() {
+                if (!isSurfaceReuseProbeActive(token)) {
+                    finishSurfaceReuse4kProbe(token, this, "cancelled")
+                    return
+                }
                 if (playbackController.switchGeneration != gen) {
-                    surfaceReuse4kRunnable = null
+                    finishSurfaceReuse4kProbe(token, this, "superseded")
                     Log.i(TAG, "surface-reuse-4k: 判定作废，已有更新的一次切换 (gen=$gen)")
+                    return
+                }
+                // 每次 MPVLib.getProperty* 之前都检查 token：取消后即使当前 JNI
+                // 调用刚刚返回，也不会再发起下一次属性读取。
+                if (!isSurfaceReuseProbeActive(token)) {
+                    finishSurfaceReuse4kProbe(token, this, "cancelled-before-frames")
                     return
                 }
                 val frames = try {
@@ -774,16 +804,30 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 } catch (_: Throwable) {
                     0
                 }
+                if (!isSurfaceReuseProbeActive(token)) {
+                    finishSurfaceReuse4kProbe(token, this, "cancelled-after-frames")
+                    return
+                }
                 val hwdec = try {
                     MPVLib.getPropertyString("hwdec-current") ?: ""
                 } catch (_: Throwable) {
                     ""
                 }
+                if (!isSurfaceReuseProbeActive(token)) {
+                    finishSurfaceReuse4kProbe(token, this, "cancelled-after-hwdec")
+                    return
+                }
                 if (frames > 0) {
-                    surfaceReuse4kRunnable = null
                     val wantHwdec = _hwdecCache.startsWith("mediacodec")
                     val fallback = wantHwdec && (hwdec.isEmpty() || hwdec == "no")
-                    val mediaFields = mpvMediaTraceFields(includeSize = true)
+                    val mediaFields = mpvMediaTraceFields(includeSize = true) {
+                        isSurfaceReuseProbeActive(token)
+                    }
+                    if (!isSurfaceReuseProbeActive(token)) {
+                        finishSurfaceReuse4kProbe(token, this, "cancelled-after-media-fields")
+                        return
+                    }
+                    finishSurfaceReuse4kProbe(token, this, "done")
                     if (fallback) {
                         val detail = "hwdec-fallback(hwdec-current=${hwdec.ifEmpty { "?" }}, 请求=$_hwdecCache)"
                         Log.w(TAG, "surface-reuse-4k: 判定失败 $detail frames=$frames")
@@ -797,19 +841,58 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     return
                 }
                 if (android.os.SystemClock.elapsedRealtime() < deadline) {
+                    if (!isSurfaceReuseProbeActive(token)) {
+                        finishSurfaceReuse4kProbe(token, this, "cancelled-before-repost")
+                        return
+                    }
                     probeHandler.postDelayed(this, REUSE_4K_POLL_MS)
                     return
                 }
-                // 超时：先排除与 Surface 无关的原因，再判 configure 失败
+                // 超时：先排除与 Surface 无关的原因，再判 configure 失败。
+                // 这里每个 boolProp/hasVideoTrack 都是同步 JNI，调用前也必须验 token。
+                if (!isSurfaceReuseProbeActive(token)) {
+                    finishSurfaceReuse4kProbe(token, this, "cancelled-before-timeout-probe")
+                    return
+                }
                 val paused = boolProp("pause")
+                if (!isSurfaceReuseProbeActive(token)) {
+                    finishSurfaceReuse4kProbe(token, this, "cancelled-after-pause")
+                    return
+                }
                 val buffering = boolProp("paused-for-cache")
+                if (!isSurfaceReuseProbeActive(token)) {
+                    finishSurfaceReuse4kProbe(token, this, "cancelled-after-buffering")
+                    return
+                }
                 val eof = boolProp("eof-reached") || !_fileLoaded.value
+                if (!isSurfaceReuseProbeActive(token)) {
+                    finishSurfaceReuse4kProbe(token, this, "cancelled-after-eof")
+                    return
+                }
                 val sameUrl = playbackController.lastLoadedUrl == url ||
                     playbackController.loadingUrl == url
+                if (!isSurfaceReuseProbeActive(token)) {
+                    finishSurfaceReuse4kProbe(token, this, "cancelled-before-video-track")
+                    return
+                }
                 val hasVideo = hasVideoTrack()
+                if (!isSurfaceReuseProbeActive(token)) {
+                    finishSurfaceReuse4kProbe(token, this, "cancelled-after-video-track")
+                    return
+                }
                 val sizeKnown = videoSizeKnown()
-                surfaceReuse4kRunnable = null
-                val mediaFields = mpvMediaTraceFields(includeSize = true)
+                if (!isSurfaceReuseProbeActive(token)) {
+                    finishSurfaceReuse4kProbe(token, this, "cancelled-after-size")
+                    return
+                }
+                val mediaFields = mpvMediaTraceFields(includeSize = true) {
+                    isSurfaceReuseProbeActive(token)
+                }
+                if (!isSurfaceReuseProbeActive(token)) {
+                    finishSurfaceReuse4kProbe(token, this, "cancelled-after-timeout-fields")
+                    return
+                }
+                finishSurfaceReuse4kProbe(token, this, "timeout")
                 if (paused || buffering || eof || !sameUrl || !hasVideo) {
                     val detail = "skip(paused=$paused buffering=$buffering eof=$eof " +
                         "sameUrl=$sameUrl hasVideo=$hasVideo)"
@@ -829,9 +912,34 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         probeHandler.postDelayed(runnable, REUSE_4K_POLL_MS)
     }
 
-    fun cancelSurfaceReuse4kProbe() {
+    private fun isSurfaceReuseProbeActive(token: SurfaceReuseProbeGuard.Token): Boolean =
+        surfaceReuseProbeGuard.isActive(token) &&
+            playbackController.switchGeneration == token.gen
+
+    private fun finishSurfaceReuse4kProbe(
+        token: SurfaceReuseProbeGuard.Token,
+        runnable: Runnable,
+        reason: String
+    ) {
+        surfaceReuseProbeGuard.finish(token)
+        if (surfaceReuse4kRunnable === runnable) {
+            surfaceReuse4kRunnable = null
+        }
+        if (reason != "done" && reason != "timeout" && !reason.startsWith("cancelled")) {
+            Log.i(TAG, "surface-reuse-4k: 停止探测 gen=${token.gen} reason=$reason")
+        }
+    }
+
+    override fun cancelSurfaceReuse4kProbe(reason: String) {
+        val cancelled = surfaceReuseProbeGuard.cancel()
         surfaceReuse4kRunnable?.let { probeHandler.removeCallbacks(it) }
         surfaceReuse4kRunnable = null
+        if (cancelled != null) {
+            TraceLog.event(
+                "render",
+                "surface-reuse-4k: 取消旧探测 gen=${cancelled.gen} reason=$reason"
+            )
+        }
     }
 
     private fun boolProp(name: String): Boolean = try {

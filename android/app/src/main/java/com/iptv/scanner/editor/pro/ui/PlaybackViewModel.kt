@@ -1970,6 +1970,12 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
 
             val player = _player.value
             if (player == null) continue
+            // 换台窗口内不读任何 mpv 属性：旧探测/旧解码可能正持核心锁，
+            // 此时每 500ms 的缓冲采样会排队并放大争用。换台结束后恢复。
+            if (player is MpvController && player.isSwitchInProgress()) {
+                player.noteSwitchSamplingSkipped()
+                continue
+            }
             // mpv 的属性读取放到 Default 线程：本循环跑在 viewModelScope（Main），
             // 原来每 500ms 在主线程同步读 9 个 mpv 属性（time-pos / cache-duration /
             // cache-speed / bitrate / 丢帧计数…）。4K 起播或解码持锁时这些 JNI 调用

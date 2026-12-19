@@ -23,6 +23,18 @@ interface MpvControllerHost {
     /** 向界面暴露「播放器核心不可用」错误（不再静默失败） */
     fun notifyPlaybackUnavailable()
 
+    /** 新的换台入口先取消上一路 4K Surface 复用探测，避免旧探测继续读 mpv 属性 */
+    fun cancelSurfaceReuse4kProbe(reason: String)
+
+    /** 当前是否处于换台窗口；后台缓冲/状态采样在此期间跳过 mpv 属性读取 */
+    fun isSwitchInProgress(): Boolean
+
+    /** 记录一次因换台而跳过的后台采样，换台结束后合并成一条日志 */
+    fun noteSwitchSamplingSkipped()
+
+    /** 换台窗口结束，输出本窗口累计跳过的采样次数 */
+    fun finishSwitchSamplingWindow()
+
     /** 滤镜挂载后回读 vf / hwdec-current 的结果，用于消除「面板显示已开启但实际没挂上」 */
     fun notifyFilterApplyChecked(check: FilterApplyCheck)
 }

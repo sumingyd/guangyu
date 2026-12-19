@@ -614,6 +614,12 @@ internal fun AppViewModel.stopPlayerStatusReport() {
 }
 
 internal suspend fun AppViewModel.reportPlayerStatus() {
+    // 换台窗口内跳过 27+ 个 mpv 属性的状态采样；换台结束由控制器合并输出一次跳过计数。
+    val mpvController = mpv as? MpvController
+    if (mpvController?.isSwitchInProgress() == true) {
+        mpvController.noteSwitchSamplingSkipped()
+        return
+    }
     val channel = currentChannel.value
     val state = _playbackState.value
     val prog = getCurrentProgram()

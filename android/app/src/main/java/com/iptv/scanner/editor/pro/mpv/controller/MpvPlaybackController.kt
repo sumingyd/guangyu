@@ -1,5 +1,6 @@
 package com.iptv.scanner.editor.pro.mpv.controller
 
+import android.os.SystemClock
 import android.util.Log
 import `is`.xyz.mpv.MPVLib
 import com.iptv.scanner.editor.pro.data.UserPrefs
@@ -10,6 +11,7 @@ import com.iptv.scanner.editor.pro.mpv.MpvProtocolConstants
 import com.iptv.scanner.editor.pro.mpv.SwitchPerf
 import com.iptv.scanner.editor.pro.player.FccHelper
 import com.iptv.scanner.editor.pro.player.StreamGuardBridge
+import java.util.concurrent.Executors
 
 /**
  * 播放控制子控制器：playFile/stop/pause/seek/volume/mute/speed/音轨字幕切换/章节/AB循环/逐帧。
@@ -47,6 +49,23 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
     var switchGeneration: Long = 0
         private set
 
+    /**
+     * pre-load 任务专用单线程：setupProtocolOptions 里的同步 MPVLib.setPropertyString
+     * 全部从这里执行，主线程只负责发起和接收结果。
+     */
+    private val preLoadExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "mpv-preload").apply { isDaemon = true }
+    }
+
+    private val preLoadQueue = SerialPreLoadQueue(preLoadExecutor) { gen ->
+        switchGeneration == gen
+    }
+
+    /**
+     * 旧换台任务在属性写入之间发现代次已变化时抛出，直接放弃后续写入与 loadfile。
+     */
+    private class SwitchSupersededException : RuntimeException()
+
     @Volatile
     var pendingEndFileError: Runnable? = null
 
@@ -58,6 +77,10 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
             host.notifyPlaybackUnavailable()
             return
         }
+        // P0：新的换台入口先取消上一路 4K 探测，避免旧探测继续读 mpv 属性。
+        host.cancelSurfaceReuse4kProbe("new playFile")
+        // 旧换台窗口的跳过采样计数先结账，再开启新窗口。
+        host.finishSwitchSamplingWindow()
         switchGeneration++
         val gen = switchGeneration
         clearPendingEndFileError()
@@ -65,66 +88,92 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         pendingLoadUrl = url
         switchingChannel = true
         host.postOnUiThread {
-            // 以代次判断「是否已被更新的请求取代」，不能比对 pendingLoadUrl：
-            // 上一路的 MPV_EVENT_FILE_LOADED 会把 pendingLoadUrl 清空（事件线程与
-            // 主线程存在先后交错），从而把本轮新请求误判成被取代、直接丢弃 loadfile，
-            // 界面就停在上一路画面上（见 2026-12-17 06:57 的 skipped, superseded 日志）。
             if (switchGeneration != gen) {
                 Log.i(TAG, "playFile: skipped, superseded (gen=$gen, now=$switchGeneration, this=$url)")
                 return@postOnUiThread
             }
-            val doLoadFile: () -> Unit = {
-                // 同一路径仍有主线程同步 mpv 写入：本次只记录，不删除、不改行为。
-                TraceLog.event(
-                    "playback",
-                    "playFile: 保留主线程同步 mpv 写入 setupProtocolOptions/loadfile/pause（仅记录，未改动）",
-                    url
-                )
-                setupProtocolOptions(url)
+            val needPreStopSnapshot = needPreStop
+            val fileLoadedSnapshot = host.isFileLoaded()
+            preLoadQueue.submit(gen) { currentGen ->
+                val preLoadStart = SystemClock.elapsedRealtime()
                 try {
-                    // SAF content:// → fd://（零拷贝）；其它 URL 原样交给 mpv。
-                    // 注意：loadingUrl/pendingLoadUrl 仍保留原始 URL，用于换台竞态与续播比较。
-                    val loadUrl = com.iptv.scanner.editor.pro.player.LocalMediaStreams.mpvUrl(url)
-                    if (!url.startsWith("content://")) {
-                        // 切到本地路径/网络流时上一路的 SAF fd 已不再需要：
-                        // 退役并延迟关闭（8s 宽限，mpv 已 finish 用旧 fd），
-                        // 否则这个 fd 会一直挂到下次打开 content:// 或 stop 才释放。
-                        com.iptv.scanner.editor.pro.player.LocalMediaStreams.retireActive()
+                    if (needPreStopSnapshot) {
+                        try {
+                            MPVLib.command(arrayOf("stop"))
+                            MPVLib.command(arrayOf("playlist-clear"))
+                            Log.i(TAG, "playFile: pre-stop + playlist-clear (recovering from error)")
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "playFile: pre-stop failed: ${e.message}")
+                        }
+                        needPreStop = false
                     }
-                    Log.i(TAG, "playFile: loadfile $loadUrl (from $url, surface=${host.getMpvView()?.isSurfaceValid})")
-                    MPVLib.command(arrayOf("loadfile", loadUrl))
-                    MPVLib.setPropertyBoolean("pause", false)
+                    if (fileLoadedSnapshot) {
+                        TraceLog.event(
+                            "playback",
+                            "playFile: 跳过换台前冗余写入 demuxer-max-bytes=" +
+                                "${MpvProtocolConstants.DEMUXER_MAX_BYTES_DEFAULT}（初始化已设，FILE_LOADED 后仍会再设）",
+                            url
+                        )
+                    }
+                    // setupProtocolOptions 的所有同步属性写入都在 pre-load 单线程完成。
+                    setupProtocolOptions(url, currentGen, logProperties = currentGen > 1)
+                } catch (e: SwitchSupersededException) {
+                    TraceLog.event(
+                        "playback",
+                        "playFile: pre-load 放弃，已被新换台取代 gen=$currentGen now=$switchGeneration",
+                        url
+                    )
+                    return@submit
                 } catch (e: Throwable) {
-                    Log.w(TAG, "playFile: loadfile failed: ${e.message}")
+                    Log.w(TAG, "playFile: pre-load failed: ${e.message}")
+                }
+                if (switchGeneration != currentGen) {
+                    TraceLog.event(
+                        "playback",
+                        "playFile: pre-load 完成但已被新换台取代 gen=$currentGen now=$switchGeneration",
+                        url
+                    )
+                    return@submit
+                }
+                val preLoadCost = SystemClock.elapsedRealtime() - preLoadStart
+                if (currentGen > 1) {
+                    TraceLog.event("playback", "playFile: pre-load 完成 耗时=${preLoadCost}ms gen=$currentGen", url)
+                }
+                host.postOnUiThread {
+                    if (switchGeneration != currentGen) {
+                        Log.i(TAG, "playFile: skipped before load, superseded (gen=$currentGen, now=$switchGeneration)")
+                        return@postOnUiThread
+                    }
+                    doLoadFile(url, currentGen)
                 }
             }
-            if (needPreStop) {
-                try {
-                    MPVLib.command(arrayOf("stop"))
-                    MPVLib.command(arrayOf("playlist-clear"))
-                    Log.i(TAG, "playFile: pre-stop + playlist-clear (recovering from error)")
-                } catch (e: Throwable) {
-                    Log.w(TAG, "playFile: pre-stop failed: ${e.message}")
-                }
-                needPreStop = false
-                doLoadFile()
-                // 必须显式返回：否则落到函数末尾再次执行 doLoadFile()，
-                // 向 mpv 核心连发两条 loadfile，可能触发 native 崩溃
-                return@postOnUiThread
-            } else if (host.isFileLoaded()) {
-                // 不在换台关键路径重复写 demuxer-max-bytes：初始化时已设，FILE_LOADED 后仍会再设。
-                // 这里保留一条落盘记录，便于下一份日志确认确实走到跳过分支。
-                TraceLog.event(
-                    "playback",
-                    "playFile: 跳过换台前冗余写入 demuxer-max-bytes=" +
-                        "${MpvProtocolConstants.DEMUXER_MAX_BYTES_DEFAULT}（初始化已设，FILE_LOADED 后仍会再设）",
-                    url
-                )
-                Log.i(TAG, "playFile: loadfile replace (channel switch, skip redundant demuxer-max-bytes=${MpvProtocolConstants.DEMUXER_MAX_BYTES_DEFAULT})")
-                doLoadFile()
-                return@postOnUiThread
+        }
+    }
+
+    /**
+     * 真正的 loadfile 仍在主线程执行；pre-load 属性写入已经在后台完成。
+     * load 前再次校验代次，旧频道不会在最后一步被加载进来。
+     */
+    private fun doLoadFile(url: String, gen: Long) {
+        if (switchGeneration != gen) {
+            Log.i(TAG, "playFile: skipped loadfile, superseded (gen=$gen, now=$switchGeneration)")
+            return
+        }
+        try {
+            // SAF content:// → fd://（零拷贝）；其它 URL 原样交给 mpv。
+            // 注意：loadingUrl/pendingLoadUrl 仍保留原始 URL，用于换台竞态与续播比较。
+            val loadUrl = com.iptv.scanner.editor.pro.player.LocalMediaStreams.mpvUrl(url)
+            if (!url.startsWith("content://")) {
+                // 切到本地路径/网络流时上一路的 SAF fd 已不再需要：
+                // 退役并延迟关闭（8s 宽限，mpv 已 finish 用旧 fd），
+                // 否则这个 fd 会一直挂到下次打开 content:// 或 stop 才释放。
+                com.iptv.scanner.editor.pro.player.LocalMediaStreams.retireActive()
             }
-            doLoadFile()
+            Log.i(TAG, "playFile: loadfile $loadUrl (from $url, surface=${host.getMpvView()?.isSurfaceValid})")
+            MPVLib.command(arrayOf("loadfile", loadUrl))
+            MPVLib.setPropertyBoolean("pause", false)
+        } catch (e: Throwable) {
+            Log.w(TAG, "playFile: loadfile failed: ${e.message}")
         }
     }
 
@@ -295,6 +344,7 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         loadingUrl = ""
         switchingChannel = false
         pendingLoadUrl = ""
+        host.finishSwitchSamplingWindow()
         // FILE_LOADED 已到：取消 300ms 断流误报检查
         clearPendingEndFileError()
     }
@@ -336,6 +386,7 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
     fun clearSwitchingState() {
         switchingChannel = false
         loadingUrl = ""
+        host.finishSwitchSamplingWindow()
     }
 
     /** 显式丢弃待加载 URL（用户 stop / 换台失败确认后调用） */
@@ -393,8 +444,10 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
             path.endsWith(".ts") || "/rtp/" in u
     }
 
-    private fun setupProtocolOptions(url: String) {
+    private fun setupProtocolOptions(url: String, gen: Long, logProperties: Boolean) {
+        ensureCurrent(gen)
         if (url.isEmpty()) return
+        fun set(name: String, value: String) = setProtocolString(gen, name, value, logProperties)
         val u = url.lowercase()
         val isNetwork = u.startsWith("http://") || u.startsWith("https://") ||
                 u.startsWith("rtsp://") || u.startsWith("rtp://") || u.startsWith("udp://") ||
@@ -402,7 +455,7 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         if (!isNetwork) {
             // 本地文件不参与网络协议调优，但必须复位上一频道（可能是 FCC/TS 流）留下的
             // demuxer 与零超时参数，否则会继承 mpegts 强制解封装或永不超时的行为
-            resetProtocolOptions()
+            resetProtocolOptions(gen, logProperties)
             return
         }
 
@@ -429,7 +482,7 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
             val hwDecode = runCatching { host.currentHwdec() != "no" }.getOrDefault(true)
             val fullProbe = url == fullProbeBudgetUrl || hwDecode
             if (!u.startsWith("rtsp://")) {
-                MPVLib.setPropertyString("user-agent", MpvProtocolConstants.USER_AGENT)
+                set("user-agent", MpvProtocolConstants.USER_AGENT)
             }
             // 探测/读超时统一由共享解析逻辑给出（与桌面端同一份规则）；
             // 这版 libmpv 没有独立 probe 超时，只能把 probe 上限落到
@@ -454,83 +507,82 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
             } else {
                 (timeoutProfile.readSec * 1_000_000).toLong()
             }
-            MPVLib.setPropertyString("stream-lavf-o", "verify=1,rw_timeout=$rwTimeoutUs")
-            MPVLib.setPropertyString(
-                "network-timeout",
-                timeoutProfile.readSec.toString()
-            )
-            applyHttpSettings()
+            set("stream-lavf-o", "verify=1,rw_timeout=$rwTimeoutUs")
+            set("network-timeout", timeoutProfile.readSec.toString())
+            applyHttpSettings(gen, logProperties)
             if (isFcc) {
                 Log.i(TAG, "FCC stream: rw_timeout=${rwTimeoutUs}us, network-timeout=${timeoutProfile.readSec}s")
             }
             when {
                 ".m3u8" in u || "format=hls" in u -> {
-                    MPVLib.setPropertyString("demuxer-lavf-format", "")
-                    MPVLib.setPropertyString("cache", "yes")
-                    MPVLib.setPropertyString("force-seekable", "yes")
-                    MPVLib.setPropertyString("demuxer-readahead-secs", "120")
-                    MPVLib.setPropertyString("cache-secs", "3600")
-                    MPVLib.setPropertyString("prefetch-playlist", "yes")
+                    set("demuxer-lavf-format", "")
+                    set("cache", "yes")
+                    set("force-seekable", "yes")
+                    set("demuxer-readahead-secs", "120")
+                    set("cache-secs", "3600")
+                    set("prefetch-playlist", "yes")
                     Log.i(TAG, "HLS options: readahead=120s, cache-secs=3600, prefetch=yes")
                 }
                 u.startsWith("rtsp://") -> {
                     val transport = UserPrefs.getInstance().getRtspTransport()
-                    MPVLib.setPropertyString("rtsp-transport", transport)
-                    MPVLib.setPropertyString("user-agent", MpvProtocolConstants.FCC_USER_AGENT)
-                    MPVLib.setPropertyString("cache", "yes")
-                    MPVLib.setPropertyString("demuxer-lavf-format", "")
-                    MPVLib.setPropertyString("cache-secs", "60")
+                    set("rtsp-transport", transport)
+                    set("user-agent", MpvProtocolConstants.FCC_USER_AGENT)
+                    set("cache", "yes")
+                    set("demuxer-lavf-format", "")
+                    set("cache-secs", "60")
                     if (transport == "udp") {
-                        MPVLib.setPropertyString("demuxer-lavf-probesize", if (fullProbe) "5000000" else "1000000")
-                        MPVLib.setPropertyString("demuxer-lavf-analyzeduration", probeDur(if (fullProbe) "5" else "0.5"))
-                        MPVLib.setPropertyString("demuxer-readahead-secs", "5")
-                        MPVLib.setPropertyString("force-seekable", "no")
+                        set("demuxer-lavf-probesize", if (fullProbe) "5000000" else "1000000")
+                        set("demuxer-lavf-analyzeduration", probeDur(if (fullProbe) "5" else "0.5"))
+                        set("demuxer-readahead-secs", "5")
+                        set("force-seekable", "no")
                         Log.i(TAG, "RTSP-UDP options: probesize=${if (fullProbe) "5M" else "1M"}, " +
                             "analyzeduration=${if (fullProbe) "5s" else "0.5s"}, readahead=5s")
                     } else {
-                        MPVLib.setPropertyString("demuxer-lavf-probesize", if (fullProbe) "5000000" else "1000000")
-                        MPVLib.setPropertyString("demuxer-lavf-analyzeduration", probeDur(if (fullProbe) "5" else "0.5"))
-                        MPVLib.setPropertyString("demuxer-readahead-secs", "4")
+                        set("demuxer-lavf-probesize", if (fullProbe) "5000000" else "1000000")
+                        set("demuxer-lavf-analyzeduration", probeDur(if (fullProbe) "5" else "0.5"))
+                        set("demuxer-readahead-secs", "4")
                         Log.i(TAG, "RTSP-TCP options: probesize=${if (fullProbe) "5M" else "1M"}, " +
                             "analyzeduration=${if (fullProbe) "5s" else "0.5s"}, readahead=4s")
                     }
                 }
                 u.endsWith(".ts") || u.startsWith("udp://") || "/rtp/" in u || u.startsWith("rtp://") -> {
-                    MPVLib.setPropertyString("demuxer", "lavf")
-                    MPVLib.setPropertyString("demuxer-lavf-format", "mpegts")
-                    MPVLib.setPropertyString("demuxer-lavf-buffersize", "128000")
-                    MPVLib.setPropertyString("demuxer-lavf-probesize", if (fullProbe) "5000000" else "1000000")
-                    MPVLib.setPropertyString("demuxer-lavf-analyzeduration", probeDur(if (fullProbe) "5" else "0.5"))
+                    set("demuxer", "lavf")
+                    set("demuxer-lavf-format", "mpegts")
+                    set("demuxer-lavf-buffersize", "128000")
+                    set("demuxer-lavf-probesize", if (fullProbe) "5000000" else "1000000")
+                    set("demuxer-lavf-analyzeduration", probeDur(if (fullProbe) "5" else "0.5"))
                     // FCC 流缓冲更短，减少换台后首帧等待
-                    MPVLib.setPropertyString("demuxer-readahead-secs", if (isFcc) "4" else "15")
-                    MPVLib.setPropertyString("cache-secs", if (isFcc) "60" else "120")
-                    MPVLib.setPropertyString("cache", "yes")
-                    MPVLib.setPropertyString("force-seekable", "yes")
-                    MPVLib.setPropertyString("demuxer-seekable-cache", "yes")
+                    set("demuxer-readahead-secs", if (isFcc) "4" else "15")
+                    set("cache-secs", if (isFcc) "60" else "120")
+                    set("cache", "yes")
+                    set("force-seekable", "yes")
+                    set("demuxer-seekable-cache", "yes")
                     Log.i(TAG, "TS/UDP/RTP options: probesize=${if (fullProbe) "5M" else "1M"}, " +
                         "analyzeduration=${if (fullProbe) "5s" else "0.5s"}, readahead=${if (isFcc) 4 else 15}s, " +
                         "fcc=$isFcc, hwdec=$hwDecode")
                 }
                 else -> {
-                    MPVLib.setPropertyString("demuxer-lavf-format", "")
+                    set("demuxer-lavf-format", "")
                     if (isFcc && !fullProbe) {
-                        MPVLib.setPropertyString("demuxer-lavf-probesize", "1000000")
-                        MPVLib.setPropertyString("demuxer-lavf-analyzeduration", probeDur("0.5"))
-                        MPVLib.setPropertyString("demuxer-readahead-secs", "4")
-                        MPVLib.setPropertyString("cache-secs", "60")
+                        set("demuxer-lavf-probesize", "1000000")
+                        set("demuxer-lavf-analyzeduration", probeDur("0.5"))
+                        set("demuxer-readahead-secs", "4")
+                        set("cache-secs", "60")
                     } else {
-                        MPVLib.setPropertyString("demuxer-lavf-probesize", "5000000")
-                        MPVLib.setPropertyString("demuxer-lavf-analyzeduration", probeDur("5"))
-                        MPVLib.setPropertyString("demuxer-readahead-secs", "15")
-                        MPVLib.setPropertyString("cache-secs", "120")
+                        set("demuxer-lavf-probesize", "5000000")
+                        set("demuxer-lavf-analyzeduration", probeDur("5"))
+                        set("demuxer-readahead-secs", "15")
+                        set("cache-secs", "120")
                     }
-                    MPVLib.setPropertyString("cache", "yes")
-                    MPVLib.setPropertyString("force-seekable", "yes")
+                    set("cache", "yes")
+                    set("force-seekable", "yes")
                     Log.i(TAG, "Generic stream options: probesize=${if (isFcc && !fullProbe) "1M" else "5M"}, " +
                         "analyzeduration=${probeDur(if (isFcc && !fullProbe) "0.5" else "5")}s, " +
                         "readahead=${if (isFcc && !fullProbe) "10s" else "15s"}, fcc=$isFcc, hwdec=$hwDecode")
                 }
             }
+        } catch (e: SwitchSupersededException) {
+            throw e
         } catch (e: Throwable) {
             Log.w(TAG, "setupProtocolOptions failed: ${e.message}")
         }
@@ -548,7 +600,9 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
      * 复位 [setupProtocolOptions] 会改写的协议/超时参数，避免本地文件或
      * 新协议流继承上一频道的 demuxer 与零超时设置。
      */
-    private fun resetProtocolOptions() {
+    private fun resetProtocolOptions(gen: Long, logProperties: Boolean) {
+        ensureCurrent(gen)
+        fun set(name: String, value: String) = setProtocolString(gen, name, value, logProperties)
         try {
             val prefs = UserPrefs.getInstance()
             val profile = StreamGuardBridge.resolveTimeoutProfileCached(
@@ -557,19 +611,18 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                 prefs.getReadTimeoutMs() / 1000.0,
                 prefs.getTimeoutMs() / 1000.0,
             )
-            MPVLib.setPropertyString(
+            set(
                 "stream-lavf-o",
                 "verify=1,rw_timeout=${(profile.readSec * 1_000_000).toLong()}"
             )
-            MPVLib.setPropertyString(
-                "network-timeout",
-                profile.readSec.toString()
-            )
+            set("network-timeout", profile.readSec.toString())
             // demuxer 是纯字符串选项，空串表示恢复默认的自动探测。
             // 不能写 "auto"：这版 libmpv 只认具体解复用器名，会被判定为不存在，
             // 导致本地文件报 "Demuxer auto does not exist" 而无法播放。
-            MPVLib.setPropertyString("demuxer", "")
-            MPVLib.setPropertyString("demuxer-lavf-format", "")
+            set("demuxer", "")
+            set("demuxer-lavf-format", "")
+        } catch (e: SwitchSupersededException) {
+            throw e
         } catch (e: Throwable) {
             Log.w(TAG, "resetProtocolOptions failed: ${e.message}")
         }
@@ -581,12 +634,36 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
      * 设置面板点「应用」时也会写一次，但 mpv 实例是进程级的：如果不在这里
      * 重新下发，冷启动后这些设置就静默丢失（PC 端是每次播放都下发）。
      */
-    private fun applyHttpSettings() {
+    private fun applyHttpSettings(gen: Long, logProperties: Boolean) {
+        ensureCurrent(gen)
+        fun set(name: String, value: String) = setProtocolString(gen, name, value, logProperties)
         val prefs = UserPrefs.getInstance()
-        MPVLib.setPropertyString("referrer", prefs.getHttpReferer().trim())
+        set("referrer", prefs.getHttpReferer().trim())
         val proxy = prefs.getHttpProxy().trim()
-        MPVLib.setPropertyString("http-proxy", if (isValidHttpProxy(proxy)) proxy else "")
-        MPVLib.setPropertyString("http-header-fields", formatHttpHeaderFields(prefs.getHttpHeaders()))
+        set("http-proxy", if (isValidHttpProxy(proxy)) proxy else "")
+        set("http-header-fields", formatHttpHeaderFields(prefs.getHttpHeaders()))
+    }
+
+    /**
+     * 换台 pre-load 的唯一属性写入口。
+     *
+     * - 每次写入前校验代次，旧任务在属性之间被取代后不会再继续写；
+     * - 换台时逐条记录属性名 + 耗时，超过 50ms 用 WARN，便于下一份日志直接定位；
+     * - 首播不记录，避免启动日志膨胀。
+     */
+    private fun setProtocolString(gen: Long, name: String, value: String, logProperties: Boolean) {
+        ensureCurrent(gen)
+        val start = SystemClock.elapsedRealtime()
+        MPVLib.setPropertyString(name, value)
+        val cost = SystemClock.elapsedRealtime() - start
+        if (logProperties) {
+            val message = "setupProtocolOptions 属性=$name 耗时=${cost}ms gen=$gen"
+            if (cost >= 50L) TraceLog.warn("playback", message) else TraceLog.event("playback", message)
+        }
+    }
+
+    private fun ensureCurrent(gen: Long) {
+        if (switchGeneration != gen) throw SwitchSupersededException()
     }
 
     companion object {
