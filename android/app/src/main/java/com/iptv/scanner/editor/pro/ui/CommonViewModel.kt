@@ -46,6 +46,7 @@ import com.iptv.scanner.editor.pro.player.detectColorVerdict
 import com.iptv.scanner.editor.pro.player.ColorInferenceState
 import com.iptv.scanner.editor.pro.player.HlgInference
 import com.iptv.scanner.editor.pro.player.HlgInferOutcome
+import com.iptv.scanner.editor.pro.player.HlgPixelFormat
 import com.iptv.scanner.editor.pro.player.HLG_INFER_COMPAT
 import com.iptv.scanner.editor.pro.player.HLG_INFER_NEVER
 import com.iptv.scanner.editor.pro.player.normalizeHlgInferMode
@@ -480,7 +481,14 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
     cm: String,
 ): HlgInferOutcome {
     val t0 = SystemClock.elapsedRealtime()
-    val pixelFormat = runCatching { mpv.getPropertyString("video-format") ?: "" }.getOrDefault("")
+    // video-format 是编码名（hevc/h264），位深要看 video-params/pixelformat
+    val pixelFormat = runCatching {
+        HlgPixelFormat.resolve(
+            mpv.getPropertyString("video-params/pixelformat"),
+            mpv.getPropertyString("video-format"),
+        )
+    }.getOrDefault("")
+    val bitDepth = HlgPixelFormat.bitDepth(pixelFormat)
     val mode = com.iptv.scanner.editor.pro.player.normalizeHlgInferMode(_hlgInferMode.value)
     val override = currentHlgInferOverride ?: ""
     val key = hlgInferCache.keyOf(prim, cm, gamma, pixelFormat, mode, override)
@@ -513,7 +521,7 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
     TraceLog.event(
         "hdr",
         "HLG 推断 缓存未命中 key=$key fileLoadSeq=$seq prim=$prim cm=$cm gamma=$gamma " +
-            "fmt=$pixelFormat mode=$mode"
+            "fmt=$pixelFormat bit=$bitDepth mode=$mode"
     )
     viewModelScope.launch {
         val started = SystemClock.elapsedRealtime()
@@ -522,7 +530,10 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
                 runCatching {
                     com.chaquo.python.Python.getInstance()
                         .getModule("android_bridge")
-                        .callAttr("hlg_infer_decide", prim, cm, gamma, pixelFormat, mode, override, 0)
+                        .callAttr(
+                            "hlg_infer_decide", prim, cm, gamma, pixelFormat, mode, override,
+                            bitDepth
+                        )
                         .toString()
                 }.getOrNull()
             )
@@ -1206,7 +1217,10 @@ private fun AppViewModel.detectHlgOnEmbed(mpv: Player) {
         (mpv.getPropertyString("video-params/colormatrix") ?: "").lowercase()
     }.getOrDefault("")
     val pixelFormat = runCatching {
-        mpv.getPropertyString("video-format") ?: ""
+        HlgPixelFormat.resolve(
+            mpv.getPropertyString("video-params/pixelformat"),
+            mpv.getPropertyString("video-format"),
+        )
     }.getOrDefault("")
     val obj = runCatching {
         val raw = com.chaquo.python.Python.getInstance()
@@ -1214,7 +1228,7 @@ private fun AppViewModel.detectHlgOnEmbed(mpv: Player) {
             .callAttr(
                 "hlg_infer_decide", prim, cm, gamma, pixelFormat,
                 com.iptv.scanner.editor.pro.player.normalizeHlgInferMode(_hlgInferMode.value),
-                currentHlgInferOverride ?: "", 0
+                currentHlgInferOverride ?: "", HlgPixelFormat.bitDepth(pixelFormat)
             ).toString()
         org.json.JSONObject(raw)
     }.getOrNull()
