@@ -9,10 +9,11 @@
 import pytest
 
 from ui.layout_themes import (
-    CONTROL_COMPACT, DEFAULT_LAYOUT_THEME, EPG_FORM_DOCK, EPG_FORM_OVERLAY,
-    EPG_FORM_TAB, EPG_FORM_TIMELINE, LAYOUT_CLASSIC, LAYOUT_MEDIACENTER,
-    LAYOUT_MINIMAL, LAYOUT_POTPLAYER, SIDEBAR_FLOATING, SIDEBAR_TABS,
-    available_layout_themes, get_layout_spec,
+    CONTROL_COMPACT, DEFAULT_LAYOUT_THEME, EPG_FORM_DOCK, EPG_FORM_MAIN_TIMELINE,
+    EPG_FORM_OVERLAY, EPG_FORM_TAB, EPG_FORM_TIMELINE, LAYOUT_CLASSIC, LAYOUT_KODI,
+    LAYOUT_MEDIACENTER, LAYOUT_MINIMAL, LAYOUT_POTPLAYER, LAYOUT_TIVIMATE,
+    LAYOUT_WINAMP, SIDEBAR_FLOATING, SIDEBAR_TABS, available_layout_themes,
+    get_layout_spec,
 )
 
 
@@ -21,12 +22,14 @@ def _signature(spec):
     return (
         spec.sidebar_mode, spec.sidebar_side, tuple(spec.sidebar_tabs),
         spec.epg_form, spec.control_density, spec.nav_rail,
+        spec.top_nav, spec.card_band, spec.info_bar, spec.spectrum,
     )
 
 
 def test_theme_registry_has_all_required_themes():
     ids = [spec.id for spec in available_layout_themes()]
-    assert ids == [LAYOUT_CLASSIC, LAYOUT_POTPLAYER, LAYOUT_MEDIACENTER, LAYOUT_MINIMAL]
+    assert ids == [LAYOUT_CLASSIC, LAYOUT_POTPLAYER, LAYOUT_MEDIACENTER,
+                   LAYOUT_MINIMAL, LAYOUT_TIVIMATE, LAYOUT_KODI, LAYOUT_WINAMP]
     for theme_id in ids:
         assert get_layout_spec(theme_id).id == theme_id
 
@@ -37,9 +40,7 @@ def test_unknown_theme_falls_back_to_classic():
 
 def test_new_themes_are_structurally_distinct():
     signatures = {spec.id: _signature(spec) for spec in available_layout_themes()}
-    # 三套新主题彼此不同，也不等于经典布局
-    for theme_id in (LAYOUT_POTPLAYER, LAYOUT_MEDIACENTER, LAYOUT_MINIMAL):
-        assert signatures[theme_id] != signatures[LAYOUT_CLASSIC]
+    # 所有主题彼此不同，尤其新增的三套不能只是换色
     assert len({signatures[k] for k in signatures}) == len(signatures)
 
 
@@ -77,9 +78,40 @@ def test_every_theme_declares_epg_form():
     assert EPG_FORM_TAB in forms
     assert EPG_FORM_TIMELINE in forms
     assert EPG_FORM_OVERLAY in forms
+    assert EPG_FORM_MAIN_TIMELINE in forms
 
 
-@pytest.mark.parametrize('theme_id', [LAYOUT_POTPLAYER, LAYOUT_MEDIACENTER, LAYOUT_MINIMAL])
+def test_tivimate_contract():
+    spec = get_layout_spec(LAYOUT_TIVIMATE)
+    assert spec.sidebar_mode == SIDEBAR_TABS
+    assert spec.sidebar_side == 'left'
+    assert spec.sidebar_tabs == ('playlist',)
+    assert spec.sidebar_collapsible is True
+    assert spec.epg_form == EPG_FORM_MAIN_TIMELINE
+    # 视频只占上方一小块，其余留给多频道节目单
+    assert 0.25 <= spec.video_ratio <= 0.6
+
+
+def test_kodi_contract():
+    spec = get_layout_spec(LAYOUT_KODI)
+    assert spec.top_nav is True
+    assert spec.card_band is True
+    assert spec.info_bar is True
+    assert spec.epg_form == EPG_FORM_TIMELINE
+    assert spec.control_density == CONTROL_COMPACT
+
+
+def test_winamp_contract():
+    spec = get_layout_spec(LAYOUT_WINAMP)
+    assert spec.spectrum is True
+    assert spec.compact_window == (980, 620)
+    assert spec.sidebar_mode == SIDEBAR_FLOATING
+    assert spec.epg_form == EPG_FORM_OVERLAY
+    assert spec.accent
+
+
+@pytest.mark.parametrize('theme_id', [LAYOUT_POTPLAYER, LAYOUT_MEDIACENTER, LAYOUT_MINIMAL,
+                                      LAYOUT_TIVIMATE, LAYOUT_KODI, LAYOUT_WINAMP])
 def test_width_is_clamped_to_spec(theme_id):
     spec = get_layout_spec(theme_id)
     assert spec.clamp_width(10) == spec.sidebar_min_width
