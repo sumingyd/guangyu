@@ -175,6 +175,32 @@ class MainActivityCompose : ComponentActivity() {
         Log.i(TAG, "BACK shadow: policy=$policy legacy=$legacy match=${policy == legacy}")
     }
 
+    /**
+     * 首页宫格的方向键兜底：先交给 Compose 焦点系统，未被消费时按统一判据
+     * （[FocusRecovery]）决定是"归零到宫格首卡"还是"原地保持"。
+     *
+     * 始终返回 true：边缘无候选也必须消费按键，不能穿透到 onKeyDown 的全局
+     * 换台/seek（那正是"首页按方向键莫名其妙换台"的来源）。
+     */
+    private fun dispatchHomeGridKey(kc: Int, event: KeyEvent): Boolean {
+        val handled = super.dispatchKeyEvent(event)
+        if (!handled) {
+            val treeHasFocus = viewModel.homeGridTreeHasFocus
+            val decision = FocusRecovery.decide(
+                FocusRecoveryInput(treeHasFocus = treeHasFocus, directionalOrConfirm = true)
+            )
+            Log.i(
+                TAG,
+                "home grid DPAD unhandled: treeHasFocus=$treeHasFocus decision=$decision" +
+                    " by ${KeyEvent.keyCodeToString(kc)}"
+            )
+            if (decision == FocusRecoveryAction.RESET_TO_PRIMARY) {
+                viewModel.requestHomeFocusReset()
+            }
+        }
+        return true
+    }
+
     /** 按应用内 themeMode 直接指定窗口底色（不依赖 values-night 的系统暗色判定）。 */
     private fun applyWindowBackground(themeMode: String) {
         PaletteLoader.ensureLoaded(applicationContext)
@@ -798,7 +824,8 @@ class MainActivityCompose : ComponentActivity() {
                     // 注意不能走 onKeyDown —— 从 dispatchKeyEvent 中间调 super.onKeyDown 只是
                     // Activity 兜底逻辑，事件不会再进入焦点系统，遥控器在首页将无法移动焦点。
                     if (viewModel.showHome.value) {
-                        return super.dispatchKeyEvent(event)
+                        // 首页宫格：焦点丢失时归零到首卡，边缘无候选原地保持（统一判据）
+                        return dispatchHomeGridKey(kc, event)
                     }
                     // 分屏播放页：同样放行 → Compose 焦点系统。
                     // 右侧面板（分类/频道/节目/信息）与左侧控制栏按钮（含全屏）都是焦点可导航元素；
@@ -819,12 +846,26 @@ class MainActivityCompose : ComponentActivity() {
                     kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_RIGHT ||
                     kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER
             if (isDpad) {
+                // 首页宫格与分屏页的主入口不同，但兜底判据一致：
+                // 首页走 dispatchHomeGridKey（归零到首卡），分屏仍归零到视频区。
+                if (viewModel.showHome.value) return dispatchHomeGridKey(kc, event)
                 val handled = super.dispatchKeyEvent(event)
                 if (!handled) {
-                    Log.i(TAG, "dispatchKeyEvent: tablet DPAD unhandled, request focus reset by ${KeyEvent.keyCodeToString(kc)}")
-                    viewModel.requestTabletFocusReset()
+                    val treeHasFocus = viewModel.splitTreeHasFocus
+                    val decision = FocusRecovery.decide(
+                        FocusRecoveryInput(treeHasFocus = treeHasFocus, directionalOrConfirm = true)
+                    )
+                    Log.i(
+                        TAG,
+                        "dispatchKeyEvent: tablet DPAD unhandled treeHasFocus=$treeHasFocus" +
+                            " decision=$decision by ${KeyEvent.keyCodeToString(kc)}"
+                    )
+                    if (decision == FocusRecoveryAction.RESET_TO_PRIMARY) {
+                        viewModel.requestTabletFocusReset()
+                    }
                 }
-                return handled
+                // 边缘无候选也消费：焦点原地保持，不能穿透到 onKeyDown 的全局换台/seek
+                return true
             }
             // BACK 走 Compose 的 BackHandler（MainPlayerScreen 内已按
             // 详情面板 → 弹窗/抽屉/EPG 面板 → 多画面 → 回看 → 返回首页 → 退出确认 分层实现）；

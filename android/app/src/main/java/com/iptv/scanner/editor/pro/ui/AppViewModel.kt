@@ -2110,6 +2110,25 @@ internal var musicQueueRestored: Boolean = false
         _tabletFocusResetTick.value++
     }
 
+    /**
+     * 首页宫格焦点树当前是否持有活跃焦点（LandscapeHomeScreen 根 Row 的
+     * onFocusChanged 同步维护，仅主线程读写）。判据与 [splitTreeHasFocus] 一致：
+     * - false：焦点树真无活跃焦点 → 归零到宫格首卡；
+     * - true：只是方向键几何搜索到边缘无候选 → 原地保持，不要拽回首卡。
+     */
+    var homeGridTreeHasFocus: Boolean = false
+
+    /**
+     * 首页宫格"焦点归零"重置信号：DPAD 未被任何节点消费、且焦点树确实为空时递增，
+     * LandscapeHomeScreen 监听到后把焦点重新请求到宫格首卡。
+     */
+    internal val _homeFocusResetTick = MutableStateFlow(0L)
+    val homeFocusResetTick: StateFlow<Long> = _homeFocusResetTick.asStateFlow()
+
+    fun requestHomeFocusReset() {
+        _homeFocusResetTick.value++
+    }
+
     /** 设置横屏分屏模式（TV 端禁止进入分屏，直接保持全屏页面） */
     fun setLandscapeSplitMode(value: Boolean) {
         if (_uiMode.value == UiMode.TV && value) return

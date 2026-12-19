@@ -76,6 +76,7 @@ import com.iptv.scanner.editor.pro.ui.theme.LocalHazeState
 import com.iptv.scanner.editor.pro.ui.theme.liquidGlassSource
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
+import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
 import dev.chrisbanes.haze.HazeState
 import java.io.File
 
@@ -367,11 +368,18 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
             initialFocusApplied.value = true
             return@LaunchedEffect
         }
-        try {
-            firstCardFocus.requestFocus()
-            initialFocusApplied.value = true
-        } catch (_: IllegalStateException) {
-        }
+        // SafeFocus 统一重试：单次 requestFocus 在异步加载/重组时序下会静默落空，
+        // 表现为"首页进来方向键没反应"。重试次数与分屏初焦保持同一档。
+        requestFocusWithRetry(firstCardFocus, attempts = 6)
+        initialFocusApplied.value = true
+    }
+
+    // 焦点归零兜底：Activity 判定 DPAD 未被任何节点消费且焦点树确实为空时递增 tick，
+    // 这里把焦点请求回宫格首卡（判据与分屏一致，见 FocusRecovery）。
+    val homeFocusResetTick by viewModel.homeFocusResetTick.collectAsState()
+    LaunchedEffect(homeFocusResetTick) {
+        if (homeFocusResetTick <= 0L) return@LaunchedEffect
+        requestFocusWithRetry(firstCardFocus, attempts = 8)
     }
     var searchQuery by remember { mutableStateOf("") }
     // 无触屏设备（电视/盒子切到平板模式）：搜索框默认只读，避免平台输入框吞掉方向键
@@ -416,7 +424,11 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .onFocusChanged { gridTreeHasFocus = it.hasFocus }
+            .onFocusChanged {
+                gridTreeHasFocus = it.hasFocus
+                // 同步给 Activity：DPAD 兜底需要区分"焦点树为空"与"边缘无候选"
+                viewModel.homeGridTreeHasFocus = it.hasFocus
+            }
     ) {
         // ==================== 左列（约1/3）：宫格频道 ====================
         Column(
