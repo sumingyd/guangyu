@@ -1669,18 +1669,23 @@ internal fun AppViewModel.captureChannelThumbnail() {
                 return@launch
             }
             // 上传截图到服务器（服务器保存到 cache/thumbnails/ 目录）
-            repository.captureThumbnail(url, cacheFile.absolutePath)
+            val uploaded = repository.captureThumbnail(url, cacheFile.absolutePath)
             cacheFile.delete()
-            // 上传后从服务器刷新路径（服务器会返回正确的缩略图路径）
-            val result = repository.getThumbnailPaths(listOf(url))
-            result.onSuccess { paths ->
-                if (paths.isNotEmpty()) {
-                    _thumbnailPaths.value = _thumbnailPaths.value.toMutableMap().apply {
-                        putAll(paths)
-                    }
-                }
+            if (uploaded.isFailure) {
+                Log.w(
+                    AppViewModel.TAG,
+                    "captureChannelThumbnail: 上传失败 ${uploaded.exceptionOrNull()?.message} $url"
+                )
+                return@launch
             }
-            Log.i(AppViewModel.TAG, "captureChannelThumbnail: saved for $url")
+            // 上传后从服务器刷新路径：频道列表读的是 thumbnailPaths(StateFlow)，回填后才会重绘
+            val refreshed = repository.getThumbnailPaths(listOf(url)).getOrNull()?.get(url)
+            if (refreshed.isNullOrBlank()) {
+                Log.w(AppViewModel.TAG, "captureChannelThumbnail: 上传成功但未返回缩略图路径，列表不会刷新 $url")
+                return@launch
+            }
+            _thumbnailPaths.value = _thumbnailPaths.value.toMutableMap().apply { put(url, refreshed) }
+            Log.i(AppViewModel.TAG, "captureChannelThumbnail: saved for $url -> $refreshed")
         } catch (e: Exception) {
             Log.w(AppViewModel.TAG, "captureChannelThumbnail failed: ${e.message}")
         }
