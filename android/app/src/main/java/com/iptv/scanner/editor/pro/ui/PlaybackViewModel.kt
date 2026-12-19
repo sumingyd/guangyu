@@ -49,6 +49,7 @@ import com.iptv.scanner.editor.pro.data.SpeedConfig
 import com.iptv.scanner.editor.pro.player.PlayerCapabilities
 import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.player.ProgressHelper
+import com.iptv.scanner.editor.pro.ui.tv.ChannelNumberResolver
 import com.iptv.scanner.editor.pro.player.StreamGuardBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1166,16 +1167,51 @@ internal fun AppViewModel.commitChannelNumber(): Boolean {
     val targetNum = input.toIntOrNull() ?: return false
     if (targetNum <= 0) return false
 
-    // 频道列表按 1-based 索引（第 1 个频道 = 1）
-    val targetIdx = targetNum - 1
-    val channels = _channels.value
-    if (targetIdx in channels.indices) {
-        playChannel(targetIdx)
+    // 按"当前可见列表"定位：侧栏可能是 LOCAL 页签或某个分组过滤后的子集，
+    // 用户看到的第 N 个就是这个子集里的第 N 个；此前直接查全量 _channels，
+    // 会与列表显示的序号错位（看到的第 5 个 ≠ 按 5 切到的频道）。
+    val visible = numberingChannelIndices()
+    // 可见列表为空（例如 LOCAL 页签下没有任何本地频道）时退回全量，
+    // 避免数字键在这种页签下完全失灵。
+    val candidates = if (visible.isEmpty()) _channels.value.indices.toList() else visible
+
+    val hit = ChannelNumberResolver.resolve(targetNum, candidates)
+    if (hit != null) {
+        Log.i(
+            AppViewModel.TAG,
+            "commitChannelNumber: n=$targetNum -> idx=${hit.channelIndex}" +
+                " candidates=${hit.candidateCount} tab=${_channelsTab.value}" +
+                " group=${_selectedGroup.value.ifEmpty { "*" }}" +
+                " fallbackToAll=${visible.isEmpty()}"
+        )
+        playChannel(hit.channelIndex)
         return true
-    } else {
-        showOsd("频道 $targetNum 不存在")
-        return false
     }
+    Log.i(
+        AppViewModel.TAG,
+        "commitChannelNumber: n=$targetNum out of range, candidates=${candidates.size}" +
+            " tab=${_channelsTab.value} group=${_selectedGroup.value.ifEmpty { "*" }}"
+    )
+    showOsd("频道 $targetNum 不存在")
+    return false
+}
+
+/**
+ * 数字选台的编号范围：与统一面板/侧栏的可见列表口径一致
+ * （LOCAL 页签只留本地文件与空 source 的频道，再按当前分组过滤）。
+ */
+internal fun AppViewModel.numberingChannelIndices(): List<Int> {
+    val all = _channels.value
+    val tabFiltered = if (_channelsTab.value == ChannelTab.LOCAL) {
+        all.indices.filter { i ->
+            val c = all[i]
+            c.source.isEmpty() || ProgressHelper.isLocalFile(c.url)
+        }
+    } else {
+        all.indices.toList()
+    }
+    val group = _selectedGroup.value
+    return if (group.isEmpty()) tabFiltered else tabFiltered.filter { all[it].group == group }
 }
 
 internal fun AppViewModel.prefetchAdjacentChannels(currentIdx: Int) {
