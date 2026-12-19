@@ -1781,7 +1781,7 @@ class UIController:
             theme_menu.addSeparator()
 
             # 布局主题：与颜色/视觉风格正交，切换的是结构（侧栏/节目单形态/控制条）
-            from ui.layout_themes import available_layout_themes
+            from ui.layout_themes import selectable_layout_themes
             layout_menu = self._add_submenu(theme_menu, tr("menu_layout_theme", "布局主题"))
             engine = getattr(self.window, 'layout_engine', None)
             try:
@@ -1791,7 +1791,7 @@ class UIController:
                 current_layout = 'classic'
             layout_group = QActionGroup(self.window)
             layout_group.setExclusive(True)
-            for spec in available_layout_themes():
+            for spec in selectable_layout_themes():
                 action = QAction(tr(spec.name_key, spec.name_default), self.window)
                 action.setCheckable(True)
                 action.setChecked(spec.id == current_layout)

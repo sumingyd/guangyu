@@ -280,8 +280,22 @@ def get_layout_spec(theme_id: str) -> LayoutThemeSpec:
     return LAYOUT_THEMES.get(theme_id or '', LAYOUT_THEMES[DEFAULT_LAYOUT_THEME])
 
 
+# 当前允许用户在菜单/设置里选择的主题。
+# 其余布局皮肤代码保留，等可用性重做后再逐个加回，避免用户误入不可用皮肤。
+SELECTABLE_LAYOUT_THEMES = (LAYOUT_CLASSIC,)
+
+
 def available_layout_themes():
-    """按固定顺序返回全部规格，菜单与设置下拉都按这个顺序展示。"""
+    """按固定顺序返回全部规格（含暂时下架的皮肤，供代码/测试使用）。"""
     order = (LAYOUT_CLASSIC, LAYOUT_POTPLAYER, LAYOUT_MEDIACENTER, LAYOUT_MINIMAL,
              LAYOUT_TIVIMATE, LAYOUT_KODI, LAYOUT_WINAMP)
     return [LAYOUT_THEMES[key] for key in order]
+
+
+def selectable_layout_themes():
+    """菜单与设置下拉实际展示的主题；暂时只开放 classic。"""
+    return [LAYOUT_THEMES[key] for key in SELECTABLE_LAYOUT_THEMES]
+
+
+def is_layout_theme_selectable(theme_id) -> bool:
+    return theme_id in SELECTABLE_LAYOUT_THEMES

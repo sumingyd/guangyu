@@ -69,7 +69,7 @@ class SettingsBasicSectionsMixin:
         layout.addRow(self._form_label(tr("visual_style_label", "视觉风格:")),
                       self._combo_row(style_combo))
 
-        from ui.layout_themes import available_layout_themes
+        from ui.layout_themes import selectable_layout_themes
         layout_combo = QComboBox()
         layout_combo.setObjectName("layout_theme_combo")
         engine = getattr(self.window, 'layout_engine', None)
@@ -78,7 +78,7 @@ class SettingsBasicSectionsMixin:
                 else self.window.config.load_layout_theme()
         except Exception:
             current_layout = 'classic'
-        for spec in available_layout_themes():
+        for spec in selectable_layout_themes():
             layout_combo.addItem(tr(spec.name_key, spec.name_default), spec.id)
         layout_combo.setCurrentIndex(max(0, layout_combo.findData(current_layout)))
         layout.addRow(self._form_label(tr("layout_theme_label", "布局主题:")),
