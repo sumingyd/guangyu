@@ -65,6 +65,14 @@ class LayoutThemeSpec:
     compact_window: tuple = ()
     # 仅用于主题自带控件的强调色（不改全局调色板）
     accent: str = ''
+    # 窗口级皮肤：边框/标题栏/菜单/状态栏/控制条形态
+    window_chrome: str = 'native'      # native / frameless
+    titlebar: str = 'native'           # native / custom / custom_autohide
+    menu_style: str = 'classic'        # classic / hamburger / topnav / hidden
+    statusbar_style: str = 'native'    # native / custom / hidden
+    control_style: str = 'floating'    # floating / embedded / embedded_combined / embedded_bevel / overlay / overlay_autohide
+    panels_default_closed: tuple = ()
+    panels_default_open: tuple = ()
     # 显式选择该布局主题时建议的配色（空表示沿用用户当前配色）。
     # 只在用户主动切换布局时套用一次，重启恢复布局不会覆盖用户后来改的配色。
     preferred_color_mode: str = ''
@@ -91,6 +99,13 @@ LAYOUT_THEMES = {
         description_key='layout_theme_classic_desc',
         description_default='沿用三块可自由拖动的悬浮面板，节目单在左侧。',
         reference='重构前的既有布局',
+        window_chrome='native',
+        titlebar='native',
+        menu_style='classic',
+        statusbar_style='native',
+        control_style='floating',
+        # 经典布局是回退形态：切回来时恢复三块悬浮面板
+        panels_default_open=('playlist', 'epg', 'floating'),
     ),
     LAYOUT_POTPLAYER: LayoutThemeSpec(
         id=LAYOUT_POTPLAYER,
@@ -99,17 +114,23 @@ LAYOUT_THEMES = {
         description_key='layout_theme_potplayer_desc',
         description_default='左侧视频、右侧页签侧栏，宽度可拖动、可折叠；紧凑底栏。',
         reference='PotPlayer',
-        sidebar_mode=SIDEBAR_TABS,
+        sidebar_mode=SIDEBAR_FLOATING,
         sidebar_side='right',
-        sidebar_tabs=('playlist', 'epg'),
-        sidebar_default_tab='epg',
-        sidebar_width=340,
+        sidebar_tabs=('playlist',),
+        sidebar_default_tab='playlist',
+        sidebar_width=320,
         sidebar_min_width=240,
         sidebar_max_width=560,
-        sidebar_collapsible=True,
-        epg_form=EPG_FORM_TAB,
+        sidebar_collapsible=False,
+        epg_form=EPG_FORM_DOCK,
         control_density=CONTROL_COMPACT,
         preferred_color_mode='dark',
+        window_chrome='frameless',
+        titlebar='custom',
+        menu_style='hamburger',
+        statusbar_style='hidden',
+        control_style='embedded',
+        panels_default_closed=('playlist', 'epg'),
     ),
     LAYOUT_MEDIACENTER: LayoutThemeSpec(
         id=LAYOUT_MEDIACENTER,
@@ -118,18 +139,27 @@ LAYOUT_THEMES = {
         description_key='layout_theme_mediacenter_desc',
         description_default='左侧图标导航栏 + 右侧频道侧栏，节目单是视频区底部时间轴。',
         reference='Jellyfin / Plex',
-        sidebar_mode=SIDEBAR_TABS,
+        sidebar_mode=SIDEBAR_FLOATING,
         sidebar_side='right',
         sidebar_tabs=('playlist',),
         sidebar_default_tab='playlist',
-        sidebar_width=360,
-        sidebar_min_width=260,
-        sidebar_max_width=620,
-        sidebar_collapsible=True,
+        sidebar_width=320,
+        sidebar_min_width=240,
+        sidebar_max_width=520,
+        sidebar_collapsible=False,
         epg_form=EPG_FORM_TIMELINE,
         control_density=CONTROL_COMPACT,
-        nav_rail=True,
+        nav_rail=False,
         compact_control_max_ratio=0.78,
+        top_nav=True,
+        card_band=True,
+        info_bar=True,
+        window_chrome='frameless',
+        titlebar='custom',
+        menu_style='topnav',
+        statusbar_style='hidden',
+        control_style='overlay',
+        panels_default_closed=('playlist',),
     ),
     LAYOUT_MINIMAL: LayoutThemeSpec(
         id=LAYOUT_MINIMAL,
@@ -148,6 +178,12 @@ LAYOUT_THEMES = {
         epg_form=EPG_FORM_OVERLAY,
         control_density=CONTROL_COMPACT,
         compact_control_max_ratio=0.62,
+        window_chrome='frameless',
+        titlebar='custom_autohide',
+        menu_style='hidden',
+        statusbar_style='hidden',
+        control_style='overlay_autohide',
+        panels_default_closed=('playlist', 'epg'),
     ),
     LAYOUT_TIVIMATE: LayoutThemeSpec(
         id=LAYOUT_TIVIMATE,
@@ -169,6 +205,13 @@ LAYOUT_THEMES = {
         compact_control_max_ratio=0.58,
         video_ratio=0.42,
         preferred_color_mode='dark',
+        window_chrome='frameless',
+        titlebar='custom',
+        menu_style='hamburger',
+        statusbar_style='hidden',
+        control_style='overlay',
+        # 节目单主画布：左频道列表 + 右时间轴默认同时展示
+        panels_default_open=('playlist', 'epg'),
     ),
     LAYOUT_KODI: LayoutThemeSpec(
         id=LAYOUT_KODI,
@@ -189,8 +232,14 @@ LAYOUT_THEMES = {
         compact_control_max_ratio=0.72,
         top_nav=True,
         card_band=True,
-        info_bar=True,
+        info_bar=False,
         preferred_color_mode='dark',
+        window_chrome='frameless',
+        titlebar='custom',
+        menu_style='topnav',
+        statusbar_style='hidden',
+        control_style='embedded_combined',
+        panels_default_closed=('playlist',),
     ),
     LAYOUT_WINAMP: LayoutThemeSpec(
         id=LAYOUT_WINAMP,
@@ -214,6 +263,12 @@ LAYOUT_THEMES = {
         compact_window=(980, 620),
         accent='#39ff6a',
         preferred_color_mode='dark',
+        window_chrome='frameless',
+        titlebar='custom',
+        menu_style='hamburger',
+        statusbar_style='custom',
+        control_style='embedded_bevel',
+        panels_default_closed=('epg',),
     ),
 }
 
