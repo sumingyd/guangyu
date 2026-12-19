@@ -31,11 +31,13 @@ class LayoutTopNav(QWidget):
     guide_requested = Signal()
     settings_requested = Signal()
     fullscreen_requested = Signal()
+    menu_requested = Signal()
 
     def __init__(self, window, parent=None):
         super().__init__(parent)
         self.window = window
         self.setObjectName("layoutTopNav")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedHeight(64)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(18, 8, 18, 8)
@@ -64,6 +66,15 @@ class LayoutTopNav(QWidget):
             layout.addWidget(btn)
             self._buttons.append(btn)
         layout.addStretch(1)
+        # 顶部导航也是菜单入口：保留一个「更多」按钮打开完整应用菜单
+        self.menu_button = QToolButton()
+        self.menu_button.setObjectName("topNavButton")
+        self.menu_button.setText(_tr(window, 'nav_more', '菜单'))
+        self.menu_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.menu_button.setMinimumHeight(44)
+        self.menu_button.setMinimumWidth(88)
+        self.menu_button.clicked.connect(self.menu_requested.emit)
+        layout.addWidget(self.menu_button)
         self.refresh_style()
 
     def refresh_style(self):
@@ -102,6 +113,7 @@ class LayoutCardBand(QWidget):
         super().__init__(parent)
         self.window = window
         self.setObjectName("layoutCardBand")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedHeight(self.CARD_HEIGHT + 28)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 6, 14, 6)

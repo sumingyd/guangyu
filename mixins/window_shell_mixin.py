@@ -188,8 +188,17 @@ class WindowShellMixin(PlayerContextMixin):
         is_fullscreen = getattr(self, 'is_fullscreen', False)
 
         gap = 8
-        # 全屏时标题栏已隐藏，不能再按 32px 预留，否则底栏整体上移出现空隙
-        title_bar_h = 0 if is_fullscreen else 32
+        # 标题栏高度按「窗口内实际可见的标题栏」计算：原生窗口（classic 回退）
+        # 的标题栏在客户区之外，不能预留 32px，否则浮层会整体下沉一条空白。
+        title_bar_h = 0
+        if not is_fullscreen:
+            old_bar = getattr(self, '_title_bar', None)
+            chrome = getattr(getattr(self, 'layout_engine', None), 'chrome', None)
+            theme_bar = getattr(chrome, 'titlebar', None)
+            if theme_bar is not None and theme_bar.isVisible():
+                title_bar_h = theme_bar.height()
+            elif old_bar is not None and old_bar.isVisible():
+                title_bar_h = old_bar.height() or 32
         # macOS 用系统菜单栏，窗口内不占这一行
         if is_macos():
             menu_bar_h = 0
@@ -206,8 +215,8 @@ class WindowShellMixin(PlayerContextMixin):
         else:
             control_panel_h = fallback_panel_h
         sb = self.statusBar() if hasattr(self, 'statusBar') else None
-        # 全屏隐藏状态栏时按 0 计算，避免底栏被多顶起 25px
-        status_bar_h = sb.height() if sb and sb.isVisible() else (0 if is_fullscreen else 25)
+        # 状态栏被主题隐藏时按 0 计算，避免浮层被多顶起一条空白
+        status_bar_h = sb.height() if sb is not None and sb.isVisible() else 0
 
         side_top = mw_y + title_bar_h + menu_bar_h + gap
         side_h = mw_h - title_bar_h - menu_bar_h - control_panel_h - status_bar_h - gap * 2
@@ -250,7 +259,8 @@ class WindowShellMixin(PlayerContextMixin):
                 _sync_side_height(self.playlist_dock)
                 self.playlist_dock.setFixedWidth(pl_w)
 
-        if hasattr(self, 'floating_dock') and self.floating_dock:
+        if hasattr(self, 'floating_dock') and self.floating_dock \
+                and not getattr(self, '_floating_control_suppressed', False):
             if not self.floating_dock.isFloating():
                 self.floating_dock.setFloating(True)
             avail_w = max(0, mw_w - gap * 2)
@@ -1073,7 +1083,8 @@ class WindowShellMixin(PlayerContextMixin):
             if not self.playlist_panel.isVisible():
                 self.playlist_panel.show()
             self.playlist_panel.raise_()
-        if hasattr(self, 'floating_panel') and self.floating_panel and self.floating_panel_visible:
+        if hasattr(self, 'floating_panel') and self.floating_panel and self.floating_panel_visible \
+                and not getattr(self, '_floating_control_suppressed', False):
             if not self.floating_panel.isVisible():
                 self.floating_panel.show()
             self.floating_panel.raise_()

@@ -976,6 +976,16 @@ class EventHandler:
                 except Exception as log_err:
                     logger.debug(f"记录侧栏宽度失败: {log_err}")
 
+            # 恢复的是「上次退出时的可见性」，但当前布局主题可能要求默认收起
+            # 某些面板（Kodi 的播放列表、PotPlayer 的侧栏等）。窗口换边框会
+            # 触发本轮 showEvent，必须再压一次主题默认值，否则会多出浮窗。
+            engine = getattr(self.window, 'layout_engine', None)
+            if engine is not None:
+                try:
+                    engine.apply_panel_defaults()
+                except Exception as e:
+                    logger.debug(f"应用主题默认面板显隐失败: {e}")
+
             self.window.update_floating_position()
         except Exception as e:
             logger.error(f"延迟定位悬浮窗失败: {e}")

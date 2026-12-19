@@ -1048,7 +1048,8 @@ class IPTVPlayer(
             self.epg_panel.show()
         if getattr(self, 'playlist_visible', True) and getattr(self, 'playlist_panel', None) and allow('playlist'):
             self.playlist_panel.show()
-        if getattr(self, 'floating_panel_visible', True) and getattr(self, 'floating_panel', None):
+        if getattr(self, 'floating_panel_visible', True) and getattr(self, 'floating_panel', None) \
+                and not getattr(self, '_floating_control_suppressed', False):
             self.floating_panel.show()
 
         # 3. 同步视频区域子控件尺寸
