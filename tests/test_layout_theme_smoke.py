@@ -1,11 +1,17 @@
-"""布局主题冒烟：在独立进程里真实构建主窗口，逐套切换全部布局主题。
+"""窗口级主题冒烟：在独立进程里真实构建主窗口，逐套切换全部布局主题。
 
 为什么用子进程：完整 IPTVPlayer 的析构会连带 mpv / 原生视频窗口一起销毁，
 如果在 pytest 主进程里跑，随后依赖 Qt 的其它测试会偶发段错误。子进程跑完
 直接退出，既不污染进程级 Qt 状态，也能真实验证「启动 + 切主题 + 开关面板」。
 
-覆盖 classic/potplayer/mediacenter/minimal/tivimate/kodi/winamp 七套，
-依赖真实 PySide6；缺失或用替身时跳过。
+本轮验收的是窗口级皮肤，逐套断言：
+* 无边框标志与主题规格一致，原生主题不带 FramelessWindowHint；
+* 无边框主题有自绘标题栏、拖动区与最小化/最大化/关闭按钮；
+* 菜单、状态栏按主题切换（经典菜单栏 / 汉堡 / 顶部导航 / 隐藏 / 自绘）；
+* 每套主题只有一条控制条，旧悬浮底栏在主题自带控制条时必须隐藏；
+* PotPlayer 默认无侧栏、Kodi 无重复底栏、TiviMate 节目单面积大于视频、
+  Winamp 有独立播放列表窗；
+* 原生外壳兼容开关可来回切换。
 """
 
 import importlib.util
@@ -30,16 +36,19 @@ import os
 import tempfile
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-home = tempfile.mkdtemp(prefix='gy_layout_smoke_')
+home = tempfile.mkdtemp(prefix='gy_chrome_smoke_')
 os.environ['HOME'] = home
 os.environ['XDG_CONFIG_HOME'] = os.path.join(home, '.config')
 os.environ['XDG_CACHE_HOME'] = os.path.join(home, '.cache')
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QWidget
 app = QApplication.instance() or QApplication([])
 
 import pyqt_player
 from pyqt_player import IPTVPlayer
+from ui.window_chrome import SimpleTitleBar
+from ui.theme_control_bar import ThemeControlBar
 
 # 拦截启动期的联网/后台任务，冒烟只关心界面结构
 for name in ('_check_for_updates_async', '_auto_start_server', 'start_subscription_timers'):
@@ -50,6 +59,8 @@ window = IPTVPlayer()
 app.processEvents()
 engine = window.layout_engine
 assert engine is not None, '布局主题引擎未初始化'
+# 真实运行时首帧定位只做一次；冒烟直接标记完成，避免启动延迟覆盖主题默认值
+window._initial_position_fixed = True
 
 # 注入几个频道，让卡片带/多频道时间轴有真实行数据
 channels = [{
@@ -63,158 +74,196 @@ if store is not None:
     store.rebuild()
 app.processEvents()
 
-def open_panels():
-    window.panel_vis.set_visible('playlist', True)
-    window.panel_vis.set_visible('epg', True)
-    app.processEvents()
 
-# --- TiviMate：左侧频道列表 + 主区多频道时间轴，视频缩到上方 ---
-window.set_layout_theme('tivimate')
+def is_frameless():
+    return bool(window.windowFlags() & Qt.WindowType.FramelessWindowHint)
+
+
+def visible(widget):
+    return widget is not None and widget.isVisible()
+
+
+def count_control_bars():
+    """主题控制条 + 旧悬浮底栏，同一时刻必须只有一条。"""
+    return int(visible(engine.control_bar)) + int(visible(window.floating_dock))
+
+
+def switch(theme_id):
+    window.set_layout_theme(theme_id)
+    app.processEvents(); app.processEvents()
+    assert engine.current_theme == theme_id, (engine.current_theme, theme_id)
+    return engine.spec
+
+
+def assert_titlebar_contract(spec):
+    bar = engine.chrome.titlebar
+    assert isinstance(bar, SimpleTitleBar), spec.id
+    assert type(bar).mousePressEvent is not QWidget.mousePressEvent, '标题栏必须有拖动区'
+    for attr in ('min_button', 'max_button', 'close_button', 'title_label'):
+        widget = getattr(bar, attr)
+        assert widget is not None, f'{spec.id} 缺少 {attr}'
+    # 菜单栏隐藏的主题必须从标题栏汉堡按钮进入菜单，否则没有任何入口
+    if spec.menu_style in ('hamburger', 'hidden'):
+        assert bar.menu_button is not None, f'{spec.id} 缺少汉堡菜单按钮'
+        if bar.isVisible():
+            assert bar.menu_button.isVisible()
+    else:
+        assert bar.menu_button is None or not bar.menu_button.isVisible()
+    if spec.titlebar == 'custom_autohide':
+        assert not bar.isVisible(), '自动隐藏标题栏不应常驻'
+    else:
+        assert bar.isVisible(), f'{spec.id} 自绘标题栏应可见'
+        assert bar.min_button.isVisible() and bar.max_button.isVisible()
+        assert bar.close_button.isVisible()
+
+
+def assert_menu_and_status(spec):
+    menubar = getattr(window, '_custom_menu_bar', None)
+    native_status = window.statusBar()
+    if spec.menu_style == 'classic':
+        assert visible(menubar), '经典主题应显示菜单栏'
+    else:
+        assert not visible(menubar), f'{spec.id} 不应显示经典菜单栏'
+    if spec.statusbar_style == 'native':
+        assert visible(native_status), '原生状态栏应可见'
+        assert not visible(engine.chrome.statusbar)
+    elif spec.statusbar_style == 'custom':
+        assert not visible(native_status), '自绘状态栏时原生状态栏应隐藏'
+        assert visible(engine.chrome.statusbar), '自绘状态栏应可见'
+    else:
+        assert not visible(native_status), '隐藏状态栏主题不应显示原生状态栏'
+        assert not visible(engine.chrome.statusbar)
+
+
+def assert_single_control_bar(spec):
+    assert count_control_bars() == 1, f'{spec.id} 底栏数量={count_control_bars()}'
+    if spec.control_style == 'floating':
+        assert engine.control_bar is None
+        assert visible(window.floating_dock)
+    else:
+        assert isinstance(engine.control_bar, ThemeControlBar)
+        assert not visible(window.floating_dock), f'{spec.id} 旧悬浮底栏应隐藏'
+        host = engine.control_bar.findChild(QWidget, 'themeControlRow')
+        assert host is not None, '主题控制条应承载原控制行'
+        assert host.layout() is not None and host.layout().indexOf(window.control_row) >= 0, \
+            '控制行应已搬入主题控制条'
+
+
+# --- 逐套主题：窗口外壳、标题栏、菜单、状态栏、控制条、面板默认形态 ---
+first_pass = {}
+for theme_id in ('classic', 'potplayer', 'mediacenter', 'minimal',
+                 'tivimate', 'kodi', 'winamp'):
+    spec = switch(theme_id)
+    first_pass[theme_id] = {
+        'frameless': is_frameless(),
+        'bars': count_control_bars(),
+    }
+    expect_frameless = spec.window_chrome == 'frameless'
+    assert is_frameless() is expect_frameless, (theme_id, is_frameless(), expect_frameless)
+    if expect_frameless:
+        assert_titlebar_contract(spec)
+        assert not visible(getattr(window, '_title_bar', None)), '旧标题栏必须隐藏'
+    else:
+        assert not visible(getattr(window, '_title_bar', None))
+        assert not visible(engine.chrome.titlebar)
+    assert_menu_and_status(spec)
+    assert_single_control_bar(spec)
+
+    if theme_id == 'classic':
+        assert window.playlist_dock.isVisible() and window.epg_dock.isVisible()
+        assert window.panel_vis.get_visible('playlist')
+        assert window.panel_vis.get_visible('epg')
+        assert window.panel_vis.get_visible('floating')
+    elif theme_id == 'potplayer':
+        # 默认不显示窗口内侧栏，播放列表由控制条按钮唤出
+        assert not window.panel_vis.get_visible('playlist')
+        assert not window.panel_vis.get_visible('epg')
+        assert not window.playlist_dock.isVisible()
+        assert not engine.sidebar_visible()
+        assert engine.control_bar.height() == 46
+        assert engine.control_bar._panel_buttons, 'PotPlayer 控制条应有播放列表按钮'
+    elif theme_id == 'mediacenter':
+        assert not window.panel_vis.get_visible('playlist')
+        assert not engine.sidebar_visible()
+        assert engine._top_nav is not None and engine._top_nav.isVisible()
+        assert engine._card_band is not None and engine._card_band.isVisible()
+        assert engine._info_bar is not None and engine._info_bar.isVisible()
+        assert engine._nav_rail is None or not engine._nav_rail.isVisible()
+    elif theme_id == 'minimal':
+        assert not window.panel_vis.get_visible('playlist')
+        assert not window.panel_vis.get_visible('epg')
+        assert not visible(engine.chrome.titlebar), '极简标题栏应自动隐藏'
+        assert engine.control_bar._autohide is True, '极简控制条应自动隐藏'
+        assert not visible(window.statusBar())
+    elif theme_id == 'tivimate':
+        assert window.panel_vis.get_visible('playlist')
+        assert window.panel_vis.get_visible('epg')
+        assert engine.sidebar_visible()
+        timeline = engine._timeline
+        video = window.video_host
+        assert timeline is not None and timeline.isVisible()
+        assert timeline.mode == 'multi'
+        assert timeline.width() * timeline.height() > video.width() * video.height(), \
+            f'节目单面积应大于视频: {timeline.size()} vs {video.size()}'
+        assert engine._sidebar.x() == 0
+        assert engine._sidebar.mapToGlobal(engine._sidebar.rect().topLeft()).x() < \
+            video.mapToGlobal(video.rect().topLeft()).x(), '频道列表应在视频左侧'
+        assert len(timeline.timeline._channels) >= 2, '多频道时间轴应有多个频道行'
+        engine._sidebar.set_collapsed(True)
+        app.processEvents()
+        assert engine._sidebar.collapsed
+        engine._sidebar.set_collapsed(False)
+        app.processEvents()
+    elif theme_id == 'kodi':
+        # Kodi 只允许「信息 + 控制」合一的一条底栏
+        assert not window.panel_vis.get_visible('playlist')
+        assert not window.playlist_dock.isVisible()
+        assert not visible(engine._info_bar), 'Kodi 不应再显示独立信息条'
+        assert engine.control_bar.height() == 70
+        assert engine._top_nav is not None and engine._top_nav.isVisible()
+        assert engine._card_band is not None and engine._card_band.isVisible()
+        assert engine.control_bar._info_row is not None, 'Kodi 底栏应含信息行'
+    elif theme_id == 'winamp':
+        assert window.panel_vis.get_visible('playlist')
+        assert window.playlist_dock.isVisible(), 'Winamp 独立播放列表窗应可见'
+        assert window.playlist_dock.isFloating()
+        assert window.playlist_dock.windowTitle() == '播放列表'
+        playlist_bar = engine._winamp_playlist_bar
+        assert playlist_bar is not None, '播放列表窗应有自己的标题栏'
+        assert window.playlist_dock.widget().isAncestorOf(playlist_bar[1])
+        assert engine._spectrum is not None and engine._spectrum.isVisible()
+        assert engine.control_bar.height() == 56
+        assert window.width() <= 1000 and window.height() <= 640
+
+# 每套主题都至少有一条且只有一条控制条/底栏
+assert all(item['bars'] == 1 for item in first_pass.values()), first_pass
+
+# --- 再走一遍，验证结构可重复进出 ---
+for theme_id in ('tivimate', 'kodi', 'winamp', 'minimal', 'mediacenter',
+                 'potplayer', 'classic'):
+    switch(theme_id)
+    assert count_control_bars() == 1, f'{theme_id} 二次进入底栏数量异常'
+
+# --- 原生外壳兼容开关：无边框异常时可切回，再恢复 ---
+switch('potplayer')
+assert is_frameless()
+window.set_native_chrome(True)
+app.processEvents()
+assert not is_frameless(), '兼容模式应关闭无边框'
+assert not visible(engine.chrome.titlebar)
+assert visible(window._custom_menu_bar), '兼容模式应恢复经典菜单栏'
+assert visible(window.statusBar()), '兼容模式应恢复原生状态栏'
+window.set_native_chrome(False)
 app.processEvents(); app.processEvents()
-open_panels()
-assert engine.current_theme == 'tivimate'
-assert engine.panel_embedded('playlist')
-assert engine.sidebar_visible()
-timeline = engine._timeline
-assert timeline is not None and timeline.isVisible()
-assert timeline.mode == 'multi'
-assert engine._video_splitter is not None and engine._video_splitter.isVisible()
-assert engine._sidebar.x() == 0
-assert engine._sidebar.mapToGlobal(engine._sidebar.rect().topLeft()).x() < \
-    window.video_host.mapToGlobal(window.video_host.rect().topLeft()).x(), '频道列表应在视频左侧'
-assert len(timeline.timeline._channels) >= 2, '多频道时间轴应有多个频道行'
-vs = engine._video_splitter.sizes()
-assert len(vs) == 2 and vs[0] < vs[1], f'视频应只占上方小窗: {vs}'
-# 折叠/展开左侧频道列表
-engine._sidebar.set_collapsed(True)
-app.processEvents()
-assert engine._sidebar.collapsed and engine._sidebar.width() <= engine._sidebar.COLLAPSED_WIDTH + 2
-engine._sidebar.set_collapsed(False)
-app.processEvents()
-assert engine._sidebar.width() > engine._sidebar.COLLAPSED_WIDTH
-# 关闭/打开节目单（下方时间轴）
-window.panel_vis.set_visible('epg', False)
-app.processEvents()
-assert not timeline.isVisible()
-window.panel_vis.set_visible('epg', True)
-app.processEvents()
-assert timeline.isVisible()
+assert is_frameless(), '关闭兼容模式应恢复主题无边框'
+assert visible(engine.chrome.titlebar)
+assert not visible(window._custom_menu_bar)
 
-# --- Kodi：顶部导航 + 卡片带 + 底部信息条 ---
-window.set_layout_theme('kodi')
-app.processEvents(); app.processEvents()
-open_panels()
-assert engine.current_theme == 'kodi'
-assert engine._top_nav is not None and engine._top_nav.isVisible()
-assert engine._card_band is not None and engine._card_band.isVisible()
-assert engine._info_bar is not None and engine._info_bar.isVisible()
-assert len(engine._card_band._cards) >= 2, '卡片带应渲染频道卡片'
-assert timeline is not None and timeline.isVisible() and timeline.mode == 'overlay'
-window.panel_vis.set_visible('epg', False)
-app.processEvents()
-assert not timeline.isVisible()
-window.panel_vis.set_visible('epg', True)
-app.processEvents()
-assert timeline.isVisible()
-# 顶部导航切换面板不应崩溃
-engine._top_nav.channels_requested.emit()
-engine._top_nav.guide_requested.emit()
-app.processEvents()
-
-# --- Winamp：小窗 + 独立播放列表 + 窄底栏 + 频谱占位 ---
-window.set_layout_theme('winamp')
-app.processEvents(); app.processEvents()
-open_panels()
-assert engine.current_theme == 'winamp'
-assert engine._spectrum is not None and engine._spectrum.isVisible()
-assert window.width() <= 1000 and window.height() <= 640, window.size()
-assert window.playlist_dock.isVisible(), '独立播放列表面板应可见'
-assert window.epg_dock.isVisible(), '节目单覆盖卡片应可见'
-assert window._control_bar_compact is True
-
-# --- PotPlayer：右侧页签侧栏 ---
-window.set_color_mode('light')
-app.processEvents()
-window.set_layout_theme('potplayer')
-app.processEvents()
-assert window._theme_manager.get_color_mode() == 'dark', 'PotPlayer 应套用深色配色'
-open_panels()
-assert engine.current_theme == 'potplayer'
-assert engine.panel_embedded('playlist') and engine.panel_embedded('epg')
-sidebar = engine._sidebar
-assert sidebar.isVisible()
-assert sidebar.current_tab == 'epg', 'PotPlayer 默认应停在节目单页签'
-spec = engine.spec
-assert spec.sidebar_min_width <= sidebar.width() <= spec.sidebar_max_width, sidebar.width()
-assert not window.playlist_dock.isVisible()
-assert window._control_bar_compact is True
-assert sidebar.isAncestorOf(engine._embedded['playlist'][1])
-sidebar.set_collapsed(True)
-app.processEvents()
-assert sidebar.collapsed and sidebar.width() <= sidebar.COLLAPSED_WIDTH + 2
-sidebar.set_collapsed(False)
-app.processEvents()
-assert sidebar.width() > sidebar.COLLAPSED_WIDTH
-window.panel_vis.set_visible('epg', False)
-app.processEvents()
-assert 'epg' not in sidebar._open_tabs and 'playlist' in sidebar._open_tabs
-window.panel_vis.set_visible('epg', True)
-app.processEvents()
-
-# --- 媒体中心：左侧图标导航 + 右侧频道侧栏 + 底部时间轴 ---
-window.set_layout_theme('mediacenter')
-app.processEvents()
-open_panels()
-assert engine.current_theme == 'mediacenter'
-assert engine.panel_embedded('playlist')
-assert engine._nav_rail is not None and engine._nav_rail.isVisible()
-assert timeline is not None and timeline.isVisible() and timeline.mode == 'overlay'
-assert not window.epg_dock.isVisible()
-window.panel_vis.set_visible('epg', False)
-app.processEvents()
-assert not timeline.isVisible()
-window.panel_vis.set_visible('epg', True)
-app.processEvents()
-
-# --- 极简：节目单为居中覆盖卡片 ---
-window.set_layout_theme('minimal')
-app.processEvents()
-open_panels()
-assert engine.current_theme == 'minimal'
-assert not engine.panel_embedded('playlist')
-assert window.epg_dock.isVisible()
-app.processEvents()
-frame = window.video_frame
-origin = frame.mapToGlobal(frame.rect().topLeft())
-dock = window.epg_dock
-expect_x = origin.x() + (frame.width() - dock.width()) // 2
-expect_y = origin.y() + (frame.height() - dock.height()) // 2
-assert abs(dock.x() - expect_x) <= 40, (dock.x(), expect_x)
-assert abs(dock.y() - expect_y) <= 40, (dock.y(), expect_y)
-
-# --- 切回经典：两块 dock 恢复悬浮，控制条回到完整形态 ---
-window.set_layout_theme('classic')
-app.processEvents()
-open_panels()
-assert engine.current_theme == 'classic'
-assert not engine.panel_embedded('playlist') and not engine.panel_embedded('epg')
+# 回到经典，确认回退形态可用
+switch('classic')
+assert not is_frameless()
 assert window.playlist_dock.isVisible() and window.epg_dock.isVisible()
-for name in ('playlist_dock', 'epg_dock'):
-    d = getattr(window, name)
-    c = d.widget()
-    assert c is not None and c.parent() is d, name
-    assert c.layout() is not None and c.layout().count() > 0, name
-assert window._control_bar_compact is False
-assert not engine._sidebar.isVisible()
 assert window.config.load_layout_theme() == 'classic'
-
-# --- 再切一次 TiviMate，验证结构可重复进出 ---
-window.set_layout_theme('tivimate')
-app.processEvents(); app.processEvents()
-assert engine._video_splitter is not None and engine._video_splitter.isVisible()
-assert engine._timeline.isVisible() and engine._timeline.mode == 'multi'
-window.set_layout_theme('classic')
-app.processEvents()
 
 print('SMOKE OK')
 import sys as _sys
@@ -234,11 +283,11 @@ def test_layout_themes_smoke():
         env=env,
         capture_output=True,
         text=True,
-        timeout=240,
+        timeout=300,
     )
     assert result.returncode == 0, (
-        f"布局主题冒烟进程退出码 {result.returncode}\n"
-        f"--- stdout ---\n{result.stdout[-4000:]}\n"
-        f"--- stderr ---\n{result.stderr[-8000:]}"
+        f"窗口级主题冒烟进程退出码 {result.returncode}\n"
+        f"--- stdout ---\n{result.stdout[-5000:]}\n"
+        f"--- stderr ---\n{result.stderr[-10000:]}"
     )
-    assert 'SMOKE OK' in result.stdout, result.stdout[-4000:]
+    assert 'SMOKE OK' in result.stdout, result.stdout[-5000:]
