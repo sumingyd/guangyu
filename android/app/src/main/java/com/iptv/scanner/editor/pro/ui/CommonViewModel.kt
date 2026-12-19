@@ -599,13 +599,31 @@ private fun parseHlgInference(raw: String?): HlgInference {
  * 返回 true 表示已按 IPTV 推断的 HLG 接管渲染（调用方跳过 WCG/SDR 分支）。
  */
 private fun AppViewModel.applyHlgDecision(mpv: Player, decision: HlgInference): HlgInferOutcome {
+    val decisionStart = SystemClock.elapsedRealtime()
     val applies = decision.ok && decision.applies
+    val oldActive = ColorInferenceState.active
+    val loadSeq = mpvLoadSeq(mpv)
+    TraceLog.event(
+        "hdr",
+        "HLG 应用 开始 applies=$applies ok=${decision.ok} hit=${decision.hit} " +
+            "tier=${decision.tier} active=$oldActive fileLoadSeq=$loadSeq"
+    )
     ColorInferenceState.active = applies
     ColorInferenceState.tier = if (applies) decision.tier else ""
+    if (oldActive != applies) {
+        // 徽章下一次重组才会真正出现；这里记录状态翻转时刻，便于和 [main-slow] 对齐
+        TraceLog.event(
+            "hdr",
+            "HLG 徽章状态 active $oldActive→$applies at=${SystemClock.elapsedRealtime()} " +
+                "applies=$applies tier=${decision.tier} fileLoadSeq=$loadSeq"
+        )
+    }
     // 没命中就清掉上一条流留下的滤镜，避免跨频道串味
     if (!applies) {
         if (hlgInferFilterActive) {
-            runCatching { mpv.command(arrayOf("vf", "remove", HLG_INFER_FILTER_LABEL)) }
+            timedHlgMpvCall(mpv, "command(vf remove $HLG_INFER_FILTER_LABEL)") {
+                mpv.command(arrayOf("vf", "remove", HLG_INFER_FILTER_LABEL))
+            }
             hlgInferFilterActive = false
             Log.i(AppViewModel.TAG, "HLG 推断：取消滤镜（本片源不再命中）")
         }
@@ -616,24 +634,39 @@ private fun AppViewModel.applyHlgDecision(mpv: Player, decision: HlgInference): 
         ) {
             // 只提示一次，且不修改任何播放参数
             runCatching { userPrefs.setHlgInferHintShown(true) }
-            showOsd("该流可能缺少 HLG 色彩标识", "可在播放器设置里把 HLG 推断改为“自动”")
+            timedHlgOsd(mpv, "该流可能缺少 HLG 色彩标识") {
+                showOsd("该流可能缺少 HLG 色彩标识", "可在播放器设置里把 HLG 推断改为“自动”")
+            }
             Log.i(AppViewModel.TAG, "HLG 推断：检测到疑似 HLG 流，但档位为不推断（仅提示一次）")
         }
+        TraceLog.event(
+            "hdr",
+            "HLG 应用 结束 outcome=NOT_APPLIED 总耗时=${SystemClock.elapsedRealtime() - decisionStart}ms " +
+                "fileLoadSeq=$loadSeq"
+        )
         return HlgInferOutcome.NOT_APPLIED
     }
 
     if (!hlgInferFilterActive) {
         // lavfi 滤镜需要 copy-back，原生硬解(auto)拿不到帧数据
-        val hwdec = runCatching { mpv.getPropertyString("hwdec") ?: "" }.getOrDefault("")
+        val hwdec = timedHlgMpvCall(mpv, "getPropertyString(hwdec)") {
+            mpv.getPropertyString("hwdec") ?: ""
+        }.getOrDefault("")
         if (hwdec == "auto") {
-            runCatching { mpv.setPropertyString("hwdec", "auto-copy") }
+            timedHlgMpvCall(mpv, "setPropertyString(hwdec=auto-copy)") {
+                mpv.setPropertyString("hwdec", "auto-copy")
+            }
             Log.i(AppViewModel.TAG, "HLG 推断需要视频滤镜，硬解 auto → auto-copy")
         }
-        runCatching { mpv.command(arrayOf("vf", "add", HLG_INFER_FILTER)) }
+        timedHlgMpvCall(mpv, "command(vf add $HLG_INFER_FILTER)") {
+            mpv.command(arrayOf("vf", "add", HLG_INFER_FILTER))
+        }
         hlgInferFilterActive = true
     }
     if (decision.tier == HLG_INFER_COMPAT) {
-        showOsd("HLG（IPTV 推断·8bit 近似）", "暗部可能有轻微色带")
+        timedHlgOsd(mpv, "HLG（IPTV 推断·8bit 近似）") {
+            showOsd("HLG（IPTV 推断·8bit 近似）", "暗部可能有轻微色带")
+        }
         Log.w(AppViewModel.TAG, "HLG 推断命中 8 位近似档：${decision.reasonText}")
         TraceLog.warn(
             "hdr",
@@ -641,7 +674,9 @@ private fun AppViewModel.applyHlgDecision(mpv: Player, decision: HlgInference): 
                 "reason=${decision.reasonText} fileLoadSeq=${mpvLoadSeq(mpv)}"
         )
     } else {
-        showOsd("HLG（IPTV 推断）")
+        timedHlgOsd(mpv, "HLG（IPTV 推断）") {
+            showOsd("HLG（IPTV 推断）")
+        }
         Log.i(AppViewModel.TAG, "HLG 推断命中 ${decision.bitDepth}bit：${decision.reasonText}")
         TraceLog.event(
             "hdr",
@@ -649,7 +684,43 @@ private fun AppViewModel.applyHlgDecision(mpv: Player, decision: HlgInference): 
                 "reason=${decision.reasonText} fileLoadSeq=${mpvLoadSeq(mpv)}"
         )
     }
+    TraceLog.event(
+        "hdr",
+        "HLG 应用 结束 outcome=APPLIED 总耗时=${SystemClock.elapsedRealtime() - decisionStart}ms " +
+            "fileLoadSeq=$loadSeq"
+    )
     return HlgInferOutcome.APPLIED
+}
+
+/** HLG 应用路径上的 mpv 同步调用计时；异常语义与原 runCatching 保持一致。 */
+private inline fun <T> timedHlgMpvCall(
+    mpv: Player,
+    call: String,
+    block: () -> T,
+): Result<T> {
+    val started = SystemClock.elapsedRealtime()
+    val result = runCatching(block)
+    TraceLog.event(
+        "hdr",
+        "HLG 应用 mpv $call 耗时=${SystemClock.elapsedRealtime() - started}ms " +
+            "ok=${result.isSuccess} fileLoadSeq=${mpvLoadSeq(mpv)}"
+    )
+    return result
+}
+
+/** 记录 HLG 徽章/OSD 触发时刻；showOsd 本身只更新状态，实际绘制在下一帧。 */
+private inline fun AppViewModel.timedHlgOsd(
+    mpv: Player,
+    title: String,
+    block: () -> Unit,
+) {
+    val started = SystemClock.elapsedRealtime()
+    block()
+    TraceLog.event(
+        "hdr",
+        "HLG OSD 显示 title=$title 耗时=${SystemClock.elapsedRealtime() - started}ms " +
+            "at=${SystemClock.elapsedRealtime()} fileLoadSeq=${mpvLoadSeq(mpv)}"
+    )
 }
 
 internal fun AppViewModel.setVisualizerStyle(style: Int) {
