@@ -1910,6 +1910,13 @@ internal var musicQueueRestored: Boolean = false
     internal var hdrRecheckJob: Job? = null
     internal var hdrRecheckAttempts = 0
 
+    /**
+     * HDR 属性快照请求去重：Compose 重组可能在同一个 fileLoadSeq 上反复调用
+     * applyHdrOnFileLoaded，同键请求只保留一个后台读取。
+     */
+    internal val hdrProbeInFlight: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
+
     /** 每次 FILE_LOADED 递增：换台时 fileLoaded 可能不变，HDR 配置需要按它重新应用 */
     internal val fileLoadSeq: StateFlow<Int> get() = mpvSingleton.fileLoadSeq
 

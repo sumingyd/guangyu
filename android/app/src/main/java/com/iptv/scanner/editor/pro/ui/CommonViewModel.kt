@@ -793,7 +793,10 @@ private val hlgInferCache = com.iptv.scanner.editor.pro.player.HlgInferenceCache
 private var hlgInferPendingKey: String? = null
 
 /** 当前文件的 path 记忆：700/1600/3200ms 复查时不必每次再读一次 mpv 属性 */
+@Volatile
 private var hdrPathMemoSeq: Int = Int.MIN_VALUE
+
+@Volatile
 private var hdrPathMemo: String = ""
 
 /** 当前加载序号：只有 MpvController 暴露，Exo 返回 -1（不参与记忆） */
@@ -884,7 +887,73 @@ internal fun AppViewModel.scheduleHdrRecheck(): Boolean {
     return true
 }
 
+/**
+ * FILE_LOADED 后一次性读取的 HDR 相关属性。
+ *
+ * 之前这些读取直接在 `applyHdrOnFileLoaded` 里做，而该函数会被 Compose 的
+ * `doFrame` 回调调用；坏流或 4K 起播时单次读取实测 331ms，直接造成
+ * 571ms 的 `[main-slow]`。现在统一在后台线程读快照，主线程只做判定与 UI。
+ */
+internal data class HdrProbeSnapshot(
+    val vo: String,
+    val colormatrix: String,
+    val gamma: String,
+    val primaries: String,
+    val sigPeak: Double,
+    val dvUrl: String,
+)
+
+private fun AppViewModel.readHdrProbeSnapshot(mpv: Player): HdrProbeSnapshot {
+    val t0 = SystemClock.elapsedRealtime()
+    val seq = mpvLoadSeq(mpv)
+    val probe = HdrProbeSnapshot(
+        vo = runCatching { mpv.getPropertyString("vo") ?: "" }.getOrDefault(""),
+        colormatrix = runCatching { mpv.getPropertyString("video-params/colormatrix") ?: "" }
+            .getOrDefault("").lowercase(),
+        gamma = runCatching { mpv.getPropertyString("video-params/gamma") ?: "" }
+            .getOrDefault("").lowercase(),
+        primaries = runCatching { mpv.getPropertyString("video-params/primaries") ?: "" }
+            .getOrDefault("").lowercase(),
+        sigPeak = runCatching { mpv.getPropertyDouble("video-params/sig-peak") ?: 0.0 }
+            .getOrDefault(0.0),
+        dvUrl = mpvPathForCurrentFile(mpv, seq),
+    )
+    val cost = SystemClock.elapsedRealtime() - t0
+    if (cost > 50) {
+        TraceLog.warn(
+            "hdr",
+            "HDR 参数读取耗时=${cost}ms（后台线程，不阻塞主线程） fileLoadSeq=$seq"
+        )
+    } else {
+        TraceLog.event("hdr", "HDR 参数读取耗时=${cost}ms（后台线程） fileLoadSeq=$seq")
+    }
+    return probe
+}
+
+/**
+ * HDR 应用入口：属性读取放到 IO 线程，读完回主线程只做判定与状态更新。
+ * 同一 fileLoadSeq + 模式 + recheck 的重复调用（Compose 重组）会被合并。
+ */
 internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
+    val mpv = this.mpv
+    if (!mpv.fileLoaded.value) return
+    val key = "${mpvLoadSeq(mpv)}|$recheck|${_hdrMode.value}|${_colorCompatMode.value}"
+    if (!hdrProbeInFlight.add(key)) return
+    viewModelScope.launch {
+        try {
+            val probe = withContext(Dispatchers.IO) { readHdrProbeSnapshot(mpv) }
+            if (!mpv.fileLoaded.value) return@launch
+            applyHdrOnFileLoadedWithProbe(recheck, probe)
+        } finally {
+            hdrProbeInFlight.remove(key)
+        }
+    }
+}
+
+private fun AppViewModel.applyHdrOnFileLoadedWithProbe(
+    recheck: Boolean,
+    probe: HdrProbeSnapshot,
+) {
     val mode = _hdrMode.value
     val mpv = this.mpv
     if (!mpv.fileLoaded.value) return
@@ -897,16 +966,14 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
         ColorInferenceState.tier = ""
     }
 
-    val currentVo = try { mpv.getPropertyString("vo") ?: "" } catch (_: Throwable) { "" }
+    val currentVo = probe.vo
     if (currentVo == "mediacodec_embed") {
         // 直写表面是唯一可能把杜比视界原样送屏的通路，这里只做能力判定与留痕。
         // FILE_LOADED 时 video-params 可能尚未就绪，和 GPU 路径一样先延时复查。
-        val cmEmbed = try {
-            (mpv.getPropertyString("video-params/colormatrix") ?: "").lowercase()
-        } catch (_: Throwable) { "" }
+        val cmEmbed = probe.colormatrix
         // 直写路径读不到杜比标记（硬件解码只报容器矩阵），profile 只能来自扫描阶段，
         // 否则 p5 永远进不了“必须单独处理”的分支。
-        val dvUrlEmbed = mpvPathForCurrentFile(mpv, mpvLoadSeq(mpv))
+        val dvUrlEmbed = probe.dvUrl
         val profile = resolveDvProfile(dvUrlEmbed)
         val isDvEmbed = cmEmbed.contains("dolbyvision") || cmEmbed.contains("dovi") || profile != null
         // 直写路径不应用任何 HDR 参数，但杜比判定要拿到稳定后的 colormatrix。
@@ -944,29 +1011,12 @@ internal fun AppViewModel.applyHdrOnFileLoaded(recheck: Boolean = false) {
     }
 
     try {
-        // 检测视频是否 HDR（与 PC 端统一逻辑）
-        // 属性读取段单独计时：卡顿若发生在这里说明是 mpv 核心锁，而不是 Python GIL
-        val tRead = SystemClock.elapsedRealtime()
-        val gamma = (mpv.getPropertyString("video-params/gamma") ?: "").lowercase()
-        val prim = (mpv.getPropertyString("video-params/primaries") ?: "").lowercase()
-        val cm = (mpv.getPropertyString("video-params/colormatrix") ?: "").lowercase()
-        val peak = mpv.getPropertyDouble("video-params/sig-peak") ?: 0.0
-        val dvUrl = mpvPathForCurrentFile(mpv, mpvLoadSeq(mpv))
-        val readCost = SystemClock.elapsedRealtime() - tRead
-        if (readCost > 50) {
-            Log.w(
-                AppViewModel.TAG,
-                "HDR 参数读取耗时=${readCost}ms（vo/gamma/prim/cm/peak/path，超过 50ms 说明 mpv 核心锁被占）"
-            )
-            TraceLog.warn(
-                "hdr",
-                "HDR 参数读取耗时=${readCost}ms（超过 50ms，疑似 mpv 核心锁被占） " +
-                    "fileLoadSeq=${mpvLoadSeq(mpv)}"
-            )
-        } else {
-            Log.i(AppViewModel.TAG, "HDR 参数读取耗时=${readCost}ms")
-            TraceLog.event("hdr", "HDR 参数读取耗时=${readCost}ms")
-        }
+        // 属性已在后台线程读好（readHdrProbeSnapshot），这里只做判定
+        val gamma = probe.gamma
+        val prim = probe.primaries
+        val cm = probe.colormatrix
+        val peak = probe.sigPeak
+        val dvUrl = probe.dvUrl
 
         // FILE_LOADED 时 video-params 可能尚未就绪（gamma 为空但 primaries 已有值时
         // 极易被误判成 WCG/SDR）。空值直接下结论会把 HDR/杜比片源按 SDR 输出，
