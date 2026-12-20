@@ -348,6 +348,13 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 MpvIo.observeProperty("container-fps", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
                 // 冻结检测心跳：帧计数变化由 mpv 事件线程主动推送，检测侧不再读属性
                 MpvIo.observeProperty("estimated-frame-number", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+                // 队列快照：demuxer-cache-state 是 NODE，MPVLib 的事件回调只支持
+                // INT64/FLAG/DOUBLE/STRING，因此订阅它的标量子属性（同一份数据的投影），
+                // 让看门狗能区分「解码停」与「队列空」。time-pos 已由
+                // BaseMPVView.observeProperties 订阅，这里不重复注册。
+                MpvIo.observeProperty("demuxer-cache-time", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+                MpvIo.observeProperty("demuxer-cache-duration", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+                MpvIo.observeProperty("demuxer-cache-idle", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
             } catch (e: Throwable) {
                 Log.w(TAG, "observeProperty failed: ${e.message}")
             }
@@ -394,6 +401,9 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     MpvIo.observeProperty("hwdec-current", MPVLib.MpvFormat.MPV_FORMAT_STRING)
                     MpvIo.observeProperty("container-fps", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
                     MpvIo.observeProperty("estimated-frame-number", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+                    MpvIo.observeProperty("demuxer-cache-time", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+                    MpvIo.observeProperty("demuxer-cache-duration", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+                    MpvIo.observeProperty("demuxer-cache-idle", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
                 } catch (e: Throwable) {
                     Log.w(TAG, "onInstanceRecreated: observeProperty failed: ${e.message}")
                 }
@@ -1046,6 +1056,17 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     private var stallWatchFuture: java.util.concurrent.ScheduledFuture<*>? = null
     private var stallWatchGen: Long = -1
     private var stallWatchLastLogAt: Long = 0L
+    private var stallWatchStartedAt = 0L
+
+    // 冻结判定快照：全部由 mpv 事件线程在 onProperty 里写入，看门狗只读这些字段，
+    // 绝不在检测线程调 getProperty（核心死锁时那会把看门狗自己一起卡死）。
+    @Volatile private var snapFrameAt = 0L          // 帧计数最后一次变化的时刻
+    @Volatile private var snapTimePosAt = 0L        // time-pos 最后一次变化的时刻
+    @Volatile private var snapTimePos = 0.0
+    @Volatile private var snapCacheAt = 0L          // 队列末尾时间戳最后一次变化的时刻
+    @Volatile private var snapCacheTime = 0.0
+    @Volatile private var snapCacheDuration = 0.0
+    @Volatile private var snapCacheIdle = false
 
     private val stallWatchExecutor: java.util.concurrent.ScheduledThreadPoolExecutor =
         java.util.concurrent.ScheduledThreadPoolExecutor(1) { runnable ->
@@ -1055,8 +1076,12 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     private fun startStallWatch() {
         if (!BuildConfig.DIAG_ENABLED) return
         stopStallWatch()
+        val now = android.os.SystemClock.elapsedRealtime()
         stallWatchGen = playbackController.switchGeneration
-        lastFrameEventAt = android.os.SystemClock.elapsedRealtime()
+        stallWatchStartedAt = now
+        snapFrameAt = now
+        snapTimePosAt = now
+        snapCacheAt = now
         stallWatchLastLogAt = 0L
         stallWatchFuture = stallWatchExecutor.scheduleWithFixedDelay(
             { try { stallWatchTick() } catch (_: Throwable) { } },
@@ -1072,13 +1097,21 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     }
 
     /**
-     * 纯计时冻结判定：**不再读任何 mpv 属性**。
+     * 冻结判定：**只读内存快照，不读任何 mpv 属性**。
      *
      * 之前用 getBoolean("pause")/getInt("estimated-frame-number") 采样，
      * 而核心死锁时这些同步 JNI 自己也会被卡住，导致 32 秒定格一次都没落日志。
-     * 现在改为依赖 mpv 事件线程主动推送的 `estimated-frame-number`（onProperty 心跳）：
-     * 帧计数 6 秒没有变化即判定冻结；同时附上 mpv-io 当前任务（纯字段读），
-     * 用来区分「解码停」与「mpv-io 被卡住」。
+     * 现在三个信号全部来自 mpv 事件线程的 onProperty 推送：
+     * - `estimated-frame-number`：画面是否还在出帧（帧计数变化）；
+     * - `time-pos`：解复用/时钟是否还在推进；
+     * - `demuxer-cache-time` / `demuxer-cache-duration` / `demuxer-cache-idle`：
+     *   队列是否还有数据（`demuxer-cache-state` 是 NODE，JNI 事件回调不支持，
+     *   这里订阅它的标量子属性，语义等价）。
+     *
+     * 判定口径：
+     * - 队列空 + 缓存太少 → 源头没数据（断流/FCC 被抢/网络卡），**不是解码问题**；
+     * - time-pos 还在推进 → 解复用与音频时钟正常，卡在视频解码或渲染；
+     * - 两者都停 → 解码停（或整个管线停）。
      */
     private fun stallWatchTick() {
         if (mpvView == null || playbackController.switchGeneration != stallWatchGen || !_fileLoaded.value) {
@@ -1088,28 +1121,35 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         val now = android.os.SystemClock.elapsedRealtime()
         // 暂停状态来自 pause 属性观察（事件推送），不额外读 mpv
         if (_paused.value) {
-            lastFrameEventAt = now
+            snapFrameAt = now
+            snapTimePosAt = now
             return
         }
-        val sinceFrame = now - lastFrameEventAt
-        if (lastFrameEventAt == 0L || sinceFrame < STALL_FREEZE_MS) {
-            if (lastFrameEventAt == 0L) lastFrameEventAt = now
-            return
-        }
+        val sinceFrame = now - snapFrameAt
+        if (sinceFrame < STALL_FREEZE_MS) return
         if (stallWatchLastLogAt != 0L && now - stallWatchLastLogAt < STALL_LOG_INTERVAL_MS) return
         stallWatchLastLogAt = now
+        val sinceTimePos = now - snapTimePosAt
+        val sinceCache = now - snapCacheAt
+        val verdict = when {
+            snapCacheIdle || (sinceCache >= STALL_FREEZE_MS && snapCacheDuration < QUEUE_EMPTY_CACHE_SECONDS) ->
+                "队列空（解复用拿不到数据）"
+            sinceTimePos < STALL_FREEZE_MS -> "解码/渲染停（time-pos 仍在推进）"
+            else -> "解码停（时钟也不走了）"
+        }
         val busy = MpvIo.runningTaskInfo()
         TraceLog.warn(
             "playback",
-            "[playback-stall] 帧事件停止 ${sinceFrame}ms（心跳判定，未读 mpv 属性） " +
+            "[playback-stall] 画面停止 ${sinceFrame}ms 判定=$verdict " +
+                "time-pos=${fmt1(snapTimePos)}(${sinceTimePos}ms 未变) " +
+                "缓存=${fmt1(snapCacheDuration)}s cache-time=${fmt1(snapCacheTime)}(${sinceCache}ms 未变) " +
+                "cache-idle=$snapCacheIdle " +
                 "mpv-io=${busy?.let { "${it.first} 已执行 ${it.second}ms" } ?: "idle"} " +
-                "gen=$stallWatchGen",
+                "自起播=${now - stallWatchStartedAt}ms gen=$stallWatchGen"
         )
     }
 
-    /** 最近一次 estimated-frame-number 变化（mpv 事件线程推送，不阻塞） */
-    @Volatile
-    private var lastFrameEventAt: Long = 0L
+    private fun fmt1(v: Double): String = String.format(java.util.Locale.US, "%.1f", v)
 
     private fun scheduleLadderTick() {
         val runnable = Runnable { ladderTick() }
@@ -2142,7 +2182,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
 
     override fun eventProperty(property: String, value: Long) {
         when (property) {
-            "estimated-frame-number" -> lastFrameEventAt = android.os.SystemClock.elapsedRealtime()
+            // 帧计数推进 = 画面还在出帧；只更新时间戳，检测线程不再读属性
+            "estimated-frame-number" -> snapFrameAt = android.os.SystemClock.elapsedRealtime()
             "volume" -> _volume.value = value.toInt()
             "chapter" -> _currentChapter.value = value.toInt()
             "chapter-count" -> _chapterCount.value = value.toInt()
@@ -2156,15 +2197,28 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
             "pause" -> _paused.value = value
             "mute" -> _muted.value = value
             "eof-reached" -> _eofReached.value = value
+            // 队列空：解复用没有数据可读（源头断流/FCC 被抢），不是解码问题
+            "demuxer-cache-idle" -> snapCacheIdle = value
             "sub-visibility" -> { }
         }
     }
 
     override fun eventProperty(property: String, value: Double) {
         when (property) {
-            "time-pos" -> _timePos.value = value
+            "time-pos" -> {
+                _timePos.value = value
+                // 时钟推进 = 解复用与音频管线还活着，用于区分「解码停」与「队列卡」
+                snapTimePos = value
+                snapTimePosAt = android.os.SystemClock.elapsedRealtime()
+            }
             "duration" -> _duration.value = value
             "speed" -> _speed.value = value
+            // 队列末尾时间戳/缓冲时长：只在推送时更新快照
+            "demuxer-cache-time" -> {
+                snapCacheTime = value
+                snapCacheAt = android.os.SystemClock.elapsedRealtime()
+            }
+            "demuxer-cache-duration" -> snapCacheDuration = value
             // 自动帧率：片源帧率一到就按开关投票（Surface API 30+ / 窗口 display mode）
             "container-fps" -> applyAutoFrameRate(value)
         }
@@ -2425,6 +2479,9 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
 
         /** 冻结日志重复间隔 */
         private const val STALL_LOG_INTERVAL_MS = 6_000L
+
+        /** 队列缓冲低于该秒数且长时间不更新，判定为「队列空」而不是解码停 */
+        private const val QUEUE_EMPTY_CACHE_SECONDS = 0.5
 
         // 1.5s VO 健康 / 2s 只有音频轨 / 3s 首帧 / 4s VO 弱判定 / 6s 4K 复用 / 8s 终态
         // 的阈值与顺序见 PlaybackWatchdogLadder，这里不再各自维护延时常量。
