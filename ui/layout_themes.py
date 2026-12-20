@@ -84,6 +84,15 @@ class LayoutThemeSpec:
     skin_id: str = ''
     # 皮肤包显式声明的控制条/标题栏高度（0 表示按 control_style 取默认值）
     control_height: int = 0
+    # 底栏排布/间距/进度条形态（皮肤包可覆盖，classic 用默认值）
+    control_spacing: int = 0
+    control_margins: tuple = ()
+    control_progress: str = 'inline'
+    control_seek_height: int = 3
+    control_volume_width: int = 0
+    control_icon_color: str = ''
+    control_panel_icon_color: str = ''
+    control_panel_side: str = 'left'
     titlebar_height: int = 0
     # 皮肤驱动的底栏图标/按钮尺寸与全屏自动隐藏（窗口模式不受影响）
     control_icon_size: int = 0

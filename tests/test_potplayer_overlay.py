@@ -69,7 +69,15 @@ def bars():
 assert len(bars()) == 1, f'PotPlayer 可见底栏数量={len(bars())}'
 assert bar is bars()[0]
 assert not window.floating_dock.isVisible(), '经典悬浮底栏仍然可见'
-assert bar.height() == 38, bar.height()
+assert bar.height() == 46, bar.height()
+# PotPlayer 底栏：进度线贴底、按钮顺序固定、列表入口在右侧
+assert bar._seek_host is not None and bar._seek_host.isVisible()
+assert window.program_progress.parent() is bar._seek_host, '进度条不在底部细线上'
+order = bar._row_order()
+assert order[:4] == ('play', 'stop', 'prev', 'next'), order
+assert order[-1] == 'fullscreen', order
+assert bar._controls_layout.itemAt(bar._controls_layout.count() - 1).widget() \
+    in bar._panel_buttons, '面板按钮应在底栏最右侧'
 
 # 2) 底栏不依赖鼠标移入：直接可见、按钮可点
 assert bar.isVisible()
@@ -86,32 +94,41 @@ assert bar.isVisible(), '鼠标移出后底栏被自动隐藏'
 assert window.panel_vis.get_visible('playlist')
 assert window.panel_vis.get_visible('epg')
 
-# 4) 关闭/展开列表前后，视频 widget 几何完全一致
+# 4) 关闭/展开列表前后，视频 widget 几何完全一致；窗口按侧栏宽度伸缩
 before = video_geometry()
-assert sidebar.parent() is frame, '覆盖侧栏应挂在视频帧上'
-assert engine._splitter.indexOf(sidebar) < 0, '覆盖侧栏不应参与主布局 splitter'
+sidebar_w = sidebar.width()
+window_w = window.width()
+assert sidebar.parent() is window.central_widget, '窗口模式侧栏应是窗口内右侧列'
+assert engine._splitter.indexOf(sidebar) < 0, '侧栏不应参与 splitter'
 window.panel_vis.set_visible('playlist', False)
 window.panel_vis.set_visible('epg', False)
 for _ in range(4):
     app.processEvents()
 assert not sidebar.isVisible()
+assert window.width() == window_w - sidebar_w, '收起列表后窗口未按侧栏宽度缩回'
 assert video_geometry() == before, f'关闭列表后视频尺寸变化 {before} -> {video_geometry()}'
 
 window.panel_vis.set_visible('playlist', True)
 for _ in range(4):
     app.processEvents()
 assert sidebar.isVisible()
+assert window.width() == window_w, '展开列表后窗口未按侧栏宽度恢复'
 assert video_geometry() == before, f'展开列表后视频尺寸变化 {before} -> {video_geometry()}'
 
-# 5) 折叠/展开也只影响覆盖层
+# 5) 折叠/展开只改窗口宽度：视频几何不动
+sidebar_width = sidebar.width()
+window_width = window.width()
 sidebar.set_collapsed(True)
 app.processEvents(); app.processEvents()
 assert sidebar.collapsed and sidebar.width() == sidebar.COLLAPSED_WIDTH
 assert video_geometry() == before, '折叠侧栏改变了视频尺寸'
+assert window.width() == window_width - (sidebar_width - sidebar.COLLAPSED_WIDTH), \
+    (window_width, window.width(), sidebar_width)
 sidebar.set_collapsed(False)
 app.processEvents(); app.processEvents()
 assert not sidebar.collapsed
 assert video_geometry() == before, '展开侧栏改变了视频尺寸'
+assert window.width() == window_width, '展开后窗口宽度没有恢复'
 
 # 6) 拖动侧栏左边框改宽度，不触发视频 resize
 handle = sidebar._resize_handle
@@ -127,12 +144,32 @@ for _ in range(4):
 assert sidebar.width() > start_width, f'拖动后侧栏宽度未变化: {start_width}'
 assert sidebar.width() <= 560, '侧栏宽度未按上限 clamp'
 assert video_geometry() == before, '拖动侧栏宽度改变了视频尺寸'
+assert window.width() == window_width + (sidebar.width() - start_width), \
+    '拖动侧栏时窗口未等量加宽'
 
 # 7) 拖动后的宽度只保存在 potplayer 自己的状态里
 QTest.qWait(500)
 saved_width, saved_collapsed = window.config.load_layout_panel_state('potplayer')
 assert saved_width == sidebar.width(), (saved_width, sidebar.width())
 assert saved_collapsed is False
+
+# 8) 全屏：侧栏改为覆盖在视频右侧，窗口/视频几何都不参与
+window.showFullScreen()
+for _ in range(6):
+    app.processEvents()
+QTest.qWait(200)
+app.processEvents()
+fs_video = video_geometry()
+assert sidebar.parent() is window.video_frame, '全屏下侧栏应覆盖在视频上'
+assert video_geometry() == fs_video
+assert sidebar.width() <= window.width(), '全屏侧栏不应撑大窗口'
+window.showNormal()
+for _ in range(6):
+    app.processEvents()
+QTest.qWait(200)
+app.processEvents()
+assert sidebar.parent() is window.central_widget, '退出全屏后侧栏应回到右侧列'
+assert video_geometry() == before, '退出全屏后视频几何变化'
 
 print('POTPLAYER OVERLAY OK')
 import sys as _sys

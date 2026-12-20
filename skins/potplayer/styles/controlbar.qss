@@ -1,25 +1,29 @@
-/* 底部控制条：PotPlayer 扁平紧凑，小图标、细进度条、无大圆角 */
+/* 底部控制条：PotPlayer 扁平深色，按钮小、间距均匀，进度线贴底 */
 QFrame#themeControlBar {
-    background-color: {{panel_bg}};
+    background-color: #0c0c0c;
     border: none;
-    border-top: 1px solid {{border}};
+    border-top: 1px solid #242424;
     border-radius: 0px;
+}
+QWidget#themeControlRow {
+    background: transparent;
+}
+QWidget#themeControlSeek {
+    background-color: #0c0c0c;
 }
 QToolButton {
     background: transparent;
     border: none;
-    border-radius: 3px;
+    border-radius: 2px;
     color: {{muted}};
     padding: 0px;
     margin: 0px;
 }
 QToolButton:hover {
-    color: {{text}};
-    background-color: {{hover}};
+    background-color: rgba(255, 255, 255, 0.10);
 }
 QToolButton:pressed {
-    background-color: {{accent}};
-    color: {{accent_text}};
+    background-color: rgba(255, 255, 255, 0.20);
 }
 QToolButton:checked {
     background-color: {{accent}};
@@ -32,28 +36,31 @@ QSlider {
     background: transparent;
 }
 QSlider::groove:horizontal {
-    background: {{track}};
-    height: 3px;
+    background: #2e2e2e;
+    height: 2px;
     border: none;
     border-radius: 1px;
 }
 QSlider::sub-page:horizontal {
     background: {{accent}};
-    height: 3px;
+    height: 2px;
     border-radius: 1px;
 }
 QSlider::handle:horizontal {
-    background: {{text}};
+    background: #e8e8e8;
     width: 8px;
     height: 8px;
     margin: -3px 0;
     border: none;
     border-radius: 4px;
 }
+QSlider::handle:horizontal:hover {
+    background: #ffffff;
+}
 QLabel {
-    color: {{muted}};
+    color: #c2c2c2;
     background: transparent;
     font-family: {{font}};
     font-size: {{caption_size}}px;
-    padding: 0px 2px;
+    padding: 0px 1px;
 }

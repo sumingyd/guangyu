@@ -479,6 +479,26 @@ def _validate_layout(layout):
     control_height = control.get('height', 0)
     control_height = 0 if control_height in (None, '', 0) else _int(
         control_height, 'control.height', 24, 160)
+    spacing = _int(control.get('spacing', 0), 'control.spacing', 0, 24)
+    seek_height = _int(control.get('seek_height', 3), 'control.seek_height', 2, 14)
+    volume_width = control.get('volume_width', 0)
+    volume_width = 0 if volume_width in (None, '', 0) else _int(
+        volume_width, 'control.volume_width', 40, 220)
+    progress = _enum(control.get('progress', 'inline'),
+                     ('inline', 'bottom'), 'control.progress')
+    panel_side = _enum(control.get('panel_side', 'left'),
+                       ('left', 'right'), 'control.panel_side')
+    margins = control.get('margins') or [0, 0, 0, 0]
+    if not isinstance(margins, (list, tuple)) or len(margins) != 4:
+        raise SkinError('control.margins 必须是 [左, 上, 右, 下]')
+    margins = [_int(v, 'control.margins', 0, 40) for v in margins]
+    icon_color = str(control.get('icon_color') or '')
+    if icon_color and not ACCENT_RE.match(icon_color):
+        raise SkinError(f'control.icon_color 必须是 #rrggbb: {icon_color!r}')
+    panel_icon_color = str(control.get('panel_icon_color') or '')
+    if panel_icon_color and not ACCENT_RE.match(panel_icon_color):
+        raise SkinError(
+            f'control.panel_icon_color 必须是 #rrggbb: {panel_icon_color!r}')
     icon_size = control.get('icon_size', 0)
     icon_size = 0 if icon_size in (None, '', 0) else _int(
         icon_size, 'control.icon_size', 10, 48)
@@ -579,7 +599,11 @@ def _validate_layout(layout):
             'height': control_height, 'icon_size': icon_size,
             'button_size': tuple(button_size),
             'fullscreen_autohide': fs_autohide, 'autohide_ms': autohide_ms,
-            'order': order,
+            'order': order, 'spacing': spacing, 'margins': tuple(margins),
+            'progress': progress, 'seek_height': seek_height,
+            'volume_width': volume_width,
+            'icon_color': icon_color, 'panel_icon_color': panel_icon_color,
+            'panel_side': panel_side,
         },
         'window': {
             'chrome': chrome, 'titlebar': titlebar, 'menu': menu,
@@ -734,6 +758,14 @@ def spec_from_skin(package):
         control_fullscreen_autohide=control['fullscreen_autohide'],
         control_autohide_ms=control['autohide_ms'],
         control_order=tuple(control.get('order') or ()),
+        control_spacing=control['spacing'],
+        control_margins=tuple(control['margins']),
+        control_progress=control['progress'],
+        control_seek_height=control['seek_height'],
+        control_volume_width=control['volume_width'],
+        control_icon_color=control['icon_color'],
+        control_panel_icon_color=control['panel_icon_color'],
+        control_panel_side=control['panel_side'],
         list_row_height=list_opts.get('row_height', 0),
         list_detail_row_height=list_opts.get('detail_row_height', 0),
         list_logo_size=tuple(list_opts.get('logo_size') or ()),

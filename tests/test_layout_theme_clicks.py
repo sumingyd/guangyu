@@ -201,7 +201,8 @@ for _ in range(2):
     switch('potplayer')
     assert shell_names() == {'themeControlBar', 'layoutSidebar'}, \
         f'potplayer 旧壳未清干净: {shell_names()}'
-    assert engine._sidebar.parent() is window.video_frame
+    assert engine._sidebar.parent() is window.central_widget
+    assert window.top_layout.indexOf(engine._sidebar) >= 0
     assert engine.control_bar.parent() is window.central_widget
 
 # classic 下真实点击频道列表项

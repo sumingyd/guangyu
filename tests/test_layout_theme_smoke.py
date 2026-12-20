@@ -181,28 +181,32 @@ for theme_id in ('classic', 'potplayer', 'mediacenter', 'minimal',
         assert not window.playlist_dock.isVisible()
         assert not window.epg_dock.isVisible()
         assert engine.sidebar_visible()
-        assert engine.control_bar.height() == 38
+        assert engine.control_bar.height() == 46
         assert engine.control_bar._panel_buttons, 'PotPlayer 控制条应有面板按钮'
         assert engine.control_bar.isVisible(), 'PotPlayer 底栏应常驻显示'
         sidebar = engine._sidebar
         assert sidebar.current_tab == 'playlist'
         assert 240 <= sidebar.width() <= 560, sidebar.width()
         assert sidebar.width() <= window.width() // 2, '侧栏不能占半屏'
-        # 覆盖层：挂在视频帧上，不参与主布局 splitter
-        assert sidebar.parent() is window.video_frame
+        # 窗口模式的右侧列：参与窗口宽度，但不参与 splitter
+        assert sidebar.parent() is window.central_widget
+        assert window.top_layout.indexOf(sidebar) >= 0
         assert engine._splitter.indexOf(sidebar) < 0
         # 控制条是视频下方唯一一条，全宽常驻
         assert engine.control_bar.parent() is window.central_widget
-        # 折叠/展开只动覆盖层，视频区几何与底栏都不变
+        # 折叠/展开只改窗口宽度，视频区几何与底栏都不变
         video_before = window.video_frame.geometry().getRect()
+        width_before = window.width()
         sidebar.set_collapsed(True)
         app.processEvents()
         assert sidebar.collapsed
         assert sidebar.width() == sidebar.COLLAPSED_WIDTH
+        assert window.width() < width_before, '折叠侧栏后窗口未缩回'
         assert count_control_bars() == 1
         sidebar.set_collapsed(False)
         app.processEvents()
         assert not sidebar.collapsed
+        assert window.width() == width_before, '展开侧栏后窗口未恢复'
         assert window.video_frame.geometry().getRect() == video_before
         assert count_control_bars() == 1
 

@@ -85,13 +85,13 @@ package = get_skin('potplayer')
 assert package is not None
 assert engine.skin is not None and engine.skin.id == 'potplayer'
 assert engine.spec.skin_id == 'potplayer'
-assert engine.spec.control_height == 38
+assert engine.spec.control_height == 46
 
 # 2) 只有一条常驻底栏，高度/位置来自皮肤清单
 bars = visible_bars()
 assert len(bars) == 1, f'PotPlayer 可见底栏数量={len(bars)}'
 assert bars[0] is engine.control_bar
-assert bars[0].height() == 38, bars[0].height()
+assert bars[0].height() == 46, bars[0].height()
 assert not window.floating_dock.isVisible(), '经典悬浮底栏仍然可见'
 assert engine.control_bar.isVisible()
 
@@ -141,10 +141,10 @@ assert os.path.isfile(icon_path)
 assert not sidebar._buttons['playlist'].icon().isNull()
 
 # 4.1) 底栏按钮图标/尺寸由皮肤清单驱动，窗口模式不自动隐藏
-assert engine.spec.control_icon_size == 16
-assert engine.spec.control_button_size == (26, 24)
-assert window.play_button.iconSize().width() == 16
-assert window.play_button.minimumWidth() == 26
+assert engine.spec.control_icon_size == 18
+assert engine.spec.control_button_size == (30, 30)
+assert window.play_button.iconSize().width() == 18
+assert window.play_button.minimumWidth() == 30
 assert not window.play_button.icon().isNull()
 assert engine.control_bar._fs_autohide is True
 assert not engine.control_bar._fs_hide_timer.isActive()
@@ -270,7 +270,7 @@ assert engine.current_theme == 'potplayer', engine.current_theme
 assert engine.skin is not None and engine.skin.id == 'potplayer'
 bars = visible_bars()
 assert len(bars) == 1, f'重启后可见底栏数量={len(bars)}'
-assert bars[0].height() == 38
+assert bars[0].height() == 46
 assert not window.floating_dock.isVisible()
 titlebar = engine.chrome.titlebar
 assert titlebar is not None and titlebar.isVisible()

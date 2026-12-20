@@ -97,14 +97,17 @@ class LayoutSidebar(QWidget):
         self.refresh_style()
         self.set_overlay_mode(False)
 
-    def set_overlay_mode(self, overlay):
-        """覆盖模式：独立浮在视频上，显示左边框拖动条。"""
+    def set_overlay_mode(self, overlay, native=False):
+        """overlay 表示「浮在视频上」；窗口模式的右侧列只需可拖动。
+
+        native 仅在真正覆盖视频时开启：窗口模式把它做成原生子窗口会导致
+        部分平台无法重新挂进主布局（出现侧栏不显示/窗口被撑大）。
+        """
         self._overlay = bool(overlay)
+        use_native = bool(native and overlay)
+        self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, use_native)
+        self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors, use_native)
         self._resize_handle.setVisible(self._overlay and not self._collapsed)
-        if self._overlay:
-            # 视频是原生 mpv 子窗口，覆盖层也必须是原生窗口才能盖在上面
-            self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
-            self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors, True)
         self._position_handle()
 
     def _position_handle(self):
@@ -329,6 +332,10 @@ class LayoutSidebar(QWidget):
     def collapsed(self):
         return self._collapsed
 
+    @property
+    def overlay_mode(self):
+        return bool(self._overlay)
+
     def set_width_limits(self, min_width, max_width):
         self._min_width = min_width
         self._max_width = max_width
@@ -422,6 +429,16 @@ class LayoutEngine(QObject):
         self._winamp_playlist_bar = None
         self._embedded = {}
         self._current_width = self.spec.sidebar_width
+        # 窗口模式下侧栏为窗口增加的宽度；收起/切主题时按它精确缩回
+        self._sidebar_extra = 0
+        self._sidebar_overlay_active = False
+        self._sidebar_setup = False
+        self._pre_fullscreen_extra = 0
+        self._window_filter_installed = False
+        self._sidebar_sync_timer = QTimer(self)
+        self._sidebar_sync_timer.setSingleShot(True)
+        self._sidebar_sync_timer.setInterval(40)
+        self._sidebar_sync_timer.timeout.connect(self._sync_sidebar_host)
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(400)
@@ -538,11 +555,16 @@ class LayoutEngine(QObject):
             frame.installEventFilter(self)
 
     def eventFilter(self, obj, event):
+        if obj is self.window and event.type() == QEvent.Type.WindowStateChange:
+            # WindowStateChange 早于状态真正生效，延后一拍再切换侧栏宿主
+            self._sidebar_sync_timer.start()
+            return super().eventFilter(obj, event)
         if event.type() == QEvent.Type.Resize and obj is getattr(self.window, 'video_frame', None):
             sync = getattr(self.window, '_sync_video_surface_geometry', None)
             if callable(sync):
                 sync()
-            if self.spec.uses_overlay_sidebar:
+            if self.spec.uses_overlay_sidebar and \
+                    self._sidebar_host_mode() == 'overlay':
                 self._position_overlay_sidebar()
         return super().eventFilter(obj, event)
 
@@ -641,6 +663,8 @@ class LayoutEngine(QObject):
         只 hide 不销毁时，Windows 上的原生/覆盖控件或残留容器可能继续
         拦截鼠标；这里强制整壳重建，避免旧壳盖在新壳上。
         """
+        # 先撤掉窗口模式为侧栏加的宽度，再拆控件，避免旧壳消失后窗口仍偏宽
+        self._release_sidebar_window_width()
         for key in list(self._embedded):
             try:
                 self._detach_panel(key)
@@ -734,6 +758,12 @@ class LayoutEngine(QObject):
         except Exception as e:
             logger.debug(f"设置活动皮肤失败: {e}")
         w.set_control_bar_density(spec.control_density == CONTROL_COMPACT)
+        if not self._window_filter_installed:
+            try:
+                w.installEventFilter(self)
+                self._window_filter_installed = True
+            except RuntimeError:
+                pass
         # 中央视频区必须可聚焦、可点击；启动画面只是装饰，不能挡鼠标
         frame = getattr(w, 'video_frame', None)
         if frame is not None:
@@ -831,15 +861,18 @@ class LayoutEngine(QObject):
         sidebar.set_overlay_width(self._current_width)
         sidebar.update_open_tabs(open_tabs)
         sidebar.set_current(current)
-        sidebar.set_collapsed(bool(collapsed))
         if spec.uses_overlay_sidebar:
-            # 覆盖式侧栏：挂在视频帧上，只盖住右侧，不参与 splitter / 主布局
-            frame = getattr(w, 'video_frame', None) or w.central_widget
-            sidebar.set_overlay_mode(True)
-            if sidebar.parent() is not frame:
-                sidebar.setParent(None)
-                sidebar.setParent(frame)
-            sidebar.raise_()
+            # 先进入右侧列模式，避免 set_collapsed 触发的同步在 splitter 里加宽一次
+            sidebar.set_overlay_mode(True, native=False)
+            self._sidebar_extra = 0
+            self._sidebar_overlay_active = False
+        self._sidebar_setup = True
+        sidebar.set_collapsed(bool(collapsed))
+        self._sidebar_setup = False
+        if spec.uses_overlay_sidebar:
+            # 窗口模式：侧栏是新增的右侧列，窗口按侧栏宽度加宽，视频几何不变；
+            # 全屏/最大化：改为覆盖在视频右侧，不动窗口几何。
+            self._sync_sidebar_host()
             self._ensure_video_host_in_splitter()
         else:
             # 固定侧栏：侧栏在左（TiviMate）时插到视频前面，右侧主题仍放在末尾
@@ -1193,7 +1226,15 @@ class LayoutEngine(QObject):
             button_size=spec.control_button_size,
             fs_autohide=spec.control_fullscreen_autohide,
             autohide_ms=spec.control_autohide_ms,
-            control_order=spec.control_order)
+            control_order=spec.control_order,
+            spacing=spec.control_spacing,
+            margins=spec.control_margins,
+            progress=spec.control_progress,
+            seek_height=spec.control_seek_height,
+            volume_width=spec.control_volume_width,
+            icon_color=spec.control_icon_color,
+            panel_icon_color=spec.control_panel_icon_color,
+            panel_side=spec.control_panel_side)
         bar.attach_controls()
         if style.startswith('embedded'):
             # 固定常驻在视频下方，全宽一条；不参与鼠标显隐，也不压住侧栏
@@ -1478,6 +1519,9 @@ class LayoutEngine(QObject):
             if w.isMaximized() or w.isFullScreen():
                 return
             width, height = int(size[0]), int(size[1])
+            # compact_window 描述的是视频区尺寸：侧栏占用的额外宽度要加回来，
+            # 否则切主题时窗口被缩到 1280，视频区被侧栏挤窄。
+            width += int(self._sidebar_extra or 0)
             w.resize(max(640, width), max(420, height))
             # 尺寸变化后布局还没重排，下一拍再定位频谱/控制条
             self._compact_timer.start()
@@ -1557,7 +1601,10 @@ class LayoutEngine(QObject):
             if sidebar.collapsed:
                 sidebar.set_collapsed(False)
             sidebar.show()
-            self._apply_splitter_sizes()
+            if self.spec.uses_overlay_sidebar:
+                self._sync_sidebar_host()
+            else:
+                self._apply_splitter_sizes()
         else:
             open_tabs.discard(key)
             sidebar.update_open_tabs(open_tabs)
@@ -1565,6 +1612,9 @@ class LayoutEngine(QObject):
                 sidebar.set_current(next(iter(open_tabs)))
                 self._apply_splitter_sizes()
             else:
+                if self.spec.uses_overlay_sidebar:
+                    # 列表全部关掉：窗口缩回原宽，不能留一条空白列
+                    self._release_sidebar_window_width()
                 sidebar.hide()
         w.update_floating_position()
 
@@ -1604,8 +1654,8 @@ class LayoutEngine(QObject):
         if not self._sidebar.isVisible():
             return
         if self.spec.uses_overlay_sidebar:
-            # 覆盖式侧栏只改自己的几何，绝不参与 splitter，视频尺寸保持不变
-            self._position_overlay_sidebar()
+            # 窗口模式只加宽窗口，全屏才覆盖；两种模式都不碰视频几何
+            self._sync_sidebar_host()
             return
         total = self._splitter.width()
         if total <= 0:
@@ -1628,10 +1678,12 @@ class LayoutEngine(QObject):
         self._splitter.setSizes(sizes)
 
     def _position_overlay_sidebar(self):
-        """把覆盖侧栏贴到视频右侧，高度跟随视频；不触碰视频宿主几何。"""
+        """全屏/最大化时把侧栏覆盖在视频右侧，不改视频宿主几何。"""
         sidebar = self._sidebar
         frame = getattr(self.window, 'video_frame', None)
         if sidebar is None or frame is None or not sidebar.isVisible():
+            return
+        if not sidebar.overlay_mode:
             return
         try:
             from shiboken6 import isValid
@@ -1647,6 +1699,111 @@ class LayoutEngine(QObject):
         sidebar.setGeometry(max(0, frame.width() - width), 0, width, height)
         sidebar.raise_()
 
+    # ------------------------------------------------------------------
+    # 侧栏窗口宽度：窗口模式加宽窗口，全屏/最大化覆盖
+    # ------------------------------------------------------------------
+    def _sidebar_effective_width(self):
+        sidebar = self._sidebar
+        if sidebar is None:
+            return 0
+        return (LayoutSidebar.COLLAPSED_WIDTH if sidebar.collapsed
+                else self._current_width)
+
+    def _window_fixed_state(self):
+        try:
+            return bool(self.window.isFullScreen() or self.window.isMaximized()
+                        or self.window.isMinimized())
+        except RuntimeError:
+            return True
+
+    def _sidebar_host_mode(self):
+        """column：窗口内右侧列（加宽窗口）；overlay：全屏/最大化覆盖。"""
+        return 'overlay' if self._window_fixed_state() else 'column'
+
+    def _release_sidebar_window_width(self):
+        """把窗口模式为侧栏增加的宽度缩回去；全屏/最大化不需要处理。"""
+        extra = int(self._sidebar_extra or 0)
+        self._sidebar_extra = 0
+        self._sidebar_overlay_active = False
+        if extra <= 0 or self._shutdown:
+            return
+        try:
+            if self._window_fixed_state():
+                return
+            self.window.resize(max(200, self.window.width() - extra),
+                               self.window.height())
+        except RuntimeError:
+            pass
+
+    def _grow_window_for_sidebar(self, target):
+        """窗口按侧栏宽度等量加宽；全屏/最大化时不改窗口尺寸。"""
+        target = int(target)
+        if self._window_fixed_state():
+            self._sidebar_extra = 0
+            return False
+        delta = target - int(self._sidebar_extra or 0)
+        if delta:
+            self.window.resize(max(200, self.window.width() + delta),
+                               self.window.height())
+        self._sidebar_extra = target
+        return True
+
+    def _sync_sidebar_host(self):
+        """按窗口状态在「右侧列（加宽窗口）」和「覆盖层（全屏）」间切换。"""
+        sidebar = self._sidebar
+        w = self.window
+        if sidebar is None or not self.spec.uses_overlay_sidebar:
+            return
+        try:
+            from shiboken6 import isValid
+            if not isValid(sidebar):
+                return
+        except Exception:
+            pass
+        target = self._sidebar_effective_width()
+        if self._sidebar_host_mode() == 'overlay':
+            # 全屏/最大化：窗口几何由系统接管，侧栏覆盖在视频上
+            if not bool(getattr(self, '_sidebar_overlay_active', False)):
+                # 记住进入前的加宽量：退出全屏时按它校正恢复后的窗口宽度
+                self._pre_fullscreen_extra = int(self._sidebar_extra or 0)
+            self._sidebar_extra = 0
+            self._sidebar_overlay_active = True
+            frame = getattr(w, 'video_frame', None) or w.central_widget
+            sidebar.set_overlay_mode(True, native=True)
+            if sidebar.parent() is not frame:
+                try:
+                    w.top_layout.removeWidget(sidebar)
+                except Exception:
+                    pass
+                sidebar.setParent(None)
+                sidebar.setParent(frame)
+            sidebar.setFixedWidth(target)
+            self._position_overlay_sidebar()
+            sidebar.show()
+            sidebar.raise_()
+            return
+        # 窗口模式：侧栏是新增的右侧列，窗口加宽，视频列宽度不变
+        was_overlay = bool(getattr(self, '_sidebar_overlay_active', False))
+        self._sidebar_overlay_active = False
+        sidebar.set_overlay_mode(True, native=False)
+        if sidebar.parent() is not w.central_widget:
+            sidebar.setParent(None)
+            sidebar.setParent(w.central_widget)
+        try:
+            if w.top_layout.indexOf(sidebar) < 0:
+                w.top_layout.addWidget(sidebar, 0)
+        except Exception:
+            pass
+        sidebar.setFixedWidth(target)
+        if was_overlay:
+            # 退出全屏后窗口恢复的是进入前（带侧栏）的宽度，先补记加宽量
+            self._sidebar_extra = int(getattr(self, '_pre_fullscreen_extra', 0) or 0)
+            self._pre_fullscreen_extra = 0
+            self._grow_window_for_sidebar(target)
+        else:
+            self._grow_window_for_sidebar(target)
+        sidebar.show()
+
     def _on_overlay_width_changed(self, width):
         if not self.spec.uses_overlay_sidebar or self._sidebar is None:
             return
@@ -1656,7 +1813,7 @@ class LayoutEngine(QObject):
             return
         self._current_width = self.spec.clamp_width(width)
         self._sidebar.set_overlay_width(self._current_width)
-        self._position_overlay_sidebar()
+        self._sync_sidebar_host()
         self._save_timer.start()
 
     def _schedule_apply_sizes(self):
@@ -1668,6 +1825,11 @@ class LayoutEngine(QObject):
 
     def shutdown(self):
         """窗口关闭/测试销毁前停止延迟任务，避免回调访问已析构控件。"""
+        self._release_sidebar_window_width()
+        try:
+            self._sidebar_sync_timer.stop()
+        except RuntimeError:
+            pass
         self._shutdown = True
         for timer in (self._save_timer, self._size_timer, self._size_timer_late,
                       self._compact_timer, self._compact_timer_late, self._raise_timer):
@@ -1694,7 +1856,12 @@ class LayoutEngine(QObject):
         self._save_timer.start()
 
     def _on_collapse_changed(self, collapsed):
-        self._apply_splitter_sizes()
+        if getattr(self, '_sidebar_setup', False):
+            return
+        if self.spec.uses_overlay_sidebar:
+            self._sync_sidebar_host()
+        else:
+            self._apply_splitter_sizes()
         self._save_timer.start()
 
     def _load_state(self):

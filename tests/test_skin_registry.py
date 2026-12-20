@@ -101,8 +101,15 @@ def test_extended_schema_drives_control_list_and_epg(tmp_path):
     """新增 schema 字段：底栏尺寸/全屏隐藏、列表密度、节目单配色。"""
     package = load_skin(os.path.join(_REPO_ROOT, 'skins', 'potplayer'))
     spec = get_skin_spec('potplayer')
-    assert spec.control_icon_size == 16
-    assert spec.control_button_size == (26, 24)
+    assert spec.control_icon_size == 18
+    assert spec.control_button_size == (30, 30)
+    assert spec.control_spacing == 8
+    assert spec.control_progress == 'bottom'
+    assert spec.control_seek_height == 6
+    assert spec.control_volume_width == 70
+    assert spec.control_icon_color == '#e6e6e6'
+    assert spec.control_panel_icon_color == '#f2c14e'
+    assert spec.control_panel_side == 'right'
     assert spec.control_fullscreen_autohide is True
     assert spec.control_autohide_ms == 3000
     assert spec.control_order == (
@@ -189,7 +196,7 @@ def test_bundled_potplayer_skin_is_valid_and_drives_structure():
     assert spec.sidebar_mode == SIDEBAR_OVERLAY
     assert spec.sidebar_tabs == ('playlist', 'epg')
     assert spec.control_style == 'embedded_potplayer'
-    assert spec.control_height == 38
+    assert spec.control_height == 46
     assert spec.titlebar_height == 34
     assert spec.compact_window == (1280, 720)
     assert spec.window_chrome == 'frameless'

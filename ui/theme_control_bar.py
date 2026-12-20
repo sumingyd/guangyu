@@ -53,7 +53,9 @@ class ThemeControlBar(QFrame):
 
     def __init__(self, window, style='embedded', height=46, accent='',
                  icon_size=0, button_size=(), fs_autohide=False, autohide_ms=3000,
-                 control_order=()):
+                 control_order=(), spacing=0, margins=(), progress='inline',
+                 seek_height=3, volume_width=0, icon_color='',
+                 panel_icon_color='', panel_side='left'):
         super().__init__(window)
         self.window = window
         self.setObjectName("themeControlBar")
@@ -68,10 +70,21 @@ class ThemeControlBar(QFrame):
         self._dragging = False
         self._saved_styles = {}
         self._saved_icons = {}
+        self._saved_row_spacing = None
+        self._progress_moved = False
+        self._panel_side = panel_side
         self._icon_size = int(icon_size or 0)
         self._button_size = tuple(button_size or ())
         self._control_order = tuple(control_order or ())
         self._saved_row_order = None
+        self._spacing = int(spacing or 0)
+        self._margins = tuple(margins or ())
+        self._progress_mode = progress or 'inline'
+        self._seek_height = int(seek_height or 3)
+        self._volume_width = int(volume_width or 0)
+        self._saved_volume_size = None
+        self._icon_color = icon_color or ''
+        self._panel_icon_color = panel_icon_color or ''
         # 全屏自动隐藏：窗口模式常驻，只有皮肤声明且进入全屏才启用
         self._fs_autohide = bool(fs_autohide)
         self._fs_autohide_ms = int(autohide_ms or 3000)
@@ -81,7 +94,7 @@ class ThemeControlBar(QFrame):
 
         outer = QVBoxLayout(self)
         if style == 'embedded_potplayer':
-            outer.setContentsMargins(6, 2, 6, 2)
+            outer.setContentsMargins(*(self._margins or (8, 0, 8, 0)))
             outer.setSpacing(0)
         else:
             outer.setContentsMargins(10, 4, 10, 4)
@@ -108,6 +121,18 @@ class ThemeControlBar(QFrame):
         self._controls_layout.setContentsMargins(0, 0, 0, 0)
         self._controls_layout.setSpacing(4)
         outer.addWidget(self._controls_host, 1)
+
+        # PotPlayer 式细进度线：贴在底栏最下沿，时间仍留在控制行里
+        self._seek_host = None
+        self._seek_layout = None
+        if style == 'embedded_potplayer' and self._progress_mode == 'bottom':
+            self._seek_host = QWidget(self)
+            self._seek_host.setObjectName("themeControlSeek")
+            self._seek_layout = QHBoxLayout(self._seek_host)
+            self._seek_layout.setContentsMargins(0, 0, 0, 0)
+            self._seek_layout.setSpacing(0)
+            self._seek_host.setFixedHeight(self._seek_height)
+            outer.addWidget(self._seek_host, 0)
 
         self._status_label = None
         if style == 'embedded_bevel':
@@ -145,20 +170,27 @@ class ThemeControlBar(QFrame):
                         pass
         self.refresh_style()
 
+    def _icon_rgb(self, panel=False):
+        """皮肤声明的图标颜色；未声明时跟随面板文字色。"""
+        color = self._panel_icon_color if panel else self._icon_color
+        return color or AppStyles.get_color('player_panel_text')
+
     # ------------------------------------------------------------------
     def _add_panel_button(self, panel, icon_name, tip):
         btn = QToolButton()
         btn.setObjectName("barPanelButton")
         btn.setToolTip(tip)
         compact = self._style == 'embedded_potplayer'
-        btn.setFixedSize(22 if compact else 26, 22 if compact else 24)
+        if self._button_size:
+            btn.setFixedSize(int(self._button_size[0]), int(self._button_size[1]))
+        else:
+            btn.setFixedSize(22 if compact else 26, 22 if compact else 24)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         try:
             from ui.skin_registry import skin_icon
-            path = skin_icon(self.window, icon_name,
-                             AppStyles.get_color('player_panel_text'), 15)
+            path = skin_icon(self.window, icon_name, self._icon_rgb(panel=True), 15)
         except Exception:
-            path = AppStyles.get_icon(icon_name, AppStyles.get_color('player_panel_text'), 15)
+            path = AppStyles.get_icon(icon_name, self._icon_rgb(panel=True), 15)
         if path:
             from PySide6.QtGui import QIcon
             btn.setIcon(QIcon(path))
@@ -193,8 +225,70 @@ class ThemeControlBar(QFrame):
                 widget.setParent(self._controls_host)
         self._controls_layout.addLayout(row)
         self._attached = True
+        if self._spacing and self._saved_row_spacing is None:
+            self._saved_row_spacing = row.spacing()
+            row.setSpacing(self._spacing)
         self._apply_control_order()
         self._apply_transport_icons()
+        self._apply_progress_mode()
+        self._apply_panel_side()
+        self._apply_volume_width()
+
+    def _apply_progress_mode(self):
+        """把进度滑块搬到最下沿细线（PotPlayer）或留在控制行内。"""
+        slider = getattr(self.window, 'program_progress', None)
+        group = getattr(self.window, 'progress_group', None)
+        if slider is None or group is None or self._seek_layout is None:
+            return
+        if self._progress_moved:
+            return
+        group.removeWidget(slider)
+        self._seek_layout.addWidget(slider, 1)
+        self._progress_moved = True
+
+    def _restore_progress_mode(self):
+        slider = getattr(self.window, 'program_progress', None)
+        group = getattr(self.window, 'progress_group', None)
+        if not self._progress_moved or slider is None or group is None:
+            return
+        try:
+            self._seek_layout.removeWidget(slider)
+            # 原控制行顺序：开始时间、滑块、结束时间
+            group.insertWidget(1, slider, 1)
+        except RuntimeError:
+            pass
+        self._progress_moved = False
+
+    def _apply_volume_width(self):
+        """PotPlayer 音量条很短，宽度由皮肤声明；切回 classic 时还原。"""
+        slider = getattr(self.window, 'volume_slider', None)
+        if slider is None or self._volume_width <= 0 or self._saved_volume_size:
+            return
+        self._saved_volume_size = (
+            slider.minimumWidth(), slider.maximumWidth(), slider.width())
+        slider.setFixedWidth(self._volume_width)
+
+    def _restore_volume_width(self):
+        slider = getattr(self.window, 'volume_slider', None)
+        if slider is None or not self._saved_volume_size:
+            return
+        min_w, max_w, width = self._saved_volume_size
+        try:
+            slider.setMinimumWidth(min_w)
+            slider.setMaximumWidth(max_w)
+            if width > 0:
+                slider.resize(width, slider.height())
+        except RuntimeError:
+            pass
+        self._saved_volume_size = None
+
+    def _apply_panel_side(self):
+        """面板按钮放到控制行右侧（PotPlayer 的列表/节目单入口在右边）。"""
+        if not self._panel_buttons or self._panel_side != 'right':
+            return
+        for btn in self._panel_buttons:
+            self._controls_layout.removeWidget(btn)
+            self._controls_layout.addWidget(btn, 0)
 
     def _control_targets(self):
         """底栏逻辑名 -> (kind, 控件/布局)，供皮肤重排使用。"""
@@ -286,7 +380,7 @@ class ThemeControlBar(QFrame):
             from ui.skin_registry import skin_icon
         except Exception:
             return
-        color = AppStyles.get_color('player_panel_text')
+        color = self._icon_rgb()
         targets = list(self._TRANSPORT_ICONS)
         try:
             pc = getattr(self.window, 'player_controller', None)
@@ -320,7 +414,15 @@ class ThemeControlBar(QFrame):
         self.set_fullscreen_active(False)
         self._fs_hide_timer.stop()
         self._restore_control_order()
+        self._restore_progress_mode()
+        self._restore_volume_width()
         row = getattr(self.window, 'control_row', None)
+        if row is not None and self._saved_row_spacing is not None:
+            try:
+                row.setSpacing(self._saved_row_spacing)
+            except RuntimeError:
+                pass
+            self._saved_row_spacing = None
         floating = getattr(self.window, 'floating_layout', None)
         dock = getattr(self.window, 'floating_dock', None)
         container = dock.widget() if dock is not None else None
