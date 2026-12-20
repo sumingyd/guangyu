@@ -1,0 +1,64 @@
+12-20 20:41:34.367 16184 16184 I ChannelSwitchPerf: T0 keypress: CCTV-1 综合 url=http://192.168.50.18:20231/rtp/239.21.1.120:5002?fcc=150.138.8.132:8027
+12-20 20:41:34.375 16184 16431 I ChannelSwitchPerf: T1 fcc-join +9ms channel=CCTV-1 综合
+12-20 20:41:34.379 16184 16431 I ChannelSwitchPerf: T2 loadfile vo=gpu-next hwdec=mediacodec +13ms channel=CCTV-1 综合
+12-20 20:41:34.431 16184 16359 I MpvController: FCC stream: rw_timeout=30000000us, network-timeout=15.0s
+12-20 20:41:34.434 16184 16359 I MpvController: TS/UDP/RTP options: probesize=5M, analyzeduration=5s, readahead=4s, fcc=true, hwdec=true
+12-20 20:41:34.435 16184 16359 I MpvController: playFile: loadfile http://192.168.50.18:20231/rtp/239.21.1.120:5002?fcc=150.138.8.132:8027 (from http://192.168.50.18:20231/rtp/239.21.1.120:5002?fcc=150.138.8.132:8027, surface=true)
+12-20 20:41:34.436 16184 16357 I ChannelSwitchPerf: T3 START_FILE +69ms channel=CCTV-1 综合
+12-20 20:41:34.436 16184 16357 I MpvController: MPV_EVENT_START_FILE: loadingUrl=http://192.168.50.18:20231/rtp/239.21.1.120:5002?fcc=150.138.8.132:8027
+12-20 20:41:35.120 16184 16357 I ChannelSwitchPerf: T4 FILE_LOADED +754ms channel=CCTV-1 综合
+12-20 20:41:35.241 16184 16357 I MpvController: buffer: 16MiB/4MiB (video=1920x1080)
+12-20 20:41:35.241 16184 16357 I MpvController: hwdec-current=mediacodec
+12-20 20:41:35.241 16184 16357 I MpvController: vo-current=gpu-next
+12-20 20:41:35.241 16184 16359 I MpvController: filter verify label=@iptv_mc requested=false status=CLEARED vo='gpu-next' hwdec-current='mediacodec' vf= 耗时=87ms gen=1
+12-20 20:41:35.243 16184 16184 W MpvIo   : [mpv-main-violation] api=getPropertyString thread=main n=1/20
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at dalvik.system.VMStack.getThreadStackTrace(Native Method)
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at java.lang.Thread.getStackTrace(Thread.java:1733)
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at L2.D.b(Unknown Source:74)
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at L2.C.f(Unknown Source:12)
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at L2.z.getPropertyString(Unknown Source:12)
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at P2.Y3.C(Unknown Source:2)
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at P2.Y3.f(Unknown Source:13)
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at P2.Y3.a(Unknown Source:573)
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at P2.i3.invokeSuspend(Unknown Source:77)
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at a3.a.resumeWith(Unknown Source:8)
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at s3.J.run(Unknown Source:112)
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at android.os.Handler.handleCallback(Handler.java:908)
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at android.os.Handler.dispatchMessage(Handler.java:103)
+12-20 20:41:35.243 16184 16184 W MpvIo   :     at android.os.Looper.loop(Looper.java:219)
+12-20 20:41:35.244 16184 16184 W MpvIo   : [mpv-main-violation] api=getPropertyString thread=main n=2/20
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at dalvik.system.VMStack.getThreadStackTrace(Native Method)
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at java.lang.Thread.getStackTrace(Thread.java:1733)
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at L2.D.b(Unknown Source:74)
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at L2.C.f(Unknown Source:12)
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at L2.z.getPropertyString(Unknown Source:12)
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at P2.Y3.C(Unknown Source:44)
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at P2.Y3.f(Unknown Source:13)
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at P2.Y3.a(Unknown Source:573)
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at P2.i3.invokeSuspend(Unknown Source:77)
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at a3.a.resumeWith(Unknown Source:8)
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at s3.J.run(Unknown Source:112)
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at android.os.Handler.handleCallback(Handler.java:908)
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at android.os.Handler.dispatchMessage(Handler.java:103)
+12-20 20:41:35.244 16184 16184 W MpvIo   :     at android.os.Looper.loop(Looper.java:219)
+12-20 20:41:35.245 16184 16184 W MpvIo   : [mpv-main-violation] api=getPropertyString thread=main n=3/20
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at dalvik.system.VMStack.getThreadStackTrace(Native Method)
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at java.lang.Thread.getStackTrace(Thread.java:1733)
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at L2.D.b(Unknown Source:74)
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at L2.C.f(Unknown Source:12)
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at L2.z.getPropertyString(Unknown Source:12)
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at P2.Y3.C(Unknown Source:52)
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at P2.Y3.f(Unknown Source:13)
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at P2.Y3.a(Unknown Source:573)
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at P2.i3.invokeSuspend(Unknown Source:77)
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at a3.a.resumeWith(Unknown Source:8)
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at s3.J.run(Unknown Source:112)
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at android.os.Handler.handleCallback(Handler.java:908)
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at android.os.Handler.dispatchMessage(Handler.java:103)
+12-20 20:41:35.245 16184 16184 W MpvIo   :     at android.os.Looper.loop(Looper.java:219)
+12-20 20:41:35.245 16184 16359 I MpvController: filter verify label=@iptv_sr requested=false status=CLEARED vo='gpu-next' hwdec-current='mediacodec' vf= 耗时=4ms gen=1
+12-20 20:41:35.363 16184 16853 I ChannelSwitchPerf: T5 first-frame +996ms channel=CCTV-1 综合
+12-20 20:41:35.494 16184 16853 I MpvController: watchdog ladder: first-frame at 250ms
+12-20 20:41:46.854 16184 16184 I ChannelSwitchPerf: abort user-stop (no active switch request)
+12-20 20:41:46.928 16184 16357 I MpvController: MPV_EVENT_END_FILE: suppressed (user stopped playback)
+12-20 20:41:46.931 16184 16357 I ChannelSwitchPerf: abort end-file (no active switch request)

@@ -1,0 +1,29 @@
+12-20 20:49:46.400  1687  2729 W ActivityManager: Sending non-protected broadcast com.android.huawei.chr.ChrEvent from system 2594:com.huawei.hiview/1000 pkg com.huawei.hiview
+12-20 20:49:54.999 16184 16184 I ChannelSwitchPerf: T0 keypress: 北京卫视-4K url=http://192.168.50.18:20231/rtp/239.21.2.172:5002?fcc=150.138.8.132:8027
+12-20 20:49:55.001 16184 16426 I ChannelSwitchPerf: T1 fcc-join +3ms channel=北京卫视-4K
+12-20 20:49:55.003 16184 16426 I ChannelSwitchPerf: T2 loadfile vo=gpu-next hwdec=mediacodec +4ms channel=北京卫视-4K
+12-20 20:49:55.017 16184 16359 I MpvController: FCC stream: rw_timeout=30000000us, network-timeout=15.0s
+12-20 20:49:55.026 16184 16359 I MpvController: TS/UDP/RTP options: probesize=5M, analyzeduration=5s, readahead=4s, fcc=true, hwdec=true
+12-20 20:49:55.091 16184 16359 I MpvController: playFile: loadfile http://192.168.50.18:20231/rtp/239.21.2.172:5002?fcc=150.138.8.132:8027 (from http://192.168.50.18:20231/rtp/239.21.2.172:5002?fcc=150.138.8.132:8027, surface=true)
+12-20 20:49:55.097 16184 16357 I MpvController: MPV_EVENT_END_FILE: suppressed (channel switching in progress, gen=3, lastLoaded=http://192.168.50.18:20231/rtp/239.21.2.179:5002?fcc=150.138.8.132:8027, pending=http://192.168.50.18:20231/rtp/239.21.2.172:5002?fcc=150.138.8.132:8027)
+12-20 20:49:55.097 16184 16357 I ChannelSwitchPerf: T3 START_FILE +99ms channel=北京卫视-4K
+12-20 20:49:55.097 16184 16357 I MpvController: MPV_EVENT_START_FILE: loadingUrl=http://192.168.50.18:20231/rtp/239.21.2.172:5002?fcc=150.138.8.132:8027
+12-20 20:49:56.039 16184 16357 I ChannelSwitchPerf: T4 FILE_LOADED +1041ms channel=北京卫视-4K
+12-20 20:49:56.039 16184 16359 I MpvController: filter verify label=@iptv_mc requested=false status=CLEARED vo='gpu-next' hwdec-current='mediacodec' vf= 耗时=253ms gen=3
+12-20 20:49:56.041 16184 16357 I MpvController: buffer: 16MiB/4MiB (video=3840x2160)
+12-20 20:49:56.041 16184 16357 I MpvController: hwdec-current=mediacodec
+12-20 20:49:56.091 16184 16357 I MpvController: vo-current=gpu-next
+12-20 20:49:56.095 16184 16359 I MpvController: filter verify label=@iptv_sr requested=false status=CLEARED vo='gpu-next' hwdec-current='mediacodec' vf= 耗时=55ms gen=3
+12-20 20:49:56.163 16184 16184 I MpvController: surface-reuse-4k: 开始在原 Surface 上尝试 4K 配置 url=http://192.168.50.18:20231/rtp/239.21.2.172:5002?fcc=150.138.8.132:8027 首帧上限=6000ms
+12-20 20:49:56.360 16184 16853 I MpvController: watchdog ladder: first-frame at 250ms
+12-20 20:49:56.437 16184 16853 I MpvController: surface-reuse-4k: 复用成功 hwdec-current=mediacodec frames=26
+12-20 20:50:20.728 16184 16184 I ChannelSwitchPerf: abort user-stop (no active switch request)
+12-20 20:50:22.241 16184 16184 I MpvController: suppressFileError: enabled
+12-20 20:50:22.241 16184 16184 I MpvController: onSurfaceAboutToDestroy: suppressFileError enabled
+12-20 20:50:22.241 16184 16184 I MPVView : surfaceDestroyed: detaching surface
+12-20 20:50:24.444 16184 16358 W MpvIo   : [mpv-io-stall] task=view-stop 已阻塞=3706ms thread=mpv-io-watch
+12-20 20:50:29.445 16184 16358 W MpvIo   : [mpv-io-stall] task=view-stop 已阻塞=8708ms thread=mpv-io-watch
+12-20 20:50:34.447 16184 16358 W MpvIo   : [mpv-io-stall] task=view-stop 已阻塞=13710ms thread=mpv-io-watch
+12-20 20:50:39.449 16184 16358 W MpvIo   : [mpv-io-stall] task=view-stop 已阻塞=18711ms thread=mpv-io-watch
+12-20 20:50:44.450 16184 16358 W MpvIo   : [mpv-io-stall] task=view-stop 已阻塞=23713ms thread=mpv-io-watch
+12-20 20:50:49.452 16184 16358 W MpvIo   : [mpv-io-stall] task=view-stop 已阻塞=28715ms thread=mpv-io-watch
