@@ -18,14 +18,24 @@ class EPGItemDelegate(QStyledItemDelegate):
     def _get_status_colors():
         from ui.styles import AppStyles, color_to_qcolor
         colors = AppStyles._get_colors()
-        past_bg = color_to_qcolor(colors.get('mid', '#999999'))
+        skin_colors = {}
+        try:
+            from ui.skin_registry import active_epg_colors
+            skin_colors = active_epg_colors() or {}
+        except Exception:
+            skin_colors = {}
+        live_color = color_to_qcolor(skin_colors.get('live') or colors.get('error', '#f44336'))
+        catchup_color = color_to_qcolor(
+            skin_colors.get('catchup') or colors.get('accent', '#4a7eff'))
+        past_bg = color_to_qcolor(skin_colors.get('past') or colors.get('mid', '#999999'))
         past_bg.setAlpha(160)
-        past_text = color_to_qcolor(colors.get('window_text', '#cccccc'))
+        past_text = color_to_qcolor(
+            skin_colors.get('past_text') or colors.get('window_text', '#cccccc'))
         past_text.setAlpha(200)
         return {
-            'live': (color_to_qcolor(colors.get('error', '#f44336')), color_to_qcolor(colors.get('bright_text', '#ffffff'))),
+            'live': (live_color, color_to_qcolor(colors.get('bright_text', '#ffffff'))),
             'past': (past_bg, past_text),
-            'catchup': (color_to_qcolor(colors.get('accent', '#4a7eff')), color_to_qcolor(colors.get('bright_text', '#ffffff'))),
+            'catchup': (catchup_color, color_to_qcolor(colors.get('bright_text', '#ffffff'))),
         }
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index):

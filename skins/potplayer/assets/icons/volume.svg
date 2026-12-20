@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <g fill="none" stroke="{{icon_color}}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3.5 6.5h2l3-2.5v8l-3-2.5h-2z" fill="{{icon_color}}" stroke="none"/>
+    <path d="M10.5 6a3 3 0 0 1 0 4"/>
+    <path d="M12.2 4.4a5 5 0 0 1 0 7.2"/>
+  </g>
+</svg>

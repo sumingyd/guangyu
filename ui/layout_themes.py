@@ -85,6 +85,20 @@ class LayoutThemeSpec:
     # 皮肤包显式声明的控制条/标题栏高度（0 表示按 control_style 取默认值）
     control_height: int = 0
     titlebar_height: int = 0
+    # 皮肤驱动的底栏图标/按钮尺寸与全屏自动隐藏（窗口模式不受影响）
+    control_icon_size: int = 0
+    control_button_size: tuple = ()
+    control_fullscreen_autohide: bool = False
+    control_autohide_ms: int = 3000
+    control_order: tuple = ()
+    # 频道列表行高/台标尺寸/频道号开关（0/空表示沿用内置默认）
+    list_row_height: int = 0
+    list_detail_row_height: int = 0
+    list_logo_size: tuple = ()
+    list_detail_logo_size: tuple = ()
+    list_show_number: bool = False
+    # 节目单状态徽标颜色（空表示沿用全局配色）
+    epg_colors: tuple = ()
 
     @property
     def uses_sidebar(self) -> bool:

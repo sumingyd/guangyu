@@ -14,7 +14,12 @@
   "control": {
     "style": "embedded_potplayer",
     "density": "compact",
-    "height": 38
+    "height": 38,
+    "icon_size": 16,
+    "button_size": [26, 24],
+    "fullscreen_autohide": true,
+    "autohide_ms": 3000,
+    "order": ["play", "stop", "prev", "next", "progress", "volume", "volume_slider", "more", "fullscreen"]
   },
   "window": {
     "chrome": "frameless",
@@ -28,6 +33,19 @@
   "panels": {
     "default_open": ["playlist", "epg"],
     "default_closed": []
+  },
+  "list": {
+    "row_height": 40,
+    "detail_row_height": 58,
+    "logo_size": [40, 28],
+    "detail_logo_size": [52, 38],
+    "show_number": true
+  },
+  "epg": {
+    "live": "#ff4d4f",
+    "catchup": "#ff8a2b",
+    "past": "#3a3a3a",
+    "past_text": "#c8c8c8"
   },
   "flags": {
     "top_nav": false,

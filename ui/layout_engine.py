@@ -458,6 +458,11 @@ class LayoutEngine(QObject):
         if self._initialized:
             return
         self._initialized = True
+        try:
+            # 全屏切换只影响皮肤声明的全屏自动隐藏，窗口模式保持常驻
+            self.window.installEventFilter(self)
+        except RuntimeError:
+            pass
         self._build_splitter()
         from ui.window_chrome import WindowChromeManager
         self.chrome = WindowChromeManager(self.window)
@@ -1020,6 +1025,7 @@ class LayoutEngine(QObject):
             for key in ('playlist', 'epg', 'floating'):
                 self._skin_apply_style(
                     self._panel_container(key), AppStyles.player_panel_style())
+            self._apply_skin_list_options(palette)
             return
 
         window_qss = skin.render('window', palette)
@@ -1036,6 +1042,7 @@ class LayoutEngine(QObject):
                 if dock is not None:
                     self._skin_apply_style(dock, panel_qss)
                 self._style_panel_children(container, panel_qss)
+        self._apply_skin_list_options(palette)
         logger.debug(f"皮肤 {skin.id} 样式已应用（{skin.path}）")
 
     def _style_panel_children(self, container, qss):
@@ -1059,9 +1066,108 @@ class LayoutEngine(QObject):
             if isinstance(child, types):
                 self._skin_apply_style(child, qss)
 
+    def _apply_skin_list_options(self, palette):
+        """把皮肤的列表参数落到各频道列表，并重建已装饰的可见行。"""
+        from ui.skin_registry import skin_list_options
+        w = self.window
+        opts = skin_list_options(w) if self.skin is not None else {}
+        list_qss = ''
+        if self.skin is not None:
+            list_qss = self.skin.render('list', palette)
+        names = ('sub_channel_list', 'local_channel_list',
+                 'fav_channel_list', 'history_channel_list')
+        for name in names:
+            list_widget = getattr(w, name, None)
+            if list_widget is None:
+                continue
+            if opts:
+                list_widget._skin_row_height = int(opts.get('row_height') or 0)
+                list_widget._skin_detail_row_height = int(
+                    opts.get('detail_row_height') or 0)
+                list_widget._skin_logo_size = tuple(opts.get('logo_size') or ())
+                list_widget._skin_detail_logo_size = tuple(
+                    opts.get('detail_logo_size') or ())
+                list_widget._skin_show_number = bool(opts.get('show_number'))
+            else:
+                for attr in ('_skin_row_height', '_skin_detail_row_height'):
+                    setattr(list_widget, attr, 0)
+                for attr in ('_skin_logo_size', '_skin_detail_logo_size'):
+                    setattr(list_widget, attr, ())
+                list_widget._skin_show_number = False
+            self._refresh_channel_rows(list_widget, opts)
+            if list_qss:
+                try:
+                    children = list_widget.findChildren(QWidget)
+                except RuntimeError:
+                    children = []
+                for child in children:
+                    if child.objectName() in (
+                            'channel_row', 'channel_list_name',
+                            'channel_number', 'channel_detail_subtitle'):
+                        self._skin_apply_style(child, list_qss)
+
+    def _refresh_channel_rows(self, list_widget, opts):
+        """皮肤行高/台标/频道号变化后重建可见行，避免旧尺寸残留。"""
+        state = getattr(list_widget, '_channel_render', None)
+        if not state:
+            return
+        controller = getattr(self.window, 'channel_ctrl', None)
+        try:
+            from PySide6.QtWidgets import QListWidget
+            if list_widget.viewMode() == QListWidget.ViewMode.IconMode:
+                if controller is not None:
+                    controller.refresh_item_metrics(list_widget)
+                return
+        except RuntimeError:
+            return
+        try:
+            from ui.typography import text_factor
+        except Exception:
+            text_factor = lambda: 1.0
+        is_detail = bool(getattr(list_widget, '_channel_view_detail', False))
+        row_h = int(opts.get('detail_row_height' if is_detail else 'row_height') or 0)
+        if row_h <= 0:
+            row_h = int(state.get('base_row_h') or (62 if is_detail else 46))
+        scale = float(state.get('ui_scale') or 1.0)
+        row_h = int(round(row_h * scale * max(1.0, text_factor())))
+        state['row_h'] = row_h
+        try:
+            for index in range(list_widget.count()):
+                item = list_widget.item(index)
+                if item is None:
+                    continue
+                item.setSizeHint(QSize(0, row_h))
+                if list_widget.itemWidget(item) is not None:
+                    list_widget.removeItemWidget(item)
+                    display_name = item.data(Qt.ItemDataRole.UserRole + 1)
+                    if display_name:
+                        item.setText(display_name)
+        except RuntimeError:
+            return
+        if controller is not None:
+            try:
+                controller.decorate_visible_rows(list_widget)
+            except Exception as e:
+                logger.debug(f"皮肤切换后重建频道行失败: {e}")
+
     # ------------------------------------------------------------------
     # 主题控制条 / 窗口外壳
     # ------------------------------------------------------------------
+    def eventFilter(self, obj, event):
+        if obj is self.window and event.type() == QEvent.Type.WindowStateChange:
+            self._sync_control_bar_fullscreen()
+        return super().eventFilter(obj, event)
+
+    def _sync_control_bar_fullscreen(self):
+        if self.control_bar is None:
+            return
+        active = bool(getattr(self.window, 'is_fullscreen', False)
+                      or self.window.isFullScreen())
+        try:
+            self.control_bar.set_fullscreen_active(active)
+        except RuntimeError:
+            pass
+
     def _setup_control_bar(self):
         w = self.window
         spec = self.spec
@@ -1081,7 +1187,13 @@ class LayoutEngine(QObject):
         height = spec.control_height or {
             'embedded': 46, 'embedded_potplayer': 38,
             'embedded_combined': 70, 'embedded_bevel': 56}.get(style, 46)
-        bar = ThemeControlBar(w, style, height, spec.accent)
+        bar = ThemeControlBar(
+            w, style, height, spec.accent,
+            icon_size=spec.control_icon_size,
+            button_size=spec.control_button_size,
+            fs_autohide=spec.control_fullscreen_autohide,
+            autohide_ms=spec.control_autohide_ms,
+            control_order=spec.control_order)
         bar.attach_controls()
         if style.startswith('embedded'):
             # 固定常驻在视频下方，全宽一条；不参与鼠标显隐，也不压住侧栏
@@ -1096,6 +1208,7 @@ class LayoutEngine(QObject):
         self.control_bar = bar
         # 嵌入底栏会真实占用窗口高度，浮层定位要避开；覆盖式底栏不动浮层
         w._last_control_panel_h = height if style.startswith('embedded') else 0
+        self._sync_control_bar_fullscreen()
 
     def _teardown_control_bar(self):
         bar = self.control_bar

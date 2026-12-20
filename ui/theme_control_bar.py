@@ -9,7 +9,7 @@
 
 from datetime import datetime
 
-from PySide6.QtCore import QEvent, QTimer, Qt
+from PySide6.QtCore import QEvent, QSize, QTimer, Qt
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QSizePolicy, QSlider, QToolButton,
     QVBoxLayout, QWidget,
@@ -41,7 +41,19 @@ def _iter_widgets(layout):
 
 
 class ThemeControlBar(QFrame):
-    def __init__(self, window, style='embedded', height=46, accent=''):
+    # 皮肤包可覆盖的传输按钮图标：属性名 -> 逻辑图标名
+    _TRANSPORT_ICONS = (
+        ('prev_ch_button', 'prev'),
+        ('next_ch_button', 'next'),
+        ('stop_button', 'stop'),
+        ('volume_button', 'volume'),
+        ('more_button', 'more'),
+        ('fullscreen_button', 'fullscreen'),
+    )
+
+    def __init__(self, window, style='embedded', height=46, accent='',
+                 icon_size=0, button_size=(), fs_autohide=False, autohide_ms=3000,
+                 control_order=()):
         super().__init__(window)
         self.window = window
         self.setObjectName("themeControlBar")
@@ -55,6 +67,15 @@ class ThemeControlBar(QFrame):
         self._row_index = -1
         self._dragging = False
         self._saved_styles = {}
+        self._saved_icons = {}
+        self._icon_size = int(icon_size or 0)
+        self._button_size = tuple(button_size or ())
+        self._control_order = tuple(control_order or ())
+        self._saved_row_order = None
+        # 全屏自动隐藏：窗口模式常驻，只有皮肤声明且进入全屏才启用
+        self._fs_autohide = bool(fs_autohide)
+        self._fs_autohide_ms = int(autohide_ms or 3000)
+        self._fullscreen_active = False
         self.setFixedHeight(height)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
@@ -108,6 +129,20 @@ class ThemeControlBar(QFrame):
         self._hide_timer.setInterval(3000)
         self._hide_timer.timeout.connect(self._maybe_hide)
         self._autohide = style == 'overlay_autohide'
+        # 全屏隐藏定时器与窗口模式完全隔离：窗口模式永不启动
+        self._fs_hide_timer = QTimer(self)
+        self._fs_hide_timer.setSingleShot(True)
+        self._fs_hide_timer.setInterval(self._fs_autohide_ms)
+        self._fs_hide_timer.timeout.connect(self._maybe_hide_fullscreen)
+        if self._fs_autohide and style == 'embedded_potplayer':
+            # 过滤器只装一次：全屏里靠它感知鼠标移动恢复底栏
+            for target in (window, getattr(window, 'central_widget', None),
+                           getattr(window, 'video_frame', None)):
+                if target is not None:
+                    try:
+                        target.installEventFilter(self)
+                    except RuntimeError:
+                        pass
         self.refresh_style()
 
     # ------------------------------------------------------------------
@@ -158,10 +193,133 @@ class ThemeControlBar(QFrame):
                 widget.setParent(self._controls_host)
         self._controls_layout.addLayout(row)
         self._attached = True
+        self._apply_control_order()
+        self._apply_transport_icons()
+
+    def _control_targets(self):
+        """底栏逻辑名 -> (kind, 控件/布局)，供皮肤重排使用。"""
+        w = self.window
+        return {
+            'prev': ('widget', getattr(w, 'prev_ch_button', None)),
+            'play': ('widget', getattr(w, 'play_button', None)),
+            'next': ('widget', getattr(w, 'next_ch_button', None)),
+            'stop': ('widget', getattr(w, 'stop_button', None)),
+            'progress': ('layout', getattr(w, 'progress_group', None)),
+            'volume': ('widget', getattr(w, 'volume_button', None)),
+            'volume_slider': ('widget', getattr(w, 'volume_slider', None)),
+            'more': ('widget', getattr(w, 'more_button', None)),
+            'fullscreen': ('widget', getattr(w, 'fullscreen_button', None)),
+        }
+
+    def _row_order(self):
+        row = getattr(self.window, 'control_row', None)
+        if row is None:
+            return ()
+        targets = self._control_targets()
+        keys = []
+        for index in range(row.count()):
+            item = row.itemAt(index)
+            for key, (kind, obj) in targets.items():
+                if obj is None:
+                    continue
+                if kind == 'layout' and item.layout() is obj:
+                    keys.append(key)
+                    break
+                if kind == 'widget' and item.widget() is obj:
+                    keys.append(key)
+                    break
+        return tuple(keys)
+
+    def _reorder_row(self, order):
+        row = getattr(self.window, 'control_row', None)
+        if row is None:
+            return
+        targets = self._control_targets()
+        items = {}
+        leftovers = []
+        while row.count():
+            item = row.takeAt(0)
+            matched = None
+            for key, (kind, obj) in targets.items():
+                if obj is None:
+                    continue
+                if kind == 'layout' and item.layout() is obj:
+                    matched = key
+                    break
+                if kind == 'widget' and item.widget() is obj:
+                    matched = key
+                    break
+            if matched and matched not in items:
+                items[matched] = item
+            elif item.widget() is not None or item.layout() is not None:
+                leftovers.append(item)
+        for key in order:
+            item = items.pop(key, None)
+            if item is None:
+                continue
+            if item.widget() is not None:
+                row.addWidget(item.widget(), 0)
+            elif item.layout() is not None:
+                row.addLayout(item.layout(), 1 if key == 'progress' else 0)
+        for item in list(items.values()) + leftovers:
+            if item.widget() is not None:
+                row.addWidget(item.widget(), 0)
+            elif item.layout() is not None:
+                row.addLayout(item.layout(), 1 if item.layout() is targets['progress'][1] else 0)
+
+    def _apply_control_order(self):
+        """皮肤声明的按钮排布；未声明时保持主程序默认排布。"""
+        if not self._control_order:
+            return
+        if self._saved_row_order is None:
+            self._saved_row_order = self._row_order()
+        self._reorder_row(self._control_order)
+
+    def _restore_control_order(self):
+        if self._saved_row_order:
+            self._reorder_row(self._saved_row_order)
+
+    def _apply_transport_icons(self):
+        """传输按钮图标/尺寸优先由皮肤包决定，缺资源时保留原图标。"""
+        try:
+            from PySide6.QtGui import QIcon
+            from ui.skin_registry import skin_icon
+        except Exception:
+            return
+        color = AppStyles.get_color('player_panel_text')
+        targets = list(self._TRANSPORT_ICONS)
+        try:
+            pc = getattr(self.window, 'player_controller', None)
+            play_name = AppStyles.play_icon_name(
+                bool(getattr(pc, 'is_playing', False)),
+                bool(getattr(pc, 'is_paused', False)))
+        except Exception:
+            play_name = 'play'
+        targets.append(('play_button', play_name))
+        for attr, name in targets:
+            btn = getattr(self.window, attr, None)
+            if btn is None:
+                continue
+            if btn not in self._saved_icons:
+                # 皮肤图标/尺寸是临时覆盖，切回 classic 必须还原原按钮
+                self._saved_icons[btn] = (
+                    btn.icon(), btn.iconSize(),
+                    btn.minimumSize(), btn.maximumSize())
+            path = skin_icon(self.window, name, color, self._icon_size or 16)
+            if path:
+                btn.setIcon(QIcon(path))
+            if self._icon_size:
+                btn.setIconSize(QSize(self._icon_size, self._icon_size))
+            if self._button_size:
+                btn.setFixedSize(int(self._button_size[0]),
+                                 int(self._button_size[1]))
 
     def detach_controls(self):
         if not self._attached:
             return
+        self.set_fullscreen_active(False)
+        self._fs_hide_timer.stop()
+        self._restore_control_order()
         row = getattr(self.window, 'control_row', None)
         floating = getattr(self.window, 'floating_layout', None)
         dock = getattr(self.window, 'floating_dock', None)
@@ -183,12 +341,23 @@ class ThemeControlBar(QFrame):
             except RuntimeError:
                 pass
         self._saved_styles.clear()
+        for widget, (icon, icon_size, min_size, max_size) in list(
+                self._saved_icons.items()):
+            try:
+                widget.setIcon(icon)
+                widget.setIconSize(icon_size)
+                widget.setMinimumSize(min_size)
+                widget.setMaximumSize(max_size)
+            except RuntimeError:
+                pass
+        self._saved_icons.clear()
 
     # ------------------------------------------------------------------
     def refresh_style(self):
         skin_qss = _skin_section(self.window)
         if skin_qss:
             self._apply_skin_style(skin_qss)
+            self._apply_transport_icons()
             return
         c = AppStyles._get_colors()
         accent = self._accent or c.get('accent', '#4a9eff')
@@ -334,18 +503,56 @@ class ThemeControlBar(QFrame):
             self.hide()
 
     # ------------------------------------------------------------------
+    # 全屏自动隐藏（仅皮肤声明启用；窗口模式始终常驻）
+    # ------------------------------------------------------------------
+    def set_fullscreen_active(self, active):
+        if not self._fs_autohide or self._style != 'embedded_potplayer':
+            return
+        active = bool(active)
+        if active == self._fullscreen_active:
+            return
+        self._fullscreen_active = active
+        if active:
+            self.show()
+            self._fs_hide_timer.start()
+        else:
+            self._fs_hide_timer.stop()
+            self.show()
+
+    def show_fullscreen_controls(self):
+        if not self._fullscreen_active:
+            return
+        self.show()
+        self._fs_hide_timer.start()
+
+    def _maybe_hide_fullscreen(self):
+        if not self._fullscreen_active:
+            return
+        if self.underMouse():
+            self._fs_hide_timer.start()
+            return
+        self.hide()
+
+    # ------------------------------------------------------------------
     def eventFilter(self, obj, event):
+        if self._fullscreen_active and event.type() in (
+                QEvent.Type.MouseMove, QEvent.Type.Enter):
+            self.show_fullscreen_controls()
         if self._autohide and event.type() in (QEvent.Type.MouseMove, QEvent.Type.Enter):
             self.show_temporarily()
         return super().eventFilter(obj, event)
 
     def enterEvent(self, event):
         self.show_temporarily()
+        if self._fullscreen_active:
+            self.show_fullscreen_controls()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         if self._autohide:
             self._hide_timer.start()
+        if self._fullscreen_active:
+            self._fs_hide_timer.start()
         super().leaveEvent(event)
 
     def showEvent(self, event):

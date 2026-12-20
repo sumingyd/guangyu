@@ -202,7 +202,11 @@ class PlaybackController:
             if action == "setText":
                 element.setText(value)
             elif action == "setIcon_name":
-                icon_path = AppStyles.get_icon(value, btn_color)
+                try:
+                    from ui.skin_registry import skin_icon
+                    icon_path = skin_icon(self.window, value, btn_color)
+                except Exception:
+                    icon_path = AppStyles.get_icon(value, btn_color)
                 if icon_path:
                     element.setIcon(QIcon(icon_path))
             elif action == "setText_tr" and hasattr(self.window, 'language_manager'):
@@ -725,6 +729,15 @@ class PlaybackController:
 
         self.current_channel = channel
         self.window.play_state.set_live()
+        # 换台后更新列表“当前播放”态（由皮肤 QSS 决定高亮样式）
+        refresh_highlight = getattr(
+            getattr(self.window, 'channel_ctrl', None),
+            'refresh_playing_highlight', None)
+        if callable(refresh_highlight):
+            try:
+                refresh_highlight()
+            except Exception as e:
+                logger.debug(f"刷新当前频道高亮失败: {e}")
         # 切台即离开回看/时移：立即收起角标，不等下一次 1s 刷新
         self._sync_video_overlay()
         # loadfile 后启动看门狗：超过网络超时仍未 FILE_LOADED 即判定拉流失败
@@ -847,7 +860,11 @@ class PlaybackController:
         pc = getattr(w, 'player_controller', None)
         # 图标与状态同源：只有在真正播放且未暂停时才显示暂停图标
         play_icon = AppStyles.play_icon_name(is_playing, getattr(pc, 'is_paused', False))
-        play_icon_path = AppStyles.get_icon(play_icon, btn_color)
+        try:
+            from ui.skin_registry import skin_icon
+            play_icon_path = skin_icon(w, play_icon, btn_color)
+        except Exception:
+            play_icon_path = AppStyles.get_icon(play_icon, btn_color)
         if play_icon_path:
             w.play_button.setIcon(QIcon(play_icon_path))
         if is_playing:

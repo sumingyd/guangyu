@@ -1,0 +1,44 @@
+/* 频道列表行：频道号 / 台标 / 名称 / 当前播放高亮，全部沿用深色皮肤 */
+QWidget#channel_row {
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+}
+QWidget#channel_row:hover {
+    background-color: {{hover}};
+}
+QWidget#channel_row[playing="true"] {
+    background-color: {{playing_bg}};
+    border-left: 2px solid {{accent}};
+}
+QLabel#channel_number {
+    color: {{muted}};
+    background: transparent;
+    border: none;
+    font-family: {{font}};
+    font-size: {{list_number_size}}px;
+    min-width: {{number_width}}px;
+}
+QLabel#channel_list_name {
+    color: {{text}};
+    background: transparent;
+    border: none;
+    font-family: {{font}};
+    font-size: {{list_name_size}}px;
+    font-weight: 600;
+}
+QLabel#channel_list_name[playing="true"] {
+    color: {{accent}};
+}
+QLabel#channel_logo_label {
+    color: {{muted}};
+    background: transparent;
+    border: none;
+}
+QLabel#channel_detail_subtitle {
+    color: {{muted}};
+    background: transparent;
+    border: none;
+    font-family: {{font}};
+    font-size: {{caption_size}}px;
+}

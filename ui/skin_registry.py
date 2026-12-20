@@ -37,6 +37,8 @@ VALID_EPG_FORMS = ('dock', 'tab', 'timeline', 'overlay', 'main_timeline')
 VALID_CONTROL_STYLES = ('floating', 'embedded', 'embedded_potplayer',
                         'embedded_combined', 'embedded_bevel',
                         'overlay', 'overlay_autohide')
+VALID_CONTROL_ORDER = ('prev', 'play', 'next', 'stop', 'progress',
+                       'volume', 'volume_slider', 'more', 'fullscreen')
 VALID_DENSITIES = ('full', 'compact')
 VALID_CHROME = ('native', 'frameless')
 VALID_TITLEBARS = ('native', 'custom', 'custom_autohide')
@@ -426,6 +428,27 @@ def _int(value, what, minimum, maximum):
     return number
 
 
+def _size_pair(value, what, minimum=8, maximum=160, allow_zero=True):
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise SkinError(f'{what} 必须是 [宽, 高]')
+    width = _int(value[0], f'{what}[0]', 0 if allow_zero else minimum, maximum)
+    height = _int(value[1], f'{what}[1]', 0 if allow_zero else minimum, maximum)
+    if (width == 0) != (height == 0):
+        raise SkinError(f'{what} 宽高要么都为 0，要么都为正数')
+    if width and width < minimum:
+        raise SkinError(f'{what} 宽高不能小于 {minimum}: {width}x{height}')
+    return (width, height) if width else ()
+
+
+def _hex_color(value, what):
+    value = str(value or '').strip()
+    if not value:
+        return ''
+    if not ACCENT_RE.match(value):
+        raise SkinError(f'{what} 必须是 #rrggbb: {value!r}')
+    return value
+
+
 def _validate_layout(layout):
     if not isinstance(layout, dict):
         raise SkinError('layout 必须是对象')
@@ -456,6 +479,22 @@ def _validate_layout(layout):
     control_height = control.get('height', 0)
     control_height = 0 if control_height in (None, '', 0) else _int(
         control_height, 'control.height', 24, 160)
+    icon_size = control.get('icon_size', 0)
+    icon_size = 0 if icon_size in (None, '', 0) else _int(
+        icon_size, 'control.icon_size', 10, 48)
+    button_size = _size_pair(control.get('button_size') or (0, 0),
+                             'control.button_size', 18, 96)
+    fs_autohide = control.get('fullscreen_autohide', False)
+    if not isinstance(fs_autohide, bool):
+        raise SkinError('control.fullscreen_autohide 必须是布尔值')
+    autohide_ms = _int(control.get('autohide_ms', 3000),
+                       'control.autohide_ms', 800, 20000)
+    order = control.get('order') or []
+    if not isinstance(order, list) or any(str(v) not in VALID_CONTROL_ORDER for v in order):
+        raise SkinError('control.order 只能包含 ' + '/'.join(VALID_CONTROL_ORDER))
+    if len(set(str(v) for v in order)) != len(order):
+        raise SkinError('control.order 不能有重复项')
+    order = tuple(str(v) for v in order)
 
     window = layout.get('window') or {}
     if not isinstance(window, dict):
@@ -491,6 +530,30 @@ def _validate_layout(layout):
         values = panels.get(key) or []
         if not isinstance(values, list) or any(str(v) not in VALID_PANELS for v in values):
             raise SkinError(f'panels.{key} 只能包含 playlist/epg/floating')
+
+    list_opts = layout.get('list') or {}
+    if not isinstance(list_opts, dict):
+        raise SkinError('layout.list 必须是对象')
+    row_height = list_opts.get('row_height', 0)
+    row_height = 0 if row_height in (None, '', 0) else _int(
+        row_height, 'list.row_height', 24, 120)
+    detail_row_height = list_opts.get('detail_row_height', 0)
+    detail_row_height = 0 if detail_row_height in (None, '', 0) else _int(
+        detail_row_height, 'list.detail_row_height', 24, 140)
+    logo_size = _size_pair(list_opts.get('logo_size') or (0, 0),
+                           'list.logo_size', 12, 120)
+    detail_logo_size = _size_pair(list_opts.get('detail_logo_size') or (0, 0),
+                                  'list.detail_logo_size', 12, 140)
+    show_number = list_opts.get('show_number', False)
+    if not isinstance(show_number, bool):
+        raise SkinError('list.show_number 必须是布尔值')
+
+    epg_opts = layout.get('epg') or {}
+    if not isinstance(epg_opts, dict):
+        raise SkinError('layout.epg 必须是对象')
+    epg_colors = {}
+    for key in ('live', 'catchup', 'past', 'past_text'):
+        epg_colors[key] = _hex_color(epg_opts.get(key, ''), f'epg.{key}')
     flags = layout.get('flags') or {}
     if not isinstance(flags, dict):
         raise SkinError('layout.flags 必须是对象')
@@ -513,7 +576,10 @@ def _validate_layout(layout):
         'epg_form': epg_form,
         'control': {
             'style': control_style, 'density': density,
-            'height': control_height,
+            'height': control_height, 'icon_size': icon_size,
+            'button_size': tuple(button_size),
+            'fullscreen_autohide': fs_autohide, 'autohide_ms': autohide_ms,
+            'order': order,
         },
         'window': {
             'chrome': chrome, 'titlebar': titlebar, 'menu': menu,
@@ -525,6 +591,14 @@ def _validate_layout(layout):
             'default_open': [str(v) for v in (panels.get('default_open') or [])],
             'default_closed': [str(v) for v in (panels.get('default_closed') or [])],
         },
+        'list': {
+            'row_height': row_height,
+            'detail_row_height': detail_row_height,
+            'logo_size': tuple(logo_size),
+            'detail_logo_size': tuple(detail_logo_size),
+            'show_number': show_number,
+        },
+        'epg': epg_colors,
         'flags': {k: bool(v) for k, v in flags.items()
                   if k != 'video_ratio'} | {'video_ratio': video_ratio},
     }
@@ -632,6 +706,8 @@ def spec_from_skin(package):
     control = layout['control']
     window = layout['window']
     panels = layout['panels']
+    list_opts = layout.get('list') or {}
+    epg_colors = layout.get('epg') or {}
     flags = layout.get('flags') or {}
     density = control['density']
     return LayoutThemeSpec(
@@ -653,6 +729,17 @@ def spec_from_skin(package):
         epg_form=layout['epg_form'] or EPG_FORM_DOCK,
         control_density=CONTROL_COMPACT if density == 'compact' else CONTROL_FULL,
         control_height=control['height'],
+        control_icon_size=control['icon_size'],
+        control_button_size=tuple(control['button_size']),
+        control_fullscreen_autohide=control['fullscreen_autohide'],
+        control_autohide_ms=control['autohide_ms'],
+        control_order=tuple(control.get('order') or ()),
+        list_row_height=list_opts.get('row_height', 0),
+        list_detail_row_height=list_opts.get('detail_row_height', 0),
+        list_logo_size=tuple(list_opts.get('logo_size') or ()),
+        list_detail_logo_size=tuple(list_opts.get('detail_logo_size') or ()),
+        list_show_number=bool(list_opts.get('show_number', False)),
+        epg_colors=tuple((k, v) for k, v in epg_colors.items() if v),
         top_nav=bool(flags.get('top_nav', False)),
         card_band=bool(flags.get('card_band', False)),
         info_bar=bool(flags.get('info_bar', False)),
@@ -758,6 +845,29 @@ def skin_icon(window, name, color='', size=16):
             return path
     from ui.styles import AppStyles
     return AppStyles.get_icon(name, color, size)
+
+
+def skin_list_options(window):
+    """窗口当前皮肤的列表参数（行高/台标/频道号）；无皮肤返回空 dict。"""
+    engine = getattr(window, 'layout_engine', None)
+    spec = getattr(engine, 'spec', None)
+    if spec is None or not getattr(spec, 'skin_id', ''):
+        return {}
+    return {
+        'row_height': int(getattr(spec, 'list_row_height', 0) or 0),
+        'detail_row_height': int(getattr(spec, 'list_detail_row_height', 0) or 0),
+        'logo_size': tuple(getattr(spec, 'list_logo_size', ()) or ()),
+        'detail_logo_size': tuple(getattr(spec, 'list_detail_logo_size', ()) or ()),
+        'show_number': bool(getattr(spec, 'list_show_number', False)),
+    }
+
+
+def active_epg_colors():
+    """当前激活皮肤的节目单徽标颜色；未声明返回空 dict。"""
+    package = active_skin()
+    if package is None:
+        return {}
+    return dict(package.layout.get('epg') or {})
 
 
 def menu_contrast(package, palette=None):

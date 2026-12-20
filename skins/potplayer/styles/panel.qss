@@ -45,9 +45,17 @@ QListWidget, QTableView, QTableWidget {
 }
 QListWidget::item, QTableView::item {
     color: {{text}};
+    padding: 2px 4px;
+}
+QListWidget::item:hover, QTableView::item:hover {
+    background-color: {{hover}};
 }
 QListWidget::item:selected, QTableView::item:selected {
     background-color: {{selection}};
+    color: {{text}};
+}
+QListWidget::item:selected:!active {
+    background-color: {{hover}};
     color: {{text}};
 }
 QLineEdit, QComboBox {
@@ -67,6 +75,9 @@ QScrollBar::handle:vertical {
     border-radius: 4px;
     min-height: 24px;
 }
+QScrollBar::handle:vertical:hover {
+    background: {{accent}};
+}
 QScrollBar:horizontal {
     background: {{panel_bg}};
     height: 8px;
@@ -76,6 +87,9 @@ QScrollBar::handle:horizontal {
     background: {{scroll}};
     border-radius: 4px;
     min-width: 24px;
+}
+QScrollBar::handle:horizontal:hover {
+    background: {{accent}};
 }
 QScrollBar::add-line, QScrollBar::sub-line {
     width: 0px;

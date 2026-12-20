@@ -182,7 +182,14 @@ class ChannelController:
         is_detail = bool(getattr(list_widget, '_channel_view_detail', False))
         # 行高必须跟文字一起放大：只按界面缩放放大时「特大」字号会挤爆两行内容
         # 详情视图每行分上下两段，基础行高比普通列表更大
-        base_row_h = 62 if is_detail else 46
+        default_row_h = 62 if is_detail else 46
+        base_row_h = default_row_h
+        # 皮肤包可以按自己的视觉密度覆盖行高（仍跟随界面缩放与字号档位）
+        skin_row_h = int(getattr(
+            list_widget,
+            '_skin_detail_row_height' if is_detail else '_skin_row_height', 0) or 0)
+        if skin_row_h > 0:
+            base_row_h = skin_row_h
         row_h = int(round(base_row_h * ui_scale * max(1.0, text_factor())))
 
         # 同名多路流（同一频道的不同分辨率/码流）在列表名称后追加分辨率后缀，
@@ -254,6 +261,7 @@ class ChannelController:
                     'channels': channels,
                     'name_counts': name_counts,
                     'row_h': row_h,
+                    'base_row_h': default_row_h,
                     'ui_scale': ui_scale,
                     'is_detail': is_detail,
                 }
@@ -438,6 +446,78 @@ class ChannelController:
             if display_name:
                 item.setText(display_name)
 
+    def _skin_list_qss(self):
+        """当前皮肤为频道行声明的 QSS；classic/无皮肤返回空串。"""
+        try:
+            from ui.skin_registry import section_qss
+            return section_qss(self.window, 'list')
+        except Exception:
+            return ''
+
+    @staticmethod
+    def _skin_logo_size(list_widget, is_detail):
+        key = '_skin_detail_logo_size' if is_detail else '_skin_logo_size'
+        value = getattr(list_widget, key, ()) or ()
+        try:
+            if len(value) == 2 and int(value[0]) > 0 and int(value[1]) > 0:
+                return int(value[0]), int(value[1])
+        except (TypeError, ValueError):
+            pass
+        return (56, 42) if is_detail else (44, 32)
+
+    def _is_playing_channel(self, channel):
+        """当前正在播放的频道：url 优先，其次频道名。"""
+        current = getattr(self.window, 'current_channel', None) or {}
+        if not current or not channel:
+            return False
+        cur_url = (current.get('url') or '').strip()
+        url = (channel.get('url') or '').strip()
+        if cur_url and url:
+            return cur_url == url
+        return bool((current.get('name') or '') == (channel.get('name') or ''))
+
+    @staticmethod
+    def _repolish(widget):
+        try:
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            widget.update()
+        except RuntimeError:
+            pass
+
+    def refresh_playing_highlight(self):
+        """换台后更新已装饰行的“当前播放”态，由皮肤 QSS 决定怎么高亮。"""
+        w = self.window
+        for attr in ('sub_channel_list', 'local_channel_list',
+                     'fav_channel_list', 'history_channel_list'):
+            list_widget = getattr(w, attr, None)
+            if list_widget is None:
+                continue
+            try:
+                if not list_widget.isVisible():
+                    continue
+                state = getattr(list_widget, '_channel_render', None) or {}
+                channels = state.get('channels') or []
+                for row in range(list_widget.count()):
+                    item = list_widget.item(row)
+                    if item is None:
+                        continue
+                    item_widget = list_widget.itemWidget(item)
+                    if item_widget is None:
+                        continue
+                    idx = item.data(Qt.ItemDataRole.UserRole)
+                    playing = (isinstance(idx, int) and 0 <= idx < len(channels)
+                               and self._is_playing_channel(channels[idx]))
+                    if bool(item_widget.property('playing')) == playing:
+                        continue
+                    item_widget.setProperty('playing', playing)
+                    for label in item_widget.findChildren(QtWidgets.QLabel):
+                        label.setProperty('playing', playing)
+                        self._repolish(label)
+                    self._repolish(item_widget)
+            except (RuntimeError, AttributeError):
+                continue
+
     def _build_channel_row_widget(self, item, channel):
         """构建单行频道控件：台标 + 名称 + 评分条。"""
         from ui.styles import AppStyles
@@ -445,6 +525,8 @@ class ChannelController:
         from ui.quality_bar import QUALITY_SCORE_ROLE, QUALITY_GRADE_ROLE
         state = getattr(item.listWidget(), '_channel_render', None) or {}
         ui_scale = state.get('ui_scale', 1.0)
+        skin_qss = self._skin_list_qss()
+        playing = self._is_playing_channel(channel)
 
         # 详情视图：左边台标，右边上下两段（名称 / 当前节目或本地时长）
         if getattr(item.listWidget(), '_channel_view_detail', False):
@@ -452,7 +534,14 @@ class ChannelController:
 
         item_widget = QtWidgets.QWidget()
         item_widget.style_type = 'channel_item'
-        item_widget.setStyleSheet(AppStyles.transparent_style())
+        if skin_qss:
+            # 皮肤包接管整行（含 hover/当前播放高亮），子控件不再写死颜色
+            item_widget.setObjectName('channel_row')
+            item_widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            item_widget.setStyleSheet(skin_qss)
+            item_widget.setProperty('playing', playing)
+        else:
+            item_widget.setStyleSheet(AppStyles.transparent_style())
         outer_layout = QtWidgets.QVBoxLayout(item_widget)
         outer_layout.setContentsMargins(5, 2, 5, 2)
         outer_layout.setSpacing(0)
@@ -461,8 +550,19 @@ class ChannelController:
         row_layout.setContentsMargins(0, 0, 0, 0)
         row_layout.setSpacing(8)
 
+        # 频道号：只在皮肤声明 show_number 且频道带 tvg_chno 时出现
+        chno = str(channel.get('tvg_chno', '') or '').strip()
+        if chno and getattr(item.listWidget(), '_skin_show_number', False):
+            number_label = QtWidgets.QLabel(chno)
+            number_label.setObjectName('channel_number')
+            number_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            if not skin_qss:
+                number_label.setStyleSheet(AppStyles.player_progress_label_style())
+            row_layout.addWidget(number_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        logo_w, logo_h = self._skin_logo_size(item.listWidget(), False)
         logo_label = QtWidgets.QLabel()
-        logo_label.setFixedSize(int(round(44 * ui_scale)), int(round(32 * ui_scale)))
+        logo_label.setFixedSize(int(round(logo_w * ui_scale)), int(round(logo_h * ui_scale)))
         logo_label.setStyleSheet(AppStyles.transparent_style())
         logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         logo_label.setObjectName("channel_logo_label")
@@ -473,8 +573,11 @@ class ChannelController:
         logo_label.setFont(_logo_font)
 
         name_label = ElidedLabel(item.text())
-        name_label.setStyleSheet(AppStyles.player_channel_list_name_style())
+        name_label.setObjectName('channel_list_name')
+        name_label.setStyleSheet(
+            '' if skin_qss else AppStyles.player_channel_list_name_style())
         name_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        name_label.setProperty('playing', playing)
 
         row_layout.addWidget(logo_label, 0, Qt.AlignmentFlag.AlignVCenter)
         row_layout.addWidget(name_label, 1, Qt.AlignmentFlag.AlignVCenter)
@@ -535,17 +638,26 @@ class ChannelController:
         from ui.styles import AppStyles
         from ui.elided_label import ElidedLabel
 
+        skin_qss = self._skin_list_qss()
+        playing = self._is_playing_channel(channel)
         item_widget = QtWidgets.QWidget()
         item_widget.style_type = 'channel_item'
-        item_widget.setStyleSheet(AppStyles.transparent_style())
+        if skin_qss:
+            item_widget.setObjectName('channel_row')
+            item_widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            item_widget.setStyleSheet(skin_qss)
+            item_widget.setProperty('playing', playing)
+        else:
+            item_widget.setStyleSheet(AppStyles.transparent_style())
         layout = QtWidgets.QHBoxLayout(item_widget)
         margin = int(round(6 * ui_scale))
         layout.setContentsMargins(margin, int(round(3 * ui_scale)), margin, int(round(3 * ui_scale)))
         layout.setSpacing(int(round(10 * ui_scale)))
 
+        logo_w, logo_h = self._skin_logo_size(item.listWidget(), True)
         logo_label = QtWidgets.QLabel()
         logo_label.setObjectName('channel_logo_label')
-        logo_label.setFixedSize(int(round(56 * ui_scale)), int(round(42 * ui_scale)))
+        logo_label.setFixedSize(int(round(logo_w * ui_scale)), int(round(logo_h * ui_scale)))
         logo_label.setStyleSheet(AppStyles.transparent_style())
         logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         logo_label.setWordWrap(False)
@@ -556,14 +668,17 @@ class ChannelController:
 
         fallback_name = item.data(self.ROW_DISPLAY_ROLE) or item.text()
         name_label = ElidedLabel(self._detail_display_name(channel, fallback_name))
-        name_label.setStyleSheet(AppStyles.player_channel_list_name_style())
+        name_label.setObjectName('channel_list_name')
+        name_label.setStyleSheet(
+            '' if skin_qss else AppStyles.player_channel_list_name_style())
         name_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        name_label.setProperty('playing', playing)
 
         subtitle_text, subtitle_url = self._detail_subtitle(channel)
         subtitle = ElidedLabel(subtitle_text)
         subtitle.setObjectName('channel_detail_subtitle')
         subtitle.setProperty('detail_url', subtitle_url)
-        subtitle.setStyleSheet(AppStyles.hint_label_style())
+        subtitle.setStyleSheet('' if skin_qss else AppStyles.hint_label_style())
         subtitle.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
 
         right_layout.addWidget(name_label, 1)
@@ -837,7 +952,12 @@ class ChannelController:
         is_grid = list_widget.viewMode() == QListWidget.ViewMode.IconMode
         is_detail = bool(getattr(list_widget, '_channel_view_detail', False))
         base_row_h = 62 if is_detail else 46
-        logo_w, logo_h = (56, 42) if is_detail else (44, 32)
+        skin_row_h = int(getattr(
+            list_widget,
+            '_skin_detail_row_height' if is_detail else '_skin_row_height', 0) or 0)
+        if skin_row_h > 0:
+            base_row_h = skin_row_h
+        logo_w, logo_h = self._skin_logo_size(list_widget, is_detail)
         for index in range(list_widget.count()):
             item = list_widget.item(index)
             if item is None:

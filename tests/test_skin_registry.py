@@ -97,6 +97,79 @@ def _fresh_registry(monkeypatch):
     skin_registry.reset_skin_cache()
 
 
+def test_extended_schema_drives_control_list_and_epg(tmp_path):
+    """新增 schema 字段：底栏尺寸/全屏隐藏、列表密度、节目单配色。"""
+    package = load_skin(os.path.join(_REPO_ROOT, 'skins', 'potplayer'))
+    spec = get_skin_spec('potplayer')
+    assert spec.control_icon_size == 16
+    assert spec.control_button_size == (26, 24)
+    assert spec.control_fullscreen_autohide is True
+    assert spec.control_autohide_ms == 3000
+    assert spec.control_order == (
+        'play', 'stop', 'prev', 'next', 'progress',
+        'volume', 'volume_slider', 'more', 'fullscreen')
+    assert spec.list_row_height == 40
+    assert spec.list_detail_row_height == 58
+    assert spec.list_logo_size == (40, 28)
+    assert spec.list_detail_logo_size == (52, 38)
+    assert spec.list_show_number is True
+    assert dict(spec.epg_colors)['catchup'] == '#ff8a2b'
+    assert dict(spec.epg_colors)['live'] == '#ff4d4f'
+    # 行样式/图标都来自皮肤包
+    assert 'QLabel#channel_number' in package.render('list')
+    for name in ('play', 'pause', 'prev', 'next', 'stop', 'volume', 'more',
+                 'fullscreen'):
+        assert package.icon(name, '#ffffff'), name
+
+
+def test_extended_schema_defaults_do_not_leak_into_classic(tmp_path):
+    package = load_skin(_write_skin(str(tmp_path), 'plain'))
+    spec = skin_registry.spec_from_skin(package)
+    assert spec.control_icon_size == 0
+    assert spec.control_button_size == ()
+    assert spec.control_fullscreen_autohide is False
+    assert spec.list_row_height == 0
+    assert spec.list_logo_size == ()
+    assert spec.list_show_number is False
+    assert spec.epg_colors == ()
+    classic = get_layout_spec(LAYOUT_CLASSIC)
+    assert classic.control_fullscreen_autohide is False
+    assert classic.list_row_height == 0
+    assert classic.epg_colors == ()
+
+
+def test_extended_schema_rejects_bad_values(tmp_path):
+    cases = []
+    layout = json.loads(json.dumps(_DEFAULT_LAYOUT))
+    layout['control'].update({'icon_size': 4})
+    cases.append(('bad_icon_size', layout, 'control.icon_size'))
+    layout = json.loads(json.dumps(_DEFAULT_LAYOUT))
+    layout['control'].update({'button_size': [8, 24]})
+    cases.append(('bad_button_size', layout, 'control.button_size'))
+    layout = json.loads(json.dumps(_DEFAULT_LAYOUT))
+    layout['control'].update({'fullscreen_autohide': 'yes'})
+    cases.append(('bad_autohide_flag', layout, 'fullscreen_autohide'))
+    layout = json.loads(json.dumps(_DEFAULT_LAYOUT))
+    layout['control'].update({'autohide_ms': 200})
+    cases.append(('bad_autohide_ms', layout, 'autohide_ms'))
+    layout = json.loads(json.dumps(_DEFAULT_LAYOUT))
+    layout['list'] = {'row_height': 6}
+    cases.append(('bad_row_height', layout, 'list.row_height'))
+    layout = json.loads(json.dumps(_DEFAULT_LAYOUT))
+    layout['list'] = {'logo_size': [0, 28]}
+    cases.append(('bad_logo_size', layout, 'list.logo_size'))
+    layout = json.loads(json.dumps(_DEFAULT_LAYOUT))
+    layout['list'] = {'show_number': 'yes'}
+    cases.append(('bad_show_number', layout, 'show_number'))
+    layout = json.loads(json.dumps(_DEFAULT_LAYOUT))
+    layout['epg'] = {'live': 'red'}
+    cases.append(('bad_epg_color', layout, 'epg.live'))
+
+    for skin_id, layout, message in cases:
+        with pytest.raises(SkinError, match=message):
+            load_skin(_write_skin(str(tmp_path), skin_id, layout=layout))
+
+
 def test_bundled_potplayer_skin_is_valid_and_drives_structure():
     path = os.path.join(_REPO_ROOT, 'skins', 'potplayer')
     package = load_skin(path)

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <g fill="none" stroke="{{icon_color}}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6 3.5H3.5V6"/>
+    <path d="M10 3.5h2.5V6"/>
+    <path d="M6 12.5H3.5V10"/>
+    <path d="M10 12.5h2.5V10"/>
+  </g>
+</svg>

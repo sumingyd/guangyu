@@ -16,13 +16,27 @@
     "statusbar": "styles/statusbar.qss",
     "controlbar": "styles/controlbar.qss",
     "sidebar": "styles/sidebar.qss",
-    "panel": "styles/panel.qss"
+    "panel": "styles/panel.qss",
+    "list": "styles/list.qss"
   },
   "icons": {
     "list_view": "assets/icons/list_view.svg",
-    "calendar": "assets/icons/calendar.svg"
+    "calendar": "assets/icons/calendar.svg",
+    "prev": "assets/icons/prev.svg",
+    "next": "assets/icons/next.svg",
+    "play": "assets/icons/play.svg",
+    "pause": "assets/icons/pause.svg",
+    "stop": "assets/icons/stop.svg",
+    "volume": "assets/icons/volume.svg",
+    "more": "assets/icons/more.svg",
+    "fullscreen": "assets/icons/fullscreen.svg",
+    "restore": "assets/icons/restore.svg"
   },
   "tokens": {
-    "control_height": "38"
+    "control_height": "38",
+    "playing_bg": "#3a2413",
+    "list_name_size": "12",
+    "list_number_size": "11",
+    "number_width": "26"
   }
 }
