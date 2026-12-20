@@ -935,6 +935,21 @@ mpvSingleton.onVoAutoFallback = { vo ->
 mpvSingleton.onFilterApplyCheck = { check ->
     handleFilterApplyCheck(check)
 }
+// 核心死锁被判定废弃（stop 超时）：立刻收敛 UI，取消换台/重连/轮台，
+// 否则会停在上一频道残留帧、12 秒后才报「核心已终止」，用户以为还在播。
+mpvSingleton.onPlaybackAbandoned = {
+    fileErrorSwitchJob?.cancel()
+    fileErrorSwitchJob = null
+    reconnectJob?.cancel()
+    reconnectJob = null
+    playChannelDebounceJob?.cancel()
+    playChannelDebounceJob = null
+    consecutiveTimeoutCount = 0
+    playAttemptGeneration++
+    updateCurrentPlaybackUrl("")
+    _playbackState.value = PlaybackState(mode = PlayMode.IDLE)
+    showOsd("播放器无响应", "已停止播放，请重新打开应用恢复")
+}
 // 注册文件加载错误回调：当 mpv 报告文件加载失败时换源，
 // 添加短暂延迟避免坏流导致 mpv 核心状态未清理就加载下一个流。
 mpvSingleton.onFileError = {

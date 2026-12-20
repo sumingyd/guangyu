@@ -346,6 +346,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 MpvIo.observeProperty("hwdec-current", MPVLib.MpvFormat.MPV_FORMAT_STRING)
                 // 自动帧率：内容帧率变化时重新投票（直播/点播开关在设置里）
                 MpvIo.observeProperty("container-fps", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+                // 冻结检测心跳：帧计数变化由 mpv 事件线程主动推送，检测侧不再读属性
+                MpvIo.observeProperty("estimated-frame-number", MPVLib.MpvFormat.MPV_FORMAT_INT64)
             } catch (e: Throwable) {
                 Log.w(TAG, "observeProperty failed: ${e.message}")
             }
@@ -391,6 +393,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     MpvIo.observeProperty("sub-visibility", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
                     MpvIo.observeProperty("hwdec-current", MPVLib.MpvFormat.MPV_FORMAT_STRING)
                     MpvIo.observeProperty("container-fps", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+                    MpvIo.observeProperty("estimated-frame-number", MPVLib.MpvFormat.MPV_FORMAT_INT64)
                 } catch (e: Throwable) {
                     Log.w(TAG, "onInstanceRecreated: observeProperty failed: ${e.message}")
                 }
@@ -1030,7 +1033,6 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     // -----------------------------------------------------------------
     private var stallWatchFuture: java.util.concurrent.ScheduledFuture<*>? = null
     private var stallWatchGen: Long = -1
-    private var stallWatchLastProgressAt: Long = 0L
     private var stallWatchLastLogAt: Long = 0L
 
     private val stallWatchExecutor: java.util.concurrent.ScheduledThreadPoolExecutor =
@@ -1042,10 +1044,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         if (!BuildConfig.DIAG_ENABLED) return
         stopStallWatch()
         stallWatchGen = playbackController.switchGeneration
-        stallWatchLastProgressAt = android.os.SystemClock.elapsedRealtime()
+        lastFrameEventAt = android.os.SystemClock.elapsedRealtime()
         stallWatchLastLogAt = 0L
-        stallWatchLastFrames = null
-        stallWatchLastPos = null
         stallWatchFuture = stallWatchExecutor.scheduleWithFixedDelay(
             { try { stallWatchTick() } catch (_: Throwable) { } },
             2000L,
@@ -1059,52 +1059,45 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         stallWatchFuture = null
     }
 
-    /** 独立线程采样：只读属性，读不到就跳过本 tick。 */
+    /**
+     * 纯计时冻结判定：**不再读任何 mpv 属性**。
+     *
+     * 之前用 getBoolean("pause")/getInt("estimated-frame-number") 采样，
+     * 而核心死锁时这些同步 JNI 自己也会被卡住，导致 32 秒定格一次都没落日志。
+     * 现在改为依赖 mpv 事件线程主动推送的 `estimated-frame-number`（onProperty 心跳）：
+     * 帧计数 6 秒没有变化即判定冻结；同时附上 mpv-io 当前任务（纯字段读），
+     * 用来区分「解码停」与「mpv-io 被卡住」。
+     */
     private fun stallWatchTick() {
         if (mpvView == null || playbackController.switchGeneration != stallWatchGen || !_fileLoaded.value) {
             stopStallWatch()
             return
         }
         val now = android.os.SystemClock.elapsedRealtime()
-        val paused = try { MpvIo.getBoolean("pause") } catch (_: Throwable) { null }
-        val buffering = try { MpvIo.getBoolean("paused-for-cache") } catch (_: Throwable) { null }
-        if (paused != false || buffering == true) {
-            // 暂停/缓冲不是冻结
-            stallWatchLastProgressAt = now
+        // 暂停状态来自 pause 属性观察（事件推送），不额外读 mpv
+        if (_paused.value) {
+            lastFrameEventAt = now
             return
         }
-        val frames = try { MpvIo.getInt("estimated-frame-number") } catch (_: Throwable) { null }
-        val pos = try { MpvIo.getDouble("time-pos") } catch (_: Throwable) { null }
-        val lastFrames = stallWatchLastFrames
-        val lastPos = stallWatchLastPos
-        stallWatchLastFrames = frames
-        stallWatchLastPos = pos
-        val advanced = when {
-            frames != null && lastFrames != null -> frames > lastFrames
-            pos != null && lastPos != null -> pos > lastPos + 0.5
-            else -> true // 读不到就当作在推进，避免误报
-        }
-        if (advanced) {
-            stallWatchLastProgressAt = now
-            stallWatchLastLogAt = 0L
+        val sinceFrame = now - lastFrameEventAt
+        if (lastFrameEventAt == 0L || sinceFrame < STALL_FREEZE_MS) {
+            if (lastFrameEventAt == 0L) lastFrameEventAt = now
             return
         }
-        if (now - stallWatchLastProgressAt < STALL_FREEZE_MS) return
         if (stallWatchLastLogAt != 0L && now - stallWatchLastLogAt < STALL_LOG_INTERVAL_MS) return
         stallWatchLastLogAt = now
-        val voConfigured = try { MpvIo.getBoolean("vo-configured") } catch (_: Throwable) { null }
-        val hwdec = try { MpvIo.getString("hwdec-current") } catch (_: Throwable) { null }
+        val busy = MpvIo.runningTaskInfo()
         TraceLog.warn(
             "playback",
-            "[playback-stall] 画面停止推进 ${now - stallWatchLastProgressAt}ms " +
-                "frames=${frames ?: "-"} time-pos=${pos ?: "-"} vo-configured=${voConfigured ?: "-"} " +
-                "hwdec-current=${hwdec?.ifEmpty { "empty" } ?: "-"} paused=$paused buffering=$buffering " +
+            "[playback-stall] 帧事件停止 ${sinceFrame}ms（心跳判定，未读 mpv 属性） " +
+                "mpv-io=${busy?.let { "${it.first} 已执行 ${it.second}ms" } ?: "idle"} " +
                 "gen=$stallWatchGen",
         )
     }
 
-    private var stallWatchLastFrames: Int? = null
-    private var stallWatchLastPos: Double? = null
+    /** 最近一次 estimated-frame-number 变化（mpv 事件线程推送，不阻塞） */
+    @Volatile
+    private var lastFrameEventAt: Long = 0L
 
     private fun scheduleLadderTick() {
         val runnable = Runnable { ladderTick() }
@@ -1692,6 +1685,10 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
             return
         }
         userStopped = false
+        // 上一次会话废弃时把画面隐藏了，重新起播要恢复可见
+        postOnUiThread {
+            try { mpvView?.asView()?.visibility = android.view.View.VISIBLE } catch (_: Throwable) {}
+        }
         loadStartedAtMs = android.os.SystemClock.elapsedRealtime()
         TraceLog.event(
             "playback",
@@ -1752,13 +1749,20 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         if (sessionAbandoned) return
         sessionAbandoned = true
         _fileLoaded.value = false
-        TraceLog.error(
+        TraceLog.errorBlocking(
             "playback",
             "[stop-timeout] 播放会话已废弃：核心标记不可用，后续起播将直接报错" +
                 "（native 锁无法从 Java 释放，需重开应用才能恢复）"
         )
-        postOnUiThread { onFileError?.invoke() }
+        // 立即清掉残留画面并通知上层收敛状态：不能等下一次换台失败（现场要 12s）
+        postOnUiThread {
+            try { mpvView?.asView()?.visibility = android.view.View.INVISIBLE } catch (_: Throwable) {}
+            onPlaybackAbandoned?.invoke()
+        }
     }
+
+    /** 会话废弃回调（核心死锁、执行器已重置）：上层需立刻停止换台/重连并提示用户 */
+    var onPlaybackAbandoned: (() -> Unit)? = null
 
     /** 透传滤镜回读校验结果，由 AppViewModel 决定提示/切换入口 */
     override fun notifyFilterApplyChecked(check: FilterApplyCheck) {
@@ -2123,6 +2127,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
 
     override fun eventProperty(property: String, value: Long) {
         when (property) {
+            "estimated-frame-number" -> lastFrameEventAt = android.os.SystemClock.elapsedRealtime()
             "volume" -> _volume.value = value.toInt()
             "chapter" -> _currentChapter.value = value.toInt()
             "chapter-count" -> _chapterCount.value = value.toInt()

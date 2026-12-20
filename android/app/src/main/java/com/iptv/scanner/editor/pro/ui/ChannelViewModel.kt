@@ -376,6 +376,10 @@ internal fun AppViewModel.stopPlay() {
     updateCurrentPlaybackUrl("")
     // 先置 IDLE 再 stop：确保 mpv.stop() 触发的任何同步事件都能看到已停止状态
     _playbackState.value = PlaybackState(mode = PlayMode.IDLE)
+    // 停止时不等待缩略图：抓帧任务可能正阻塞在死锁的 mpv 上，
+    // 不取消会拖慢 stop 的日志落盘（现场表现为 stop-timeout 晚 11s 才出现）
+    thumbnailJob?.cancel()
+    thumbnailJob = null
     mpv.stop()
     // 本地 fd 来源随播放停止退役，宽限期后关闭，避免反复开关泄漏 fd
     com.iptv.scanner.editor.pro.player.LocalMediaStreams.releaseAll()

@@ -213,7 +213,9 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                 return@Thread
             }
             if (finished.get()) return@Thread
-            TraceLog.error(
+            // 必须同步落盘：TraceLog 队列可能正被缩略图等事件占住，
+            // 异步写会让「1.5s 内可见」变成十几秒后才出现。
+            TraceLog.errorBlocking(
                 "playback",
                 "[stop-timeout] 停止播放超时 ${STOP_DEADLINE_MS}ms 未返回，" +
                     "判定 mpv 核心死锁，废弃当前播放会话"

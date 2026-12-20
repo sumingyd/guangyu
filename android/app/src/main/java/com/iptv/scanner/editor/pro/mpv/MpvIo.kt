@@ -282,12 +282,15 @@ internal class MpvIo(
          */
         fun resetExecutor(reason: String): Boolean {
             val ok = shared.replaceScheduler(newProductionScheduler())
-            TraceLog.error(
+            TraceLog.errorBlocking(
                 "playback",
                 "mpv-io 执行器重置 ok=$ok reason=$reason（旧线程永久阻塞，最多重置一次）"
             )
             return ok
         }
+
+        /** 当前正在执行的 mpv 任务（名, 已执行毫秒），空闲为 null；纯字段读，不碰 mpv */
+        fun runningTaskInfo(): Pair<String, Long>? = shared.runningTaskInfo()
 
         private val watchdogThread = Thread({
             while (true) {
