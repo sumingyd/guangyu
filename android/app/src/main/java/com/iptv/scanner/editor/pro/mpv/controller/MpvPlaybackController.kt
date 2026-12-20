@@ -148,6 +148,8 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                 // 否则这个 fd 会一直挂到下次打开 content:// 或 stop 才释放。
                 com.iptv.scanner.editor.pro.player.LocalMediaStreams.retireActive()
             }
+            // FCC 会话诊断：播放本身也是一条连接，便于与缩略图/探测对比并发数
+            com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.open("player", url)
             MpvIo.command(arrayOf("loadfile", loadUrl))
             val loadCost = SystemClock.elapsedRealtime() - started
             MpvIo.setBoolean("pause", false)

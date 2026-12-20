@@ -1493,6 +1493,12 @@ private fun AppViewModel.startThumbnailGeneration(
         var done = 0
         for (ch in missing) {
             if (!isActive) break
+            // 当前正在播放的频道用 mpv 截图（captureChannelThumbnail），不再用 MMR 另开连接
+            if (ch.url == currentPlaybackUrl && mpv.fileLoaded.value) {
+                done++
+                _thumbnailGenProgress.value = Pair(done, missing.size)
+                continue
+            }
             try {
                 // 测量网络延迟
                 if (!_liveLatencyMap.value.containsKey(ch.url)) {
@@ -1504,6 +1510,7 @@ private fun AppViewModel.startThumbnailGeneration(
                 val bitmap = withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val retriever = MediaMetadataRetriever()
                     try {
+                        com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.open("thumb", ch.url)
                         retriever.setDataSource(ch.url, HashMap<String, String>())
                         retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     } catch (e: Exception) {
@@ -1511,6 +1518,7 @@ private fun AppViewModel.startThumbnailGeneration(
                         null
                     } finally {
                         try { retriever.release() } catch (_: Exception) {}
+                        com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.close("thumb", ch.url)
                     }
                 }
                 if (bitmap != null) {

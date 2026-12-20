@@ -956,6 +956,8 @@ internal fun AppViewModel.loadScanResultsCache() {
 }
 
 internal fun AppViewModel.measureHttpLatency(url: String): Int {
+    // FCC 会话诊断：HEAD 探测同样会向代理建一条连接，必须计入并发
+    com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.open("latency", url)
     return try {
         val start = System.currentTimeMillis()
         val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
@@ -976,6 +978,8 @@ internal fun AppViewModel.measureHttpLatency(url: String): Int {
             val latency = (System.currentTimeMillis() - start).toInt()
             latency
         } catch (e2: Exception) { -1 }
+    } finally {
+        com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.close("latency", url)
     }
 }
 
@@ -986,6 +990,13 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
         var done = 0
         for (ch in channelsToFetch) {
             if (!isActive) break
+            // 正在播放的同一 URL 不再单独拉流：MMR 会另开一条 HTTP（FCC）连接，
+            // 与 mpv 播放抢单播配额（现场代理日志出现同秒多条 Init complete）
+            if (ch.url == currentPlaybackUrl && mpv.fileLoaded.value) {
+                done++
+                _thumbnailGenProgress.value = Pair(done, channelsToFetch.size)
+                continue
+            }
             if (ch.url.isEmpty()) {
                 done++
                 _thumbnailGenProgress.value = Pair(done, channelsToFetch.size)
@@ -1007,6 +1018,7 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
                 val mediaInfo = withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val retriever = MediaMetadataRetriever()
                     try {
+                        com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.open("mediainfo", ch.url)
                         retriever.setDataSource(ch.url, HashMap<String, String>())
                         val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                         val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
@@ -1037,6 +1049,7 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
                         parts.joinToString(" ")
                     } catch (e: Exception) { "" } finally {
                         try { retriever.release() } catch (_: Exception) {}
+                        com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.close("mediainfo", ch.url)
                     }
                 }
                 if (mediaInfo.isNotEmpty()) {
