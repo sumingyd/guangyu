@@ -153,6 +153,16 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
         // 设备能力快照（异步、每次进程一次）：机型/ABI/GLES/硬解能力，用于判断
         // 「容器或转译层缺能力」与「代码问题」，避免现场日志里没有设备信息
         DeviceProfile.logOnce(this)
+
+        // 本次启用的诊断项清单：现场只拿到 app.log 时，先确认这一版到底采了什么
+        TraceLog.event(
+            "diag",
+            "诊断项 debug=${BuildConfig.DEBUG} git=${BuildConfig.GIT_HASH} " +
+                "mpv-main-violation=on mpv-io-stall=on playback-stall=on probe-slow-read=on " +
+                "hlg-badge-trace=on(tv|split|touch) hlg-raw-value=on hlg-cache-hit=on " +
+                "filter-verify=on loadfile-cost=on thumb-capture=on end-file=on " +
+                "native-lock-owner=unavailable"
+        )
     }
 
     /**

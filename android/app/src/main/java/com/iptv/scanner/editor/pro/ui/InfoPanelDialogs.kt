@@ -791,6 +791,20 @@ internal fun PortraitMediaInfoBar(viewModel: AppViewModel) {
                 val colormatrix = mediaInfo["videoColormatrix"] ?: ""
                 val sigPeak = mediaInfo["videoSigPeak"]?.toDoubleOrNull() ?: 0.0
                 val verdict = detectColorVerdict(colormatrix, gamma, sigPeak, primaries)
+                // 触摸布局此前没有任何 HLG 徽章埋点：用户看到的徽章就在这里渲染，
+                // 必须区分是片源元数据「HLG」还是推断「HLG 推断」。
+                val hlgBadgeLabel = when {
+                    verdict.hdrType == "DV" || verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" -> null
+                    com.iptv.scanner.editor.pro.player.ColorInferenceState.active -> "HLG 推断"
+                    verdict.hdrType == "HLG" -> "HLG"
+                    else -> null
+                }
+                com.iptv.scanner.editor.pro.diagnostics.HlgBadgeTrace.onBadgeShown(
+                    "touch",
+                    hlgBadgeLabel,
+                    gamma,
+                    com.iptv.scanner.editor.pro.player.ColorInferenceState.active,
+                )
                 when {
                     verdict.hdrType == "DV" -> MediaBadge(label = "DV", oc = oc, isHighlight = true)
                     verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" ->

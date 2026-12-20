@@ -3087,6 +3087,6 @@ internal fun buildTvMediaBadges(mpv: com.iptv.scanner.editor.pro.player.Player, 
         }
     }
     val visible = result.take(8)
-    com.iptv.scanner.editor.pro.diagnostics.HlgBadgeTrace.onBadgeListBuilt("tv", visible)
+    com.iptv.scanner.editor.pro.diagnostics.HlgBadgeTrace.onBadgeListBuilt("tv", visible, gamma)
     return visible
 }

@@ -1130,6 +1130,10 @@ private fun buildSplitAllBadges(
     }
     // 轨道数
     v("trackCount")?.let { result.add("${it}轨道") }
-    com.iptv.scanner.editor.pro.diagnostics.HlgBadgeTrace.onBadgeListBuilt("split", result)
+    com.iptv.scanner.editor.pro.diagnostics.HlgBadgeTrace.onBadgeListBuilt(
+        "split",
+        result,
+        mediaInfo["videoGamma"],
+    )
     return result
 }

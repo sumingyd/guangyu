@@ -463,6 +463,7 @@ internal fun AppViewModel.setHlgInferMode(mode: String) {
         else -> "自动"
     })
     Log.i(AppViewModel.TAG, "HLG 推断档位切换：$normalized")
+    TraceLog.event("hdr", "HLG 推断档位切换 mode=$normalized active=${ColorInferenceState.active}")
 }
 
 /**
@@ -538,6 +539,10 @@ internal fun AppViewModel.applyHlgInferenceIfNeeded(
     // 同一个键已有请求在跑：不重复发起，本次也按 PENDING 处理
     if (hlgInferPendingKey == key) {
         Log.i(AppViewModel.TAG, "HLG 推断: 同键请求仍在后台计算，本次跳过 key=$key")
+        TraceLog.event(
+            "hdr",
+            "HLG 推断 跳过（同键计算中） key=$key fileLoadSeq=${mpvLoadSeq(mpv)}"
+        )
         return HlgInferOutcome.PENDING
     }
     hlgInferPendingKey = key

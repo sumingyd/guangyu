@@ -647,6 +647,13 @@ internal suspend fun AppViewModel.reportPlayerStatus() {
             verdict.hdrType == "WCG" -> "WCG"
             else -> ""
         }
+        // 播放报告/诊断浮层也会显示 HLG，属于第四处来源，同样纳入可见性埋点
+        com.iptv.scanner.editor.pro.diagnostics.HlgBadgeTrace.onBadgeShown(
+            "report",
+            hdrInfo.takeIf { it.contains("HLG") },
+            hdrGamma,
+            com.iptv.scanner.editor.pro.player.ColorInferenceState.active,
+        )
         // 帧率：使用 container-fps（mpv-android 不支持 estimated-vfps）
         val fpsStr = mediaInfo["fps"] ?: ""
         val fps = when {
