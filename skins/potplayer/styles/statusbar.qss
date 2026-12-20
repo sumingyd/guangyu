@@ -1,0 +1,13 @@
+/* 状态栏（PotPlayer 下默认隐藏，其余形态使用同一深色底） */
+QStatusBar {
+    background-color: {{panel_bg}};
+    color: {{muted}};
+    border-top: 1px solid {{border}};
+}
+QStatusBar QLabel {
+    color: {{muted}};
+    background: transparent;
+}
+QStatusBar::item {
+    border: none;
+}

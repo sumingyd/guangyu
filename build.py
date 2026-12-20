@@ -75,8 +75,9 @@ _PNG_ICON = PROJECT_ROOT / "resources" / "logo.png"
 ICO_ICON = PROJECT_ROOT / "resources" / "logo.ico"
 
 # 需要打包进产物的数据目录。shaders/ 缺失会导致所有 GLSL 预设静默失效，
-# themes/ 是配色单一真源（palette.json），缺失会回退内置默认色但无法换肤。
-DATA_DIRS = ["mpv", "ffmpeg", "resources", "i18n", "shaders", "themes"]
+# themes/ 是配色单一真源（palette.json），skins/ 是皮肤包（skin.json/QSS/资源），
+# 缺失会回退内置 classic 但用户装的皮肤无法加载。
+DATA_DIRS = ["mpv", "ffmpeg", "resources", "i18n", "shaders", "themes", "skins"]
 
 # macOS 上不交给 PyInstaller 的运行时目录，改由 _install_macos_runtime_libs()
 # 在打包完成后整目录放进 Contents/Frameworks/。原因见 _macos_data_args()。

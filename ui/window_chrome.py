@@ -15,12 +15,30 @@ from core.log_manager import global_logger as logger
 from ui.styles import AppStyles
 
 
+def _menu_qss():
+    """菜单样式：皮肤包声明了菜单区域就用皮肤，否则沿用全局主题。"""
+    try:
+        from ui.skin_registry import active_menu_qss
+        return active_menu_qss() or AppStyles.player_menu_bar_style()
+    except Exception:
+        return AppStyles.player_menu_bar_style()
+
+
+def _section_qss(window, section):
+    """取窗口当前皮肤的某个区域样式；classic 返回空串。"""
+    try:
+        from ui.skin_registry import section_qss
+        return section_qss(window, section)
+    except Exception:
+        return ''
+
+
 def build_system_menu(window, parent=None):
     """窗口系统菜单 + 应用菜单的克隆，供自绘标题栏和顶部导航共用。"""
     menu = QMenu(parent or window)
     # 标题栏/顶部导航的系统菜单是独立 QMenu，不会继承 QMenuBar 样式；
     # 必须显式套当前主题，否则深色主题下会落回系统白底白字。
-    menu.setStyleSheet(AppStyles.player_menu_bar_style())
+    menu.setStyleSheet(_menu_qss())
     restore = QAction("还原", menu)
     restore.triggered.connect(window.showNormal)
     menu.addAction(restore)
@@ -42,7 +60,7 @@ def build_system_menu(window, parent=None):
             submenu = action.menu()
             if submenu is not None:
                 clone = menu.addMenu(action.text())
-                clone.setStyleSheet(AppStyles.player_menu_bar_style())
+                clone.setStyleSheet(_menu_qss())
                 clone.addActions(submenu.actions())
                 clones.append(clone)
     # PySide 对 addMenu(str) 返回的 QMenu 可能按 Python 引用计数回收；
@@ -133,6 +151,10 @@ class SimpleTitleBar(QWidget):
             self.title_label.setText(self.window.windowTitle())
 
     def refresh_style(self):
+        skin_qss = _section_qss(self.window, 'titlebar')
+        if skin_qss:
+            self.setStyleSheet(skin_qss)
+            return
         c = AppStyles._get_colors()
         accent = c.get('accent', '#4a9eff')
         text = AppStyles.get_color('player_panel_text')
@@ -246,6 +268,10 @@ class SimpleStatusBar(QWidget):
             self.right_label.setText('')
 
     def refresh_style(self):
+        skin_qss = _section_qss(self.window, 'statusbar')
+        if skin_qss:
+            self.setStyleSheet(skin_qss)
+            return
         c = AppStyles._get_colors()
         accent = c.get('accent', '#39ff6a')
         text = AppStyles.get_color('player_panel_text')
@@ -319,7 +345,8 @@ class WindowChromeManager(QObject):
                 pass
 
     def _ensure_titlebar(self, spec):
-        height = {'minimal': 30, 'winamp': 30, 'tivimate': 34}.get(spec.id, 36)
+        height = getattr(spec, 'titlebar_height', 0) or {
+            'minimal': 30, 'winamp': 30, 'tivimate': 34}.get(spec.id, 36)
         autohide = spec.titlebar == 'custom_autohide'
         show_menu = spec.menu_style in ('hamburger', 'hidden')
         if self.titlebar is None:

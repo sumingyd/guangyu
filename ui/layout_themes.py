@@ -4,7 +4,10 @@
 侧栏在哪一侧、承载哪些页签、节目单用什么形态、控制条多紧凑、有没有导航栏。
 引擎（ui/layout_engine.py）按本表切换结构，播放逻辑不参与。
 
-新增主题时只需要在这里补一条规格，界面层（菜单/设置）和引擎都会自动识别。
+新增主题有两条路径：
+* 内置规格：在 LAYOUT_THEMES 里补一条（无需 Qt / 资源目录）；
+* 皮肤包：在 ``skins/<id>/`` 放 skin.json + layout.json + QSS + 资源，
+  ui/skin_registry.py 扫描后会生成同样的 LayoutThemeSpec，并在菜单/设置里出现。
 """
 
 from dataclasses import dataclass
@@ -77,6 +80,11 @@ class LayoutThemeSpec:
     # 显式选择该布局主题时建议的配色（空表示沿用用户当前配色）。
     # 只在用户主动切换布局时套用一次，重启恢复布局不会覆盖用户后来改的配色。
     preferred_color_mode: str = ''
+    # 来自皮肤包时记录包 id；内置经典回退为空串
+    skin_id: str = ''
+    # 皮肤包显式声明的控制条/标题栏高度（0 表示按 control_style 取默认值）
+    control_height: int = 0
+    titlebar_height: int = 0
 
     @property
     def uses_sidebar(self) -> bool:
@@ -283,31 +291,72 @@ LAYOUT_THEMES = {
 
 DEFAULT_LAYOUT_THEME = LAYOUT_CLASSIC
 
-
-def get_layout_spec(theme_id: str) -> LayoutThemeSpec:
-    """按 id 取规格；未知 id 回落到经典布局，避免配置残留导致启动失败。"""
-    return LAYOUT_THEMES.get(theme_id or '', LAYOUT_THEMES[DEFAULT_LAYOUT_THEME])
-
-
-# 当前允许用户在菜单/设置里选择的主题：
+# 当前允许用户在菜单/设置里选择的内置主题：
 # classic 作为原生回退形态，potplayer 是完整重做后的侧栏形态。
+# 皮肤包（skins/<id>/）会在 selectable_layout_themes() 里追加。
 SELECTABLE_LAYOUT_THEMES = (LAYOUT_CLASSIC, LAYOUT_POTPLAYER)
 
 
+def get_layout_spec(theme_id: str) -> LayoutThemeSpec:
+    """按 id 取规格：优先皮肤包，其次内置规格，未知 id 回落经典布局。
+
+    皮肤目录里存在同名包但校验失败时严格回退 classic，避免出现“只换了一
+    半皮肤”的界面；完全未知的 id 同样回退 classic，保证配置残留不阻断启动。
+    """
+    theme_id = theme_id or ''
+    try:
+        from ui.skin_registry import get_skin_spec, has_skin_dir
+        skin_spec = get_skin_spec(theme_id)
+        if skin_spec is not None:
+            return skin_spec
+        if has_skin_dir(theme_id):
+            # 皮肤包存在但校验失败：严格回退 classic，而不是拿内置规格
+            # 拼出一个“只有一半皮肤”的界面。扫描阶段已记录具体错误。
+            return LAYOUT_THEMES[DEFAULT_LAYOUT_THEME]
+    except Exception:
+        # 皮肤注册表异常不能影响内置主题可用性
+        pass
+    return LAYOUT_THEMES.get(theme_id, LAYOUT_THEMES[DEFAULT_LAYOUT_THEME])
+
+
 def available_layout_themes():
-    """按固定顺序返回全部规格（含暂时下架的皮肤，供代码/测试使用）。"""
+    """按固定顺序返回全部内置规格（含暂时下架的皮肤，供代码/测试使用）。"""
     order = (LAYOUT_CLASSIC, LAYOUT_POTPLAYER, LAYOUT_MEDIACENTER, LAYOUT_MINIMAL,
              LAYOUT_TIVIMATE, LAYOUT_KODI, LAYOUT_WINAMP)
     return [LAYOUT_THEMES[key] for key in order]
 
 
 def selectable_layout_themes():
-    """菜单与设置下拉实际展示的主题：classic 与 potplayer。"""
-    return [LAYOUT_THEMES[key] for key in SELECTABLE_LAYOUT_THEMES]
+    """菜单与设置下拉实际展示的主题：内置可选主题 + 已加载皮肤包。"""
+    specs = []
+    seen = set()
+    for key in SELECTABLE_LAYOUT_THEMES:
+        spec = get_layout_spec(key)
+        if spec.id in seen:
+            continue
+        specs.append(spec)
+        seen.add(spec.id)
+    try:
+        from ui.skin_registry import selectable_skin_specs
+        for spec in selectable_skin_specs():
+            if spec.id in seen:
+                continue
+            specs.append(spec)
+            seen.add(spec.id)
+    except Exception:
+        # 皮肤扫描失败时至少保留内置主题
+        pass
+    return specs
 
 
 def is_layout_theme_selectable(theme_id) -> bool:
-    return theme_id in SELECTABLE_LAYOUT_THEMES
+    if theme_id in SELECTABLE_LAYOUT_THEMES:
+        return True
+    try:
+        from ui.skin_registry import get_skin
+        return get_skin(theme_id) is not None
+    except Exception:
+        return False
 
 
 # 经典悬浮/停靠布局的节目单宽度约束。

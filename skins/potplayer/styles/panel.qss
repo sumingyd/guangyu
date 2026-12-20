@@ -1,0 +1,83 @@
+/* 面板容器（播放列表/节目单）：与侧栏同一套深色控件，避免默认浅色残留 */
+QWidget#panelContainer {
+    background-color: {{panel_bg}};
+    border: 1px solid {{border}};
+    border-radius: 0px;
+}
+QWidget#panelContainer QLabel {
+    color: {{text}};
+    background: transparent;
+    font-family: {{font}};
+}
+QDockWidget {
+    color: {{text}};
+    background-color: {{panel_bg}};
+    font-family: {{font}};
+    font-size: {{font_size}}px;
+}
+QDockWidget::title {
+    background-color: {{bg}};
+    color: {{muted}};
+    padding: 4px 8px;
+    border-bottom: 1px solid {{border}};
+}
+QTabWidget::pane {
+    background-color: {{panel_bg}};
+    border: 1px solid {{border}};
+}
+QTabBar::tab {
+    background-color: {{bg}};
+    color: {{muted}};
+    border: none;
+    padding: 5px 10px;
+}
+QTabBar::tab:selected {
+    color: {{accent}};
+    border-bottom: 2px solid {{accent}};
+}
+QListWidget, QTableView, QTableWidget {
+    background-color: {{panel_bg}};
+    color: {{text}};
+    border: none;
+    alternate-background-color: {{panel_alt}};
+    font-family: {{font}};
+    font-size: {{font_size}}px;
+}
+QListWidget::item, QTableView::item {
+    color: {{text}};
+}
+QListWidget::item:selected, QTableView::item:selected {
+    background-color: {{selection}};
+    color: {{text}};
+}
+QLineEdit, QComboBox {
+    background-color: {{bg}};
+    color: {{text}};
+    border: 1px solid {{border}};
+    border-radius: 3px;
+    padding: 3px 6px;
+}
+QScrollBar:vertical {
+    background: {{panel_bg}};
+    width: 8px;
+    margin: 0px;
+}
+QScrollBar::handle:vertical {
+    background: {{scroll}};
+    border-radius: 4px;
+    min-height: 24px;
+}
+QScrollBar:horizontal {
+    background: {{panel_bg}};
+    height: 8px;
+    margin: 0px;
+}
+QScrollBar::handle:horizontal {
+    background: {{scroll}};
+    border-radius: 4px;
+    min-width: 24px;
+}
+QScrollBar::add-line, QScrollBar::sub-line {
+    width: 0px;
+    height: 0px;
+}

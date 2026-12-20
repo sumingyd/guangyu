@@ -1,0 +1,39 @@
+{
+  "sidebar": {
+    "mode": "overlay",
+    "side": "right",
+    "tabs": ["playlist", "epg"],
+    "default_tab": "playlist",
+    "width": 320,
+    "min_width": 240,
+    "max_width": 560,
+    "collapsible": true,
+    "collapsed": false
+  },
+  "epg_form": "tab",
+  "control": {
+    "style": "embedded_potplayer",
+    "density": "compact",
+    "height": 38
+  },
+  "window": {
+    "chrome": "frameless",
+    "titlebar": "custom",
+    "menu": "hamburger",
+    "statusbar": "hidden",
+    "titlebar_height": 34,
+    "size": [1280, 720],
+    "color_mode": "dark"
+  },
+  "panels": {
+    "default_open": ["playlist", "epg"],
+    "default_closed": []
+  },
+  "flags": {
+    "top_nav": false,
+    "card_band": false,
+    "info_bar": false,
+    "spectrum": false,
+    "nav_rail": false
+  }
+}

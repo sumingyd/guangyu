@@ -1,0 +1,62 @@
+/* 菜单：深色底 + 橙选中，覆盖禁用/分隔/勾选/箭头，避免白底白字 */
+QMenuBar {
+    background-color: {{panel_bg}};
+    color: {{text}};
+    font-family: {{font}};
+    font-size: {{font_size}}px;
+}
+QMenuBar::item {
+    background: transparent;
+    color: {{text}};
+    padding: 4px 10px;
+}
+QMenuBar::item:selected {
+    background-color: {{accent}};
+    color: {{accent_text}};
+}
+QMenuBar::item:disabled {
+    color: {{muted}};
+}
+QMenu {
+    background-color: {{panel_bg}};
+    color: {{text}};
+    border: 1px solid {{border}};
+    padding: 4px;
+    font-family: {{font}};
+    font-size: {{font_size}}px;
+}
+QMenu::item {
+    background: transparent;
+    color: {{text}};
+    padding: 6px 26px 6px 22px;
+    border-radius: 3px;
+}
+QMenu::item:selected {
+    background-color: {{accent}};
+    color: {{accent_text}};
+}
+QMenu::item:disabled {
+    color: {{muted}};
+}
+QMenu::separator {
+    height: 1px;
+    background: {{border}};
+    margin: 4px 8px;
+}
+QMenu::indicator:checked {
+    background-color: {{accent}};
+    border: 1px solid {{accent}};
+}
+QMenu::right-arrow {
+    width: 8px;
+    height: 8px;
+}
+QMenu::submenu::item:selected {
+    background-color: {{accent}};
+    color: {{accent_text}};
+}
+QToolBar {
+    background-color: {{panel_bg}};
+    border: none;
+    border-bottom: 1px solid {{border}};
+}

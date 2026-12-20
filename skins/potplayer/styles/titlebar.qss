@@ -1,0 +1,38 @@
+/* 自绘标题栏：扁平深色，标题左对齐，系统按钮低调 */
+QWidget#themeTitleBar {
+    background-color: {{panel_bg}};
+    border-bottom: 1px solid {{border}};
+}
+QLabel#titleBarTitle {
+    color: {{text}};
+    font-family: {{font}};
+    font-size: {{font_size}}px;
+    font-weight: 600;
+    padding-left: 4px;
+    background: transparent;
+}
+QToolButton#titleBarMenu {
+    color: {{muted}};
+    background: transparent;
+    border: none;
+    font-size: 14px;
+}
+QToolButton#titleBarMenu:hover {
+    color: {{accent}};
+    background-color: {{hover}};
+    border-radius: 3px;
+}
+QToolButton#titleBarButton {
+    color: {{muted}};
+    background: transparent;
+    border: none;
+    font-size: 13px;
+}
+QToolButton#titleBarButton:hover {
+    color: {{text}};
+    background-color: {{hover}};
+    border-radius: 3px;
+}
+QToolButton#titleBarButton:pressed {
+    background-color: {{selection}};
+}

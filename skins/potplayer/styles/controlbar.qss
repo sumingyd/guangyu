@@ -1,0 +1,59 @@
+/* 底部控制条：PotPlayer 扁平紧凑，小图标、细进度条、无大圆角 */
+QFrame#themeControlBar {
+    background-color: {{panel_bg}};
+    border: none;
+    border-top: 1px solid {{border}};
+    border-radius: 0px;
+}
+QToolButton {
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+    color: {{muted}};
+    padding: 0px;
+    margin: 0px;
+}
+QToolButton:hover {
+    color: {{text}};
+    background-color: {{hover}};
+}
+QToolButton:pressed {
+    background-color: {{accent}};
+    color: {{accent_text}};
+}
+QToolButton:checked {
+    background-color: {{accent}};
+    color: {{accent_text}};
+}
+QToolButton:focus {
+    border: none;
+}
+QSlider {
+    background: transparent;
+}
+QSlider::groove:horizontal {
+    background: {{track}};
+    height: 3px;
+    border: none;
+    border-radius: 1px;
+}
+QSlider::sub-page:horizontal {
+    background: {{accent}};
+    height: 3px;
+    border-radius: 1px;
+}
+QSlider::handle:horizontal {
+    background: {{text}};
+    width: 8px;
+    height: 8px;
+    margin: -3px 0;
+    border: none;
+    border-radius: 4px;
+}
+QLabel {
+    color: {{muted}};
+    background: transparent;
+    font-family: {{font}};
+    font-size: {{caption_size}}px;
+    padding: 0px 2px;
+}

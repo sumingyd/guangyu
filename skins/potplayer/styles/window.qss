@@ -1,0 +1,19 @@
+/* 窗口底色与浮层：PotPlayer 深色中性底 */
+QWidget#contentArea {
+    background-color: {{bg}};
+}
+QMainWindow, QDialog {
+    background-color: {{bg}};
+}
+QToolTip {
+    background-color: {{panel_bg}};
+    color: {{text}};
+    border: 1px solid {{border}};
+    padding: 4px 8px;
+}
+QMessageBox {
+    background-color: {{panel_bg}};
+}
+QMessageBox QLabel {
+    color: {{text}};
+}

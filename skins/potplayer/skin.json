@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "potplayer",
+  "name": "PotPlayer 侧栏",
+  "description": "左侧视频、右侧覆盖式页签侧栏，宽度可拖动、可折叠；紧凑底栏。",
+  "version": "1.0.0",
+  "author": "GuangYu",
+  "order": 10,
+  "accent": "#ff8a2b",
+  "color_mode": "dark",
+  "layout": "layout.json",
+  "styles": {
+    "window": "styles/window.qss",
+    "titlebar": "styles/titlebar.qss",
+    "menu": "styles/menu.qss",
+    "statusbar": "styles/statusbar.qss",
+    "controlbar": "styles/controlbar.qss",
+    "sidebar": "styles/sidebar.qss",
+    "panel": "styles/panel.qss"
+  },
+  "icons": {
+    "list_view": "assets/icons/list_view.svg",
+    "calendar": "assets/icons/calendar.svg"
+  },
+  "tokens": {
+    "control_height": "38"
+  }
+}

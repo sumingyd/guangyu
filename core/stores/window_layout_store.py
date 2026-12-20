@@ -130,14 +130,15 @@ class WindowLayoutStore:
         return str(self._facade.get_value('Layout', 'current_theme', '') or '').strip()
 
     def load_layout_theme(self) -> str:
-        from ui.layout_themes import DEFAULT_LAYOUT_THEME, LAYOUT_THEMES
+        from ui.layout_themes import DEFAULT_LAYOUT_THEME
+        from ui.skin_registry import valid_theme_ids
         value = self.load_layout_theme_raw()
-        return value if value in LAYOUT_THEMES else DEFAULT_LAYOUT_THEME
+        return value if value in valid_theme_ids() else DEFAULT_LAYOUT_THEME
 
     def load_layout_epg_width(self, theme_id):
         """读取某套布局主题自己的 EPG 宽度；没有返回 None。"""
-        from ui.layout_themes import LAYOUT_THEMES
-        if theme_id not in LAYOUT_THEMES:
+        from ui.skin_registry import valid_theme_ids
+        if theme_id not in valid_theme_ids():
             return None
         value = self._facade.get_value('Layout', f'epg_width_{theme_id}', None)
         if value in (None, ''):
@@ -149,8 +150,8 @@ class WindowLayoutStore:
 
     def save_layout_epg_width(self, theme_id, width):
         """每个主题独立保存 EPG 宽度，切主题不互相继承。"""
-        from ui.layout_themes import LAYOUT_THEMES
-        if theme_id not in LAYOUT_THEMES:
+        from ui.skin_registry import valid_theme_ids
+        if theme_id not in valid_theme_ids():
             return False
         try:
             value = int(width)

@@ -44,6 +44,15 @@ class ThemeManager(Singleton, QtCore.QObject):
             self._start_system_theme_watcher()
         self._initialized = True
 
+    @staticmethod
+    def _menu_qss():
+        """菜单样式：皮肤包声明了菜单区域就用皮肤，否则沿用全局主题。"""
+        try:
+            from ui.skin_registry import active_menu_qss
+            return active_menu_qss() or AppStyles.player_menu_bar_style()
+        except Exception:
+            return AppStyles.player_menu_bar_style()
+
     def eventFilter(self, obj, event):
         """任何 QMenu/QMenuBar 显示前补一次当前主题菜单样式。"""
         try:
@@ -51,12 +60,12 @@ class ThemeManager(Singleton, QtCore.QObject):
                 if isinstance(obj, QtWidgets.QMenu):
                     # 弹出菜单一律以主题菜单样式为准：不少调用点只设了
                     # 对话框 QSS（没有 QMenu 规则），在深色主题下就是白底白字。
-                    obj.setStyleSheet(AppStyles.player_menu_bar_style())
+                    obj.setStyleSheet(self._menu_qss())
                     obj.setProperty('_gyMenuManaged', True)
                 elif isinstance(obj, QtWidgets.QMenuBar):
                     sheet = obj.styleSheet()
                     if obj.property('_gyMenuBarManaged') or not sheet or 'QMenuBar {' in sheet:
-                        obj.setStyleSheet(AppStyles.player_menu_bar_style())
+                        obj.setStyleSheet(self._menu_qss())
                         obj.setProperty('_gyMenuBarManaged', True)
         except RuntimeError:
             pass
@@ -134,6 +143,12 @@ class ThemeManager(Singleton, QtCore.QObject):
             # 覆盖各对话框里 setFixedHeight/setFixedWidth 的输入框与按钮。
             from ui import typography as _typography
             _typography.relax_fixed_metrics(window)
+            # 布局引擎维护的窗口外壳（皮肤包 QSS/标题栏/控制条/侧栏）要最后刷一次，
+            # 否则通用组件重刷会把皮肤样式覆盖回框架默认色。
+            refresh_layout = getattr(
+                getattr(window, 'layout_engine', None), 'refresh_styles', None)
+            if callable(refresh_layout):
+                refresh_layout()
             window.update()
             # 不再调用 QApplication.processEvents()：主题应用期间强制派发事件
             # 会重入正在进行的布局/绘制，导致主题切换闪烁甚至递归。
@@ -302,12 +317,12 @@ class ThemeManager(Singleton, QtCore.QObject):
             for attr, style_func in [
                 ('_title_bar', AppStyles.title_bar_style),
                 ('_title_label', AppStyles.title_label_style),
-                ('_custom_menu_bar', AppStyles.player_menu_bar_style),
+                ('_custom_menu_bar', self._menu_qss),
                 ('central_widget', AppStyles.player_background_style),
                 ('video_frame', AppStyles.player_background_style),
                 ('video_placeholder', AppStyles.player_video_placeholder_style),
                 ('status_bar', AppStyles.statusbar_style),
-                ('toolbar', AppStyles.player_menu_bar_style),
+                ('toolbar', self._menu_qss),
             ]:
                 widget = getattr(window, attr, None)
                 if widget:

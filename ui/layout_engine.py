@@ -145,7 +145,25 @@ class LayoutSidebar(QWidget):
         self._accent = accent or ''
         self.refresh_style()
 
+    def _skin_qss(self):
+        """侧栏样式由皮肤包决定；classic 返回空串走内置绘制。"""
+        try:
+            from ui.skin_registry import section_qss
+            return section_qss(self.window, 'sidebar')
+        except Exception:
+            return ''
+
+    def _button_qss(self, icon_color, accent):
+        return self._skin_qss() or AppStyles.tab_button_style(icon_color, accent)
+
     def refresh_style(self):
+        skin_qss = self._skin_qss()
+        if skin_qss:
+            self.setStyleSheet(skin_qss)
+            for btn in list(self._buttons.values()) + [self._collapse_btn]:
+                btn.setStyleSheet(skin_qss)
+            self._update_collapse_icon()
+            return
         c = AppStyles._get_colors()
         r = AppStyles._get_style_border_radius()
         bg = c.get('player_panel', c.get('window', '#1e1e1e'))
@@ -167,17 +185,20 @@ class LayoutSidebar(QWidget):
             f" }}"
         )
         for key, btn in self._buttons.items():
-            btn.setStyleSheet(AppStyles.tab_button_style(icon_color, accent))
+            btn.setStyleSheet(self._button_qss(icon_color, accent))
         self._update_collapse_icon()
         # 折叠按钮跟随主题强调色，避免 PotPlayer 橙色页签配一个蓝色按钮
-        self._collapse_btn.setStyleSheet(
-            AppStyles.tab_button_style(icon_color, accent))
+        self._collapse_btn.setStyleSheet(self._button_qss(icon_color, accent))
 
     def _update_collapse_icon(self):
         color = AppStyles.get_color('player_panel_text')
         # 右侧栏：折叠时箭头朝右（收起来），展开时朝左（收回侧栏）
         name = 'chevron_left' if self._collapsed else 'chevron_right'
-        path = AppStyles.get_icon(name, color, 14)
+        try:
+            from ui.skin_registry import skin_icon
+            path = skin_icon(self.window, name, color, 14)
+        except Exception:
+            path = AppStyles.get_icon(name, color, 14)
         if path:
             self._collapse_btn.setIcon(QIcon(path))
             self._collapse_btn.setIconSize(QSize(14, 14))
@@ -206,14 +227,18 @@ class LayoutSidebar(QWidget):
             btn = QToolButton()
             btn.setCheckable(True)
             btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-            path = AppStyles.get_icon(icon_name, icon_color, self._icon_px)
+            try:
+                from ui.skin_registry import skin_icon
+                path = skin_icon(self.window, icon_name, icon_color, self._icon_px)
+            except Exception:
+                path = AppStyles.get_icon(icon_name, icon_color, self._icon_px)
             if path:
                 btn.setIcon(QIcon(path))
             btn.setIconSize(QSize(self._icon_px, self._icon_px))
             btn.setText(text)
             btn.setFixedHeight(24)
             btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            btn.setStyleSheet(AppStyles.tab_button_style(icon_color, accent))
+            btn.setStyleSheet(self._button_qss(icon_color, accent))
             btn.clicked.connect(lambda checked=False, k=key: self.tab_requested.emit(k))
             # 插入到折叠按钮之前
             self._header.insertWidget(self._header.count() - 1, btn)
@@ -391,6 +416,9 @@ class LayoutEngine(QObject):
         self._spectrum = None
         self.control_bar = None
         self.chrome = None
+        self.skin = None
+        # 皮肤注入过的控件 -> 注入前样式，切回 classic 时逐项还原
+        self._skin_widget_styles = {}
         self._winamp_playlist_bar = None
         self._embedded = {}
         self._current_width = self.spec.sidebar_width
@@ -445,12 +473,12 @@ class LayoutEngine(QObject):
             logger.debug(f"读取布局主题失败，使用经典布局: {e}")
         # `--theme classic`（或任意合法主题）只强制本次启动，不写回配置
         import os
-        from ui.layout_themes import SELECTABLE_LAYOUT_THEMES
+        from ui.skin_registry import get_skin, selectable_theme_ids
         from ui.theme_startup import resolve_startup_theme
         # pop：只对本次进程生效，更新重启时不会把覆盖值带给新进程
         override = os.environ.pop('GUANGYU_STARTUP_THEME', '')
         theme_id, reason = resolve_startup_theme(
-            saved_theme, override, SELECTABLE_LAYOUT_THEMES, default=LAYOUT_CLASSIC)
+            saved_theme, override, selectable_theme_ids(), default=LAYOUT_CLASSIC)
         if reason == 'override':
             logger.info(f"启动参数指定布局主题 {theme_id}（本次启动，不写回配置）")
         elif reason == 'invalid-override':
@@ -458,11 +486,25 @@ class LayoutEngine(QObject):
         elif reason == 'invalid-saved':
             logger.warning(
                 f"配置中的布局主题 {saved_theme!r} 当前不可用，已回退 classic 并修正配置")
+            if get_skin(saved_theme) is None:
+                # 皮肤包被删除/校验失败时给出可操作的提示，而不是只留一个坏 id
+                from ui.skin_registry import skin_search_paths
+                logger.warning(
+                    f"皮肤 {saved_theme!r} 未加载（扫描目录: "
+                    f"{', '.join(skin_search_paths())}），请检查 skin.json/样式/资源")
             try:
                 self.window.config.save_layout_theme(LAYOUT_CLASSIC)
             except Exception as e:
                 logger.debug(f"修正非法布局主题失败: {e}")
         self.apply_theme(theme_id, persist=False)
+        if self.spec.id != theme_id:
+            # 皮肤包损坏时 get_layout_spec 会回退 classic；把配置一起修正，
+            # 避免每次启动都先尝试一个坏主题。
+            logger.warning(f"布局主题 {theme_id!r} 已回退为 {self.spec.id!r}")
+            try:
+                self.window.config.save_layout_theme(self.spec.id)
+            except Exception as e:
+                logger.debug(f"修正回退后的布局主题失败: {e}")
         try:
             from ui.theme_manager import get_theme_manager
             get_theme_manager().theme_changed.connect(self._on_color_theme_changed)
@@ -584,6 +626,8 @@ class LayoutEngine(QObject):
                         self.window.set_color_mode(preferred)
                 except Exception as e:
                     logger.debug(f"套用布局主题建议配色失败: {e}")
+            # 配色切换会重刷窗口级 QSS，皮肤样式需要最后再落一次
+            self._apply_skin()
         self.layout_theme_changed.emit(self.spec.id)
 
     def _teardown(self):
@@ -678,6 +722,12 @@ class LayoutEngine(QObject):
     def _setup(self):
         w = self.window
         spec = self.spec
+        # 皮肤上下文必须先于标题栏/控制条/侧栏创建，它们按当前皮肤取 QSS
+        try:
+            from ui.skin_registry import set_active_skin
+            set_active_skin(spec.skin_id)
+        except Exception as e:
+            logger.debug(f"设置活动皮肤失败: {e}")
         w.set_control_bar_density(spec.control_density == CONTROL_COMPACT)
         # 中央视频区必须可聚焦、可点击；启动画面只是装饰，不能挡鼠标
         frame = getattr(w, 'video_frame', None)
@@ -742,6 +792,8 @@ class LayoutEngine(QObject):
         if self.chrome is not None:
             self.chrome.apply(spec, force_native=self._force_native_chrome)
         self._sync_native_chrome_action()
+        # 皮肤包样式最后落一次：窗口底、面板容器与面板内控件
+        self._apply_skin()
 
         # 结构变化后按当前状态同步一次菜单勾选，再重排浮层
         try:
@@ -915,6 +967,99 @@ class LayoutEngine(QObject):
         self.window.update_floating_position()
 
     # ------------------------------------------------------------------
+    # 皮肤包：窗口底 / 面板容器 / 面板内控件
+    # ------------------------------------------------------------------
+    def _skin_apply_style(self, widget, qss):
+        """记录控件原样式后注入皮肤 QSS，切回 classic 时能精确还原。"""
+        if widget is None or not qss:
+            return
+        try:
+            if widget not in self._skin_widget_styles:
+                self._skin_widget_styles[widget] = widget.styleSheet()
+            widget.setStyleSheet(qss)
+        except RuntimeError:
+            pass
+
+    def _restore_skin_styles(self):
+        for widget, old_qss in list(self._skin_widget_styles.items()):
+            try:
+                widget.setStyleSheet(old_qss)
+            except RuntimeError:
+                pass
+        self._skin_widget_styles.clear()
+
+    def _panel_container(self, key):
+        """面板容器：侧栏页签形态下容器已从 dock 搬进 QStackedWidget。"""
+        entry = self._embedded.get(key)
+        if entry is not None:
+            return entry[1]
+        dock, container = self._dock_and_container(key)
+        return container
+
+    def _apply_skin(self):
+        """把皮肤包样式落到窗口底、面板容器和面板内控件。
+
+        结构（侧栏/控制条/外壳）由 _setup 负责；这里只管样式，确保换皮肤时
+        列表、页签、滚动条、输入框不会残留默认浅色控件。
+        """
+        from ui.skin_registry import get_skin
+        w = self.window
+        self._restore_skin_styles()
+        skin = get_skin(self.spec.skin_id) if self.spec.skin_id else None
+        self.skin = skin
+        palette = {}
+        try:
+            palette = AppStyles._get_colors()
+        except Exception:
+            pass
+        if skin is None:
+            # classic：还原框架样式，避免上一套皮肤的深色底留在面板上
+            self._skin_apply_style(
+                getattr(w, 'central_widget', None),
+                AppStyles.player_background_style())
+            for key in ('playlist', 'epg', 'floating'):
+                self._skin_apply_style(
+                    self._panel_container(key), AppStyles.player_panel_style())
+            return
+
+        window_qss = skin.render('window', palette)
+        if window_qss:
+            self._skin_apply_style(getattr(w, 'central_widget', None), window_qss)
+        panel_qss = skin.render('panel', palette)
+        if panel_qss:
+            for key in ('playlist', 'epg', 'floating'):
+                container = self._panel_container(key)
+                if container is None:
+                    continue
+                self._skin_apply_style(container, panel_qss)
+                dock, _ = self._dock_and_container(key)
+                if dock is not None:
+                    self._skin_apply_style(dock, panel_qss)
+                self._style_panel_children(container, panel_qss)
+        logger.debug(f"皮肤 {skin.id} 样式已应用（{skin.path}）")
+
+    def _style_panel_children(self, container, qss):
+        """面板内的列表/表格/页签/滚动区/输入框逐个套皮肤样式。
+
+        Qt 子控件自己的样式表优先级高于父级级联，只给容器设 QSS 时这些
+        控件会继续用之前主题留下的浅色样式。
+        """
+        from PySide6.QtWidgets import (
+            QAbstractScrollArea, QComboBox, QLineEdit, QListWidget, QPushButton,
+            QTabWidget, QToolButton, QTableView, QTableWidget,
+        )
+        types = (QListWidget, QTableView, QTableWidget, QTabWidget,
+                 QAbstractScrollArea, QLineEdit, QComboBox, QPushButton,
+                 QToolButton)
+        try:
+            children = container.findChildren(QWidget)
+        except RuntimeError:
+            return
+        for child in children:
+            if isinstance(child, types):
+                self._skin_apply_style(child, qss)
+
+    # ------------------------------------------------------------------
     # 主题控制条 / 窗口外壳
     # ------------------------------------------------------------------
     def _setup_control_bar(self):
@@ -933,8 +1078,9 @@ class LayoutEngine(QObject):
         if dock is not None:
             dock.hide()
         from ui.theme_control_bar import ThemeControlBar
-        height = {'embedded': 46, 'embedded_potplayer': 38,
-                  'embedded_combined': 70, 'embedded_bevel': 56}.get(style, 46)
+        height = spec.control_height or {
+            'embedded': 46, 'embedded_potplayer': 38,
+            'embedded_combined': 70, 'embedded_bevel': 56}.get(style, 46)
         bar = ThemeControlBar(w, style, height, spec.accent)
         bar.attach_controls()
         if style.startswith('embedded'):
@@ -1550,6 +1696,7 @@ class LayoutEngine(QObject):
                 self.chrome.titlebar.refresh_style()
             if self.chrome.statusbar is not None:
                 self.chrome.statusbar.refresh_style()
+        self._apply_skin()
 
     def _raise_overlays(self):
         """把视频区内的原生覆盖层提到视频表面之上（下一拍执行，确保原生窗口已创建）。"""

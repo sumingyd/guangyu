@@ -19,6 +19,15 @@ from core.log_manager import global_logger as logger
 from ui.styles import AppStyles
 
 
+def _skin_section(window):
+    """控制条样式由皮肤包驱动；classic/无皮肤时返回空串走内置绘制。"""
+    try:
+        from ui.skin_registry import section_qss
+        return section_qss(window, 'controlbar')
+    except Exception:
+        return ''
+
+
 def _iter_widgets(layout):
     for index in range(layout.count()):
         item = layout.itemAt(index)
@@ -109,7 +118,12 @@ class ThemeControlBar(QFrame):
         compact = self._style == 'embedded_potplayer'
         btn.setFixedSize(22 if compact else 26, 22 if compact else 24)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        path = AppStyles.get_icon(icon_name, AppStyles.get_color('player_panel_text'), 15)
+        try:
+            from ui.skin_registry import skin_icon
+            path = skin_icon(self.window, icon_name,
+                             AppStyles.get_color('player_panel_text'), 15)
+        except Exception:
+            path = AppStyles.get_icon(icon_name, AppStyles.get_color('player_panel_text'), 15)
         if path:
             from PySide6.QtGui import QIcon
             btn.setIcon(QIcon(path))
@@ -172,6 +186,10 @@ class ThemeControlBar(QFrame):
 
     # ------------------------------------------------------------------
     def refresh_style(self):
+        skin_qss = _skin_section(self.window)
+        if skin_qss:
+            self._apply_skin_style(skin_qss)
+            return
         c = AppStyles._get_colors()
         accent = self._accent or c.get('accent', '#4a9eff')
         text = AppStyles.get_color('player_panel_text')
@@ -210,6 +228,24 @@ class ThemeControlBar(QFrame):
             ))
         for btn in self._panel_buttons:
             btn.setStyleSheet(AppStyles.player_button_style())
+
+    def _apply_skin_style(self, qss):
+        """皮肤包控制的底栏样式：同一份 QSS 落到容器与控件行。
+
+        Qt 的子控件样式会覆盖父级级联，因此进度条/按钮必须各自套一遍，
+        否则皮肤里的 QToolButton/QSlider 规则会被旧的 per-widget 样式顶掉。
+        """
+        self.setStyleSheet(qss)
+        row = getattr(self.window, 'control_row', None)
+        if row is not None:
+            for widget in _iter_widgets(row):
+                if widget not in self._saved_styles:
+                    self._saved_styles[widget] = widget.styleSheet()
+                widget.setStyleSheet(qss)
+        for btn in self._panel_buttons:
+            if btn not in self._saved_styles:
+                self._saved_styles[btn] = btn.styleSheet()
+            btn.setStyleSheet(qss)
 
     def _apply_potplayer_style(self, c, accent):
         """PotPlayer 扁平紧凑底栏：小图标、无圆角大块、细进度条。"""
