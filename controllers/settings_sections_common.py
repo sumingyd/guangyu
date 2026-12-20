@@ -71,7 +71,7 @@ class SettingsSectionsCommonMixin:
         form = QFormLayout(group) if group is not None else QFormLayout()
         form.setContentsMargins(8, 0, 8, 2)
         form.setHorizontalSpacing(8)
-        form.setVerticalSpacing(3)
+        form.setVerticalSpacing(6)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)

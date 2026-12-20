@@ -13,16 +13,20 @@
 对外仍通过 SettingsFileOperations 一个类使用。
 """
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QTabWidget,
+    QSizePolicy,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -86,6 +90,43 @@ class SettingsFileOperations(
 
     # ==================== 设置对话框 ====================
 
+    def _style_settings_category_nav(self, nav):
+        """左侧分类导航：选中态用主题强调色，其余跟随面板配色。"""
+        colors = AppStyles._get_colors()
+        bg = colors.get('player_panel', colors.get('window', '#1e1e1e'))
+        border = colors.get('border_thin', colors.get('mid', '#3a3a3a'))
+        text = colors.get('player_panel_text', colors.get('window_text', '#e6e6e6'))
+        accent = colors.get('accent', '#3d7eff')
+        selected_text = '#ffffff' if AppStyles.contrast_ratio('#ffffff', accent) >= 4.5 \
+            else '#000000'
+        radius = AppStyles._get_style_border_radius()
+        nav.setStyleSheet(f"""
+            QListWidget#settingsCategoryNav {{
+                background-color: {bg};
+                border: none;
+                border-right: 1px solid {border};
+                outline: none;
+                padding: 10px 8px;
+            }}
+            QListWidget#settingsCategoryNav:focus {{
+                border: none;
+                border-right: 1px solid {border};
+            }}
+            QListWidget#settingsCategoryNav::item {{
+                color: {text};
+                padding: 10px 12px;
+                margin: 2px 0;
+                border-radius: {max(4, radius - 2)}px;
+            }}
+            QListWidget#settingsCategoryNav::item:hover {{
+                background-color: {colors.get('hover', colors.get('highlight', '#2a3a5a'))};
+            }}
+            QListWidget#settingsCategoryNav::item:selected {{
+                background-color: {accent};
+                color: {selected_text};
+            }}
+        """)
+
     def player_settings(self, focus: str | None = None):
         dialog = self._create_settings_dialog()
         tr = self._tr
@@ -95,30 +136,59 @@ class SettingsFileOperations(
         main_layout = QVBoxLayout(dialog)
         main_layout.setContentsMargins(8, 8, 8, 8)
 
-        # 使用 Tab 分页，避免单页内容过长。
-        # 各页内容按需构建（懒加载）：打开设置时只构建首屏页，重模块导入、
-        # 设备探测和大量控件的主题计算都推迟到用户真正切到该页时。
-        tab_widget = QTabWidget()
-        tab_widget.setObjectName("settings_tab_widget")
-        main_layout.addWidget(tab_widget, 1)
+        # 左侧分类导航 + 右侧当前分类页。窗口尺寸固定，内容多时只滚动右栏，
+        # 不再随分类切换改变窗口高度。
+        body = QWidget()
+        body.setObjectName("settingsBody")
+        body_layout = QHBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
 
+        category_nav = QListWidget()
+        category_nav.setObjectName("settingsCategoryNav")
+        category_nav.setFixedWidth(self._sx(200))
+        category_nav.setSizePolicy(QSizePolicy.Policy.Fixed,
+                                   QSizePolicy.Policy.Expanding)
+        category_nav.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        page_stack = QStackedWidget()
+        page_stack.setObjectName("settingsPageStack")
+
+        body_layout.addWidget(category_nav)
+        body_layout.addWidget(page_stack, 1)
+        main_layout.addWidget(body, 1)
+
+        # 分类沿用现有设置分组；订阅/存储类放在最前，对应参考图的
+        #「账号与存储」位置，其余按使用频率排列，不新增不存在的能力。
         tab_specs = [
-            ('general', 'general_settings_tab', '常规'),
-            ('playback', 'playback_settings_tab', '播放设置'),
-            ('network', 'network_settings_tab', '网络'),
-            ('subscription', 'subscription_sources_tab', '订阅源管理'),
-            ('appearance', 'appearance_settings_tab', '外观'),
-            ('sync', 'lan_sync_tab', '同步'),
+            ('subscription', 'subscription_sources_tab', '订阅与存储', 'list_view'),
+            ('general', 'general_settings_tab', '通用', 'settings'),
+            ('playback', 'playback_settings_tab', '播放', 'play'),
+            ('appearance', 'appearance_settings_tab', '外观', 'grid_view'),
+            ('network', 'network_settings_tab', '网络', 'signal'),
+            ('sync', 'lan_sync_tab', '同步', 'refresh'),
         ]
         page_layouts = {}
         page_widgets = {}
-        for key, title_key, title_default in tab_specs:
+        item_icon_color = AppStyles.get_color('player_panel_text')
+        for key, title_key, title_default, icon_name in tab_specs:
             page = QWidget()
             page_layout = QVBoxLayout(page)
-            page_layout.setContentsMargins(0, 0, 0, 0)
-            tab_widget.addTab(page, tr(title_key, title_default))
-            page_layouts[key] = page_layout
+            page_layout.setContentsMargins(self._sx(20), self._sx(16),
+                                           self._sx(20), self._sx(16))
+            page_layout.setSpacing(self._sx(12))
             page_widgets[key] = page
+            page_layouts[key] = page_layout
+            icon_path = AppStyles.get_icon(icon_name, item_icon_color, 18)
+            item = QListWidgetItem(
+                QIcon(icon_path) if icon_path else QIcon(),
+                tr(title_key, title_default))
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setSizeHint(QSize(0, self._sx(42)))
+            category_nav.addItem(item)
+            page_stack.addWidget(page)
+        self._style_settings_category_nav(category_nav)
 
         built = set()
         built_refs = {}
@@ -127,84 +197,59 @@ class SettingsFileOperations(
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setVerticalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             scroll.setWidget(content)
             return scroll
 
         def _build_general():
             general_content = QWidget()
-            general_content_layout = QHBoxLayout(general_content)
+            general_content_layout = QVBoxLayout(general_content)
             general_content_layout.setContentsMargins(0, 0, 0, 0)
-            general_content_layout.setSpacing(8)
+            general_content_layout.setSpacing(self._sx(14))
             screensaver_section = self._build_screensaver_section(tr)
-            general_left = QVBoxLayout()
-            general_left.setSpacing(6)
-            general_left.addWidget(self._build_general_app_section(tr))
-            general_left.addWidget(self._build_close_behavior_section(tr))
-            general_left.addStretch()
-            general_right = QVBoxLayout()
-            general_right.setSpacing(6)
-            general_right.addWidget(screensaver_section)
-            general_right.addStretch()
-            general_content_layout.addLayout(general_left, 1)
-            general_content_layout.addLayout(general_right, 1)
+            general_content_layout.addWidget(self._build_general_app_section(tr))
+            general_content_layout.addWidget(self._build_close_behavior_section(tr))
+            general_content_layout.addWidget(screensaver_section)
+            general_content_layout.addStretch()
             scroll = _make_scroll(general_content)
             page_layouts['general'].addWidget(scroll)
             return {'scroll': scroll, 'screensaver': screensaver_section}
 
         def _build_playback():
             playback_content = QWidget()
-            playback_content_layout = QHBoxLayout(playback_content)
+            playback_content_layout = QVBoxLayout(playback_content)
             playback_content_layout.setContentsMargins(0, 0, 0, 0)
-            playback_content_layout.setSpacing(8)
+            playback_content_layout.setSpacing(self._sx(14))
             protocol_basic, protocol_advanced, protocol_cache = (
                 self._build_protocol_groups(tr, playback_settings))
             behavior_group, video_group, audio_group, subtitle_group, extras_hint = (
                 self._build_playback_extras_groups(tr, playback_settings))
-            # 三列：协议 / 缓存+播放行为 / 图像+音频+字幕
-            playback_col1 = QVBoxLayout()
-            playback_col1.setSpacing(2)
-            playback_col1.addWidget(protocol_basic)
-            playback_col1.addWidget(protocol_advanced)
-            playback_col1.addWidget(extras_hint)
-            playback_col1.addStretch()
-            playback_col2 = QVBoxLayout()
-            playback_col2.setSpacing(2)
-            playback_col2.addWidget(protocol_cache)
-            playback_col2.addWidget(behavior_group)
-            playback_col2.addStretch()
-            playback_col3 = QVBoxLayout()
-            playback_col3.setSpacing(2)
-            playback_col3.addWidget(video_group)
-            playback_col3.addWidget(audio_group)
-            playback_col3.addWidget(subtitle_group)
-            playback_col3.addStretch()
-            playback_content_layout.addLayout(playback_col1, 1)
-            playback_content_layout.addLayout(playback_col2, 1)
-            playback_content_layout.addLayout(playback_col3, 1)
+            # 单列顺序排列，宽度不足时只滚动右栏，避免三列互相挤压
+            for group in (protocol_basic, protocol_advanced, protocol_cache,
+                          behavior_group, video_group, audio_group,
+                          subtitle_group, extras_hint):
+                playback_content_layout.addWidget(group)
+            playback_content_layout.addStretch()
             scroll = _make_scroll(playback_content)
             page_layouts['playback'].addWidget(scroll)
             return {'scroll': scroll}
 
         def _build_network():
             network_content = QWidget()
-            network_content_layout = QHBoxLayout(network_content)
+            network_content_layout = QVBoxLayout(network_content)
             network_content_layout.setContentsMargins(0, 0, 0, 0)
-            network_content_layout.setSpacing(8)
+            network_content_layout.setSpacing(self._sx(14))
             stream_section = self._build_network_stream_section(tr, playback_settings)
             server_section = self._build_server_section(tr)
-            # 两列：连接+流媒体请求 / 加速代理+服务设置
-            network_left = QVBoxLayout()
-            network_left.setSpacing(6)
-            network_left.addWidget(self._build_connection_section(tr, playback_settings))
-            network_left.addWidget(stream_section)
-            network_left.addStretch()
-            network_right = QVBoxLayout()
-            network_right.setSpacing(6)
-            network_right.addWidget(self._build_github_proxy_section(tr))
-            network_right.addWidget(server_section)
-            network_right.addStretch()
-            network_content_layout.addLayout(network_left, 1)
-            network_content_layout.addLayout(network_right, 1)
+            for group in (self._build_connection_section(tr, playback_settings),
+                          stream_section,
+                          self._build_github_proxy_section(tr),
+                          server_section):
+                network_content_layout.addWidget(group)
+            network_content_layout.addStretch()
             scroll = _make_scroll(network_content)
             page_layouts['network'].addWidget(scroll)
             return {'scroll': scroll,
@@ -217,14 +262,10 @@ class SettingsFileOperations(
             subscription_content = QWidget()
             subscription_content_layout = QVBoxLayout(subscription_content)
             subscription_content_layout.setContentsMargins(0, 0, 0, 0)
-            subscription_content_layout.setSpacing(8)
-            # 分两层：上层两个订阅源列表并排（同类信息，等宽），
-            # 下层台标来源整行铺开。
-            sources_row = QHBoxLayout()
-            sources_row.setSpacing(8)
-            sources_row.addWidget(playlist_section['group'], 1)
-            sources_row.addWidget(epg_section['group'], 1)
-            subscription_content_layout.addLayout(sources_row)
+            subscription_content_layout.setSpacing(self._sx(14))
+            # 单列铺开：订阅列表和台标来源都获得整行宽度，避免左右挤压
+            subscription_content_layout.addWidget(playlist_section['group'])
+            subscription_content_layout.addWidget(epg_section['group'])
             subscription_content_layout.addWidget(self._build_logo_section(tr))
             subscription_content_layout.addStretch()
             scroll = _make_scroll(subscription_content)
@@ -243,6 +284,7 @@ class SettingsFileOperations(
             appearance_content = QWidget()
             appearance_content_layout = QVBoxLayout(appearance_content)
             appearance_content_layout.setContentsMargins(0, 0, 0, 0)
+            appearance_content_layout.setSpacing(self._sx(12))
             self._build_appearance_section(tr, appearance_content_layout)
             scroll = _make_scroll(appearance_content)
             page_layouts['appearance'].addWidget(scroll)
@@ -250,10 +292,7 @@ class SettingsFileOperations(
 
         def _build_sync():
             sync_section = self._build_sync_section(tr)
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            scroll.setFrameShape(QFrame.Shape.NoFrame)
-            scroll.setWidget(sync_section)
+            scroll = _make_scroll(sync_section)
             page_layouts['sync'].addWidget(scroll)
             return {'scroll': scroll}
 
@@ -265,7 +304,14 @@ class SettingsFileOperations(
             'appearance': _build_appearance,
             'sync': _build_sync,
         }
-        key_by_index = {index: spec[0] for index, spec in enumerate(tab_specs)}
+        key_by_row = {index: spec[0] for index, spec in enumerate(tab_specs)}
+        row_by_key = {spec[0]: index for index, spec in enumerate(tab_specs)}
+
+        def select_category(key):
+            row = row_by_key.get(key)
+            if row is not None:
+                category_nav.setCurrentRow(row)
+                page_stack.setCurrentIndex(row)
 
         def ensure_tab(key):
             if key in built:
@@ -288,20 +334,18 @@ class SettingsFileOperations(
                     logger.debug(f"设置页应用主题失败: {e}")
             return refs
 
-        def _on_tab_changed(index):
-            key = key_by_index.get(index)
+        def _on_category_changed(row):
+            key = key_by_row.get(row)
+            if key is None:
+                return
             ensure_tab(key)
-            if (getattr(dialog, '_settings_auto_height', False)
-                    and dialog.isVisible()):
-                # 等新页布局完成后再量内容高度，避免拿到旧页的几何
-                QTimer.singleShot(
-                    0, dialog,
-                    lambda p=page_widgets.get(key): self._adapt_settings_dialog_height(dialog, p))
+            page_stack.setCurrentIndex(row)
+            # 窗口尺寸固定：切分类只换右栏内容，绝不再按内容改高度
 
-        tab_widget.currentChanged.connect(_on_tab_changed)
+        category_nav.currentRowChanged.connect(_on_category_changed)
 
         def _ensure_all_tabs():
-            for key, _title_key, _title_default in tab_specs:
+            for key, _title_key, _title_default, _icon_name in tab_specs:
                 ensure_tab(key)
 
         # 记录打开对话框时的订阅配置，作为「保存」时判断是否需要重新下载的基线
@@ -347,12 +391,14 @@ class SettingsFileOperations(
         footer_layout.addWidget(save_button)
         main_layout.addWidget(footer)
 
-        # 首屏只构建「常规」；指定入口时再构建目标页。
-        ensure_tab('general')
+        # 首屏构建当前选中的第一个分类；指定入口时再构建目标页。
+        ensure_tab(tab_specs[0][0])
+        category_nav.setCurrentRow(0)
+        page_stack.setCurrentIndex(0)
 
         if focus == 'screensaver':
-            # 屏保在「常规」页签（索引 0），打开后滚动到屏保分组
-            tab_widget.setCurrentIndex(0)
+            # 屏保在「通用」分类，打开后滚动到屏保分组
+            select_category('general')
             general_refs = built_refs.get('general') or {}
             general_scroll = general_refs.get('scroll')
             screensaver_section = general_refs.get('screensaver')
@@ -366,9 +412,9 @@ class SettingsFileOperations(
             QTimer.singleShot(0, _reveal_screensaver)
 
         elif focus in ('network', 'network_stream'):
-            # HTTP 服务 / 流媒体请求设置已并入「网络」页签（索引 2）
+            # HTTP 服务 / 流媒体请求设置都在「网络」分类
             network_refs = ensure_tab('network') or {}
-            tab_widget.setCurrentIndex(2)
+            select_category('network')
             network_scroll = network_refs.get('scroll')
             target = (network_refs.get('stream_section')
                       if focus == 'network_stream'
@@ -386,9 +432,12 @@ class SettingsFileOperations(
         try:
             tm = get_theme_manager()
             tm.register_window(dialog)
+            # 窗口级 QSS 会统一覆盖 QListWidget 样式，注册后重新套一次
+            # 分类导航，保证选中态/圆角/分隔线不被通用列表样式顶掉。
+            self._style_settings_category_nav(category_nav)
         except Exception:
             tm = None
-        self._apply_initial_dialog_size(dialog, tab_widget.currentWidget())
+        self._apply_initial_dialog_size(dialog, page_stack.currentWidget())
         dialog.exec()
         self._save_settings_dialog_size(dialog)
         if tm:
