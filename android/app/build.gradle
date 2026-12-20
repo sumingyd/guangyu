@@ -110,6 +110,13 @@ android {
         // 构建标识：git 短 hash（无 .git 的源码包构建成 unknown）
         buildConfigField "String", "GIT_HASH", "\"${gitShortHash()}\""
 
+        // 现场诊断开关：CI 的「测试包」实际是 assembleRelease，BuildConfig.DEBUG=false，
+        // 不能再用 DEBUG 当开关，否则 [mpv-io-stall]/[playback-stall]/[mpv-main-violation]
+        // 在用户手里的测试包中全部被关掉（日志里 [diag] 却写着 on）。
+        // 测试包用 -Pdiag=true 打开；正式发布不传即为 false。
+        def diagEnabled = (project.findProperty('diag') ?: 'false').toString().toBoolean()
+        buildConfigField "boolean", "DIAG_ENABLED", "${diagEnabled}"
+
         // ARM 架构通过 ndk.abiFilters 指定目标 ABI（Chaquopy 要求此属性）
         // 通过 -PtargetAbi=xxx 构建参数控制单 ABI 分包：
         //   gradlew assembleRelease -PtargetAbi=arm64-v8a   → 64 位 APK

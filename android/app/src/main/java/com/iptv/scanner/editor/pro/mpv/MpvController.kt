@@ -1039,7 +1039,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         }
 
     private fun startStallWatch() {
-        if (!BuildConfig.DEBUG) return
+        if (!BuildConfig.DIAG_ENABLED) return
         stopStallWatch()
         stallWatchGen = playbackController.switchGeneration
         stallWatchLastProgressAt = android.os.SystemClock.elapsedRealtime()
@@ -1695,7 +1695,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         loadStartedAtMs = android.os.SystemClock.elapsedRealtime()
         TraceLog.event(
             "playback",
-            "${if (_fileLoaded.value) "换台起播" else "起播"} player=mpv vo=${_voCache} hwdec=$_hwdecCache",
+            "${if (_fileLoaded.value) "换台起播" else "起播"} player=mpv vo=${_voCache} hwdec=$_hwdecCache " +
+                "gen=${playbackController.switchGeneration}",
             url
         )
         // 新一次加载立即把播放位置归零：mpv 在换文件后要过一小段时间才发出新的 time-pos，

@@ -300,7 +300,7 @@ jobs:
           MATRIX_ABI: ${{ matrix.abi }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease -PtargetAbi=${MATRIX_ABI}
+        run: ./gradlew assembleRelease -PtargetAbi=${MATRIX_ABI} -Pdiag=true
 
       - name: Stash and rename APK
         working-directory: android

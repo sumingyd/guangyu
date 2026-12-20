@@ -256,7 +256,7 @@ internal class MpvIo(
             mainThreadProbe = ::defaultMainThreadProbe,
             violationSink = ::defaultViolationSink,
             stallSink = ::defaultStallSink,
-            guardEnabled = BuildConfig.DEBUG,
+            guardEnabled = BuildConfig.DIAG_ENABLED,
         )
 
         private val watchdogThread = Thread({
@@ -275,7 +275,7 @@ internal class MpvIo(
         }, "mpv-io-watch").apply { isDaemon = true }
 
         init {
-            if (BuildConfig.DEBUG) watchdogThread.start()
+            if (BuildConfig.DIAG_ENABLED) watchdogThread.start()
         }
 
         fun enqueue(name: String = "task", block: () -> Unit) = shared.enqueue(name, block)

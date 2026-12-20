@@ -157,11 +157,17 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
         // 本次启用的诊断项清单：现场只拿到 app.log 时，先确认这一版到底采了什么
         TraceLog.event(
             "diag",
-            "诊断项 debug=${BuildConfig.DEBUG} git=${BuildConfig.GIT_HASH} " +
-                "mpv-main-violation=on mpv-io-stall=on playback-stall=on probe-slow-read=on " +
-                "hlg-badge-trace=on(tv|split|touch) hlg-raw-value=on hlg-cache-hit=on " +
-                "filter-verify=on loadfile-cost=on thumb-capture=on end-file=on " +
-                "native-lock-owner=unavailable"
+            "诊断项 diagnostics=${BuildConfig.DIAG_ENABLED} debug=${BuildConfig.DEBUG} " +
+                "git=${BuildConfig.GIT_HASH} " +
+                (if (BuildConfig.DIAG_ENABLED) {
+                    "mpv-main-violation=on mpv-io-stall=on playback-stall=on probe-slow-read=on " +
+                        "hlg-badge-trace=on(tv|split|touch) hlg-raw-value=on hlg-cache-hit=on " +
+                        "filter-verify=on loadfile-cost=on thumb-capture=on end-file=on"
+                } else {
+                    "mpv-main-violation=off mpv-io-stall=off playback-stall=off " +
+                        "probe-slow-read=on hlg-badge-trace=on hlg-raw-value=on hlg-cache-hit=on " +
+                        "filter-verify=on loadfile-cost=on thumb-capture=on end-file=on"
+                }) + " native-lock-owner=unavailable"
         )
     }
 
