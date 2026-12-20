@@ -253,6 +253,17 @@ COLLECT_ALL = [
     "numpy",
 ]
 
+# 不随包分发的模块。Pillow 的 hook 会把所有 ImagePlugin 收进产物，其中 AVIF
+# 解码插件（_avif）单个约 8 MB，是本程序唯一用不到的大扩展：代码只用
+# PNG/JPEG/GIF/WebP 处理截图、封面和 GIF。该插件在部分 Windows 机器上会被
+# 安全软件当作可疑载荷拦截，表现为 onefile 引导器解压该条目失败：
+# "Failed to extract PIL\_avif.cp311-win_amd64.pyd: decompression resulted in
+# return code -1"，此时 Python 尚未启动，程序无法自行降级。直接不打包。
+EXCLUDED_MODULES = [
+    "PIL._avif",
+    "PIL.AvifImagePlugin",
+]
+
 
 def _log_environment():
     print(f"当前 Python 版本: {sys.version}")
@@ -358,6 +369,8 @@ def _hidden_import_args():
         args.extend(["--hidden-import", imp])
     for pkg in COLLECT_ALL:
         args.extend(["--collect-all", pkg])
+    for module in EXCLUDED_MODULES:
+        args.extend(["--exclude-module", module])
     if IS_WINDOWS:
         # 屏保实时频谱用 importlib 动态导入 pyaudiowpatch，PyInstaller 静态分析
         # 看不到。其 C 扩展是 site-packages 顶层的 _portaudiowpatch（PortAudio
@@ -430,6 +443,51 @@ def _promote_staging():
         print(f"旧产物已备份到: {DIST_PREVIOUS}")
     DIST_STAGING.rename(DIST_DIR)
     print(f"新产物已就位: {DIST_DIR}")
+
+
+# onefile 引导器启动时会逐条解压内嵌 CArchive；任意一条 zlib 流损坏，用户端
+# 都会在进入 Python 之前弹 "Failed to extract ... decompression resulted in
+# return code -1" 并退出。这里在交付前把每条都真正解压一遍，坏包不 promote。
+FORBIDDEN_PACKAGE_PREFIXES = ("PIL/_avif",)
+
+
+def _verify_onefile_archive(exe_path):
+    """校验 onefile 产物的内嵌归档，返回问题列表（空列表表示通过）。
+
+    除了逐条解压，还会确认已排除的 AVIF 插件确实不在包里，避免 hook 或依赖
+    变化又把它带回来。
+    """
+    try:
+        from PyInstaller.archive.readers import CArchiveReader
+        reader = CArchiveReader(str(exe_path))
+    except Exception as e:
+        return [f"无法读取 onefile 归档: {e}"]
+
+    if not reader.toc:
+        return ["onefile 归档为空"]
+
+    problems = []
+    for name in reader.toc:
+        normalized = name.replace("\\", "/")
+        if normalized.startswith(FORBIDDEN_PACKAGE_PREFIXES):
+            problems.append(f"归档仍包含已排除的 AVIF 扩展: {name}")
+            continue
+        try:
+            reader.extract(name)
+        except Exception as e:
+            problems.append(f"条目无法解压 {name}: {e}")
+    return problems
+
+
+def _verify_windows_package(exe_path):
+    """Windows onefile 交付前自检：归档完整且不含已排除模块。"""
+    print("=== 校验 onefile 内嵌归档 ===")
+    problems = _verify_onefile_archive(exe_path)
+    if problems:
+        for problem in problems:
+            print(f"::error::{problem}")
+        _fail_build(f"Windows 包内嵌归档校验失败，共 {len(problems)} 处问题")
+    print("校验通过: 内嵌条目均可解压，且未包含已排除的 AVIF 插件")
 
 
 def _find_macos_libmpv():
@@ -1512,6 +1570,10 @@ def run_build():
     expected = _staging_output_path()
     if not expected.exists():
         _fail_build(f"打包命令返回成功但未找到产物: {expected}")
+
+    # 先校验暂存产物，坏包不会被提升为 dist/，也不会进入 artifact。
+    if IS_WINDOWS:
+        _verify_windows_package(expected)
 
     _promote_staging()
 

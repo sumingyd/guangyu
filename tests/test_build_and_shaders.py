@@ -2,9 +2,12 @@
 
 import os
 import sys
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -85,6 +88,59 @@ def test_windows_data_args_exclude_ffplay_and_import_libs(monkeypatch, tmp_path)
     assert not (staged / "ffmpeg" / "avcodec.dll.a").exists()
     assert (staged / "mpv" / "libmpv-2.dll").exists()
     assert not (staged / "mpv" / "libmpv.dll.a").exists()
+
+
+def test_windows_build_excludes_unused_pillow_avif(monkeypatch, tmp_path):
+    # Pillow 的 hook 会把所有 ImagePlugin 收进产物；_avif 约 8 MB 且代码从不
+    # 使用，部分 Windows 安全软件会拦截它，导致 onefile 引导器解压该条目失败：
+    # "Failed to extract PIL\_avif...pyd: decompression resulted in return code -1"。
+    for name in ("resources", "i18n", "shaders"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(build, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(build, "DATA_DIRS", ["resources", "i18n", "shaders"])
+    monkeypatch.setattr(build, "prepare_windows_dependencies", lambda: None)
+
+    args = build.build_windows()
+    excludes = [args[i + 1] for i, arg in enumerate(args) if arg == "--exclude-module"]
+    assert "PIL._avif" in excludes
+    assert "PIL.AvifImagePlugin" in excludes
+
+
+def _fake_archive_reader(toc, broken=()):
+    """伪造 CArchiveReader：toc 为条目名，broken 中的条目解压时抛 zlib 错误。"""
+
+    class _Reader:
+        def __init__(self, path):
+            self.path = path
+            self.toc = {name: () for name in toc}
+
+        def extract(self, name):
+            if name in broken:
+                raise zlib.error("invalid compressed data")
+            return b"ok"
+
+    return _Reader
+
+
+def test_verify_onefile_archive_reports_corrupt_and_avif_entries(monkeypatch):
+    pytest.importorskip("PyInstaller.archive.readers")
+    reader = _fake_archive_reader(
+        ["PIL/_imaging.pyd", "PIL/_avif.cp311-win_amd64.pyd", "ffmpeg/ffmpeg.exe"],
+        broken=("PIL/_imaging.pyd",),
+    )
+    monkeypatch.setattr("PyInstaller.archive.readers.CArchiveReader", reader)
+
+    problems = build._verify_onefile_archive("/tmp/GuangYu.exe")
+    assert any("PIL/_imaging.pyd" in p and "无法解压" in p for p in problems)
+    assert any("_avif" in p and "已排除" in p for p in problems)
+
+
+def test_verify_onefile_archive_accepts_clean_archive(monkeypatch):
+    pytest.importorskip("PyInstaller.archive.readers")
+    reader = _fake_archive_reader(["PIL/_imaging.pyd", "ffmpeg/ffmpeg.exe"])
+    monkeypatch.setattr("PyInstaller.archive.readers.CArchiveReader", reader)
+
+    assert build._verify_onefile_archive("/tmp/GuangYu.exe") == []
 
 
 def _fake_otool(macho_id, deps):
