@@ -1,6 +1,7 @@
 package com.iptv.scanner.editor.pro.mpv
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.ArrayDeque
@@ -208,5 +209,31 @@ class MpvIoTest {
             guardEnabled = false,
         ).checkThread("command")
         assertEquals(emptyList<String>(), disabled)
+    }
+
+    @Test
+    fun `停止直达通道不排队且重复停止被拒绝`() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            // 第一次停止立刻执行，不等任何队列
+            assertTrue(MpvIo.requestStop {
+                started.countDown()
+                release.await()
+            })
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            // 上一次还在 native 里阻塞：第二次直接拒绝（不排队、不新建线程）
+            assertFalse(MpvIo.requestStop { })
+        } finally {
+            release.countDown()
+        }
+        val deadline = System.currentTimeMillis() + 2_000
+        while (MpvIo.isStopInFlight() && System.currentTimeMillis() < deadline) Thread.sleep(5)
+        assertFalse(MpvIo.isStopInFlight())
+
+        // 释放后仍可用
+        val done = CountDownLatch(1)
+        assertTrue(MpvIo.requestStop { done.countDown() })
+        assertTrue(done.await(2, TimeUnit.SECONDS))
     }
 }

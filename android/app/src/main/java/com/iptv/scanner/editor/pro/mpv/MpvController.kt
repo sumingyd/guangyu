@@ -441,17 +441,29 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
             v.onCoreUnavailable = null
             v.asView().post {
                 try {
-                    v.stop()
+                    // 不能在主线程同步 command：核心死锁时它永久阻塞（ANR）。
+                    // 正常路径排到 mpv-io，核心已废弃时直接跳过（进程内本来也停不掉）。
+                    if (MPVView.coreAbandoned) {
+                        Log.w(TAG, "detach: 核心已废弃，跳过 stop")
+                    } else {
+                        MpvIo.enqueue("detach-stop") { v.stop() }
+                    }
                 } catch (e: Throwable) {
                     Log.w(TAG, "detach: stop failed: ${e.message}")
                 }
             }
         }
-        try {
-            MPVLib.removeObserver(this)
-        } catch (e: Exception) {
-            Log.w(TAG, "detach: removeObserver failed: ${e.message}")
-        }
+        // removeObserver 本身只是链表操作，但它要拿 MPVLib.observers 锁；
+        // 该锁由 mpv 事件线程在处理回调期间持有，而 FILE_LOADED/END_FILE 回调里会做
+        // 同步 JNI（getPropertyString 等）。核心死锁时事件线程永远出不来，
+        // 主线程在这里等锁就是 5 秒以上的 ANR（3744d77 现场 5116ms）。
+        Thread({
+            try {
+                MPVLib.removeObserver(this@MpvController)
+            } catch (e: Exception) {
+                Log.w(TAG, "detach: removeObserver failed: ${e.message}")
+            }
+        }, "mpv-observer-detach").apply { isDaemon = true }.start()
         this.mpvView = null
         _fileLoaded.value = false
         _eofReached.value = false
@@ -1748,6 +1760,9 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     override fun onPlaybackSessionAbandoned() {
         if (sessionAbandoned) return
         sessionAbandoned = true
+        // 核心锁已被 native 侧永久持有：主线程上任何要抢这个锁的调用
+        // （detachSurface / command）都会变成 ANR，这里统一置位让它们跳过。
+        MPVView.coreAbandoned = true
         _fileLoaded.value = false
         TraceLog.errorBlocking(
             "playback",

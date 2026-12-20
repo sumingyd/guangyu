@@ -292,6 +292,42 @@ internal class MpvIo(
         /** 当前正在执行的 mpv 任务（名, 已执行毫秒），空闲为 null；纯字段读，不碰 mpv */
         fun runningTaskInfo(): Pair<String, Long>? = shared.runningTaskInfo()
 
+        // -----------------------------------------------------------------
+        // 停止直达通道
+        // -----------------------------------------------------------------
+
+        private val stopLaneBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /**
+         * 停止专用直达通道：新开一条线程立即执行，不排在 mpv-io 的任何任务之后。
+         *
+         * 现场（3744d77）：点「停止」后 `view-stop` 排在 pre-load / 截图等任务后面，
+         * `[stop-timeout]` 虽然从点击起算 1500ms，但停止动作本身被队列吃掉约 9 秒。
+         * 停止是最高优先级操作，因此不再走共享串行队列（缩略图/媒体信息任务
+         * 既不可取消也不该有机会挡在它前面）。
+         *
+         * 同一时刻只允许一次停止尝试：上一次还在 native 里阻塞时**直接拒绝**，
+         * 既不排队也不无限拉起线程（与 [resetExecutor] 只换一次队列同思路）。
+         *
+         * @return false 表示已有一次停止仍在执行（本次被拒绝）
+         */
+        fun requestStop(block: () -> Unit): Boolean {
+            if (!stopLaneBusy.compareAndSet(false, true)) return false
+            Thread({
+                try {
+                    block()
+                } catch (t: Throwable) {
+                    runCatching { Log.w(TAG, "mpv-stop lane failed: ${t.message}", t) }
+                } finally {
+                    stopLaneBusy.set(false)
+                }
+            }, "mpv-stop").apply { isDaemon = true }.start()
+            return true
+        }
+
+        /** 是否已有一次停止仍在 native 里执行（入口据此拒绝重复停止） */
+        fun isStopInFlight(): Boolean = stopLaneBusy.get()
+
         private val watchdogThread = Thread({
             while (true) {
                 try {

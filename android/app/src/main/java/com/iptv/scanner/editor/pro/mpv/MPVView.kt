@@ -789,13 +789,25 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         onSurfaceAboutToDestroy?.invoke()
         pendingVoUntilSize = false
         Log.i(TAG, "surfaceDestroyed: detaching surface")
-        try {
-            if (surfaceAttached) {
+        if (!surfaceAttached) return
+        surfaceAttached = false
+        if (coreAbandoned) {
+            // 核心已被判定死锁（stop 超时废弃）：detachSurface 要抢 mpv 核心锁，
+            // 在主线程上就是 5 秒以上阻塞 → 系统 ANR 弹窗（3744d77 现场 5116ms）。
+            // Surface 即将销毁、死掉的核心不会再往上画帧，这里直接放弃 detach，
+            // 把「必然卡住主线程」换成「一次性不复用这个 Surface」。
+            Log.w(TAG, "surfaceDestroyed: 核心已废弃，跳过同步 detachSurface（避免主线程等死锁）")
+            TraceLog.warn("render", "surfaceDestroyed 跳过 detachSurface：mpv 核心已废弃（避免 ANR）")
+            return
+        }
+        // 正常路径也不在主线程等核心锁：detach 只是把 Surface 从 VO 摘掉，
+        // mpv 侧持有 ANativeWindow 引用，延后几毫秒执行不会用到已销毁的 buffer。
+        MpvIo.enqueue("view-detach-surface") {
+            try {
                 MPVLib.detachSurface()
-                surfaceAttached = false
+            } catch (e: Throwable) {
+                Log.w(TAG, "surfaceDestroyed: detachSurface failed: ${e.message}")
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "surfaceDestroyed: detachSurface failed: ${e.message}")
         }
     }
 
@@ -815,6 +827,15 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
          */
         @Volatile
         var sessionGpuDumbMode: Boolean = false
+
+        /**
+         * 核心已被上层判定废弃（stop 超时 / native 死锁，进程内不可恢复）。
+         *
+         * 置位后所有「需要抢 mpv 核心锁」的主线程调用都要跳过：
+         * 对死锁的核心调 detachSurface/command 会永久阻塞，表现就是系统 ANR。
+         */
+        @Volatile
+        var coreAbandoned: Boolean = false
 
         internal val sharedState = MpvInstanceState()
 

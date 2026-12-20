@@ -73,6 +73,7 @@ class BaseMPVViewDelegate(
 
     fun markInstanceDead() {
         Log.e(TAG, "markInstanceDead: mpv core shutdown detected, marking core as dead (in-process unrecoverable)")
+        MPVView.coreAbandoned = true
         instanceState.nativeInstanceCreated = false
         instanceState.nativeInstanceAlive = false
         // 关键：native 句柄仍然存在（keep-alive 策略下从未 destroy），但核心已 terminate。

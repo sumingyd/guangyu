@@ -190,24 +190,33 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
      *
      * 现场（北京卫视-4K）：核心卡死后点「停止播放」，`view-stop` 在 mpv-io 上
      * 阻塞 283s 不返回，再点一次就把主线程拖住 4.6s 弹 ANR。
+     * 3744d77 复测仍然晚 10.7~11.2s 才落盘，原因有两层：
+     * 1) `view-stop` 排在前面的 mpv-io 任务（pre-load / 截图）之后，停止动作本身被队列吃掉；
+     * 2) 判定日志和主线程 64KB 全线程栈 dump 共用写锁。
      * 因此：
-     * 1) 调用方（UI）立即返回，不等 mpv；
-     * 2) stop 仍投递到 mpv-io，但用独立 daemon 线程做超时回收；
-     * 3) 超时后重置 mpv-io 执行器并把核心标记为不可用，后续起播直接报错，
-     *    不会再排到死锁任务后面（执行器最多重置一次，避免无限泄漏线程）。
+     * 1) 计时锚点在**本方法入口**同步落一条 `[stop-request]`，与任务何时被调度无关；
+     * 2) 停止动作走 [MpvIo.requestStop] 直达通道，不排在共享队列之后；
+     * 3) 1.5s 超时后同步落 `[stop-timeout]`（锁外追加）、重置执行器并把核心标记为不可用。
      */
     fun stop() {
+        val requestedAt = SystemClock.elapsedRealtime()
+        val busy = MpvIo.runningTaskInfo()
+        // 计时锚点：下一份日志可以直接量「点击 → [stop-timeout]」的真实间隔
+        TraceLog.eventBlocking(
+            "playback",
+            "[stop-request] 收到停止请求 mpv-io=" +
+                (busy?.let { "${it.first} 已执行 ${it.second}ms" } ?: "idle") +
+                " stopInFlight=${MpvIo.isStopInFlight()}"
+        )
         // 停止播放时清理切换标志，否则下次换台失败时错误会被永久抑制
         clearSwitchingState()
         clearPendingLoadUrl()
+        // 作废所有在途换台任务：停止不再排在 loadfile 之后，
+        // 若不换代次，已排队的 pre-load 会在 stop 之后把文件重新加载进来。
+        switchGeneration++
+
         val finished = java.util.concurrent.atomic.AtomicBoolean(false)
-        MpvIo.enqueue("view-stop") {
-            try {
-                host.getMpvView()?.stop()
-            } finally {
-                finished.set(true)
-            }
-        }
+        // 1.5s 计时从这次调用开始，与停止任务何时被调度、mpv-io 是否被占无关
         Thread({
             try {
                 Thread.sleep(STOP_DEADLINE_MS)
@@ -215,16 +224,34 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                 return@Thread
             }
             if (finished.get()) return@Thread
-            // 必须同步落盘：TraceLog 队列可能正被缩略图等事件占住，
-            // 异步写会让「1.5s 内可见」变成十几秒后才出现。
+            // 必须同步落盘且不参与普通写锁：TraceLog 队列可能正被缩略图等事件占住，
+            // 主线程 64KB 全线程栈 dump 也可能正占着写锁（现场把 1.5s 推到 11.2s）。
             TraceLog.errorBlocking(
                 "playback",
-                "[stop-timeout] 停止播放超时 ${STOP_DEADLINE_MS}ms 未返回，" +
+                "[stop-timeout] 停止播放超时 ${STOP_DEADLINE_MS}ms 未返回" +
+                    "（自点击 ${SystemClock.elapsedRealtime() - requestedAt}ms），" +
                     "判定 mpv 核心死锁，废弃当前播放会话"
             )
             MpvIo.resetExecutor("stop-timeout")
             host.onPlaybackSessionAbandoned()
         }, "mpv-stop-reaper").apply { isDaemon = true }.start()
+
+        // 停止动作走直达通道：不排在 pre-load / 缩略图 / 媒体信息任务之后
+        val accepted = MpvIo.requestStop {
+            try {
+                host.getMpvView()?.stop()
+            } finally {
+                finished.set(true)
+            }
+        }
+        if (!accepted) {
+            // 上一次停止还在 native 里阻塞：不再排队，也不拉起新线程，直接进入超时判定
+            TraceLog.eventBlocking(
+                "playback",
+                "[stop-request] 上一次停止仍在 native 中执行，本次不再投递" +
+                    "（${STOP_DEADLINE_MS}ms 后按超时废弃）"
+            )
+        }
     }
 
     fun togglePause() = MpvIo.enqueue { MpvIo.command(arrayOf("cycle", "pause")) }

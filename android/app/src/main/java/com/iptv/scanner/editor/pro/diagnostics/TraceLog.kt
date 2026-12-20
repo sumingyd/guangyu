@@ -136,6 +136,16 @@ object TraceLog {
     }
 
     /**
+     * 同步落盘一条 INFO（不走队列）。
+     *
+     * 用于「必须在 X 秒内可见」的判定锚点（如 `[stop-request]`）：调用方拿它当
+     * 计时起点，下一份日志可以直接量出「点击 → [stop-timeout]」的真实间隔，
+     * 而不是从相邻日志行去猜。
+     */
+    fun eventBlocking(tag: String, message: String) =
+        write('I', tag, message, url = "", blocking = true)
+
+    /**
      * 同步落盘一段线程栈/诊断快照，供主线程卡死看门狗使用。
      *
      * 与 [errorBlocking] 一样不走队列、不经过主线程；上限放宽到 64KB，
@@ -173,7 +183,10 @@ object TraceLog {
         }
         val line = formatLine("${timestamp()} - $LOGGER_NAME - ${levelName(level)} - $text")
         if (blocking) {
-            resolveFile()?.let { append(it, line) }
+            // 同步路径不参与 writeLock：主线程全线程栈 dump 一次写 64KB，
+            // 排在同一把锁后面会把 1.5s 的停止判定推到 10s 之后（现场 11.2s）。
+            // 单次 append 是 O_APPEND 的整块 write，与其它行不会互相截断。
+            resolveFile()?.let { appendUnlocked(it, line) }
         } else {
             executor.execute {
                 val file = resolveFile() ?: return@execute
@@ -232,6 +245,26 @@ object TraceLog {
                 file.parentFile?.mkdirs()
                 file.appendText(line, Charsets.UTF_8)
             }
+        } catch (t: Throwable) {
+            if (!appendErrorLogged) {
+                appendErrorLogged = true
+                Log.w(TAG, "append app.log failed: ${t.message}")
+            }
+        }
+    }
+
+    /**
+     * 同步追加，不参与 [writeLock]。
+     *
+     * 异步写线程与同步取证（[blockingDump]/[errorBlocking]）共用一把锁时，
+     * 一次 64KB 的全线程栈 dump 会把「停止超时」这类必须 1.5s 内可见的判定
+     * 挡在后面。O_APPEND 的整块 write 由内核保证偏移原子，
+     * 因此同步路径可以不再串行等待异步写线程。
+     */
+    private fun appendUnlocked(file: File, line: String) {
+        try {
+            file.parentFile?.mkdirs()
+            file.appendText(line, Charsets.UTF_8)
         } catch (t: Throwable) {
             if (!appendErrorLogged) {
                 appendErrorLogged = true
