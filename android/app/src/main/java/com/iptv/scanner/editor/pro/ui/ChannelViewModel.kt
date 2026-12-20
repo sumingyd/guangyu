@@ -165,7 +165,32 @@ internal fun AppViewModel.prevChannel() {
     if (next >= 0 && next != cur) playChannelDebounced(next)
 }
 
+/**
+ * 核心已废弃（stop 超时 / native 死锁）后的硬闸。
+ *
+ * 现场（915a38c）：核心终止后 loadfile 被拒绝，但 `打开超时 15000ms` 看门狗
+ * 仍在跑 → nextChannel → 再超时 → 再 nextChannel，15s/台转了 10 分 48 秒，
+ * 只有 am force-stop 能停。凡是「自动」推进播放的入口都必须先过这道闸：
+ * 起播被拒绝后没有任何恢复路径，继续重试只会把同一个失败再演一遍。
+ *
+ * @return true 表示已拦截，调用方应直接 return
+ */
+internal fun AppViewModel.blockPlaybackIfCoreDead(action: String): Boolean {
+    if (!mpv.isCoreDead()) return false
+    if (!coreDeadNoticeShown) {
+        coreDeadNoticeShown = true
+        TraceLog.errorBlocking(
+            "playback",
+            "[playback] 核心已废弃，已停止自动换台 action=$action（需重开应用）"
+        )
+        showOsd("播放器内核异常", "mpv 核心已终止，已停止自动换台，请重新打开应用")
+    }
+    return true
+}
+
 internal fun AppViewModel.nextChannel() {
+    // 核心已废弃：起播必被拒，自动轮台会退化成 15s/台的死循环（915a38c 现场 10 分 48 秒）
+    if (blockPlaybackIfCoreDead("nextChannel")) return
     // 同上：音频模式下的下一首/自动连播必须保持音频路由
     if (_isAudioPlayback.value) {
         nextMusic()
@@ -308,6 +333,8 @@ internal fun AppViewModel.prevMusic() {
 
 internal fun AppViewModel.playChannelDebounced(idx: Int) {
     val channel = _channels.value.getOrNull(idx) ?: return
+    // 所有自动换台的统一入口（超时换源 / 断源换源 / 按键切台）：核心废弃后直接拦掉
+    if (blockPlaybackIfCoreDead("playChannelDebounced")) return
     // 不要在这里提前写 _currentIdx：playChannel 需要用它取得 oldIdx 做
     // “上一频道设置保存 / EPG 中间态清理”，提前写入会让 oldIdx == idx，
     // 两步都被跳过。_currentIdx 由 playChannel 真正起播时更新。
@@ -356,7 +383,11 @@ internal fun AppViewModel.pickRandomChannelIdx(currentIdx: Int): Int {
 
 internal fun AppViewModel.stopPlay() {
     Log.i(AppViewModel.TAG, "stopPlay")
+    // 计时锚点 1：点击处理进入。这一条同步落盘（不经队列），
+    // 用来区分「点击没走到这里」和「走到了但在下面某段排队」
+    TraceLog.eventBlocking("playback", "[stop-tap] stopPlay 进入")
     fccService.onStop()
+    TraceLog.eventBlocking("playback", "[stop-tap] fccService.onStop 完成")
     // 停止超时换源定时器
     timeoutSwitchJob?.cancel()
     timeoutSwitchJob = null
@@ -382,6 +413,7 @@ internal fun AppViewModel.stopPlay() {
     // PlaybackScanGate 上等播放结束，取消它就丢失剩余进度了。
     thumbCaptureJob?.cancel()
     thumbCaptureJob = null
+    TraceLog.eventBlocking("playback", "[stop-tap] 投递 mpv.stop()")
     mpv.stop()
     // 本地 fd 来源随播放停止退役，宽限期后关闭，避免反复开关泄漏 fd
     com.iptv.scanner.editor.pro.player.LocalMediaStreams.releaseAll()
@@ -1494,7 +1526,8 @@ private fun AppViewModel.startThumbnailGeneration(
         thumbDir.mkdirs()
         var done = 0
         // 暂停日志里的 remaining 由这里提供，便于与恢复时的 remaining 逐次对齐
-        PlaybackScanGate.setRemainingProvider { missing.size - done }
+        val scanOwner = Any()
+        PlaybackScanGate.setRemainingProvider(scanOwner) { missing.size - done }
         try {
         for (ch in missing) {
             if (!isActive) break
@@ -1526,6 +1559,9 @@ private fun AppViewModel.startThumbnailGeneration(
                     }
                 }
                 val bitmap = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    // 暂停竞态：建连前再查一次闸门。pause() 的 abort 只掐「已登记」的连接，
+                    // 若本项恰好在这一刻开始，就会漏开一条（现场暂停当秒仍冒 mediainfo）
+                    if (PlaybackScanGate.isPaused()) return@withContext null
                     val retriever = MediaMetadataRetriever()
                     try {
                         com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.open("thumb", ch.url)
@@ -1563,6 +1599,7 @@ private fun AppViewModel.startThumbnailGeneration(
                 }
                 // 获取媒体信息
                 val mediaInfo = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    if (PlaybackScanGate.isPaused()) return@withContext null
                     val retriever = MediaMetadataRetriever()
                     try {
                         ScanCancelRegistry.register(retriever) { retriever.release() }
@@ -1602,7 +1639,7 @@ private fun AppViewModel.startThumbnailGeneration(
                         ScanCancelRegistry.unregister(retriever)
                         try { retriever.release() } catch (_: Exception) {}
                     }
-                }
+                } ?: ""
                 if (mediaInfo.isNotEmpty()) {
                     _mediaInfoMap.value = _mediaInfoMap.value.toMutableMap().apply {
                         put(ch.url, mediaInfo)
@@ -1617,7 +1654,7 @@ private fun AppViewModel.startThumbnailGeneration(
         _thumbnailGenProgress.value = null
         Log.i(AppViewModel.TAG, "generateMissingThumbnails: batch done, $done/${missing.size}")
         } finally {
-            PlaybackScanGate.setRemainingProvider(null)
+            PlaybackScanGate.clearRemainingProvider(scanOwner)
         }
     }
 }

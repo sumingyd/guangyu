@@ -1196,7 +1196,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         val verdict = when {
             snapCacheIdle || (sinceCache >= STALL_FREEZE_MS && snapCacheDuration < QUEUE_EMPTY_CACHE_SECONDS) ->
                 "队列空（解复用拿不到数据）"
-            sinceTimePos < STALL_FREEZE_MS -> "解码/渲染停（time-pos 仍在推进）"
+            sinceTimePos < STALL_SAMPLE_INTERVAL_MS * 3 / 2 -> "解码/渲染停（time-pos 仍在推进）"
             else -> "解码停（时钟也不走了）"
         }
         val busy = MpvIo.runningTaskInfo()
@@ -1750,6 +1750,13 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     }
 
     fun forceRecreate() = postOnUiThread {
+        // 核心已死锁：view-force-recreate 会在 mpv-io 上永久阻塞
+        // （915a38c 现场阻塞 608,952ms 直到 force-stop），这里直接放弃
+        if (isCoreDead()) {
+            Log.w(TAG, "forceRecreate: 核心已废弃，跳过（避免 mpv-io 永久阻塞）")
+            TraceLog.warn("playback", "[playback] 核心已废弃，跳过 force-recreate")
+            return@postOnUiThread
+        }
         mpvView?.forceRecreate()
     }
 
@@ -1867,6 +1874,10 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         // （detachSurface / command）都会变成 ANR，这里统一置位让它们跳过。
         MPVView.coreAbandoned = true
         _fileLoaded.value = false
+        // 停掉所有还在跑的播放侧定时器：阶梯看门狗到期会 reload/换源，
+        // 核心已死时只会继续制造「起播失败」（915a38c 现场轮台 10 分钟）
+        cancelPlaybackWatchdog()
+        stopStallWatch()
         TraceLog.errorBlocking(
             "playback",
             "[stop-timeout] 播放会话已废弃：核心标记不可用，后续起播将直接报错" +
@@ -1921,6 +1932,9 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     fun markNeedPreStop() = playbackController.markNeedPreStop()
     fun getPath(): String = playbackController.getPath()
     override fun stop() {
+        // 细粒度计时锚点：stopPlay() → 这里 → playbackController.stop() 之间
+        // 现场出现过 9.5s 空档（自然定格点停止），分段打点定位到底卡在哪一段
+        TraceLog.eventBlocking("playback", "[stop-entry] MpvController.stop 进入")
         // 用户主动停止：随后的 END_FILE 不应被当作播放错误
         userStopped = true
         gpuBlackWatchdog.cancel()
@@ -2505,8 +2519,24 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     mpvView?.asView()?.postDelayed(runnable, 300)
                 } else {
                     Log.i(TAG, "MPV_EVENT_END_FILE: stream '$endedUrl' ended normally (wasLoaded=$wasLoaded, eof=${_eofReached.value})")
-                    playbackController.clearSwitchingState()
-                    playbackController.clearPendingLoadUrl()
+                    // 直播流「正常 EOF」= 数据中断（断网/丢包/源端停止），不是播完。
+                    // 过去这条分支只写 logcat，用户侧零观测：画面静止、无 stall、无提示、
+                    // 不重连（915a38c 现场断流 33s/70s/3min 全部静默）。
+                    if (wasPlaying && endedUrl.isNotEmpty()) {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        TraceLog.warn(
+                            "playback",
+                            "[playback-stall] 判定=数据中断（eof） 画面停止=${now - snapFrameAt}ms " +
+                                "time-pos=${fmt1(snapTimePos)}(${now - snapTimePosAt}ms 未变) " +
+                                "缓存=${fmt1(snapCacheDuration)}s cache-idle=$snapCacheIdle " +
+                                "采样=${now - snapSampledAt}ms前 gen=$gen",
+                            endedUrl
+                        )
+                        playbackController.clearSwitchingState()
+                        playbackController.clearPendingLoadUrl()
+                        // 交给上层的既有错误通道：提示 + 重连/换源（VOD/回看在那里自行判定）
+                        postOnUiThread { onFileError?.invoke() }
+                    }
                 }
                 playbackController.onEndFile()
                 // 文件已结束且没有在途换台：若随后按 Home 被系统回收，不应算作硬解崩溃。

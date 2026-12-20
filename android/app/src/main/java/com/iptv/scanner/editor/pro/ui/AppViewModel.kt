@@ -3,6 +3,7 @@ package com.iptv.scanner.editor.pro.ui
 import android.app.Application
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import android.media.MediaMetadataRetriever
 import android.content.ContentValues
 import android.content.Context
@@ -573,6 +574,10 @@ internal var switchPlayJob: Job? = null
 
     internal var consecutiveTimeoutCount = 0
 
+    /** 核心废弃后的「停止自动换台」提示只弹一次 */
+    @Volatile
+    internal var coreDeadNoticeShown = false
+
     /** 最近一次成功出帧的时间（单调时钟毫秒，0=本次换台还没成功过）；RecoveryPolicy 影子运行用 */
     internal var lastHealthyAtMs = 0L
 
@@ -942,6 +947,9 @@ mpvSingleton.onPlaybackAbandoned = {
     fileErrorSwitchJob = null
     reconnectJob?.cancel()
     reconnectJob = null
+    // 超时换源看门狗也必须停：核心已废，它到期后还会 nextChannel() 继续轮台
+    timeoutSwitchJob?.cancel()
+    timeoutSwitchJob = null
     playChannelDebounceJob?.cancel()
     playChannelDebounceJob = null
     consecutiveTimeoutCount = 0
@@ -950,6 +958,7 @@ mpvSingleton.onPlaybackAbandoned = {
     _playbackState.value = PlaybackState(mode = PlayMode.IDLE)
     showOsd("播放器无响应", "已停止播放，请重新打开应用恢复")
 }
+
 // 注册文件加载错误回调：当 mpv 报告文件加载失败时换源，
 // 添加短暂延迟避免坏流导致 mpv 核心状态未清理就加载下一个流。
 mpvSingleton.onFileError = {

@@ -752,6 +752,8 @@ internal fun AppViewModel.playChannel(
     silent: Boolean = false,
     origin: SwitchOrigin = SwitchOrigin.USER,
 ) {
+    // 核心已废弃：loadfile 必被拒绝，任何自动换台/超时换源都会变成 15s/台无限轮台
+    if (blockPlaybackIfCoreDead("playChannel")) return
     val channel = _channels.value.getOrNull(idx) ?: return
     // 本地条目先做一次廉价校验：失效条目不进播放器，也不再触发 Media3/mpv 的空内容断言
     if (isLocalMediaUrl(channel.url)) {
@@ -941,6 +943,8 @@ internal fun AppViewModel.startTimeoutSwitchSource(
 ) {
     timeoutSwitchJob?.cancel()
     timeoutSwitchJob = viewModelScope.launch {
+        // 核心已废弃时不再排看门狗：15s 后必然「未 fileLoaded」→ nextChannel → 无限轮台
+        if (blockPlaybackIfCoreDead("timeout-watchdog")) return@launch
         val configuredTimeout = userPrefs.getTimeoutMs()
         // 三类超时统一走共享解析：打开/首帧 = 超时换源档位，
         // probe/read 为设置在 python 侧解析，避免 Kotlin 再写一套阈值规则。
@@ -1022,6 +1026,8 @@ internal fun AppViewModel.startTimeoutSwitchSource(
             }
 
             showOsd("超时换源", "当前源加载超时，自动切换")
+            // 等待期间核心可能已经被判定废弃：这时换台只会继续轮
+            if (blockPlaybackIfCoreDead("timeout-next")) return@launch
             nextChannel()
         }
     }
@@ -1031,6 +1037,8 @@ internal fun AppViewModel.startReconnect() {
     // 0=关闭：保持用户显式关闭重连的意图
     if (userPrefs.getReconnectDelayMs() <= 0) return
     if (_playbackState.value.mode != PlayMode.LIVE) return  // 仅直播重连
+    // 核心已废弃：重连必然被拒，只会把「反复起播失败」再演一遍
+    if (blockPlaybackIfCoreDead("reconnect")) return
 
     val decision = StreamGuardBridge.noteReconnect()
     if (decision != null && !decision.accepted) {

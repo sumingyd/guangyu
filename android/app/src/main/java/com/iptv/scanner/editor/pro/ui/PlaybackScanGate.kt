@@ -33,13 +33,24 @@ internal object PlaybackScanGate {
     /** 当前扫描任务的剩余数量提供者（由扫描循环注册，暂停日志用） */
     @Volatile private var remainingProvider: (() -> Int)? = null
 
+    /** 提供者归属：旧任务被 cancel 后它的 finally 不能清掉新任务注册的 provider */
+    @Volatile private var remainingOwner: Any? = null
+
     /** 当前是否处于播放会话（后台扫描应挂起） */
     fun isPaused(): Boolean = pausedState.value
 
     fun currentSessionId(): Int = sessionId
 
-    fun setRemainingProvider(provider: (() -> Int)?) {
+    fun setRemainingProvider(owner: Any, provider: () -> Int) {
+        remainingOwner = owner
         remainingProvider = provider
+    }
+
+    fun clearRemainingProvider(owner: Any) {
+        if (remainingOwner === owner) {
+            remainingOwner = null
+            remainingProvider = null
+        }
     }
 
     /**

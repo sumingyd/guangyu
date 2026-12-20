@@ -1001,7 +1001,8 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
     thumbnailJob = viewModelScope.launch {
         _thumbnailGenProgress.value = Pair(0, channelsToFetch.size)
         var done = 0
-        PlaybackScanGate.setRemainingProvider { channelsToFetch.size - done }
+        val scanOwner = Any()
+        PlaybackScanGate.setRemainingProvider(scanOwner) { channelsToFetch.size - done }
         try {
         for (ch in channelsToFetch) {
             if (!isActive) break
@@ -1029,7 +1030,7 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
                 continue
             }
             // 测量网络延迟
-            if (!_liveLatencyMap.value.containsKey(ch.url)) {
+            if (!_liveLatencyMap.value.containsKey(ch.url) && !PlaybackScanGate.isPaused()) {
                 val lat = withContext(kotlinx.coroutines.Dispatchers.IO) { measureHttpLatency(ch.url) }
                 if (lat > 0) {
                     _liveLatencyMap.value = _liveLatencyMap.value.toMutableMap().apply { put(ch.url, lat) }
@@ -1042,6 +1043,8 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
             }
             try {
                 val mediaInfo = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    // 暂停竞态：建连前再查一次闸门，避免「暂停当秒又冒一条 mediainfo」
+                    if (PlaybackScanGate.isPaused()) return@withContext null
                     val retriever = MediaMetadataRetriever()
                     try {
                         com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.open("mediainfo", ch.url)
@@ -1080,7 +1083,7 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
                         try { retriever.release() } catch (_: Exception) {}
                         com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.close("mediainfo", ch.url)
                     }
-                }
+                } ?: ""
                 if (mediaInfo.isNotEmpty()) {
                     _mediaInfoMap.value = _mediaInfoMap.value.toMutableMap().apply { put(ch.url, mediaInfo) }
                 }
@@ -1093,7 +1096,7 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
         _thumbnailGenProgress.value = null
         Log.i(AppViewModel.TAG, "fetchMediaInfoForAll: done, $done/${channelsToFetch.size}")
         } finally {
-            PlaybackScanGate.setRemainingProvider(null)
+            PlaybackScanGate.clearRemainingProvider(scanOwner)
         }
     }
 }

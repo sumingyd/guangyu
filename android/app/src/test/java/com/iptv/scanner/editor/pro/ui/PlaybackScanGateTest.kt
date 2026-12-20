@@ -74,8 +74,9 @@ class PlaybackScanGateTest {
 
     @Test
     fun `会话号递增 剩余数来自扫描循环`() {
+        val owner = Any()
         val seen = java.util.concurrent.atomic.AtomicInteger(-1)
-        PlaybackScanGate.setRemainingProvider { 42 }
+        PlaybackScanGate.setRemainingProvider(owner) { 42 }
         try {
             PlaybackScanGate.pause("playback")
             val sid = PlaybackScanGate.currentSessionId()
@@ -86,8 +87,21 @@ class PlaybackScanGateTest {
             assertEquals(sid + 1, PlaybackScanGate.currentSessionId())
             PlaybackScanGate.resume("playback-ended")
         } finally {
-            PlaybackScanGate.setRemainingProvider(null)
+            PlaybackScanGate.clearRemainingProvider(owner)
         }
         assertEquals(seen.get() + 1, PlaybackScanGate.currentSessionId())
+    }
+
+    @Test
+    fun `旧任务不能清掉新任务注册的剩余数提供者`() {
+        val oldOwner = Any()
+        val newOwner = Any()
+        PlaybackScanGate.setRemainingProvider(oldOwner) { 1 }
+        PlaybackScanGate.setRemainingProvider(newOwner) { 2 }
+        // 被 cancel 的旧任务在 finally 里清自己的 owner：不能把新任务的 provider 清掉
+        PlaybackScanGate.clearRemainingProvider(oldOwner)
+        PlaybackScanGate.pause("playback")
+        PlaybackScanGate.resume("playback-ended")
+        PlaybackScanGate.clearRemainingProvider(newOwner)
     }
 }
