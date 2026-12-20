@@ -12,7 +12,8 @@ from ui.layout_themes import (
     CONTROL_COMPACT, DEFAULT_LAYOUT_THEME, EPG_FORM_DOCK, EPG_FORM_MAIN_TIMELINE,
     EPG_FORM_OVERLAY, EPG_FORM_TAB, EPG_FORM_TIMELINE, LAYOUT_CLASSIC, LAYOUT_KODI,
     LAYOUT_MEDIACENTER, LAYOUT_MINIMAL, LAYOUT_POTPLAYER, LAYOUT_TIVIMATE,
-    LAYOUT_WINAMP, SIDEBAR_FLOATING, SIDEBAR_TABS, available_layout_themes,
+    LAYOUT_WINAMP, SIDEBAR_FLOATING, SIDEBAR_OVERLAY, SIDEBAR_TABS,
+    available_layout_themes,
     clamp_epg_width, epg_width_limits, get_layout_spec,
     is_layout_theme_selectable, selectable_layout_themes,
 )
@@ -21,7 +22,8 @@ VALID_CHROME = ('native', 'frameless')
 VALID_TITLEBARS = ('native', 'custom', 'custom_autohide')
 VALID_MENUS = ('classic', 'hamburger', 'topnav', 'hidden')
 VALID_STATUSBARS = ('native', 'custom', 'hidden')
-VALID_CONTROLS = ('floating', 'embedded', 'embedded_combined', 'embedded_bevel',
+VALID_CONTROLS = ('floating', 'embedded', 'embedded_potplayer',
+                  'embedded_combined', 'embedded_bevel',
                   'overlay', 'overlay_autohide')
 
 
@@ -118,9 +120,10 @@ def test_potplayer_window_skin_contract():
     assert spec.titlebar == 'custom'
     assert spec.menu_style == 'hamburger'
     assert spec.statusbar_style == 'hidden'
-    # 真正的停靠侧栏：右侧页签承载播放列表与节目单，默认展开、可折叠
-    assert spec.control_style == 'embedded'
-    assert spec.sidebar_mode == SIDEBAR_TABS
+    # 真正的 PotPlayer 形态：覆盖式侧栏承载播放列表与节目单，默认展开、可折叠
+    assert spec.control_style == 'embedded_potplayer'
+    assert spec.sidebar_mode == SIDEBAR_OVERLAY
+    assert spec.uses_overlay_sidebar is True
     assert spec.sidebar_side == 'right'
     assert spec.sidebar_tabs == ('playlist', 'epg')
     assert spec.sidebar_default_tab == 'playlist'

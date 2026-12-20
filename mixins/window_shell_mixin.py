@@ -830,6 +830,8 @@ class WindowShellMixin(PlayerContextMixin):
         self._sync_panel_actions()
 
     def _show_floating_panels_on_enter(self):
+        if self._layout_overlay_sidebar_active():
+            return
         if self.panel_vis.manually_hidden:
             return
         if getattr(self, 'is_fullscreen', False):
@@ -855,7 +857,15 @@ class WindowShellMixin(PlayerContextMixin):
             self._raise_floating_panels()
         self._raise_child_dialogs()
 
+    def _layout_overlay_sidebar_active(self):
+        """PotPlayer 覆盖侧栏：面板常驻，不随鼠标移入/移出显隐。"""
+        engine = getattr(self, 'layout_engine', None)
+        spec = getattr(engine, 'spec', None)
+        return bool(spec is not None and getattr(spec, 'uses_overlay_sidebar', False))
+
     def _delayed_hide_floating_panels(self):
+        if self._layout_overlay_sidebar_active():
+            return
         if self.panel_vis.manually_hidden:
             return
         if getattr(self, 'is_fullscreen', False):
@@ -917,6 +927,8 @@ class WindowShellMixin(PlayerContextMixin):
             return False
 
     def _auto_hide_panels(self):
+        if self._layout_overlay_sidebar_active():
+            return
         if not getattr(self, 'is_fullscreen', False):
             return
         if self.panel_vis.manually_hidden:

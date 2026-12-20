@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (
 from core.log_manager import global_logger as logger
 from ui.layout_themes import (
     CONTROL_COMPACT, EPG_FORM_DOCK, EPG_FORM_MAIN_TIMELINE, EPG_FORM_OVERLAY,
-    EPG_FORM_TAB, EPG_FORM_TIMELINE, SIDEBAR_FLOATING, SIDEBAR_TABS,
+    EPG_FORM_TAB, EPG_FORM_TIMELINE, SIDEBAR_FLOATING, SIDEBAR_OVERLAY,
+    SIDEBAR_TABS,
     LayoutThemeSpec, LAYOUT_CLASSIC, clamp_epg_width, epg_width_limits,
     get_layout_spec,
 )
@@ -34,8 +35,9 @@ def _tr(window, key, default):
 
 
 class LayoutSidebar(QWidget):
-    """窗口内固定侧栏：顶部页签 + 可折叠内容区。
+    """窗口内侧栏：顶部页签 + 可折叠内容区。
 
+    tabs 模式参与 splitter；overlay 模式直接盖在视频帧右侧，视频几何不变。
     内容区是 QStackedWidget，页面直接来自原有面板容器（不复制控件），
     因此频道搜索、分组、EPG 翻日等行为与悬浮面板完全一致。
     """
@@ -44,6 +46,8 @@ class LayoutSidebar(QWidget):
 
     tab_requested = Signal(str)
     collapse_changed = Signal(bool)
+    width_changed = Signal(int)
+    width_committed = Signal(int)
 
     def __init__(self, window, parent=None):
         super().__init__(parent)
@@ -57,6 +61,10 @@ class LayoutSidebar(QWidget):
         self._collapsed = False
         self._icon_px = 14
         self._accent = ''
+        self._overlay = False
+        self._drag_start_x = 0
+        self._drag_start_width = 0
+        self._drag_active = False
 
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(6, 6, 6, 6)
@@ -78,7 +86,58 @@ class LayoutSidebar(QWidget):
         self._header.addWidget(self._collapse_btn)
         self._layout.addStretch(0)
 
+        # 覆盖式侧栏自己拖左边框改宽度；固定侧栏由 splitter 手柄负责
+        self._resize_handle = QWidget(self)
+        self._resize_handle.setObjectName("layoutSidebarHandle")
+        self._resize_handle.setCursor(Qt.CursorShape.SizeHorCursor)
+        self._resize_handle.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._resize_handle.hide()
+        self._resize_handle.installEventFilter(self)
+
         self.refresh_style()
+        self.set_overlay_mode(False)
+
+    def set_overlay_mode(self, overlay):
+        """覆盖模式：独立浮在视频上，显示左边框拖动条。"""
+        self._overlay = bool(overlay)
+        self._resize_handle.setVisible(self._overlay and not self._collapsed)
+        if self._overlay:
+            # 视频是原生 mpv 子窗口，覆盖层也必须是原生窗口才能盖在上面
+            self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+            self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors, True)
+        self._position_handle()
+
+    def _position_handle(self):
+        if self._resize_handle is None:
+            return
+        self._resize_handle.setGeometry(0, 0, 5, max(0, self.height()))
+        self._resize_handle.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_handle()
+
+    def eventFilter(self, obj, event):
+        if obj is self._resize_handle and self._overlay:
+            if event.type() == QEvent.Type.MouseButtonPress:
+                if event.button() == Qt.MouseButton.LeftButton:
+                    self._drag_active = True
+                    self._drag_start_x = int(event.globalPosition().x())
+                    self._drag_start_width = self.width()
+                    return True
+            elif event.type() == QEvent.Type.MouseMove and self._drag_active:
+                delta = int(event.globalPosition().x()) - self._drag_start_x
+                width = self._drag_start_width - delta
+                width = max(getattr(self, '_min_width', 220),
+                            min(getattr(self, '_max_width', 560), width))
+                self.resize(width, self.height())
+                self.width_changed.emit(width)
+                return True
+            elif event.type() == QEvent.Type.MouseButtonRelease and self._drag_active:
+                self._drag_active = False
+                self.width_committed.emit(self.width())
+                return True
+        return super().eventFilter(obj, event)
 
     # ---- 外观 ----
     def set_accent(self, accent):
@@ -91,15 +150,22 @@ class LayoutSidebar(QWidget):
         r = AppStyles._get_style_border_radius()
         bg = c.get('player_panel', c.get('window', '#1e1e1e'))
         border = c.get('border_thin', c.get('mid', '#3a3a3a'))
+        icon_color = AppStyles.get_color('player_panel_text')
+        accent = self._accent or AppStyles.get_color('accent')
         self.setStyleSheet(
             f"QWidget#layoutSidebar {{"
             f" background-color: {bg};"
             f" border: 1px solid {border};"
             f" border-radius: {r}px;"
             f" }}"
+            f"QWidget#layoutSidebarHandle {{"
+            f" background-color: transparent;"
+            f" border-left: 1px solid {border};"
+            f" }}"
+            f"QWidget#layoutSidebarHandle:hover {{"
+            f" background-color: {accent or AppStyles.get_color('accent')};"
+            f" }}"
         )
-        icon_color = AppStyles.get_color('player_panel_text')
-        accent = self._accent or AppStyles.get_color('accent')
         for key, btn in self._buttons.items():
             btn.setStyleSheet(AppStyles.tab_button_style(icon_color, accent))
         self._update_collapse_icon()
@@ -215,9 +281,24 @@ class LayoutSidebar(QWidget):
         else:
             self.setMinimumWidth(self._min_width)
             self.setMaximumWidth(self._max_width)
+        if self._overlay:
+            # 覆盖层宽度变化只改自己的几何，视频区不受影响
+            self.resize(self.COLLAPSED_WIDTH if collapsed else self._current_overlay_width(),
+                        self.height())
+        self._resize_handle.setVisible(self._overlay and not collapsed)
+        self._position_handle()
         self._update_collapse_icon()
         if notify:
             self.collapse_changed.emit(collapsed)
+
+    def _current_overlay_width(self):
+        width = getattr(self, '_overlay_width', 0) or getattr(self, '_min_width', 320)
+        return max(self._min_width, min(self._max_width, width))
+
+    def set_overlay_width(self, width):
+        self._overlay_width = width
+        if self._overlay and not self._collapsed:
+            self.resize(width, self.height())
 
     @property
     def collapsed(self):
@@ -312,7 +393,6 @@ class LayoutEngine(QObject):
         self.chrome = None
         self._winamp_playlist_bar = None
         self._embedded = {}
-        self._video_column = None
         self._current_width = self.spec.sidebar_width
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -415,6 +495,8 @@ class LayoutEngine(QObject):
             sync = getattr(self.window, '_sync_video_surface_geometry', None)
             if callable(sync):
                 sync()
+            if self.spec.uses_overlay_sidebar:
+                self._position_overlay_sidebar()
         return super().eventFilter(obj, event)
 
     def _splitter_style(self):
@@ -517,7 +599,7 @@ class LayoutEngine(QObject):
                 logger.debug(f"拆出侧栏面板 {key} 失败: {e}")
         self._embedded.clear()
         for step in (self._teardown_main_timeline, self._teardown_control_bar,
-                     self._teardown_video_column, self._teardown_winamp_playlist):
+                     self._teardown_winamp_playlist):
             try:
                 step()
             except Exception as e:
@@ -586,6 +668,8 @@ class LayoutEngine(QObject):
         sidebar = LayoutSidebar(self.window, self._splitter)
         sidebar.tab_requested.connect(self._on_tab_requested)
         sidebar.collapse_changed.connect(self._on_collapse_changed)
+        sidebar.width_changed.connect(self._on_overlay_width_changed)
+        sidebar.width_committed.connect(self._on_overlay_width_changed)
         self._splitter.addWidget(sidebar)
         sidebar.hide()
         self._sidebar = sidebar
@@ -611,7 +695,7 @@ class LayoutEngine(QObject):
             except RuntimeError:
                 pass
 
-        if spec.sidebar_mode == SIDEBAR_TABS:
+        if spec.uses_sidebar:
             self._setup_sidebar()
         else:
             self._ensure_video_host_in_splitter()
@@ -687,15 +771,29 @@ class LayoutEngine(QObject):
 
         width, collapsed = self._load_state()
         self._current_width = spec.clamp_width(width if width is not None else spec.sidebar_width)
+        sidebar.set_overlay_width(self._current_width)
         sidebar.update_open_tabs(open_tabs)
         sidebar.set_current(current)
         sidebar.set_collapsed(bool(collapsed))
-        # 侧栏在左（TiviMate）时插到视频前面，右侧主题仍放在末尾
-        if spec.sidebar_side == 'left':
-            self._splitter.insertWidget(0, sidebar)
+        if spec.uses_overlay_sidebar:
+            # 覆盖式侧栏：挂在视频帧上，只盖住右侧，不参与 splitter / 主布局
+            frame = getattr(w, 'video_frame', None) or w.central_widget
+            sidebar.set_overlay_mode(True)
+            if sidebar.parent() is not frame:
+                sidebar.setParent(None)
+                sidebar.setParent(frame)
+            sidebar.raise_()
+            self._ensure_video_host_in_splitter()
         else:
-            self._splitter.addWidget(sidebar)
-        self._ensure_video_host_in_splitter()
+            # 固定侧栏：侧栏在左（TiviMate）时插到视频前面，右侧主题仍放在末尾
+            sidebar.set_overlay_mode(False)
+            if sidebar.parent() is not self._splitter:
+                sidebar.setParent(None)
+            if spec.sidebar_side == 'left':
+                self._splitter.insertWidget(0, sidebar)
+            else:
+                self._splitter.addWidget(sidebar)
+            self._ensure_video_host_in_splitter()
         sidebar.show()
 
         for key in spec.sidebar_tabs:
@@ -835,11 +933,13 @@ class LayoutEngine(QObject):
         if dock is not None:
             dock.hide()
         from ui.theme_control_bar import ThemeControlBar
-        height = {'embedded': 46, 'embedded_combined': 70, 'embedded_bevel': 56}.get(style, 46)
+        height = {'embedded': 46, 'embedded_potplayer': 38,
+                  'embedded_combined': 70, 'embedded_bevel': 56}.get(style, 46)
         bar = ThemeControlBar(w, style, height, spec.accent)
         bar.attach_controls()
         if style.startswith('embedded'):
-            self._attach_embedded_control_bar(bar)
+            # 固定常驻在视频下方，全宽一条；不参与鼠标显隐，也不压住侧栏
+            w.content_layout.addWidget(bar)
         else:
             bar.setParent(w.central_widget)
             for target in (w.central_widget, w.video_frame):
@@ -850,54 +950,6 @@ class LayoutEngine(QObject):
         self.control_bar = bar
         # 嵌入底栏会真实占用窗口高度，浮层定位要避开；覆盖式底栏不动浮层
         w._last_control_panel_h = height if style.startswith('embedded') else 0
-
-    def _attach_embedded_control_bar(self, bar):
-        """停靠式底栏：带侧栏的主题放进视频列，只有视频区下方一条。"""
-        if self.spec.uses_sidebar:
-            column = self._ensure_video_column()
-            layout = column.layout()
-            if layout is not None and layout.indexOf(bar) < 0:
-                layout.addWidget(bar)
-            return
-        self.window.content_layout.addWidget(bar)
-
-    def _ensure_video_column(self):
-        """视频列：上方视频宿主、下方主题控制条，侧栏占整列高度。"""
-        if self._video_column is not None:
-            return self._video_column
-        column = QWidget()
-        column.setObjectName("layoutVideoColumn")
-        layout = QVBoxLayout(column)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        host = getattr(self.window, 'video_host', None)
-        if host is not None:
-            if host.parent() is not None:
-                host.setParent(None)
-            layout.addWidget(host, 1)
-        self._splitter.insertWidget(0, column)
-        column.show()
-        self._video_column = column
-        return column
-
-    def _teardown_video_column(self):
-        """拆掉视频列：先把视频宿主还回 splitter，再销毁空壳。"""
-        column = self._video_column
-        self._video_column = None
-        if column is None:
-            return
-        try:
-            host = getattr(self.window, 'video_host', None)
-            if host is not None and host.parent() is column:
-                host.setParent(None)
-                if self._splitter is not None:
-                    self._splitter.insertWidget(0, host)
-            if self._splitter is not None and self._splitter.indexOf(column) >= 0:
-                column.setParent(None)
-            column.hide()
-            column.deleteLater()
-        except RuntimeError:
-            pass
 
     def _teardown_control_bar(self):
         bar = self.control_bar
@@ -1292,6 +1344,10 @@ class LayoutEngine(QObject):
             pass
         if not self._sidebar.isVisible():
             return
+        if self.spec.uses_overlay_sidebar:
+            # 覆盖式侧栏只改自己的几何，绝不参与 splitter，视频尺寸保持不变
+            self._position_overlay_sidebar()
+            return
         total = self._splitter.width()
         if total <= 0:
             return
@@ -1303,7 +1359,7 @@ class LayoutEngine(QObject):
         if sidebar_index >= 0:
             sizes[sidebar_index] = width
         video_index = -1
-        for candidate in (self._tivimate_canvas, self._video_column,
+        for candidate in (self._tivimate_canvas,
                           getattr(self.window, 'video_host', None)):
             if candidate is not None and candidate.parent() is self._splitter:
                 video_index = self._splitter.indexOf(candidate)
@@ -1311,6 +1367,38 @@ class LayoutEngine(QObject):
         if video_index >= 0:
             sizes[video_index] = max(1, total - handle - width)
         self._splitter.setSizes(sizes)
+
+    def _position_overlay_sidebar(self):
+        """把覆盖侧栏贴到视频右侧，高度跟随视频；不触碰视频宿主几何。"""
+        sidebar = self._sidebar
+        frame = getattr(self.window, 'video_frame', None)
+        if sidebar is None or frame is None or not sidebar.isVisible():
+            return
+        try:
+            from shiboken6 import isValid
+            if not isValid(sidebar) or not isValid(frame):
+                return
+        except Exception:
+            pass
+        width = (LayoutSidebar.COLLAPSED_WIDTH if sidebar.collapsed
+                 else self._current_width)
+        width = min(width, max(LayoutSidebar.COLLAPSED_WIDTH,
+                               frame.width() - 160))
+        height = max(1, frame.height())
+        sidebar.setGeometry(max(0, frame.width() - width), 0, width, height)
+        sidebar.raise_()
+
+    def _on_overlay_width_changed(self, width):
+        if not self.spec.uses_overlay_sidebar or self._sidebar is None:
+            return
+        try:
+            width = int(width)
+        except (TypeError, ValueError):
+            return
+        self._current_width = self.spec.clamp_width(width)
+        self._sidebar.set_overlay_width(self._current_width)
+        self._position_overlay_sidebar()
+        self._save_timer.start()
 
     def _schedule_apply_sizes(self):
         # 首帧时 splitter 宽度还是 0，布局激活后再定宽
@@ -1334,6 +1422,8 @@ class LayoutEngine(QObject):
             pass
 
     def _on_splitter_moved(self, pos, index):
+        if self.spec.uses_overlay_sidebar:
+            return
         if self._sidebar is None or not self._sidebar.isVisible():
             return
         if self._sidebar.collapsed:
@@ -1356,7 +1446,7 @@ class LayoutEngine(QObject):
             return None, None
 
     def _persist_state(self):
-        if self.spec.sidebar_mode != SIDEBAR_TABS:
+        if not self.spec.uses_sidebar:
             return
         try:
             width = self._current_width

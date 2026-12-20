@@ -68,10 +68,10 @@ if list_widget is not None and list_widget.count() == 0:
 
 SHELL_NAMES = {'layoutTopNav', 'layoutCardBand', 'layoutInfoBar', 'spectrumPlaceholder',
                'epgTimelineStrip', 'tivimateCanvas', 'themeControlBar',
-               'layoutNavRail', 'layoutSidebar', 'layoutVideoColumn'}
+               'layoutNavRail', 'layoutSidebar'}
 EXPECTED = {
     'classic': set(),
-    'potplayer': {'themeControlBar', 'layoutSidebar', 'layoutVideoColumn'},
+    'potplayer': {'themeControlBar', 'layoutSidebar'},
     'mediacenter': {'layoutTopNav', 'layoutCardBand', 'layoutInfoBar',
                     'epgTimelineStrip', 'themeControlBar'},
     'minimal': {'themeControlBar'},
@@ -168,7 +168,7 @@ QTest.mouseClick(collapse_btn, Qt.MouseButton.LeftButton, pos=collapse_btn.rect(
 app.processEvents(); app.processEvents()
 assert not sidebar.collapsed, '再点折叠按钮未展开侧栏'
 
-# 控制条上的主要按钮都要能命中并点击（不被侧栏/视频列遮挡）
+# 控制条上的主要按钮都要能命中并点击（不被侧栏/覆盖层遮挡）
 # 不含「更多」菜单与全屏按钮：前者 exec 子菜单会阻塞，后者会改变窗口形态
 main_buttons = [btn for btn in engine.control_bar.findChildren(QToolButton)
                 if btn.objectName() == 'barPanelButton'
@@ -188,7 +188,7 @@ for btn in main_buttons:
     QTest.mouseClick(btn, Qt.MouseButton.LeftButton, pos=center)
     app.processEvents()
 
-# classic <-> potplayer 来回切换：视频列/侧栏/控制条旧壳必须清零
+# classic <-> potplayer 来回切换：覆盖侧栏/控制条旧壳必须清零
 from shiboken6 import isValid
 for _ in range(2):
     old_sidebar = engine._sidebar
@@ -199,10 +199,10 @@ for _ in range(2):
     assert not isValid(old_sidebar), '旧侧栏只隐藏未销毁'
     assert not isValid(old_bar), '旧控制条只隐藏未销毁'
     switch('potplayer')
-    assert shell_names() == {'themeControlBar', 'layoutSidebar', 'layoutVideoColumn'}, \
+    assert shell_names() == {'themeControlBar', 'layoutSidebar'}, \
         f'potplayer 旧壳未清干净: {shell_names()}'
-    assert engine._video_column is not None
-    assert engine.control_bar.parent() is engine._video_column
+    assert engine._sidebar.parent() is window.video_frame
+    assert engine.control_bar.parent() is window.central_widget
 
 # classic 下真实点击频道列表项
 switch('classic')

@@ -21,6 +21,7 @@ LAYOUT_WINAMP = 'winamp'
 # 侧栏形态
 SIDEBAR_NONE = 'none'          # 沿用三块悬浮面板
 SIDEBAR_TABS = 'tabs'          # 窗口内右侧/左侧固定侧栏，页签承载面板
+SIDEBAR_OVERLAY = 'overlay'    # 覆盖在视频右侧上方，不参与主布局
 SIDEBAR_FLOATING = 'floating'  # 面板保持悬浮，由引擎重新定位
 
 # 节目单形态
@@ -70,7 +71,7 @@ class LayoutThemeSpec:
     titlebar: str = 'native'           # native / custom / custom_autohide
     menu_style: str = 'classic'        # classic / hamburger / topnav / hidden
     statusbar_style: str = 'native'    # native / custom / hidden
-    control_style: str = 'floating'    # floating / embedded / embedded_combined / embedded_bevel / overlay / overlay_autohide
+    control_style: str = 'floating'    # floating / embedded / embedded_potplayer / embedded_combined / embedded_bevel / overlay / overlay_autohide
     panels_default_closed: tuple = ()
     panels_default_open: tuple = ()
     # 显式选择该布局主题时建议的配色（空表示沿用用户当前配色）。
@@ -79,7 +80,12 @@ class LayoutThemeSpec:
 
     @property
     def uses_sidebar(self) -> bool:
-        return self.sidebar_mode == SIDEBAR_TABS
+        return self.sidebar_mode in (SIDEBAR_TABS, SIDEBAR_OVERLAY)
+
+    @property
+    def uses_overlay_sidebar(self) -> bool:
+        """覆盖式侧栏：只盖在视频上，不占主布局、不改变视频几何。"""
+        return self.sidebar_mode == SIDEBAR_OVERLAY
 
     def clamp_width(self, width) -> int:
         """侧栏宽度收敛到规格区间；非法值回落到默认宽度。"""
@@ -112,9 +118,9 @@ LAYOUT_THEMES = {
         name_key='layout_theme_potplayer',
         name_default='PotPlayer 侧栏',
         description_key='layout_theme_potplayer_desc',
-        description_default='左侧视频、右侧页签侧栏，宽度可拖动、可折叠；紧凑底栏。',
+        description_default='左侧视频、右侧覆盖式页签侧栏，宽度可拖动、可折叠；紧凑底栏。',
         reference='PotPlayer',
-        sidebar_mode=SIDEBAR_TABS,
+        sidebar_mode=SIDEBAR_OVERLAY,
         sidebar_side='right',
         sidebar_tabs=('playlist', 'epg'),
         sidebar_default_tab='playlist',
@@ -131,7 +137,7 @@ LAYOUT_THEMES = {
         titlebar='custom',
         menu_style='hamburger',
         statusbar_style='hidden',
-        control_style='embedded',
+        control_style='embedded_potplayer',
         panels_default_open=('playlist', 'epg'),
         panels_default_closed=(),
     ),

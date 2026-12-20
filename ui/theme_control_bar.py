@@ -1,7 +1,8 @@
 """主题自带控制条：复用原控制行，保证每套主题只有一条底栏。
 
 原浮动控制面板里的 control_row 已接好播放/进度/音量逻辑，这里只搬家：
-* embedded/embedded_combined/embedded_bevel：停靠在主窗口底部；
+* embedded/embedded_potplayer/embedded_combined/embedded_bevel：停靠在主窗口底部；
+  embedded_potplayer 是 PotPlayer 的扁平紧凑深色底栏，常驻不自动隐藏；
 * overlay/overlay_autohide：浮在视频上，后者自动隐藏；
 * floating（classic）：不创建，继续用原浮动控制面板。
 """
@@ -10,7 +11,8 @@ from datetime import datetime
 
 from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QSizePolicy, QSlider, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from core.log_manager import global_logger as logger
@@ -43,12 +45,17 @@ class ThemeControlBar(QFrame):
         self._attached = False
         self._row_index = -1
         self._dragging = False
+        self._saved_styles = {}
         self.setFixedHeight(height)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(10, 4, 10, 4)
-        outer.setSpacing(2)
+        if style == 'embedded_potplayer':
+            outer.setContentsMargins(6, 2, 6, 2)
+            outer.setSpacing(0)
+        else:
+            outer.setContentsMargins(10, 4, 10, 4)
+            outer.setSpacing(2)
 
         self._info_row = None
         if style == 'embedded_combined':
@@ -80,7 +87,7 @@ class ThemeControlBar(QFrame):
             self._controls_layout.addWidget(self._status_label)
 
         self._panel_buttons = []
-        if style == 'embedded':
+        if style in ('embedded', 'embedded_potplayer'):
             self._add_panel_button('playlist', 'list_view', '频道列表')
             self._add_panel_button('epg', 'calendar', '节目单')
 
@@ -99,7 +106,8 @@ class ThemeControlBar(QFrame):
         btn = QToolButton()
         btn.setObjectName("barPanelButton")
         btn.setToolTip(tip)
-        btn.setFixedSize(26, 24)
+        compact = self._style == 'embedded_potplayer'
+        btn.setFixedSize(22 if compact else 26, 22 if compact else 24)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         path = AppStyles.get_icon(icon_name, AppStyles.get_color('player_panel_text'), 15)
         if path:
@@ -148,16 +156,28 @@ class ThemeControlBar(QFrame):
         if container is not None:
             for widget in _iter_widgets(row):
                 widget.setParent(container)
+        self._restore_saved_styles()
         if floating is not None and row is not None:
             index = self._row_index if self._row_index >= 0 else floating.count()
             floating.insertLayout(index, row)
         self._attached = False
+
+    def _restore_saved_styles(self):
+        for widget, qss in list(self._saved_styles.items()):
+            try:
+                widget.setStyleSheet(qss)
+            except RuntimeError:
+                pass
+        self._saved_styles.clear()
 
     # ------------------------------------------------------------------
     def refresh_style(self):
         c = AppStyles._get_colors()
         accent = self._accent or c.get('accent', '#4a9eff')
         text = AppStyles.get_color('player_panel_text')
+        if self._style == 'embedded_potplayer':
+            self._apply_potplayer_style(c, accent)
+            return
         radius = 10 if self._style in ('overlay', 'overlay_autohide') else 0
         border = '1px solid %s' % c.get('border_thin', c.get('mid', '#3a3a3a'))
         if self._style == 'embedded_bevel':
@@ -190,6 +210,62 @@ class ThemeControlBar(QFrame):
             ))
         for btn in self._panel_buttons:
             btn.setStyleSheet(AppStyles.player_button_style())
+
+    def _apply_potplayer_style(self, c, accent):
+        """PotPlayer 扁平紧凑底栏：小图标、无圆角大块、细进度条。"""
+        panel_bg = c.get('player_panel', c.get('window', '#1e1e1e'))
+        text = c.get('player_panel_secondary', c.get('player_panel_text', '#cfcfcf'))
+        self.setStyleSheet(
+            "QFrame#themeControlBar {"
+            f" background-color: {panel_bg}; border: none;"
+            " border-top: 1px solid #303030; border-radius: 0px;"
+            "}"
+        )
+        button_qss = (
+            "QToolButton {"
+            " background: transparent; border: none; border-radius: 3px;"
+            f" color: {text}; padding: 0px; margin: 0px;"
+            "}"
+            "QToolButton:hover { background-color: rgba(255,255,255,0.12); }"
+            "QToolButton:pressed { background-color: rgba(255,255,255,0.22); }"
+            "QToolButton:checked {"
+            f" background-color: {accent}; color: #111111;"
+            "}"
+            "QToolButton:focus { border: none; }"
+        )
+        slider_qss = (
+            "QSlider { background: transparent; }"
+            "QSlider::groove:horizontal {"
+            f" background: {c.get('player_slider_track', '#3a3a3a')};"
+            " height: 3px; border: none; border-radius: 1px;"
+            "}"
+            "QSlider::sub-page:horizontal {"
+            f" background: {accent}; height: 3px; border-radius: 1px;"
+            "}"
+            "QSlider::handle:horizontal {"
+            " background: #e8e8e8; width: 8px; height: 8px;"
+            " margin: -3px 0; border: none; border-radius: 4px;"
+            "}"
+        )
+        label_qss = (
+            "QLabel {"
+            f" color: {text}; font-size: 11px; background: transparent;"
+            " padding: 0px 2px;"
+            "}"
+        )
+        row = getattr(self.window, 'control_row', None)
+        if row is not None:
+            for widget in _iter_widgets(row):
+                if widget not in self._saved_styles:
+                    self._saved_styles[widget] = widget.styleSheet()
+                if isinstance(widget, QToolButton):
+                    widget.setStyleSheet(button_qss)
+                elif isinstance(widget, QSlider):
+                    widget.setStyleSheet(slider_qss)
+                elif isinstance(widget, QLabel):
+                    widget.setStyleSheet(label_qss)
+        for btn in self._panel_buttons:
+            btn.setStyleSheet(button_qss)
 
     # ------------------------------------------------------------------
     def update_info(self):

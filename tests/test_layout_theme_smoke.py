@@ -175,34 +175,35 @@ for theme_id in ('classic', 'potplayer', 'mediacenter', 'minimal',
         assert window.panel_vis.get_visible('epg')
         assert window.panel_vis.get_visible('floating')
     elif theme_id == 'potplayer':
-        # 真正的 PotPlayer 形态：左视频 + 右侧停靠页签侧栏，默认 320px
+        # 真正的 PotPlayer 形态：左视频 + 右侧覆盖式页签侧栏，默认 320px
         assert window.panel_vis.get_visible('playlist')
         assert window.panel_vis.get_visible('epg')
         assert not window.playlist_dock.isVisible()
         assert not window.epg_dock.isVisible()
         assert engine.sidebar_visible()
-        assert engine.control_bar.height() == 46
+        assert engine.control_bar.height() == 38
         assert engine.control_bar._panel_buttons, 'PotPlayer 控制条应有面板按钮'
+        assert engine.control_bar.isVisible(), 'PotPlayer 底栏应常驻显示'
         sidebar = engine._sidebar
         assert sidebar.current_tab == 'playlist'
         assert 240 <= sidebar.width() <= 560, sidebar.width()
         assert sidebar.width() <= window.width() // 2, '侧栏不能占半屏'
-        assert sidebar.mapToGlobal(sidebar.rect().topLeft()).x() > \
-            window.video_host.mapToGlobal(window.video_host.rect().topLeft()).x(), \
-            '视频区应在左侧'
-        # 控制条只贴在视频列下方，不和侧栏共享整窗宽度
-        assert engine._video_column is not None
-        assert engine.control_bar.parent() is engine._video_column
-        assert engine._video_column.parent() is engine._splitter
-        assert sidebar.parent() is engine._splitter
-        # 折叠/展开只动侧栏宽度，控制条仍在
+        # 覆盖层：挂在视频帧上，不参与主布局 splitter
+        assert sidebar.parent() is window.video_frame
+        assert engine._splitter.indexOf(sidebar) < 0
+        # 控制条是视频下方唯一一条，全宽常驻
+        assert engine.control_bar.parent() is window.central_widget
+        # 折叠/展开只动覆盖层，视频区几何与底栏都不变
+        video_before = window.video_frame.geometry().getRect()
         sidebar.set_collapsed(True)
         app.processEvents()
         assert sidebar.collapsed
+        assert sidebar.width() == sidebar.COLLAPSED_WIDTH
         assert count_control_bars() == 1
         sidebar.set_collapsed(False)
         app.processEvents()
         assert not sidebar.collapsed
+        assert window.video_frame.geometry().getRect() == video_before
         assert count_control_bars() == 1
 
         # 深色皮肤覆盖菜单/标题栏/控制条/侧栏，不能残留默认浅色控件
