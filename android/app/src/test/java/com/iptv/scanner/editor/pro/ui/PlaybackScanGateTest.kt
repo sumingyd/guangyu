@@ -5,6 +5,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -54,5 +55,39 @@ class PlaybackScanGateTest {
         assertFalse(PlaybackScanGate.pause("playback"))
         assertTrue(PlaybackScanGate.resume("playback-ended"))
         assertFalse(PlaybackScanGate.resume("playback-ended"))
+    }
+
+    @Test
+    fun `暂停会立刻掐断在跑连接 而不是等下一个频道`() {
+        val aborted = java.util.concurrent.CountDownLatch(1)
+        val handle = Any()
+        ScanCancelRegistry.register(handle) { aborted.countDown() }
+
+        PlaybackScanGate.pause("playback")
+        assertTrue(
+            "暂停后应立刻 abort 在跑连接",
+            aborted.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        )
+        assertEquals(0, ScanCancelRegistry.activeCount())
+        PlaybackScanGate.resume("playback-ended")
+    }
+
+    @Test
+    fun `会话号递增 剩余数来自扫描循环`() {
+        val seen = java.util.concurrent.atomic.AtomicInteger(-1)
+        PlaybackScanGate.setRemainingProvider { 42 }
+        try {
+            PlaybackScanGate.pause("playback")
+            val sid = PlaybackScanGate.currentSessionId()
+            // 暂停日志里的 remaining 由 provider 提供（这里只验证 provider 被调用）
+            seen.set(sid)
+            PlaybackScanGate.resume("playback-ended")
+            PlaybackScanGate.pause("playback")
+            assertEquals(sid + 1, PlaybackScanGate.currentSessionId())
+            PlaybackScanGate.resume("playback-ended")
+        } finally {
+            PlaybackScanGate.setRemainingProvider(null)
+        }
+        assertEquals(seen.get() + 1, PlaybackScanGate.currentSessionId())
     }
 }

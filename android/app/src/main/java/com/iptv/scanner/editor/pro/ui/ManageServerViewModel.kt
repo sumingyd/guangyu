@@ -964,19 +964,32 @@ internal fun AppViewModel.measureHttpLatency(url: String): Int {
         connection.connectTimeout = 3000
         connection.readTimeout = 3000
         connection.requestMethod = "HEAD"
-        connection.connect()
-        val latency = (System.currentTimeMillis() - start).toInt()
-        connection.disconnect()
-        latency
+        // 登记在跑连接：播放暂停时立刻 disconnect，让阻塞中的 connect 立即返回，
+        // 不会把这条 HEAD 会话带到恢复之后
+        ScanCancelRegistry.register(connection) { connection.disconnect() }
+        try {
+            connection.connect()
+            (System.currentTimeMillis() - start).toInt()
+        } finally {
+            ScanCancelRegistry.unregister(connection)
+            try { connection.disconnect() } catch (_: Exception) {}
+        }
     } catch (e: Exception) {
         try {
             val start = System.currentTimeMillis()
             val connection = java.net.URL(url).openConnection()
             connection.connectTimeout = 3000
             connection.readTimeout = 3000
-            connection.getInputStream().use { it.read() }
-            val latency = (System.currentTimeMillis() - start).toInt()
-            latency
+            ScanCancelRegistry.register(connection) {
+                (connection as? java.net.HttpURLConnection)?.disconnect()
+            }
+            try {
+                connection.getInputStream().use { it.read() }
+                (System.currentTimeMillis() - start).toInt()
+            } finally {
+                ScanCancelRegistry.unregister(connection)
+                try { (connection as? java.net.HttpURLConnection)?.disconnect() } catch (_: Exception) {}
+            }
         } catch (e2: Exception) { -1 }
     } finally {
         com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.close("latency", url)
@@ -988,6 +1001,8 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
     thumbnailJob = viewModelScope.launch {
         _thumbnailGenProgress.value = Pair(0, channelsToFetch.size)
         var done = 0
+        PlaybackScanGate.setRemainingProvider { channelsToFetch.size - done }
+        try {
         for (ch in channelsToFetch) {
             if (!isActive) break
             // 播放会话期间整体挂起（含起播阶段）：媒体信息与延迟探测共用这个循环，
@@ -995,7 +1010,10 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
             if (PlaybackScanGate.isPaused()) {
                 PlaybackScanGate.awaitResume()
                 if (!isActive) break
-                TraceLog.event("scan", "后台扫描恢复 remaining=${channelsToFetch.size - done}")
+                TraceLog.event(
+                    "scan",
+                    "后台扫描恢复 remaining=${channelsToFetch.size - done} sid=${PlaybackScanGate.currentSessionId()}"
+                )
             }
             // 正在播放/正在起播的同一 URL 不再单独拉流：MMR 会另开一条 HTTP（FCC）连接，
             // 与 mpv 播放抢单播配额（现场代理日志出现同秒多条 Init complete）。
@@ -1027,6 +1045,8 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
                     val retriever = MediaMetadataRetriever()
                     try {
                         com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.open("mediainfo", ch.url)
+                        // 登记在跑连接：播放暂停时立刻掐断，不等这条自然结束
+                        ScanCancelRegistry.register(retriever) { retriever.release() }
                         retriever.setDataSource(ch.url, HashMap<String, String>())
                         val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                         val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
@@ -1056,6 +1076,7 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
                         when (proto) { "http" -> parts.add("HTTP"); "https" -> parts.add("HTTPS"); "rtsp" -> parts.add("RTSP"); "udp" -> parts.add("UDP"); "rtp" -> parts.add("RTP") }
                         parts.joinToString(" ")
                     } catch (e: Exception) { "" } finally {
+                        ScanCancelRegistry.unregister(retriever)
                         try { retriever.release() } catch (_: Exception) {}
                         com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.close("mediainfo", ch.url)
                     }
@@ -1071,6 +1092,9 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
         }
         _thumbnailGenProgress.value = null
         Log.i(AppViewModel.TAG, "fetchMediaInfoForAll: done, $done/${channelsToFetch.size}")
+        } finally {
+            PlaybackScanGate.setRemainingProvider(null)
+        }
     }
 }
 

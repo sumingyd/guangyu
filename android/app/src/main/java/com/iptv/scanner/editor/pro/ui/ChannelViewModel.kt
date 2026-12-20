@@ -1493,6 +1493,9 @@ private fun AppViewModel.startThumbnailGeneration(
         val thumbDir = java.io.File(app.cacheDir, "thumbnails")
         thumbDir.mkdirs()
         var done = 0
+        // 暂停日志里的 remaining 由这里提供，便于与恢复时的 remaining 逐次对齐
+        PlaybackScanGate.setRemainingProvider { missing.size - done }
+        try {
         for (ch in missing) {
             if (!isActive) break
             // 播放会话期间整体挂起（含起播阶段）：只是挂起协程，不阻塞线程；
@@ -1500,7 +1503,10 @@ private fun AppViewModel.startThumbnailGeneration(
             if (PlaybackScanGate.isPaused()) {
                 PlaybackScanGate.awaitResume()
                 if (!isActive) break
-                TraceLog.event("scan", "后台扫描恢复 remaining=${missing.size - done}")
+                TraceLog.event(
+                    "scan",
+                    "后台扫描恢复 remaining=${missing.size - done} sid=${PlaybackScanGate.currentSessionId()}"
+                )
             }
             // 当前正在播放/正在起播的频道用 mpv 截图（captureChannelThumbnail），不再用 MMR 另开连接。
             // 起播阶段（尚未 FILE_LOADED）也必须跳过：此时 mpv 正在建立 FCC 连接，
@@ -1523,12 +1529,15 @@ private fun AppViewModel.startThumbnailGeneration(
                     val retriever = MediaMetadataRetriever()
                     try {
                         com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.open("thumb", ch.url)
+                        // 登记在跑连接：播放暂停时要立刻掐断，而不是等这条自然结束
+                        ScanCancelRegistry.register(retriever) { retriever.release() }
                         retriever.setDataSource(ch.url, HashMap<String, String>())
                         retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     } catch (e: Exception) {
                         Log.w(AppViewModel.TAG, "generateMissingThumbnails: failed for ${ch.name}: ${e.message}")
                         null
                     } finally {
+                        ScanCancelRegistry.unregister(retriever)
                         try { retriever.release() } catch (_: Exception) {}
                         com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.close("thumb", ch.url)
                     }
@@ -1546,10 +1555,17 @@ private fun AppViewModel.startThumbnailGeneration(
                         put(ch.url, thumbFile.absolutePath)
                     }
                 }
+                // 抓帧被暂停掐断后不要再马上开第二条连接拿媒体信息：
+                // 先回到闸门挂起，等播放结束再继续这一项
+                if (PlaybackScanGate.isPaused()) {
+                    PlaybackScanGate.awaitResume()
+                    if (!isActive) break
+                }
                 // 获取媒体信息
                 val mediaInfo = withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val retriever = MediaMetadataRetriever()
                     try {
+                        ScanCancelRegistry.register(retriever) { retriever.release() }
                         retriever.setDataSource(ch.url, HashMap<String, String>())
                         val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                         val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
@@ -1583,6 +1599,7 @@ private fun AppViewModel.startThumbnailGeneration(
                         when (proto) { "http" -> parts.add("HTTP"); "https" -> parts.add("HTTPS"); "rtsp" -> parts.add("RTSP"); "udp" -> parts.add("UDP"); "rtp" -> parts.add("RTP") }
                         parts.joinToString(" ")
                     } catch (e: Exception) { "" } finally {
+                        ScanCancelRegistry.unregister(retriever)
                         try { retriever.release() } catch (_: Exception) {}
                     }
                 }
@@ -1599,6 +1616,9 @@ private fun AppViewModel.startThumbnailGeneration(
         }
         _thumbnailGenProgress.value = null
         Log.i(AppViewModel.TAG, "generateMissingThumbnails: batch done, $done/${missing.size}")
+        } finally {
+            PlaybackScanGate.setRemainingProvider(null)
+        }
     }
 }
 

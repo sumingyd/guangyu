@@ -27,8 +27,20 @@ internal object PlaybackScanGate {
 
     private val pausedState = MutableStateFlow(false)
 
+    /** 暂停会话编号：pause 自增，供 pause/resume 两条日志逐次对齐 */
+    @Volatile private var sessionId: Int = 0
+
+    /** 当前扫描任务的剩余数量提供者（由扫描循环注册，暂停日志用） */
+    @Volatile private var remainingProvider: (() -> Int)? = null
+
     /** 当前是否处于播放会话（后台扫描应挂起） */
     fun isPaused(): Boolean = pausedState.value
+
+    fun currentSessionId(): Int = sessionId
+
+    fun setRemainingProvider(provider: (() -> Int)?) {
+        remainingProvider = provider
+    }
 
     /**
      * 进入播放会话。重复调用只记一次日志。
@@ -37,7 +49,19 @@ internal object PlaybackScanGate {
     fun pause(reason: String): Boolean {
         if (pausedState.value) return false
         pausedState.value = true
-        TraceLog.event("scan", "后台扫描暂停 reason=$reason")
+        sessionId++
+        val remaining = try {
+            remainingProvider?.invoke() ?: -1
+        } catch (_: Throwable) {
+            -1
+        }
+        TraceLog.event("scan", "后台扫描暂停 reason=$reason remaining=$remaining sid=$sessionId")
+        // 掐断正在跑的 MMR/HEAD：只挂起不中断的话，暂停瞬间那条会话会一直跑到
+        // 自然结束（现场 2s），恢复后又立刻重建。放到一次性 daemon 线程执行，
+        // 避免在调用方（可能是主线程）上做 release/disconnect。
+        Thread({
+            ScanCancelRegistry.abortAll()
+        }, "scan-abort").apply { isDaemon = true }.start()
         return true
     }
 
@@ -48,9 +72,9 @@ internal object PlaybackScanGate {
     fun resume(reason: String): Boolean {
         if (!pausedState.value) return false
         pausedState.value = false
-        // 与 [pause] 配对；remaining 由扫描循环在真正继续时补一条，
+        // 与 [pause] 配对；remaining 由扫描循环在真正继续时补一条带 sid 的记录，
         // 没有存活的扫描任务时这里就是唯一一条恢复记录。
-        TraceLog.event("scan", "后台扫描恢复信号 reason=$reason")
+        TraceLog.event("scan", "后台扫描恢复信号 reason=$reason sid=$sessionId")
         return true
     }
 

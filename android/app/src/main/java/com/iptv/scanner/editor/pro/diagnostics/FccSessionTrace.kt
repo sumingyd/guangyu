@@ -63,7 +63,7 @@ object FccSessionTrace {
         val perSource = activeBySource.getOrPut(source) { AtomicInteger() }.incrementAndGet()
         TraceLog.event(
             "fcc",
-            "FCC 会话开始 source=$source active=$total sourceActive=$perSource",
+            "FCC 会话开始 source=$source active=$total(全部来源) sourceActive=$perSource",
             url
         )
     }
@@ -88,7 +88,7 @@ object FccSessionTrace {
         val total = decrement(source)
         TraceLog.event(
             "fcc",
-            "FCC 会话结束 source=$source active=$total sourceActive=${perSource(source)}",
+            "FCC 会话结束 source=$source active=$total(全部来源) sourceActive=${perSource(source)}",
             url
         )
     }
@@ -105,7 +105,7 @@ object FccSessionTrace {
         val total = decrement(SOURCE_PLAYER)
         TraceLog.event(
             "fcc",
-            "FCC 会话结束 source=player reason=$reason active=$total",
+            "FCC 会话结束 source=player reason=$reason active=$total(全部来源)",
             cur
         )
     }
