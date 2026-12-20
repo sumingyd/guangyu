@@ -1058,15 +1058,25 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     private var stallWatchLastLogAt: Long = 0L
     private var stallWatchStartedAt = 0L
 
-    // 冻结判定快照：全部由 mpv 事件线程在 onProperty 里写入，看门狗只读这些字段，
+    // 冻结判定快照：由 mpv-probe 线程采样写入（见 stallSample），看门狗只读这些字段，
     // 绝不在检测线程调 getProperty（核心死锁时那会把看门狗自己一起卡死）。
+    //
+    // 为什么不只靠事件推送：3744d77 现场日志里 `estimated-frame-number` 的变化事件
+    // 在这台设备/这版 libmpv 上根本不产生——每次 4K 起播 7.7s 后就误报「帧事件停止」，
+    // 而画面其实在走。所以改成「probe 线程定时读属性更新快照 + 看门狗只读快照」。
     @Volatile private var snapFrameAt = 0L          // 帧计数最后一次变化的时刻
+    @Volatile private var snapFrameValue = -1L
     @Volatile private var snapTimePosAt = 0L        // time-pos 最后一次变化的时刻
     @Volatile private var snapTimePos = 0.0
     @Volatile private var snapCacheAt = 0L          // 队列末尾时间戳最后一次变化的时刻
     @Volatile private var snapCacheTime = 0.0
     @Volatile private var snapCacheDuration = 0.0
     @Volatile private var snapCacheIdle = false
+    @Volatile private var snapSampledAt = 0L        // 最近一次采样完成的时刻
+    @Volatile private var snapSampleCost = 0L       // 最近一次采样耗时（ms）
+
+    /** 采样任务（跑在 mpv-probe 线程，每 2s 一次） */
+    private var stallSampleRunnable: Runnable? = null
 
     private val stallWatchExecutor: java.util.concurrent.ScheduledThreadPoolExecutor =
         java.util.concurrent.ScheduledThreadPoolExecutor(1) { runnable ->
@@ -1082,7 +1092,22 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         snapFrameAt = now
         snapTimePosAt = now
         snapCacheAt = now
+        snapSampledAt = now
+        snapFrameValue = -1L
         stallWatchLastLogAt = 0L
+        // 采样在 mpv-probe 线程：心跳属性不产生变化事件（见快照字段注释），
+        // 只能主动读；检测线程（mpv-watch）仍然只读快照。
+        val sampler = object : Runnable {
+            override fun run() {
+                try {
+                    stallSample()
+                } catch (_: Throwable) {
+                }
+                if (stallSampleRunnable === this) probeHandler.postDelayed(this, STALL_SAMPLE_INTERVAL_MS)
+            }
+        }
+        stallSampleRunnable = sampler
+        probeHandler.postDelayed(sampler, STALL_SAMPLE_INTERVAL_MS)
         stallWatchFuture = stallWatchExecutor.scheduleWithFixedDelay(
             { try { stallWatchTick() } catch (_: Throwable) { } },
             2000L,
@@ -1094,6 +1119,43 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     private fun stopStallWatch() {
         stallWatchFuture?.cancel(false)
         stallWatchFuture = null
+        val sampler = stallSampleRunnable
+        stallSampleRunnable = null
+        if (sampler != null) probeHandler.removeCallbacks(sampler)
+    }
+
+    /**
+     * 采样一次，只在 mpv-probe 线程执行。
+     *
+     * 读到的值写进内存快照，供 [stallWatchTick] 判定。核心死锁时这里会卡住，
+     * 表现是 `采样=Xms前` 越来越大——这本身就是「核心锁被 native 长期持有」的证据，
+     * 但卡住的是 probe 线程，不会拖累看门狗与主线程。
+     */
+    private fun stallSample() {
+        if (mpvView == null || !_fileLoaded.value) return
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val frames = try { MPVLib.getPropertyInt("estimated-frame-number") } catch (_: Throwable) { null }
+        val pos = try { MPVLib.getPropertyDouble("time-pos") } catch (_: Throwable) { null }
+        val cacheTime = try { MPVLib.getPropertyDouble("demuxer-cache-time") } catch (_: Throwable) { null }
+        val cacheDur = try { MPVLib.getPropertyDouble("demuxer-cache-duration") } catch (_: Throwable) { null }
+        val cacheIdle = try { MPVLib.getPropertyBoolean("demuxer-cache-idle") } catch (_: Throwable) { null }
+        val now = android.os.SystemClock.elapsedRealtime()
+        snapSampleCost = now - t0
+        snapSampledAt = now
+        if (frames != null && frames.toLong() != snapFrameValue) {
+            snapFrameValue = frames.toLong()
+            snapFrameAt = now
+        }
+        if (pos != null && pos != snapTimePos) {
+            snapTimePos = pos
+            snapTimePosAt = now
+        }
+        if (cacheTime != null && cacheTime != snapCacheTime) {
+            snapCacheTime = cacheTime
+            snapCacheAt = now
+        }
+        if (cacheDur != null) snapCacheDuration = cacheDur
+        if (cacheIdle != null) snapCacheIdle = cacheIdle
     }
 
     /**
@@ -1144,6 +1206,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 "time-pos=${fmt1(snapTimePos)}(${sinceTimePos}ms 未变) " +
                 "缓存=${fmt1(snapCacheDuration)}s cache-time=${fmt1(snapCacheTime)}(${sinceCache}ms 未变) " +
                 "cache-idle=$snapCacheIdle " +
+                "采样=${now - snapSampledAt}ms前(耗时${snapSampleCost}ms) " +
                 "mpv-io=${busy?.let { "${it.first} 已执行 ${it.second}ms" } ?: "idle"} " +
                 "自起播=${now - stallWatchStartedAt}ms gen=$stallWatchGen"
         )
@@ -2485,6 +2548,9 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
 
         /** 队列缓冲低于该秒数且长时间不更新，判定为「队列空」而不是解码停 */
         private const val QUEUE_EMPTY_CACHE_SECONDS = 0.5
+
+        /** 冻结判定采样间隔（跑在 mpv-probe 线程，主动读属性更新快照） */
+        private const val STALL_SAMPLE_INTERVAL_MS = 2_000L
 
         // 1.5s VO 健康 / 2s 只有音频轨 / 3s 首帧 / 4s VO 弱判定 / 6s 4K 复用 / 8s 终态
         // 的阈值与顺序见 PlaybackWatchdogLadder，这里不再各自维护延时常量。
