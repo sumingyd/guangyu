@@ -378,6 +378,9 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
 
         instanceState.nativeInstanceAlive = true
         instanceState.nativeInstanceCreated = true
+        // 新核心实例已就绪：上一次会话的「核心已废弃」不再适用，
+        // 否则重建后的 Surface 会被误跳过 attach（黑屏）。
+        coreAbandoned = false
 
         holder.setFormat(PixelFormat.RGBA_8888)
         holder.addCallback(this)
@@ -417,7 +420,10 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             return
         }
         // 保存当前播放路径，供新 MPVView 恢复播放（旋转时 AndroidView 可能被销毁重建）
-        val currentPath = try { MPVLib.getPropertyString("path") } catch (_: Exception) { null }
+        // 核心已废弃时不读：getPropertyString 会抢核心锁，主线程上就是 ANR
+        val currentPath = if (coreAbandoned) null else {
+            try { MPVLib.getPropertyString("path") } catch (_: Exception) { null }
+        }
         if (!currentPath.isNullOrEmpty()) {
             instanceState.savedPlaybackPath = currentPath
             Log.i(TAG, "destroy: saved playback path=$currentPath")
@@ -438,8 +444,9 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
                 }
             }
             try {
-                // 只 detach 一次：surfaceDestroyed 可能已经 detach 过
-                if (surfaceAttached) {
+                // 只 detach 一次：surfaceDestroyed 可能已经 detach 过；
+                // 核心已废弃时跳过，否则主线程会等一把永远不放的核心锁（ANR）
+                if (surfaceAttached && !coreAbandoned) {
                     MPVLib.detachSurface()
                     surfaceAttached = false
                 }
@@ -487,6 +494,10 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
      * 调用后需重新 loadfile 触发新 VO 渲染。
      */
     override fun reattachSurfaceWithVo(vo: String) {
+        if (coreAbandoned) {
+            Log.w(TAG, "reattachSurfaceWithVo: 核心已废弃，跳过（避免主线程等死锁）")
+            return
+        }
         voInUse = vo
         Log.i(TAG, "reattachSurfaceWithVo: switching to vo=$vo")
         try {
@@ -667,6 +678,13 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             Log.w(TAG, "surfaceCreated: skipped, instanceState.nativeInstanceCreated=$instanceState.nativeInstanceCreated, instanceState.nativeInstanceAlive=$instanceState.nativeInstanceAlive")
             return
         }
+        if (coreAbandoned) {
+            // 核心已死锁：attachSurface / VO 属性全都要抢核心锁，在主线程上就是 ANR。
+            // 这里直接放弃绑定（核心本来也出不了画），等进程重开或核心重建。
+            Log.w(TAG, "surfaceCreated: 核心已废弃，跳过 attachSurface 与 VO 建立")
+            TraceLog.warn("render", "surfaceCreated 跳过 attachSurface：mpv 核心已废弃（避免 ANR）")
+            return
+        }
         Log.i(TAG, "surfaceCreated: attaching surface (vo=$voInUse)")
         try {
             MPVLib.attachSurface(holder.surface)
@@ -703,6 +721,12 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (width <= 0 || height <= 0) {
             Log.w(TAG, "surfaceChanged: invalid size ${width}x$height, VO state unchanged")
+            return
+        }
+        if (coreAbandoned) {
+            // 现场（21:00:27）主线程卡在 MPVLib.setPropertyString 5.2s：
+            // 废弃后换台仍会走到这里，尺寸写入要抢核心锁。核心已死就不再写。
+            Log.w(TAG, "surfaceChanged: 核心已废弃，跳过 android-surface-size 写入（避免 ANR）")
             return
         }
         val size = "${width}x$height"
@@ -753,6 +777,10 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
      * 确保视频帧正确输出到新 Surface（与 MPVTextureView 行为对齐）。
      */
     private fun loadPendingPathAfterSurface() {
+        if (coreAbandoned) {
+            Log.w(TAG, "loadPendingPathAfterSurface: 核心已废弃，跳过 loadfile（避免主线程等死锁）")
+            return
+        }
         if (filePath != null) {
             Log.i(TAG, "surfaceCreated: 播放缓存的 filePath=$filePath")
             MPVLib.command(arrayOf("loadfile", filePath as String))
