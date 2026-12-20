@@ -34,12 +34,29 @@ internal interface MpvTaskScheduler {
  * 下一份现场日志据此抓漏网调用。
  */
 internal class MpvIo(
-    private val scheduler: MpvTaskScheduler,
+    @Volatile
+    private var scheduler: MpvTaskScheduler,
     private val mainThreadProbe: () -> Boolean = { false },
     private val violationSink: (String) -> Unit = {},
     private val stallSink: (String) -> Unit = {},
     private val guardEnabled: Boolean = false,
 ) {
+    private val swapCount = AtomicInteger()
+
+    /**
+     * 核心死锁时换一条干净的 mpv-io 线程。
+     *
+     * 死锁的 JNI 调用无法取消，旧线程会永久阻塞；因此最多换 [maxSwaps] 次
+     * （默认 1 次），避免无限拉起新线程/泄漏旧实例。换线程后新任务不再排在
+     * 死锁任务后面，但共享的 mpv 核心仍可能是死锁的 —— 由调用方标记核心不可用。
+     */
+    fun replaceScheduler(next: MpvTaskScheduler, maxSwaps: Int = 1): Boolean {
+        if (swapCount.get() >= maxSwaps) return false
+        swapCount.incrementAndGet()
+        scheduler = next
+        return true
+    }
+
     private val violationTotal = AtomicInteger()
     private val violationPerApi = ConcurrentHashMap<String, AtomicInteger>()
 
@@ -223,7 +240,7 @@ internal class MpvIo(
         /** 卡死日志重复间隔，避免刷屏 */
         private const val STALL_LOG_INTERVAL_NANOS = 5_000_000_000L
 
-        private val productionScheduler = object : MpvTaskScheduler {
+        private fun newProductionScheduler(): MpvTaskScheduler = object : MpvTaskScheduler {
             private val executor: ScheduledExecutorService =
                 ScheduledThreadPoolExecutor(1) { runnable ->
                     Thread(runnable, "mpv-io").apply { isDaemon = true }
@@ -252,12 +269,25 @@ internal class MpvIo(
         }
 
         val shared = MpvIo(
-            scheduler = productionScheduler,
+            scheduler = newProductionScheduler(),
             mainThreadProbe = ::defaultMainThreadProbe,
             violationSink = ::defaultViolationSink,
             stallSink = ::defaultStallSink,
             guardEnabled = BuildConfig.DIAG_ENABLED,
         )
+
+        /**
+         * 重置 mpv-io 执行器（只换队列，不动 mpv 核心）。
+         * @return false 表示已经换过，不再重复拉起线程
+         */
+        fun resetExecutor(reason: String): Boolean {
+            val ok = shared.replaceScheduler(newProductionScheduler())
+            TraceLog.error(
+                "playback",
+                "mpv-io 执行器重置 ok=$ok reason=$reason（旧线程永久阻塞，最多重置一次）"
+            )
+            return ok
+        }
 
         private val watchdogThread = Thread({
             while (true) {

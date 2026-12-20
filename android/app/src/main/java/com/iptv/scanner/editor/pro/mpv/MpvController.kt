@@ -1726,11 +1726,37 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         }
     }
 
+    /**
+     * 停止播放超时后的「会话废弃」标记。
+     *
+     * 死锁在 native 里，Java 侧无法解锁；为避免后续 loadfile 再排到死锁任务后
+     * 造成无限等待，这里把核心整体判为不可用（与 isCoreDead 同义），
+     * 由上层提示用户重开应用，而不是继续假装还能播。
+     */
+    @Volatile
+    private var sessionAbandoned: Boolean = false
+
     /** mpv 核心是否已终止（进程内不可恢复） */
-    override fun isCoreDead(): Boolean = mpvView?.isCoreDead == true
+    override fun isCoreDead(): Boolean = sessionAbandoned || mpvView?.isCoreDead == true
 
     /** 向界面暴露「播放器核心不可用」（转成播放错误，由上层提示/降级） */
     override fun notifyPlaybackUnavailable() {
+        postOnUiThread { onFileError?.invoke() }
+    }
+
+    /**
+     * 停止超时：执行器已重置、核心已判死。
+     * 立刻把门面状态收敛到「已停止」，让 UI 不再等待，并走既有的播放错误通道提示。
+     */
+    override fun onPlaybackSessionAbandoned() {
+        if (sessionAbandoned) return
+        sessionAbandoned = true
+        _fileLoaded.value = false
+        TraceLog.error(
+            "playback",
+            "[stop-timeout] 播放会话已废弃：核心标记不可用，后续起播将直接报错" +
+                "（native 锁无法从 Java 释放，需重开应用才能恢复）"
+        )
         postOnUiThread { onFileError?.invoke() }
     }
 

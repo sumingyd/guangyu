@@ -183,13 +183,44 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         }
     }
 
+    /**
+     * 停止播放 —— 不再等待可能已经死锁的 mpv 核心。
+     *
+     * 现场（北京卫视-4K）：核心卡死后点「停止播放」，`view-stop` 在 mpv-io 上
+     * 阻塞 283s 不返回，再点一次就把主线程拖住 4.6s 弹 ANR。
+     * 因此：
+     * 1) 调用方（UI）立即返回，不等 mpv；
+     * 2) stop 仍投递到 mpv-io，但用独立 daemon 线程做超时回收；
+     * 3) 超时后重置 mpv-io 执行器并把核心标记为不可用，后续起播直接报错，
+     *    不会再排到死锁任务后面（执行器最多重置一次，避免无限泄漏线程）。
+     */
     fun stop() {
         // 停止播放时清理切换标志，否则下次换台失败时错误会被永久抑制
         clearSwitchingState()
         clearPendingLoadUrl()
-        host.postOnUiThread {
-            host.getMpvView()?.stop()
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        MpvIo.enqueue("view-stop") {
+            try {
+                host.getMpvView()?.stop()
+            } finally {
+                finished.set(true)
+            }
         }
+        Thread({
+            try {
+                Thread.sleep(STOP_DEADLINE_MS)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            if (finished.get()) return@Thread
+            TraceLog.error(
+                "playback",
+                "[stop-timeout] 停止播放超时 ${STOP_DEADLINE_MS}ms 未返回，" +
+                    "判定 mpv 核心死锁，废弃当前播放会话"
+            )
+            MpvIo.resetExecutor("stop-timeout")
+            host.onPlaybackSessionAbandoned()
+        }, "mpv-stop-reaper").apply { isDaemon = true }.start()
     }
 
     fun togglePause() = MpvIo.enqueue { MpvIo.command(arrayOf("cycle", "pause")) }
@@ -660,5 +691,13 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
 
     companion object {
         private const val TAG = "MpvController"
+
+        /**
+         * 停止播放的回收期限。
+         *
+         * 正常停止（含 4K 起播中）实测几十毫秒内返回；核心死锁时永远不返回。
+         * 1500ms 足够覆盖正常情况，又远小于 ANR 的 5s，给 UI 留出恢复空间。
+         */
+        private const val STOP_DEADLINE_MS = 1500L
     }
 }

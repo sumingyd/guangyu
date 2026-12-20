@@ -43,20 +43,17 @@ class BaseMPVViewDelegate(
     }
 
     /**
-     * 停止播放。
+     * 停止播放（同步 JNI）。
      *
-     * `MPVLib.command` 是同步 JNI：坏流把 demuxer 卡住时，stop 会在主线程
-     * 等 mpv 核心锁 5s+，现场表现为「画面定格后一退播放页就 ANR」。
-     * 统一投递到 mpv-io 串行执行器，与后续 loadfile 保持先后顺序。
+     * **只能由 mpv-io 线程调用**：核心死锁时这里会永久阻塞，
+     * 由 MpvPlaybackController 的超时回收器负责放弃等待。
      */
     fun stop() {
         if (!instanceState.nativeInstanceCreated || !instanceState.nativeInstanceAlive) return
-        MpvIo.enqueue("view-stop") {
-            try {
-                MPVLib.command(arrayOf("stop"))
-            } catch (e: Throwable) {
-                Log.w(TAG, "stop failed: ${e.message}")
-            }
+        try {
+            MPVLib.command(arrayOf("stop"))
+        } catch (e: Throwable) {
+            Log.w(TAG, "stop failed: ${e.message}")
         }
     }
 

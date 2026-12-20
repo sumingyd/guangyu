@@ -40,4 +40,12 @@ interface MpvControllerHost {
 
     /** 当前换台代次，仅用于把滤镜校验/loadfile 日志与具体换台关联 */
     fun currentSwitchGeneration(): Long
+
+    /**
+     * 停止播放超时（核心死锁）后的会话废弃回调。
+     *
+     * 调用时执行器已被重置、核心被标记不可用，门面需要立刻把播放状态
+     * 收敛到「已停止」并通知 UI，避免界面继续等待一个永不返回的实例。
+     */
+    fun onPlaybackSessionAbandoned()
 }
