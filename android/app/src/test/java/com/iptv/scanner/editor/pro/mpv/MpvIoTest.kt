@@ -4,6 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.ArrayDeque
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * mpv-io 串行执行器：顺序、代次丢弃、连续换台只执行最新、延迟复查与主线程守卫。
@@ -87,7 +90,7 @@ class MpvIoTest {
         var currentGen = 2L
         val ran = mutableListOf<Long>()
 
-        io.submit(1L, { currentGen }) { ran.add(1L) }
+        io.submit("t1", 1L, { currentGen }) { ran.add(1L) }
         currentGen = 3L
         scheduler.runPending()
 
@@ -101,9 +104,9 @@ class MpvIoTest {
         val currentGen = 3L
         val ran = mutableListOf<Long>()
 
-        io.submit(1L, { currentGen }) { ran.add(1L) }
-        io.submit(2L, { currentGen }) { ran.add(2L) }
-        io.submit(3L, { currentGen }) { ran.add(3L) }
+        io.submit("t1", 1L, { currentGen }) { ran.add(1L) }
+        io.submit("t2", 2L, { currentGen }) { ran.add(2L) }
+        io.submit("t3", 3L, { currentGen }) { ran.add(3L) }
         scheduler.runPending()
 
         assertEquals(listOf(3L), ran)
@@ -116,8 +119,8 @@ class MpvIoTest {
         var currentGen = 5L
         val ran = mutableListOf<String>()
 
-        io.schedule(1500, 5L, { currentGen }) { ran.add("retry") }
-        io.schedule(1500, 4L, { currentGen }) { ran.add("stale-retry") }
+        io.schedule(1500, "retry", 5L, { currentGen }) { ran.add("retry") }
+        io.schedule(1500, "stale", 4L, { currentGen }) { ran.add("stale-retry") }
         scheduler.advance(1499)
         assertEquals(emptyList<String>(), ran)
 
@@ -138,6 +141,39 @@ class MpvIoTest {
         scheduler.runPending()
 
         assertEquals(listOf("before", "after"), order)
+    }
+
+    @Test
+    fun `mpv-io 任务超时可被卡死看门狗记录`() {
+        val stalls = mutableListOf<String>()
+        val executor = Executors.newSingleThreadScheduledExecutor()
+        val scheduler = object : MpvTaskScheduler {
+            override fun execute(task: Runnable) = executor.execute(task)
+            override fun schedule(delayMs: Long, task: Runnable) {
+                executor.schedule(task, delayMs, TimeUnit.MILLISECONDS)
+            }
+        }
+        val io = MpvIo(
+            scheduler = scheduler,
+            stallSink = { stalls.add(it) },
+            guardEnabled = false,
+        )
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            io.submit("loadfile gen=9", null, null) {
+                started.countDown()
+                release.await()
+            }
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            Thread.sleep(5)
+            io.checkStall(thresholdMs = 0)
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+        assertEquals(1, stalls.size)
+        assertTrue(stalls[0].startsWith("[mpv-io-stall] task=loadfile gen=9"))
     }
 
     @Test

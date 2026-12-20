@@ -208,8 +208,8 @@ class MpvFilterController(private val host: MpvControllerHost) {
     }
 
     /** 投递到 mpv-io；view 已摘除时直接丢弃，避免对未初始化的 mpv 发命令。 */
-    private fun io(block: () -> Unit) {
-        MpvIo.enqueue {
+    private fun io(name: String = "filter", block: () -> Unit) {
+        MpvIo.enqueue(name) {
             if (host.getMpvView() == null) return@enqueue
             block()
         }
@@ -227,7 +227,7 @@ class MpvFilterController(private val host: MpvControllerHost) {
         logCheck("filter verify", check, startedAt)
         host.postOnUiThread { host.notifyFilterApplyChecked(check) }
         if (requested && check.status == FilterApplyStatus.UNKNOWN) {
-            MpvIo.schedule(VERIFY_RETRY_MS, null, null) {
+            MpvIo.schedule(VERIFY_RETRY_MS, "filter-verify-retry $label", null, null) {
                 if (verifyGenerations[label] != generation) return@schedule
                 if (host.getMpvView() == null) return@schedule
                 val retryStart = SystemClock.elapsedRealtime()

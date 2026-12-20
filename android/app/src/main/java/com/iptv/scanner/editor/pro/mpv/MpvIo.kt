@@ -37,10 +37,47 @@ internal class MpvIo(
     private val scheduler: MpvTaskScheduler,
     private val mainThreadProbe: () -> Boolean = { false },
     private val violationSink: (String) -> Unit = {},
+    private val stallSink: (String) -> Unit = {},
     private val guardEnabled: Boolean = false,
 ) {
     private val violationTotal = AtomicInteger()
     private val violationPerApi = ConcurrentHashMap<String, AtomicInteger>()
+
+    /** 当前正在执行的 mpv 任务名/起始时刻（System.nanoTime），供卡死看门狗采样 */
+    @Volatile
+    private var runningTask: String? = null
+
+    @Volatile
+    private var runningSinceNanos: Long = 0L
+
+    @Volatile
+    private var lastStallLogNanos: Long = 0L
+
+    /** 是否有任务正在执行以及已执行多久（毫秒）；空闲返回 null。 */
+    fun runningTaskInfo(): Pair<String, Long>? {
+        val task = runningTask ?: return null
+        val since = runningSinceNanos
+        if (since <= 0L) return null
+        val elapsedMs = (System.nanoTime() - since) / 1_000_000
+        return task to elapsedMs
+    }
+
+    /**
+     * mpv-io 卡死看门狗：同步 JNI 没有超时，核心锁被 native 侧长期持有时
+     * 整个播放链会永久排队（界面还活着但没有新 loadfile）。这里只记录不恢复，
+     * 供现场日志确认「卡在哪个任务、已经多久」。
+     */
+    fun checkStall(thresholdMs: Long = STALL_THRESHOLD_MS) {
+        val info = runningTaskInfo() ?: return
+        if (info.second < thresholdMs) return
+        val now = System.nanoTime()
+        if (lastStallLogNanos != 0L && (now - lastStallLogNanos) < STALL_LOG_INTERVAL_NANOS) return
+        lastStallLogNanos = now
+        stallSink(
+            "[mpv-io-stall] task=${info.first} 已阻塞=${info.second}ms " +
+                "thread=${Thread.currentThread().name}"
+        )
+    }
 
     fun isOnMainThread(): Boolean = try {
         mainThreadProbe()
@@ -72,24 +109,43 @@ internal class MpvIo(
     }
 
     /** 无代次语义的投递（滤镜、音量、字幕等）。 */
-    fun enqueue(block: () -> Unit) = submit(null, null, block)
+    fun enqueue(name: String = "task", block: () -> Unit) = submit(name, null, null, block)
 
     /**
      * 投递到 mpv-io。带 [gen] + [currentGen] 时，执行前再校验一次代次，
      * 已被更新换台取代的任务直接丢弃（与原来的 pre-load 队列语义一致）。
+     *
+     * @param name 任务名，卡死看门狗会把它写进 [mpv-io-stall]
      */
-    fun submit(gen: Long?, currentGen: (() -> Long)?, block: () -> Unit) {
+    fun submit(name: String, gen: Long?, currentGen: (() -> Long)?, block: () -> Unit) {
         scheduler.execute {
             if (gen != null && currentGen != null && currentGen() != gen) return@execute
-            runGuarded(block)
+            runTask(name, block)
         }
     }
 
     /** 延迟投递（滤镜 1.5s 复查等），仍在 mpv-io 线程上按到期顺序执行。 */
-    fun schedule(delayMs: Long, gen: Long?, currentGen: (() -> Long)?, block: () -> Unit) {
+    fun schedule(
+        delayMs: Long,
+        name: String = "delayed",
+        gen: Long? = null,
+        currentGen: (() -> Long)? = null,
+        block: () -> Unit,
+    ) {
         scheduler.schedule(delayMs) {
             if (gen != null && currentGen != null && currentGen() != gen) return@schedule
+            runTask(name, block)
+        }
+    }
+
+    private fun runTask(name: String, block: () -> Unit) {
+        runningTask = name
+        runningSinceNanos = System.nanoTime()
+        try {
             runGuarded(block)
+        } finally {
+            runningTask = null
+            runningSinceNanos = 0L
         }
     }
 
@@ -161,6 +217,12 @@ internal class MpvIo(
         private const val MAX_PER_API = 3
         private const val MAX_STACK_FRAMES = 14
 
+        /** 单条 mpv 任务超过该时长记为卡死（同步 JNI 无超时，只能观测） */
+        private const val STALL_THRESHOLD_MS = 3000L
+
+        /** 卡死日志重复间隔，避免刷屏 */
+        private const val STALL_LOG_INTERVAL_NANOS = 5_000_000_000L
+
         private val productionScheduler = object : MpvTaskScheduler {
             private val executor: ScheduledExecutorService =
                 ScheduledThreadPoolExecutor(1) { runnable ->
@@ -181,23 +243,53 @@ internal class MpvIo(
 
         private fun defaultViolationSink(text: String) {
             Log.w(TAG, text)
-            TraceLog.warn("mpv-main-violation", text)
+            TraceLog.warn("playback", text)
+        }
+
+        private fun defaultStallSink(text: String) {
+            Log.w(TAG, text)
+            TraceLog.warn("playback", text)
         }
 
         val shared = MpvIo(
             scheduler = productionScheduler,
             mainThreadProbe = ::defaultMainThreadProbe,
             violationSink = ::defaultViolationSink,
+            stallSink = ::defaultStallSink,
             guardEnabled = BuildConfig.DEBUG,
         )
 
-        fun enqueue(block: () -> Unit) = shared.enqueue(block)
+        private val watchdogThread = Thread({
+            while (true) {
+                try {
+                    Thread.sleep(1000)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+                try {
+                    shared.checkStall()
+                } catch (_: Throwable) {
+                    // 看门狗自身不能影响播放
+                }
+            }
+        }, "mpv-io-watch").apply { isDaemon = true }
 
-        fun submit(gen: Long?, currentGen: (() -> Long)?, block: () -> Unit) =
-            shared.submit(gen, currentGen, block)
+        init {
+            if (BuildConfig.DEBUG) watchdogThread.start()
+        }
 
-        fun schedule(delayMs: Long, gen: Long?, currentGen: (() -> Long)?, block: () -> Unit) =
-            shared.schedule(delayMs, gen, currentGen, block)
+        fun enqueue(name: String = "task", block: () -> Unit) = shared.enqueue(name, block)
+
+        fun submit(name: String, gen: Long?, currentGen: (() -> Long)?, block: () -> Unit) =
+            shared.submit(name, gen, currentGen, block)
+
+        fun schedule(
+            delayMs: Long,
+            name: String = "delayed",
+            gen: Long? = null,
+            currentGen: (() -> Long)? = null,
+            block: () -> Unit,
+        ) = shared.schedule(delayMs, name, gen, currentGen, block)
 
         fun command(args: Array<out String>) = shared.command(args)
         fun observeProperty(name: String, format: Int) = shared.observeProperty(name, format)

@@ -9,6 +9,7 @@ import android.view.SurfaceView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import `is`.xyz.mpv.MPVLib
+import com.iptv.scanner.editor.pro.BuildConfig
 import com.iptv.scanner.editor.pro.NativeCrashLogger
 import com.iptv.scanner.editor.pro.data.UserPrefs
 import com.iptv.scanner.editor.pro.diagnostics.TraceLog
@@ -823,19 +824,33 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     finishSurfaceReuse4kProbe(token, this, "cancelled-before-frames")
                     return
                 }
+                val framesStartedAt = android.os.SystemClock.elapsedRealtime()
                 val frames = try {
                     MPVLib.getPropertyInt("estimated-frame-number") ?: 0
                 } catch (_: Throwable) {
                     0
                 }
+                val framesReadCost = android.os.SystemClock.elapsedRealtime() - framesStartedAt
                 if (!isSurfaceReuseProbeActive(token)) {
                     finishSurfaceReuse4kProbe(token, this, "cancelled-after-frames")
                     return
                 }
+                val hwdecStartedAt = android.os.SystemClock.elapsedRealtime()
                 val hwdec = try {
                     MPVLib.getPropertyString("hwdec-current") ?: ""
                 } catch (_: Throwable) {
                     ""
+                }
+                val hwdecReadCost = android.os.SystemClock.elapsedRealtime() - hwdecStartedAt
+                // 4K 起播后每 250ms 的轮询如果读到 50ms 以上，会直接表现为「刚出画面卡一下」，
+                // 这里把单次属性读取耗时记下来，用于确认卡顿是否由探针抢核心锁引起。
+                if (framesReadCost >= 50 || hwdecReadCost >= 50) {
+                    TraceLog.warn(
+                        "render",
+                        "surface-reuse-4k 属性读取慢 frames读=${framesReadCost}ms " +
+                            "hwdec读=${hwdecReadCost}ms frames=$frames hwdec=${hwdec.ifEmpty { "?" }}",
+                        url
+                    )
                 }
                 if (!isSurfaceReuseProbeActive(token)) {
                     finishSurfaceReuse4kProbe(token, this, "cancelled-after-hwdec")
@@ -1002,6 +1017,94 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         ladderRunnable?.let { probeHandler.removeCallbacks(it) }
         ladderRunnable = null
     }
+
+    // -----------------------------------------------------------------
+    // 冻结检测（仅诊断，不做恢复动作）
+    //
+    // 现场问题：4K 频道出首帧约 1s 后画面定格，但 App 仍可点击。
+    // 现有看门狗阶梯只覆盖「首帧之前」，首帧之后没有任何推进检测，
+    // 也不清楚是解码停了还是只是画面没更新。这里每 2s 在独立线程采样
+    // estimated-frame-number / time-pos，6s 不推进就记一条 [playback-stall]，
+    // 附 vo-configured / hwdec-current / paused-for-cache，供下一份日志定性。
+    // 只打日志、不切线路，避免在证据不足时造成误切。
+    // -----------------------------------------------------------------
+    private var stallWatchFuture: java.util.concurrent.ScheduledFuture<*>? = null
+    private var stallWatchGen: Long = -1
+    private var stallWatchLastProgressAt: Long = 0L
+    private var stallWatchLastLogAt: Long = 0L
+
+    private val stallWatchExecutor: java.util.concurrent.ScheduledThreadPoolExecutor =
+        java.util.concurrent.ScheduledThreadPoolExecutor(1) { runnable ->
+            Thread(runnable, "mpv-watch").apply { isDaemon = true }
+        }
+
+    private fun startStallWatch() {
+        if (!BuildConfig.DEBUG) return
+        stopStallWatch()
+        stallWatchGen = playbackController.switchGeneration
+        stallWatchLastProgressAt = android.os.SystemClock.elapsedRealtime()
+        stallWatchLastLogAt = 0L
+        stallWatchLastFrames = null
+        stallWatchLastPos = null
+        stallWatchFuture = stallWatchExecutor.scheduleWithFixedDelay(
+            { try { stallWatchTick() } catch (_: Throwable) { } },
+            2000L,
+            2000L,
+            java.util.concurrent.TimeUnit.MILLISECONDS
+        )
+    }
+
+    private fun stopStallWatch() {
+        stallWatchFuture?.cancel(false)
+        stallWatchFuture = null
+    }
+
+    /** 独立线程采样：只读属性，读不到就跳过本 tick。 */
+    private fun stallWatchTick() {
+        if (mpvView == null || playbackController.switchGeneration != stallWatchGen || !_fileLoaded.value) {
+            stopStallWatch()
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        val paused = try { MpvIo.getBoolean("pause") } catch (_: Throwable) { null }
+        val buffering = try { MpvIo.getBoolean("paused-for-cache") } catch (_: Throwable) { null }
+        if (paused != false || buffering == true) {
+            // 暂停/缓冲不是冻结
+            stallWatchLastProgressAt = now
+            return
+        }
+        val frames = try { MpvIo.getInt("estimated-frame-number") } catch (_: Throwable) { null }
+        val pos = try { MpvIo.getDouble("time-pos") } catch (_: Throwable) { null }
+        val lastFrames = stallWatchLastFrames
+        val lastPos = stallWatchLastPos
+        stallWatchLastFrames = frames
+        stallWatchLastPos = pos
+        val advanced = when {
+            frames != null && lastFrames != null -> frames > lastFrames
+            pos != null && lastPos != null -> pos > lastPos + 0.5
+            else -> true // 读不到就当作在推进，避免误报
+        }
+        if (advanced) {
+            stallWatchLastProgressAt = now
+            stallWatchLastLogAt = 0L
+            return
+        }
+        if (now - stallWatchLastProgressAt < STALL_FREEZE_MS) return
+        if (stallWatchLastLogAt != 0L && now - stallWatchLastLogAt < STALL_LOG_INTERVAL_MS) return
+        stallWatchLastLogAt = now
+        val voConfigured = try { MpvIo.getBoolean("vo-configured") } catch (_: Throwable) { null }
+        val hwdec = try { MpvIo.getString("hwdec-current") } catch (_: Throwable) { null }
+        TraceLog.warn(
+            "playback",
+            "[playback-stall] 画面停止推进 ${now - stallWatchLastProgressAt}ms " +
+                "frames=${frames ?: "-"} time-pos=${pos ?: "-"} vo-configured=${voConfigured ?: "-"} " +
+                "hwdec-current=${hwdec?.ifEmpty { "empty" } ?: "-"} paused=$paused buffering=$buffering " +
+                "gen=$stallWatchGen",
+        )
+    }
+
+    private var stallWatchLastFrames: Int? = null
+    private var stallWatchLastPos: Double? = null
 
     private fun scheduleLadderTick() {
         val runnable = Runnable { ladderTick() }
@@ -1675,6 +1778,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         firstFramePerfRunnable?.let { probeHandler.removeCallbacks(it) }
         firstFramePerfRunnable = null
         cancelPlaybackWatchdog()
+        stopStallWatch()
         SwitchPerf.markAbort("user-stop")
         audioFocusHelper?.abandon()
         // 停止后标记空闲：按 Home/退出播放页再被系统回收，不再误判成硬解崩溃
@@ -2042,6 +2146,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
             MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED -> {
                 _fileLoaded.value = true
                 _fileLoadSeq.value = _fileLoadSeq.value + 1
+                // 首帧之后的冻结检测（仅诊断日志）
+                startStallWatch()
                 consecutiveLoadFailures = 0
                 userStopped = false
                 val loadedUrl = try { MPVLib.getPropertyString("path") ?: "" } catch (_: Throwable) { "" }
@@ -2256,6 +2362,12 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
 
     companion object {
         private const val TAG = "MpvController"
+
+        /** 首帧之后画面/时钟连续不推进多久算冻结（诊断日志） */
+        private const val STALL_FREEZE_MS = 6_000L
+
+        /** 冻结日志重复间隔 */
+        private const val STALL_LOG_INTERVAL_MS = 6_000L
 
         // 1.5s VO 健康 / 2s 只有音频轨 / 3s 首帧 / 4s VO 弱判定 / 6s 4K 复用 / 8s 终态
         // 的阈值与顺序见 PlaybackWatchdogLadder，这里不再各自维护延时常量。

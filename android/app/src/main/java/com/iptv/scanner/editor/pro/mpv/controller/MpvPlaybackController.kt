@@ -75,7 +75,7 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         pendingLoadUrl = url
         switchingChannel = true
         // 主线程只做状态登记；pre-load → loadfile → pause 全部在 mpv-io 串行执行。
-        MpvIo.submit(gen, { switchGeneration }) {
+        MpvIo.submit("preload+loadfile gen=$gen", gen, { switchGeneration }) {
             val needPreStopSnapshot = needPreStop
             val fileLoadedSnapshot = host.isFileLoaded()
             val preLoadStart = SystemClock.elapsedRealtime()
