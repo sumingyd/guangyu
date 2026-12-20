@@ -1368,6 +1368,14 @@ val isAudioPlayback: StateFlow<Boolean> = _isAudioPlayback.asStateFlow()
 internal fun updateCurrentPlaybackUrl(url: String) {
     currentPlaybackUrl = url
     _isAudioPlayback.value = isAudioUrl(url)
+    // 播放会话边界：有 URL = 正在起播/播放（含起播阶段），空 URL = 已停止/已废弃。
+    // 后台扫描（缩略图/媒体信息/延迟）整体挂起，避免播放期间再对其它频道建
+    // ?fcc= 连接抢单播配额；播放页退到后台但仍播放时这里不会被置空，因此不恢复。
+    if (url.isNotEmpty()) {
+        PlaybackScanGate.pause("playback")
+    } else {
+        PlaybackScanGate.resume("playback-ended")
+    }
 }
 
 /** 播放内核确认纯音频（无扩展名的电台流等）后回填分类 */
@@ -2237,6 +2245,15 @@ internal var musicQueueRestored: Boolean = false
     // EPG
 
     internal var thumbnailJob: Job? = null
+
+    /**
+     * 当前频道的 mpv 抓帧任务（截图走已建立的播放连接，不新开 HTTP）。
+     *
+     * 与 [thumbnailJob]（后台 MMR 扫描）分开：播放中切换频道会抓帧，
+     * 若共用同一个 Job 引用就会把正在「播放期间挂起」的扫描任务一起 cancel，
+     * 退出播放后就没有可恢复的进度了。
+     */
+    internal var thumbCaptureJob: Job? = null
 
     /** 获取当前正在播放的 EPG 节目（用于控制面板第二行显示） */
 

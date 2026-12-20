@@ -376,10 +376,12 @@ internal fun AppViewModel.stopPlay() {
     updateCurrentPlaybackUrl("")
     // 先置 IDLE 再 stop：确保 mpv.stop() 触发的任何同步事件都能看到已停止状态
     _playbackState.value = PlaybackState(mode = PlayMode.IDLE)
-    // 停止时不等待缩略图：抓帧任务可能正阻塞在死锁的 mpv 上，
-    // 不取消会拖慢 stop 的日志落盘（现场表现为 stop-timeout 晚 11s 才出现）
-    thumbnailJob?.cancel()
-    thumbnailJob = null
+    // 停止时不等待抓帧：抓帧任务可能正阻塞在死锁的 mpv 上，
+    // 不取消会拖慢 stop 的日志落盘（现场表现为 stop-timeout 晚 11s 才出现）。
+    // 注意只取消「当前频道抓帧」，不动后台 MMR 扫描任务——它正挂在
+    // PlaybackScanGate 上等播放结束，取消它就丢失剩余进度了。
+    thumbCaptureJob?.cancel()
+    thumbCaptureJob = null
     mpv.stop()
     // 本地 fd 来源随播放停止退役，宽限期后关闭，避免反复开关泄漏 fd
     com.iptv.scanner.editor.pro.player.LocalMediaStreams.releaseAll()
@@ -1493,6 +1495,13 @@ private fun AppViewModel.startThumbnailGeneration(
         var done = 0
         for (ch in missing) {
             if (!isActive) break
+            // 播放会话期间整体挂起（含起播阶段）：只是挂起协程，不阻塞线程；
+            // done 计数与已完成缓存都保留，恢复后从剩余项继续，串行/限速不变。
+            if (PlaybackScanGate.isPaused()) {
+                PlaybackScanGate.awaitResume()
+                if (!isActive) break
+                TraceLog.event("scan", "后台扫描恢复 remaining=${missing.size - done}")
+            }
             // 当前正在播放/正在起播的频道用 mpv 截图（captureChannelThumbnail），不再用 MMR 另开连接。
             // 起播阶段（尚未 FILE_LOADED）也必须跳过：此时 mpv 正在建立 FCC 连接，
             // 再开一条同 ?fcc= 连接会抢单播配额（现场代理日志同秒多条 Init complete），
@@ -1666,8 +1675,9 @@ internal fun AppViewModel.captureChannelThumbnail() {
     Log.i(AppViewModel.TAG, "captureChannelThumbnail: 进入 name=${channel.name} url=$url gen=$switchGen")
     TraceLog.event("thumb", "进入抓帧 name=${channel.name} idx=$idx switchGen=$switchGen", url)
 
-    thumbnailJob?.cancel()
-    thumbnailJob = viewModelScope.launch {
+    // 只取消上一次抓帧，不动后台 MMR 扫描任务（它可能在「播放期间挂起」等恢复）
+    thumbCaptureJob?.cancel()
+    thumbCaptureJob = viewModelScope.launch {
         // 已有可用缩略图就不再抓：每次换台都截一张会让抓帧/编码反复抢占起播期的 CPU
         val existingPath = _thumbnailPaths.value[url]
         if (existingPath != null && withContext(Dispatchers.IO) { File(existingPath).exists() }) {

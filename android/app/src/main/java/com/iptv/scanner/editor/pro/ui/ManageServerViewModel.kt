@@ -990,6 +990,13 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
         var done = 0
         for (ch in channelsToFetch) {
             if (!isActive) break
+            // 播放会话期间整体挂起（含起播阶段）：媒体信息与延迟探测共用这个循环，
+            // 一起停在这里，播放中不会新开任何 ?fcc= 连接；恢复后从剩余项继续。
+            if (PlaybackScanGate.isPaused()) {
+                PlaybackScanGate.awaitResume()
+                if (!isActive) break
+                TraceLog.event("scan", "后台扫描恢复 remaining=${channelsToFetch.size - done}")
+            }
             // 正在播放/正在起播的同一 URL 不再单独拉流：MMR 会另开一条 HTTP（FCC）连接，
             // 与 mpv 播放抢单播配额（现场代理日志出现同秒多条 Init complete）。
             // 起播阶段（尚未 FILE_LOADED）同样要跳过，只看当前播放 URL。
