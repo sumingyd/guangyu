@@ -10,7 +10,7 @@ import pytest
 
 from ui.layout_themes import (
     CONTROL_COMPACT, DEFAULT_LAYOUT_THEME, EPG_FORM_DOCK, EPG_FORM_MAIN_TIMELINE,
-    EPG_FORM_OVERLAY, EPG_FORM_TIMELINE, LAYOUT_CLASSIC, LAYOUT_KODI,
+    EPG_FORM_OVERLAY, EPG_FORM_TAB, EPG_FORM_TIMELINE, LAYOUT_CLASSIC, LAYOUT_KODI,
     LAYOUT_MEDIACENTER, LAYOUT_MINIMAL, LAYOUT_POTPLAYER, LAYOUT_TIVIMATE,
     LAYOUT_WINAMP, SIDEBAR_FLOATING, SIDEBAR_TABS, available_layout_themes,
     clamp_epg_width, epg_width_limits, get_layout_spec,
@@ -54,12 +54,14 @@ def test_unknown_theme_falls_back_to_classic():
     assert get_layout_spec('not-a-theme').id == DEFAULT_LAYOUT_THEME
 
 
-def test_only_classic_is_selectable_while_others_are_parked():
-    # 其余皮肤代码保留，但暂时不能从菜单/设置进入
-    assert [spec.id for spec in selectable_layout_themes()] == [LAYOUT_CLASSIC]
+def test_classic_and_potplayer_are_selectable_others_are_parked():
+    # 本轮只开放 classic 与完整重做的 potplayer，其余皮肤代码保留但不下发
+    assert [spec.id for spec in selectable_layout_themes()] == [
+        LAYOUT_CLASSIC, LAYOUT_POTPLAYER]
     assert is_layout_theme_selectable(LAYOUT_CLASSIC)
+    assert is_layout_theme_selectable(LAYOUT_POTPLAYER)
     for spec in available_layout_themes():
-        if spec.id != LAYOUT_CLASSIC:
+        if spec.id not in (LAYOUT_CLASSIC, LAYOUT_POTPLAYER):
             assert not is_layout_theme_selectable(spec.id), spec.id
             # 规格仍在，后续插件化重做后可逐个放回
             assert get_layout_spec(spec.id).id == spec.id
@@ -116,11 +118,22 @@ def test_potplayer_window_skin_contract():
     assert spec.titlebar == 'custom'
     assert spec.menu_style == 'hamburger'
     assert spec.statusbar_style == 'hidden'
-    # 单条 PotPlayer 风格控制栏，默认不显示侧栏，播放列表由按钮唤出
+    # 真正的停靠侧栏：右侧页签承载播放列表与节目单，默认展开、可折叠
     assert spec.control_style == 'embedded'
-    assert spec.sidebar_mode == SIDEBAR_FLOATING
-    assert 'playlist' in spec.panels_default_closed
-    assert 'epg' in spec.panels_default_closed
+    assert spec.sidebar_mode == SIDEBAR_TABS
+    assert spec.sidebar_side == 'right'
+    assert spec.sidebar_tabs == ('playlist', 'epg')
+    assert spec.sidebar_default_tab == 'playlist'
+    assert spec.epg_form == EPG_FORM_TAB
+    assert spec.sidebar_collapsible is True
+    assert spec.sidebar_width == 320
+    # 默认约 320px，不能占半屏
+    assert spec.sidebar_max_width <= 560
+    assert spec.sidebar_min_width <= spec.sidebar_width <= spec.sidebar_max_width
+    assert set(spec.panels_default_open) == {'playlist', 'epg'}
+    assert spec.panels_default_closed == ()
+    assert spec.compact_window == (1280, 720)
+    assert spec.accent
     assert spec.preferred_color_mode == 'dark'
 
 
@@ -194,11 +207,13 @@ def test_winamp_is_classic_dual_window():
 
 
 def test_every_theme_declares_epg_form():
-    valid = {EPG_FORM_DOCK, EPG_FORM_TIMELINE, EPG_FORM_OVERLAY, EPG_FORM_MAIN_TIMELINE}
+    valid = {EPG_FORM_DOCK, EPG_FORM_TAB, EPG_FORM_TIMELINE, EPG_FORM_OVERLAY,
+             EPG_FORM_MAIN_TIMELINE}
     forms = {spec.epg_form for spec in available_layout_themes()}
     assert forms <= valid
-    # 主流形态全部有主题覆盖：悬浮面板、底部时间轴、覆盖卡片、主区多频道时间轴
+    # 主流形态全部有主题覆盖：悬浮面板、侧栏页签、底部时间轴、覆盖卡片、主区多频道时间轴
     assert EPG_FORM_DOCK in forms
+    assert EPG_FORM_TAB in forms
     assert EPG_FORM_TIMELINE in forms
     assert EPG_FORM_OVERLAY in forms
     assert EPG_FORM_MAIN_TIMELINE in forms

@@ -9,7 +9,7 @@
 * 无边框主题有自绘标题栏、拖动区与最小化/最大化/关闭按钮；
 * 菜单、状态栏按主题切换（经典菜单栏 / 汉堡 / 顶部导航 / 隐藏 / 自绘）；
 * 每套主题只有一条控制条，旧悬浮底栏在主题自带控制条时必须隐藏；
-* PotPlayer 默认无侧栏、Kodi 无重复底栏、TiviMate 节目单面积大于视频、
+* PotPlayer 默认右侧 320px 页签侧栏、Kodi 无重复底栏、TiviMate 节目单面积大于视频、
   Winamp 有独立播放列表窗；
 * 原生外壳兼容开关可来回切换。
 """
@@ -175,13 +175,55 @@ for theme_id in ('classic', 'potplayer', 'mediacenter', 'minimal',
         assert window.panel_vis.get_visible('epg')
         assert window.panel_vis.get_visible('floating')
     elif theme_id == 'potplayer':
-        # 默认不显示窗口内侧栏，播放列表由控制条按钮唤出
-        assert not window.panel_vis.get_visible('playlist')
-        assert not window.panel_vis.get_visible('epg')
+        # 真正的 PotPlayer 形态：左视频 + 右侧停靠页签侧栏，默认 320px
+        assert window.panel_vis.get_visible('playlist')
+        assert window.panel_vis.get_visible('epg')
         assert not window.playlist_dock.isVisible()
-        assert not engine.sidebar_visible()
+        assert not window.epg_dock.isVisible()
+        assert engine.sidebar_visible()
         assert engine.control_bar.height() == 46
-        assert engine.control_bar._panel_buttons, 'PotPlayer 控制条应有播放列表按钮'
+        assert engine.control_bar._panel_buttons, 'PotPlayer 控制条应有面板按钮'
+        sidebar = engine._sidebar
+        assert sidebar.current_tab == 'playlist'
+        assert 240 <= sidebar.width() <= 560, sidebar.width()
+        assert sidebar.width() <= window.width() // 2, '侧栏不能占半屏'
+        assert sidebar.mapToGlobal(sidebar.rect().topLeft()).x() > \
+            window.video_host.mapToGlobal(window.video_host.rect().topLeft()).x(), \
+            '视频区应在左侧'
+        # 控制条只贴在视频列下方，不和侧栏共享整窗宽度
+        assert engine._video_column is not None
+        assert engine.control_bar.parent() is engine._video_column
+        assert engine._video_column.parent() is engine._splitter
+        assert sidebar.parent() is engine._splitter
+        # 折叠/展开只动侧栏宽度，控制条仍在
+        sidebar.set_collapsed(True)
+        app.processEvents()
+        assert sidebar.collapsed
+        assert count_control_bars() == 1
+        sidebar.set_collapsed(False)
+        app.processEvents()
+        assert not sidebar.collapsed
+        assert count_control_bars() == 1
+
+        # 深色皮肤覆盖菜单/标题栏/控制条/侧栏，不能残留默认浅色控件
+        from ui.window_chrome import build_system_menu
+        potplayer_menu = build_system_menu(window)
+        assert 'QMenu {' in potplayer_menu.styleSheet()
+        assert 'background-color' in potplayer_menu.styleSheet()
+        for widget, label in ((engine.chrome.titlebar, '标题栏'),
+                              (engine.control_bar, '控制条'),
+                              (sidebar, '侧栏')):
+            assert 'background-color' in widget.styleSheet(), f'{label}缺少深色皮肤'
+
+        # 侧栏宽度按主题独立保存并 clamp：classic 的 250 不能带进 potplayer，
+        # 历史超大值 700 读回后收敛到 560。
+        window.config.save_layout_panel_state('classic', 250, False)
+        window.config.save_layout_panel_state('potplayer', 700, False)
+        switch('classic')
+        switch('potplayer')
+        assert engine._current_width == 560, engine._current_width
+        assert 520 <= engine._sidebar.width() <= 560, engine._sidebar.width()
+        assert engine._sidebar.width() != 250
     elif theme_id == 'mediacenter':
         assert not window.panel_vis.get_visible('playlist')
         assert not engine.sidebar_visible()

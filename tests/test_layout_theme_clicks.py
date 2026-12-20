@@ -68,10 +68,10 @@ if list_widget is not None and list_widget.count() == 0:
 
 SHELL_NAMES = {'layoutTopNav', 'layoutCardBand', 'layoutInfoBar', 'spectrumPlaceholder',
                'epgTimelineStrip', 'tivimateCanvas', 'themeControlBar',
-               'layoutNavRail', 'layoutSidebar'}
+               'layoutNavRail', 'layoutSidebar', 'layoutVideoColumn'}
 EXPECTED = {
     'classic': set(),
-    'potplayer': {'themeControlBar'},
+    'potplayer': {'themeControlBar', 'layoutSidebar', 'layoutVideoColumn'},
     'mediacenter': {'layoutTopNav', 'layoutCardBand', 'layoutInfoBar',
                     'epgTimelineStrip', 'themeControlBar'},
     'minimal': {'themeControlBar'},
@@ -144,6 +144,65 @@ for theme in ('classic', 'potplayer', 'mediacenter', 'minimal',
         app.processEvents(); app.processEvents()
         assert window.panel_vis.get_visible('playlist') != before, \
             f'{theme} 播放列表面板按钮未切换状态'
+
+# --- PotPlayer 专属：页签切换、折叠按钮、控制条按钮全部可点 ---
+switch('potplayer')
+sidebar = engine._sidebar
+assert sidebar is not None and sidebar.isVisible()
+assert sidebar.current_tab == 'playlist'
+for key in ('epg', 'playlist'):
+    btn = sidebar._buttons[key]
+    assert btn.isVisible() and btn.isEnabled(), f'侧栏页签 {key} 不可点击'
+    QTest.mouseClick(btn, Qt.MouseButton.LeftButton, pos=btn.rect().center())
+    app.processEvents(); app.processEvents()
+    assert sidebar.current_tab == key, f'点击 {key} 页签后未切换'
+    assert window.panel_vis.get_visible(key)
+    assert sidebar._stack.currentWidget() is not None
+
+# 折叠按钮：收起到窄条，再展开
+collapse_btn = sidebar._collapse_btn
+QTest.mouseClick(collapse_btn, Qt.MouseButton.LeftButton, pos=collapse_btn.rect().center())
+app.processEvents(); app.processEvents()
+assert sidebar.collapsed, '折叠按钮未收起侧栏'
+QTest.mouseClick(collapse_btn, Qt.MouseButton.LeftButton, pos=collapse_btn.rect().center())
+app.processEvents(); app.processEvents()
+assert not sidebar.collapsed, '再点折叠按钮未展开侧栏'
+
+# 控制条上的主要按钮都要能命中并点击（不被侧栏/视频列遮挡）
+# 不含「更多」菜单与全屏按钮：前者 exec 子菜单会阻塞，后者会改变窗口形态
+main_buttons = [btn for btn in engine.control_bar.findChildren(QToolButton)
+                if btn.objectName() == 'barPanelButton'
+                or btn in (getattr(window, 'prev_ch_button', None),
+                           getattr(window, 'play_button', None),
+                           getattr(window, 'next_ch_button', None),
+                           getattr(window, 'stop_button', None))]
+assert len(main_buttons) >= 4, 'PotPlayer 控制条主要按钮缺失'
+for btn in main_buttons:
+    if not (btn.isVisible() and btn.isEnabled() and btn.width() > 8):
+        continue
+    center = btn.rect().center()
+    hit = window.central_widget.childAt(
+        window.central_widget.mapFromGlobal(btn.mapToGlobal(center)))
+    assert hit is not None and (hit is btn or btn.isAncestorOf(hit)), \
+        f'PotPlayer 控制条按钮被 {type(hit).__name__ if hit else None} 遮挡'
+    QTest.mouseClick(btn, Qt.MouseButton.LeftButton, pos=center)
+    app.processEvents()
+
+# classic <-> potplayer 来回切换：视频列/侧栏/控制条旧壳必须清零
+from shiboken6 import isValid
+for _ in range(2):
+    old_sidebar = engine._sidebar
+    old_bar = engine.control_bar
+    switch('classic')
+    assert shell_names() == set(), f'classic 残留旧壳: {shell_names()}'
+    assert window.video_host.parent() is engine._splitter
+    assert not isValid(old_sidebar), '旧侧栏只隐藏未销毁'
+    assert not isValid(old_bar), '旧控制条只隐藏未销毁'
+    switch('potplayer')
+    assert shell_names() == {'themeControlBar', 'layoutSidebar', 'layoutVideoColumn'}, \
+        f'potplayer 旧壳未清干净: {shell_names()}'
+    assert engine._video_column is not None
+    assert engine.control_bar.parent() is engine._video_column
 
 # classic 下真实点击频道列表项
 switch('classic')

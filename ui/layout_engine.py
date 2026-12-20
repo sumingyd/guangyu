@@ -56,6 +56,7 @@ class LayoutSidebar(QWidget):
         self._current = ''
         self._collapsed = False
         self._icon_px = 14
+        self._accent = ''
 
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(6, 6, 6, 6)
@@ -80,6 +81,11 @@ class LayoutSidebar(QWidget):
         self.refresh_style()
 
     # ---- 外观 ----
+    def set_accent(self, accent):
+        """主题自带强调色（如 PotPlayer 橙色）；空值沿用全局强调色。"""
+        self._accent = accent or ''
+        self.refresh_style()
+
     def refresh_style(self):
         c = AppStyles._get_colors()
         r = AppStyles._get_style_border_radius()
@@ -93,11 +99,13 @@ class LayoutSidebar(QWidget):
             f" }}"
         )
         icon_color = AppStyles.get_color('player_panel_text')
-        accent = AppStyles.get_color('accent')
+        accent = self._accent or AppStyles.get_color('accent')
         for key, btn in self._buttons.items():
             btn.setStyleSheet(AppStyles.tab_button_style(icon_color, accent))
         self._update_collapse_icon()
-        self._collapse_btn.setStyleSheet(AppStyles.player_button_style())
+        # 折叠按钮跟随主题强调色，避免 PotPlayer 橙色页签配一个蓝色按钮
+        self._collapse_btn.setStyleSheet(
+            AppStyles.tab_button_style(icon_color, accent))
 
     def _update_collapse_icon(self):
         color = AppStyles.get_color('player_panel_text')
@@ -118,7 +126,7 @@ class LayoutSidebar(QWidget):
         self._buttons = {}
         self._tabs = list(tabs)
         icon_color = AppStyles.get_color('player_panel_text')
-        accent = AppStyles.get_color('accent')
+        accent = self._accent or AppStyles.get_color('accent')
 
         def _label(key, default):
             return _tr(self.window, key, default)
@@ -304,6 +312,7 @@ class LayoutEngine(QObject):
         self.chrome = None
         self._winamp_playlist_bar = None
         self._embedded = {}
+        self._video_column = None
         self._current_width = self.spec.sidebar_width
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -508,7 +517,7 @@ class LayoutEngine(QObject):
                 logger.debug(f"拆出侧栏面板 {key} 失败: {e}")
         self._embedded.clear()
         for step in (self._teardown_main_timeline, self._teardown_control_bar,
-                     self._teardown_winamp_playlist):
+                     self._teardown_video_column, self._teardown_winamp_playlist):
             try:
                 step()
             except Exception as e:
@@ -636,6 +645,11 @@ class LayoutEngine(QObject):
 
         self._setup_control_bar()
         self._apply_panel_defaults()
+        if spec.uses_sidebar and self._sidebar is not None:
+            # 默认面板可能在 setup 之后才被打开，最后再落一次默认页签，
+            # 避免启动页签取决于面板可见性的打开顺序。
+            default_tab = spec.sidebar_default_tab or spec.sidebar_tabs[0]
+            self._sidebar.set_current(default_tab)
         if spec.epg_form == EPG_FORM_DOCK:
             # 每套主题用自己的 EPG 宽度，并在启动/切换时 clamp
             self._apply_epg_width_for_theme(spec.id)
@@ -658,6 +672,7 @@ class LayoutEngine(QObject):
         w = self.window
         spec = self.spec
         sidebar = self._ensure_sidebar()
+        sidebar.set_accent(spec.accent)
         sidebar.set_width_limits(spec.sidebar_min_width, spec.sidebar_max_width)
         sidebar.configure(spec.sidebar_tabs)
         for key in spec.sidebar_tabs:
@@ -824,7 +839,7 @@ class LayoutEngine(QObject):
         bar = ThemeControlBar(w, style, height, spec.accent)
         bar.attach_controls()
         if style.startswith('embedded'):
-            w.content_layout.addWidget(bar)
+            self._attach_embedded_control_bar(bar)
         else:
             bar.setParent(w.central_widget)
             for target in (w.central_widget, w.video_frame):
@@ -835,6 +850,54 @@ class LayoutEngine(QObject):
         self.control_bar = bar
         # 嵌入底栏会真实占用窗口高度，浮层定位要避开；覆盖式底栏不动浮层
         w._last_control_panel_h = height if style.startswith('embedded') else 0
+
+    def _attach_embedded_control_bar(self, bar):
+        """停靠式底栏：带侧栏的主题放进视频列，只有视频区下方一条。"""
+        if self.spec.uses_sidebar:
+            column = self._ensure_video_column()
+            layout = column.layout()
+            if layout is not None and layout.indexOf(bar) < 0:
+                layout.addWidget(bar)
+            return
+        self.window.content_layout.addWidget(bar)
+
+    def _ensure_video_column(self):
+        """视频列：上方视频宿主、下方主题控制条，侧栏占整列高度。"""
+        if self._video_column is not None:
+            return self._video_column
+        column = QWidget()
+        column.setObjectName("layoutVideoColumn")
+        layout = QVBoxLayout(column)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        host = getattr(self.window, 'video_host', None)
+        if host is not None:
+            if host.parent() is not None:
+                host.setParent(None)
+            layout.addWidget(host, 1)
+        self._splitter.insertWidget(0, column)
+        column.show()
+        self._video_column = column
+        return column
+
+    def _teardown_video_column(self):
+        """拆掉视频列：先把视频宿主还回 splitter，再销毁空壳。"""
+        column = self._video_column
+        self._video_column = None
+        if column is None:
+            return
+        try:
+            host = getattr(self.window, 'video_host', None)
+            if host is not None and host.parent() is column:
+                host.setParent(None)
+                if self._splitter is not None:
+                    self._splitter.insertWidget(0, host)
+            if self._splitter is not None and self._splitter.indexOf(column) >= 0:
+                column.setParent(None)
+            column.hide()
+            column.deleteLater()
+        except RuntimeError:
+            pass
 
     def _teardown_control_bar(self):
         bar = self.control_bar
@@ -1240,7 +1303,8 @@ class LayoutEngine(QObject):
         if sidebar_index >= 0:
             sizes[sidebar_index] = width
         video_index = -1
-        for candidate in (self._tivimate_canvas, getattr(self.window, 'video_host', None)):
+        for candidate in (self._tivimate_canvas, self._video_column,
+                          getattr(self.window, 'video_host', None)):
             if candidate is not None and candidate.parent() is self._splitter:
                 video_index = self._splitter.indexOf(candidate)
                 break

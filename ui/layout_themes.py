@@ -114,23 +114,26 @@ LAYOUT_THEMES = {
         description_key='layout_theme_potplayer_desc',
         description_default='左侧视频、右侧页签侧栏，宽度可拖动、可折叠；紧凑底栏。',
         reference='PotPlayer',
-        sidebar_mode=SIDEBAR_FLOATING,
+        sidebar_mode=SIDEBAR_TABS,
         sidebar_side='right',
-        sidebar_tabs=('playlist',),
+        sidebar_tabs=('playlist', 'epg'),
         sidebar_default_tab='playlist',
         sidebar_width=320,
         sidebar_min_width=240,
         sidebar_max_width=560,
-        sidebar_collapsible=False,
-        epg_form=EPG_FORM_DOCK,
+        sidebar_collapsible=True,
+        epg_form=EPG_FORM_TAB,
         control_density=CONTROL_COMPACT,
+        compact_window=(1280, 720),
+        accent='#ff8a2b',
         preferred_color_mode='dark',
         window_chrome='frameless',
         titlebar='custom',
         menu_style='hamburger',
         statusbar_style='hidden',
         control_style='embedded',
-        panels_default_closed=('playlist', 'epg'),
+        panels_default_open=('playlist', 'epg'),
+        panels_default_closed=(),
     ),
     LAYOUT_MEDIACENTER: LayoutThemeSpec(
         id=LAYOUT_MEDIACENTER,
@@ -280,9 +283,9 @@ def get_layout_spec(theme_id: str) -> LayoutThemeSpec:
     return LAYOUT_THEMES.get(theme_id or '', LAYOUT_THEMES[DEFAULT_LAYOUT_THEME])
 
 
-# 当前允许用户在菜单/设置里选择的主题。
-# 其余布局皮肤代码保留，等可用性重做后再逐个加回，避免用户误入不可用皮肤。
-SELECTABLE_LAYOUT_THEMES = (LAYOUT_CLASSIC,)
+# 当前允许用户在菜单/设置里选择的主题：
+# classic 作为原生回退形态，potplayer 是完整重做后的侧栏形态。
+SELECTABLE_LAYOUT_THEMES = (LAYOUT_CLASSIC, LAYOUT_POTPLAYER)
 
 
 def available_layout_themes():
@@ -293,7 +296,7 @@ def available_layout_themes():
 
 
 def selectable_layout_themes():
-    """菜单与设置下拉实际展示的主题；暂时只开放 classic。"""
+    """菜单与设置下拉实际展示的主题：classic 与 potplayer。"""
     return [LAYOUT_THEMES[key] for key in SELECTABLE_LAYOUT_THEMES]
 
 
