@@ -149,7 +149,10 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                 com.iptv.scanner.editor.pro.player.LocalMediaStreams.retireActive()
             }
             // FCC 会话诊断：播放本身也是一条连接，便于与缩略图/探测对比并发数
-            com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.open("player", url)
+            com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.open(
+                com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.SOURCE_PLAYER,
+                url
+            )
             MpvIo.command(arrayOf("loadfile", loadUrl))
             val loadCost = SystemClock.elapsedRealtime() - started
             MpvIo.setBoolean("pause", false)
@@ -211,6 +214,8 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         // 停止播放时清理切换标志，否则下次换台失败时错误会被永久抑制
         clearSwitchingState()
         clearPendingLoadUrl()
+        // player 槽位主动释放：停止/废弃都不保证还能收到 END_FILE
+        com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.closePlayer("stop")
         // 作废所有在途换台任务：停止不再排在 loadfile 之后，
         // 若不换代次，已排队的 pre-load 会在 stop 之后把文件重新加载进来。
         switchGeneration++

@@ -990,9 +990,10 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
         var done = 0
         for (ch in channelsToFetch) {
             if (!isActive) break
-            // 正在播放的同一 URL 不再单独拉流：MMR 会另开一条 HTTP（FCC）连接，
-            // 与 mpv 播放抢单播配额（现场代理日志出现同秒多条 Init complete）
-            if (ch.url == currentPlaybackUrl && mpv.fileLoaded.value) {
+            // 正在播放/正在起播的同一 URL 不再单独拉流：MMR 会另开一条 HTTP（FCC）连接，
+            // 与 mpv 播放抢单播配额（现场代理日志出现同秒多条 Init complete）。
+            // 起播阶段（尚未 FILE_LOADED）同样要跳过，只看当前播放 URL。
+            if (ch.url == currentPlaybackUrl) {
                 done++
                 _thumbnailGenProgress.value = Pair(done, channelsToFetch.size)
                 continue

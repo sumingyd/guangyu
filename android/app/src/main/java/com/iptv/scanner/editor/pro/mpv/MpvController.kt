@@ -2373,7 +2373,10 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
 
                 // END_FILE 是解码/流异常的唯一切入点：过去只有 Log.i（logcat），
                 // 用户导出的 app.log 里完全看不到，这里统一落一条再看分支处理。
-                com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.close("player", endedUrl)
+                com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.close(
+                    com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.SOURCE_PLAYER,
+                    endedUrl
+                )
                 TraceLog.event(
                     "playback",
                     "END_FILE wasLoaded=$wasLoaded switching=$switching eof=${_eofReached.value} " +

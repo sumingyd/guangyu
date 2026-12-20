@@ -1493,8 +1493,11 @@ private fun AppViewModel.startThumbnailGeneration(
         var done = 0
         for (ch in missing) {
             if (!isActive) break
-            // 当前正在播放的频道用 mpv 截图（captureChannelThumbnail），不再用 MMR 另开连接
-            if (ch.url == currentPlaybackUrl && mpv.fileLoaded.value) {
+            // 当前正在播放/正在起播的频道用 mpv 截图（captureChannelThumbnail），不再用 MMR 另开连接。
+            // 起播阶段（尚未 FILE_LOADED）也必须跳过：此时 mpv 正在建立 FCC 连接，
+            // 再开一条同 ?fcc= 连接会抢单播配额（现场代理日志同秒多条 Init complete），
+            // 表现是起播更慢甚至画面定格。
+            if (ch.url == currentPlaybackUrl) {
                 done++
                 _thumbnailGenProgress.value = Pair(done, missing.size)
                 continue
