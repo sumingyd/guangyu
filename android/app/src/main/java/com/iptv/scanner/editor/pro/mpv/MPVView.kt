@@ -425,18 +425,26 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         // keep-alive：不调用 MPVLib.destroy()，只做状态重置
         pendingVoUntilSize = false
         if (instanceState.nativeInstanceAlive) {
+            // mpv 命令走 mpv-io：退出播放页/重建视图时若核心被坏流卡住，
+            // 主线程执行 stop 会直接 ANR；Surface 的 detach 仍留在主线程。
+            MpvIo.enqueue("view-destroy") {
+                try {
+                    MPVLib.command(arrayOf("stop"))
+                    MPVLib.command(arrayOf("playlist-clear"))
+                    MPVLib.setPropertyString("force-window", "no")
+                    MPVLib.setPropertyString("vo", "null")
+                } catch (e: Throwable) {
+                    Log.w(TAG, "destroy: reset failed: ${e.message}")
+                }
+            }
             try {
-                MPVLib.command(arrayOf("stop"))
-                MPVLib.command(arrayOf("playlist-clear"))
-                MPVLib.setPropertyString("force-window", "no")
-                MPVLib.setPropertyString("vo", "null")
                 // 只 detach 一次：surfaceDestroyed 可能已经 detach 过
                 if (surfaceAttached) {
                     MPVLib.detachSurface()
                     surfaceAttached = false
                 }
             } catch (e: Throwable) {
-                Log.w(TAG, "destroy: reset failed: ${e.message}")
+                Log.w(TAG, "destroy: detach failed: ${e.message}")
             }
             instanceState.nativeInstanceAlive = false
             Log.i(TAG, "destroy: instance kept alive, state reset (gen=$myGeneration)")

@@ -42,23 +42,35 @@ class BaseMPVViewDelegate(
         MPVLib.observeProperty("track-list", MPVLib.MpvFormat.MPV_FORMAT_NODE)
     }
 
+    /**
+     * 停止播放。
+     *
+     * `MPVLib.command` 是同步 JNI：坏流把 demuxer 卡住时，stop 会在主线程
+     * 等 mpv 核心锁 5s+，现场表现为「画面定格后一退播放页就 ANR」。
+     * 统一投递到 mpv-io 串行执行器，与后续 loadfile 保持先后顺序。
+     */
     fun stop() {
         if (!instanceState.nativeInstanceCreated || !instanceState.nativeInstanceAlive) return
-        try {
-            MPVLib.command(arrayOf("stop"))
-        } catch (e: Throwable) {
-            Log.w(TAG, "stop failed: ${e.message}")
+        MpvIo.enqueue("view-stop") {
+            try {
+                MPVLib.command(arrayOf("stop"))
+            } catch (e: Throwable) {
+                Log.w(TAG, "stop failed: ${e.message}")
+            }
         }
     }
 
     fun forceRecreate() {
         Log.w(TAG, "forceRecreate: resetting mpv state (stop + playlist-clear, no quit)")
         instanceState.forceRecreatePending = true
-        try {
-            MPVLib.command(arrayOf("stop"))
-            MPVLib.command(arrayOf("playlist-clear"))
-        } catch (e: Throwable) {
-            Log.w(TAG, "forceRecreate: reset commands failed: ${e.message}")
+        // 同样不在主线程执行；下次 playFile 在 mpv-io 上排在它之后，顺序不变
+        MpvIo.enqueue("view-force-recreate") {
+            try {
+                MPVLib.command(arrayOf("stop"))
+                MPVLib.command(arrayOf("playlist-clear"))
+            } catch (e: Throwable) {
+                Log.w(TAG, "forceRecreate: reset commands failed: ${e.message}")
+            }
         }
     }
 
