@@ -282,6 +282,9 @@ android/mpv-*.apk
 android/libmpv-cavs-android-dynamic.tar.gz
 android/app/src/main/assets/model.bin
 
+# 本地临时产物目录（设备实测日志、截图、录屏等，不进仓库）
+.tmp/
+
 # 调试日志和临时文件（根目录）
 tv_*.txt
 tv_*.log
