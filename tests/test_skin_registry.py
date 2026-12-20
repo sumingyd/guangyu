@@ -127,6 +127,18 @@ def test_extended_schema_drives_control_list_and_epg(tmp_path):
     for name in ('play', 'pause', 'prev', 'next', 'stop', 'volume', 'more',
                  'fullscreen'):
         assert package.icon(name, '#ffffff'), name
+    # 右键菜单与设置页样式也来自皮肤包，且资源齐全
+    menu_qss = package.render('menu')
+    assert 'QMenu::separator' in menu_qss
+    assert 'QMenu::item:selected' in menu_qss
+    assert 'indicator:checked' in menu_qss
+    settings_qss = package.render('settings')
+    assert 'settingsCategoryNav' in settings_qss
+    assert 'QCheckBox::indicator' in settings_qss
+    assert 'QScrollBar::handle' in settings_qss
+    for asset in ('check', 'radio_dot', 'arrow_down', 'arrow_right'):
+        path = os.path.join(package.path, 'assets', 'icons', f'{asset}.svg')
+        assert os.path.isfile(path), asset
 
 
 def test_extended_schema_defaults_do_not_leak_into_classic(tmp_path):

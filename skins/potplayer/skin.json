@@ -17,6 +17,7 @@
     "controlbar": "styles/controlbar.qss",
     "sidebar": "styles/sidebar.qss",
     "panel": "styles/panel.qss",
+    "settings": "styles/settings.qss",
     "list": "styles/list.qss"
   },
   "icons": {

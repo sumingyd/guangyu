@@ -127,6 +127,47 @@ class SettingsFileOperations(
             }}
         """)
 
+    def _apply_settings_skin(self, dialog):
+        """皮肤包声明了 settings 区域时，整页换成皮肤控件样式。
+
+        设置项是用 per-widget QSS 拼出来的，只在对话框上设样式会被各控件
+        自己的样式表顶掉；这里对同类控件逐个套同一份皮肤 QSS，保证分类、
+        卡片、勾选/单选、输入框、按钮、滚动条全部一致。
+        """
+        try:
+            from ui.skin_registry import section_qss
+            qss = section_qss(self.window, 'settings')
+        except Exception as e:
+            logger.debug(f"读取设置页皮肤样式失败: {e}")
+            qss = ''
+        if not qss:
+            return False
+        dialog.setStyleSheet(qss)
+        from PySide6.QtWidgets import (
+            QAbstractScrollArea, QCheckBox, QComboBox, QDoubleSpinBox,
+            QGroupBox, QLabel, QLineEdit, QPushButton, QRadioButton, QSlider,
+            QSpinBox, QTabWidget, QToolButton,
+        )
+        types = (QListWidget, QGroupBox, QLabel, QCheckBox, QRadioButton,
+                 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPushButton,
+                 QToolButton, QSlider, QTabWidget, QAbstractScrollArea)
+        try:
+            children = dialog.findChildren(QWidget)
+        except RuntimeError:
+            return True
+        for child in children:
+            if not isinstance(child, types):
+                continue
+            try:
+                child.setStyleSheet(qss)
+                if isinstance(child, QComboBox):
+                    view = child.view()
+                    if view is not None:
+                        view.setStyleSheet(qss)
+            except RuntimeError:
+                continue
+        return True
+
     def player_settings(self, focus: str | None = None):
         dialog = self._create_settings_dialog()
         tr = self._tr
@@ -332,6 +373,8 @@ class SettingsFileOperations(
                     get_theme_manager().apply_theme_to_widgets(page_widgets[key])
                 except Exception as e:
                     logger.debug(f"设置页应用主题失败: {e}")
+            # 懒加载的页是皮肤样式应用之后才构建的，这里补一次皮肤 QSS
+            self._apply_settings_skin(page_widgets[key])
             return refs
 
         def _on_category_changed(row):
@@ -435,6 +478,8 @@ class SettingsFileOperations(
             # 窗口级 QSS 会统一覆盖 QListWidget 样式，注册后重新套一次
             # 分类导航，保证选中态/圆角/分隔线不被通用列表样式顶掉。
             self._style_settings_category_nav(category_nav)
+            # 皮肤声明了设置页样式时整体覆盖，classic 保持原有配色
+            self._apply_settings_skin(dialog)
         except Exception:
             tm = None
         self._apply_initial_dialog_size(dialog, page_stack.currentWidget())

@@ -101,9 +101,22 @@ assert titlebar is not None and titlebar.isVisible()
 title_qss = titlebar.styleSheet()
 assert '#ff8a2b' in title_qss and '{{' not in title_qss, title_qss[:200]
 menu_qss = active_menu_qss()
-assert 'QMenu {' in menu_qss and '#ff8a2b' in menu_qss and '{{' not in menu_qss
+assert 'QMenu {' in menu_qss and '#1f1f1f' in menu_qss and '{{' not in menu_qss
 system_menu = build_system_menu(window)
 assert 'QMenu {' in system_menu.styleSheet()
+
+# 任意右键/下拉菜单显示时都必须套皮肤，不能落回系统白底
+from PySide6.QtWidgets import QMenu
+probe = QMenu(window)
+probe.addAction('打开文件')
+probe.addSeparator()
+probe.addAction('退出')
+probe.show()
+pump(3)
+probe_qss = probe.styleSheet()
+assert '#1f1f1f' in probe_qss and 'QMenu::separator' in probe_qss, probe_qss[:200]
+assert 'QMenu::item:selected' in probe_qss and '{{' not in probe_qss
+probe.hide()
 
 bar_qss = engine.control_bar.styleSheet()
 assert '#ff8a2b' in bar_qss and 'QSlider::groove:horizontal' in bar_qss

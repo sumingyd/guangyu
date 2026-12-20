@@ -1,6 +1,60 @@
-/* 菜单：深色底 + 橙选中，覆盖禁用/分隔/勾选/箭头，避免白底白字 */
+/* 右键/下拉菜单：PotPlayer 深色分组菜单 */
+QMenu {
+    background-color: #1f1f1f;
+    color: {{text}};
+    border: 1px solid #3a3a3a;
+    border-radius: 4px;
+    padding: 5px 4px;
+    font-family: {{font}};
+    font-size: {{font_size}}px;
+}
+QMenu::item {
+    background: transparent;
+    color: {{text}};
+    padding: 6px 40px 6px 20px;
+    margin: 1px 4px;
+    border-radius: 3px;
+    min-width: 150px;
+}
+QMenu::item:selected {
+    background-color: #3a3a3a;
+    color: #ffffff;
+}
+QMenu::item:pressed {
+    background-color: #2c2c2c;
+}
+QMenu::item:disabled {
+    color: #7a7a7a;
+}
+QMenu::separator {
+    height: 1px;
+    background: #3a3a3a;
+    margin: 5px 10px;
+}
+QMenu::icon {
+    left: 7px;
+    width: 16px;
+    height: 16px;
+}
+QMenu::indicator {
+    width: 14px;
+    height: 14px;
+    left: 6px;
+}
+QMenu::indicator:checked {
+    image: url("{{asset:assets/icons/check.svg}}");
+}
+QMenu::indicator:unchecked {
+    image: none;
+}
+QMenu::right-arrow {
+    image: url("{{asset:assets/icons/arrow_right.svg}}");
+    width: 10px;
+    height: 10px;
+    right: 10px;
+}
 QMenuBar {
-    background-color: {{panel_bg}};
+    background-color: #1a1a1a;
     color: {{text}};
     font-family: {{font}};
     font-size: {{font_size}}px;
@@ -11,52 +65,20 @@ QMenuBar::item {
     padding: 4px 10px;
 }
 QMenuBar::item:selected {
-    background-color: {{accent}};
-    color: {{accent_text}};
+    background-color: #3a3a3a;
+    color: #ffffff;
 }
 QMenuBar::item:disabled {
-    color: {{muted}};
-}
-QMenu {
-    background-color: {{panel_bg}};
-    color: {{text}};
-    border: 1px solid {{border}};
-    padding: 4px;
-    font-family: {{font}};
-    font-size: {{font_size}}px;
-}
-QMenu::item {
-    background: transparent;
-    color: {{text}};
-    padding: 6px 26px 6px 22px;
-    border-radius: 3px;
-}
-QMenu::item:selected {
-    background-color: {{accent}};
-    color: {{accent_text}};
-}
-QMenu::item:disabled {
-    color: {{muted}};
-}
-QMenu::separator {
-    height: 1px;
-    background: {{border}};
-    margin: 4px 8px;
-}
-QMenu::indicator:checked {
-    background-color: {{accent}};
-    border: 1px solid {{accent}};
-}
-QMenu::right-arrow {
-    width: 8px;
-    height: 8px;
-}
-QMenu::submenu::item:selected {
-    background-color: {{accent}};
-    color: {{accent_text}};
+    color: #7a7a7a;
 }
 QToolBar {
-    background-color: {{panel_bg}};
+    background-color: #1a1a1a;
     border: none;
-    border-bottom: 1px solid {{border}};
+    border-bottom: 1px solid #3a3a3a;
+}
+QToolTip {
+    background-color: #1f1f1f;
+    color: {{text}};
+    border: 1px solid #3a3a3a;
+    padding: 4px 8px;
 }
