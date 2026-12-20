@@ -803,6 +803,12 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         // 正常路径也不在主线程等核心锁：detach 只是把 Surface 从 VO 摘掉，
         // mpv 侧持有 ANativeWindow 引用，延后几毫秒执行不会用到已销毁的 buffer。
         MpvIo.enqueue("view-detach-surface") {
+            // detach 被延后执行期间可能已经有新 Surface 被 attach（旋转/重建 View）：
+            // 这时再 detach 会把新 Surface 一起摘掉，表现为黑屏。
+            if (surfaceAttached) {
+                Log.i(TAG, "surfaceDestroyed: 期间已重新 attach，跳过延迟 detach")
+                return@enqueue
+            }
             try {
                 MPVLib.detachSurface()
             } catch (e: Throwable) {
