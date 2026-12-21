@@ -479,8 +479,11 @@ def _validate_layout(layout):
     control_height = control.get('height', 0)
     control_height = 0 if control_height in (None, '', 0) else _int(
         control_height, 'control.height', 24, 160)
-    spacing = _int(control.get('spacing', 0), 'control.spacing', 0, 24)
-    seek_height = _int(control.get('seek_height', 3), 'control.seek_height', 2, 14)
+    # spacing 显式声明 0 也要生效（按钮格紧贴），未声明则不动控制行默认间距
+    raw_spacing = control.get('spacing', None)
+    spacing = None if raw_spacing is None else _int(
+        raw_spacing, 'control.spacing', 0, 24)
+    seek_height = _int(control.get('seek_height', 3), 'control.seek_height', 2, 40)
     volume_width = control.get('volume_width', 0)
     volume_width = 0 if volume_width in (None, '', 0) else _int(
         volume_width, 'control.volume_width', 40, 220)

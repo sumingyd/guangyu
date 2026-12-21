@@ -102,10 +102,10 @@ def test_extended_schema_drives_control_list_and_epg(tmp_path):
     package = load_skin(os.path.join(_REPO_ROOT, 'skins', 'potplayer'))
     spec = get_skin_spec('potplayer')
     assert spec.control_icon_size == 18
-    assert spec.control_button_size == (30, 30)
-    assert spec.control_spacing == 8
+    assert spec.control_button_size == (41, 40)
+    assert spec.control_spacing == 0
     assert spec.control_progress == 'bottom'
-    assert spec.control_seek_height == 8
+    assert spec.control_seek_height == 20
     assert spec.control_volume_width == 70
     assert spec.control_icon_color == '#e6e6e6'
     assert spec.control_panel_icon_color == '#f2c14e'
@@ -113,8 +113,8 @@ def test_extended_schema_drives_control_list_and_epg(tmp_path):
     assert spec.control_fullscreen_autohide is True
     assert spec.control_autohide_ms == 3000
     assert spec.control_order == (
-        'play', 'stop', 'prev', 'next', 'progress',
-        'volume', 'volume_slider', 'more', 'fullscreen')
+        'play', 'stop', 'prev', 'next', 'volume', 'progress',
+        'volume_slider', 'more', 'fullscreen')
     assert spec.list_row_height == 40
     assert spec.list_detail_row_height == 58
     assert spec.list_logo_size == (40, 28)
@@ -208,7 +208,7 @@ def test_bundled_potplayer_skin_is_valid_and_drives_structure():
     assert spec.sidebar_mode == SIDEBAR_OVERLAY
     assert spec.sidebar_tabs == ('playlist', 'epg')
     assert spec.control_style == 'embedded_potplayer'
-    assert spec.control_height == 46
+    assert spec.control_height == 61
     assert spec.titlebar_height == 34
     assert spec.compact_window == (1280, 720)
     assert spec.window_chrome == 'frameless'

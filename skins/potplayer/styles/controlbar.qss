@@ -1,8 +1,8 @@
-/* 底部控制条：PotPlayer 扁平深色，按钮小、间距均匀，进度线贴底 */
+/* 底部控制条：PotPlayer 扁平深色，按钮格满高带竖分隔线，进度线贴视频下沿 */
 QFrame#themeControlBar {
     background-color: #0c0c0c;
     border: none;
-    border-top: 1px solid #242424;
+    border-top: 1px solid #171717;
     border-radius: 0px;
 }
 QWidget#themeControlRow {
@@ -14,7 +14,8 @@ QWidget#themeControlSeek {
 QToolButton {
     background: transparent;
     border: none;
-    border-radius: 2px;
+    border-right: 1px solid #232323;
+    border-radius: 0px;
     color: {{muted}};
     padding: 0px;
     margin: 0px;
@@ -30,7 +31,7 @@ QToolButton:checked {
     color: {{accent_text}};
 }
 QToolButton:focus {
-    border: none;
+    border-right: 1px solid #232323;
 }
 QSlider {
     background: transparent;

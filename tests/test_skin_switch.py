@@ -85,13 +85,13 @@ package = get_skin('potplayer')
 assert package is not None
 assert engine.skin is not None and engine.skin.id == 'potplayer'
 assert engine.spec.skin_id == 'potplayer'
-assert engine.spec.control_height == 46
+assert engine.spec.control_height == 61
 
 # 2) 只有一条常驻底栏，高度/位置来自皮肤清单
 bars = visible_bars()
 assert len(bars) == 1, f'PotPlayer 可见底栏数量={len(bars)}'
 assert bars[0] is engine.control_bar
-assert bars[0].height() == 46, bars[0].height()
+assert bars[0].height() == 61, bars[0].height()
 assert not window.floating_dock.isVisible(), '经典悬浮底栏仍然可见'
 assert engine.control_bar.isVisible()
 
@@ -155,22 +155,23 @@ assert not sidebar._buttons['playlist'].icon().isNull()
 
 # 4.1) 底栏按钮图标/尺寸由皮肤清单驱动，窗口模式不自动隐藏
 assert engine.spec.control_icon_size == 18
-assert engine.spec.control_button_size == (30, 30)
+assert engine.spec.control_button_size == (41, 40)
 assert window.play_button.iconSize().width() == 18
-assert window.play_button.minimumWidth() == 30
+assert window.play_button.minimumWidth() == 41
 assert not window.play_button.icon().isNull()
 assert engine.control_bar._fs_autohide is True
 assert not engine.control_bar._fs_hide_timer.isActive()
 assert engine.control_bar.isVisible()
 assert '#ff8a2b' in get_skin('potplayer').render('controlbar')
 
-# 4.1.1) PotPlayer 排布：播放/停止/上一台/下一台 → 进度 → 音量 → 全屏
+# 4.1.1) PotPlayer 排布：播放/停止/上一台/下一台 → 音量 → 进度 → 更多 → 全屏
 row = window.control_row
 assert row.itemAt(0).widget() is window.play_button
 assert row.itemAt(1).widget() is window.stop_button
 assert row.itemAt(2).widget() is window.prev_ch_button
 assert row.itemAt(3).widget() is window.next_ch_button
-assert row.itemAt(4).layout() is window.progress_group
+assert row.itemAt(4).widget() is window.volume_button
+assert row.itemAt(5).layout() is window.progress_group
 
 # 4.2) 列表行高/频道号/台标尺寸来自皮肤，行控件用皮肤 QSS
 assert window.sub_channel_list._skin_row_height == 40
@@ -283,7 +284,7 @@ assert engine.current_theme == 'potplayer', engine.current_theme
 assert engine.skin is not None and engine.skin.id == 'potplayer'
 bars = visible_bars()
 assert len(bars) == 1, f'重启后可见底栏数量={len(bars)}'
-assert bars[0].height() == 46
+assert bars[0].height() == 61
 assert not window.floating_dock.isVisible()
 titlebar = engine.chrome.titlebar
 assert titlebar is not None and titlebar.isVisible()

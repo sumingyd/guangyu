@@ -74,13 +74,13 @@ def bars():
 assert len(bars()) == 1, f'PotPlayer 可见底栏数量={len(bars())}'
 assert bar is bars()[0]
 assert not window.floating_dock.isVisible(), '经典悬浮底栏仍然可见'
-assert bar.height() == 46, bar.height()
+assert bar.height() == 61, bar.height()
 # PotPlayer 底栏：进度线在按钮行之上、贴视频下沿，按钮顺序固定、列表入口在右侧
 assert bar._seek_host is not None and bar._seek_host.isVisible()
 assert window.program_progress.parent() is bar._seek_host, '进度条不在顶部细线上'
 assert bar._seek_host.geometry().top() < bar._controls_host.geometry().top(), \
     '进度线应位于按钮行上方（贴视频下沿）'
-assert bar._seek_host.height() == 8, bar._seek_host.height()
+assert bar._seek_host.height() == 20, bar._seek_host.height()
 order = bar._row_order()
 assert order[:4] == ('play', 'stop', 'prev', 'next'), order
 assert order[-1] == 'fullscreen', order

@@ -73,12 +73,15 @@ class ThemeControlBar(QFrame):
         self._saved_row_spacing = None
         self._progress_moved = False
         self._progress_spacer = None
+        self._progress_lead = None
+        self._volume_moved = False
         self._panel_side = panel_side
         self._icon_size = int(icon_size or 0)
         self._button_size = tuple(button_size or ())
         self._control_order = tuple(control_order or ())
         self._saved_row_order = None
-        self._spacing = int(spacing or 0)
+        # None = 未声明，保持控制行原间距；0 = 按钮格紧贴
+        self._spacing = None if spacing is None else int(spacing)
         self._margins = tuple(margins or ())
         self._progress_mode = progress or 'inline'
         self._seek_height = int(seek_height or 3)
@@ -123,7 +126,11 @@ class ThemeControlBar(QFrame):
             self._seek_host = QWidget(self)
             self._seek_host.setObjectName("themeControlSeek")
             self._seek_layout = QHBoxLayout(self._seek_host)
-            self._seek_layout.setContentsMargins(0, 0, 0, 0)
+            # 原版进度线比按钮格再内缩一点，两侧留白比按钮行更宽
+            inset = 6 if self._margins else 0
+            left = (self._margins[0] if self._margins else 0) + inset
+            right = (self._margins[2] if len(self._margins) > 2 else 0) + inset
+            self._seek_layout.setContentsMargins(left, 0, right, 0)
             self._seek_layout.setSpacing(0)
             self._seek_host.setFixedHeight(self._seek_height)
             outer.addWidget(self._seek_host, 0)
@@ -323,7 +330,7 @@ class ThemeControlBar(QFrame):
                 widget.setParent(self._controls_host)
         self._controls_layout.addLayout(row)
         self._attached = True
-        if self._spacing and self._saved_row_spacing is None:
+        if self._spacing is not None and self._saved_row_spacing is None:
             self._saved_row_spacing = row.spacing()
             row.setSpacing(self._spacing)
         self._apply_control_order()
@@ -335,7 +342,10 @@ class ThemeControlBar(QFrame):
         self.sync_panel_buttons()
 
     def _apply_progress_mode(self):
-        """把进度滑块搬到视频下沿的细线里（PotPlayer）或留在控制行内。"""
+        """把进度滑块搬到视频下沿的细线里（PotPlayer）或留在控制行内。
+
+        原版这条细线上右边还有音量条，一起搬过去；音量喇叭按钮仍留在按钮格。
+        """
         slider = getattr(self.window, 'program_progress', None)
         group = getattr(self.window, 'progress_group', None)
         if slider is None or group is None or self._seek_layout is None:
@@ -344,11 +354,20 @@ class ThemeControlBar(QFrame):
             return
         group.removeWidget(slider)
         self._seek_layout.addWidget(slider, 1)
+        volume = getattr(self.window, 'volume_slider', None)
+        if volume is not None:
+            self._seek_layout.addWidget(volume, 0)
+            self._volume_moved = True
         # 滑块搬走后两个时间标签会被行的拉伸撑到半条底栏，补一个弹簧收回右侧
         if self._progress_spacer is None:
             self._progress_spacer = QSpacerItem(
                 0, 0, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
             group.addItem(self._progress_spacer)
+        # 原版时间文字与最后一个按钮格之间留了一段空隙
+        if self._progress_lead is None:
+            self._progress_lead = QSpacerItem(
+                12, 0, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
+            group.insertItem(0, self._progress_lead)
         self._progress_moved = True
 
     def _restore_progress_mode(self):
@@ -361,8 +380,24 @@ class ThemeControlBar(QFrame):
             if self._progress_spacer is not None:
                 group.removeItem(self._progress_spacer)
                 self._progress_spacer = None
+            if self._progress_lead is not None:
+                group.removeItem(self._progress_lead)
+                self._progress_lead = None
             # 原控制行顺序：开始时间、滑块、结束时间
             group.insertWidget(1, slider, 1)
+            if self._volume_moved:
+                volume = getattr(self.window, 'volume_slider', None)
+                row = getattr(self.window, 'control_row', None)
+                if volume is not None and row is not None:
+                    self._seek_layout.removeWidget(volume)
+                    # 音量条回到音喇叭按钮右边
+                    btn = getattr(self.window, 'volume_button', None)
+                    idx = row.indexOf(btn) if btn is not None else -1
+                    if idx >= 0:
+                        row.insertWidget(idx + 1, volume)
+                    else:
+                        row.addWidget(volume)
+                self._volume_moved = False
         except RuntimeError:
             pass
         self._progress_moved = False

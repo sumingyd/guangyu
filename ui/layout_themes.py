@@ -85,7 +85,8 @@ class LayoutThemeSpec:
     # 皮肤包显式声明的控制条/标题栏高度（0 表示按 control_style 取默认值）
     control_height: int = 0
     # 底栏排布/间距/进度条形态（皮肤包可覆盖，classic 用默认值）
-    control_spacing: int = 0
+    # None = 皮肤没声明，保持控制行原间距；声明 0 表示按钮格紧贴
+    control_spacing: int = None
     control_margins: tuple = ()
     control_progress: str = 'inline'
     control_seek_height: int = 3

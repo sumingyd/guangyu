@@ -181,7 +181,7 @@ for theme_id in ('classic', 'potplayer', 'mediacenter', 'minimal',
         assert not window.playlist_dock.isVisible()
         assert not window.epg_dock.isVisible()
         assert engine.sidebar_visible()
-        assert engine.control_bar.height() == 46
+        assert engine.control_bar.height() == 61
         assert engine.control_bar._panel_buttons, 'PotPlayer 控制条应有面板按钮'
         assert engine.control_bar.isVisible(), 'PotPlayer 底栏应常驻显示'
         sidebar = engine._sidebar
