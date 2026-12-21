@@ -31,6 +31,11 @@ home = tempfile.mkdtemp(prefix='gy_potplayer_')
 os.environ['HOME'] = home
 os.environ['XDG_CONFIG_HOME'] = os.path.join(home, '.config')
 os.environ['XDG_CACHE_HOME'] = os.path.join(home, '.cache')
+# Windows 下配置目录走 %APPDATA%：不重定向会把拖拽出的宽度写进用户真实布局状态，
+# 下一次跑测试读到的就是 560 上限，第 6 步「拖动变宽」必然失败。
+os.environ['APPDATA'] = os.path.join(home, 'appdata')
+os.environ['LOCALAPPDATA'] = os.path.join(home, 'localappdata')
+os.makedirs(os.environ['APPDATA'], exist_ok=True)
 
 from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtTest import QTest
@@ -70,9 +75,12 @@ assert len(bars()) == 1, f'PotPlayer 可见底栏数量={len(bars())}'
 assert bar is bars()[0]
 assert not window.floating_dock.isVisible(), '经典悬浮底栏仍然可见'
 assert bar.height() == 46, bar.height()
-# PotPlayer 底栏：进度线贴底、按钮顺序固定、列表入口在右侧
+# PotPlayer 底栏：进度线在按钮行之上、贴视频下沿，按钮顺序固定、列表入口在右侧
 assert bar._seek_host is not None and bar._seek_host.isVisible()
-assert window.program_progress.parent() is bar._seek_host, '进度条不在底部细线上'
+assert window.program_progress.parent() is bar._seek_host, '进度条不在顶部细线上'
+assert bar._seek_host.geometry().top() < bar._controls_host.geometry().top(), \
+    '进度线应位于按钮行上方（贴视频下沿）'
+assert bar._seek_host.height() == 8, bar._seek_host.height()
 order = bar._row_order()
 assert order[:4] == ('play', 'stop', 'prev', 'next'), order
 assert order[-1] == 'fullscreen', order
@@ -170,6 +178,48 @@ QTest.qWait(200)
 app.processEvents()
 assert sidebar.parent() is window.central_widget, '退出全屏后侧栏应回到右侧列'
 assert video_geometry() == before, '退出全屏后视频几何变化'
+
+# 9) 底栏面板按钮：点一次必定切换一次，图标颜色跟随实际展开状态
+bar = engine.control_bar
+pbtn = [b for p, icon, b in bar._panel_items if p == 'playlist'][0]
+
+
+def panel_shown(key):
+    return bool(window.panel_vis.get_visible(key) and sidebar.isVisible()
+                and not sidebar.collapsed and sidebar.current_tab == key)
+
+
+def brightest(button):
+    img = button.icon().pixmap(16, 16).toImage()
+    best = (0, (0, 0, 0))
+    for y in range(img.height()):
+        for x in range(img.width()):
+            c = img.pixelColor(x, y)
+            if c.alpha() > 200:
+                lum = c.red() + c.green() + c.blue()
+                if lum > best[0]:
+                    best = (lum, (c.red(), c.green(), c.blue()))
+    return best[1]
+
+
+initial = panel_shown('playlist')
+shown = initial
+for i in range(4):
+    QTest.mouseClick(pbtn, Qt.MouseButton.LeftButton, pos=pbtn.rect().center())
+    for _ in range(4):
+        app.processEvents()
+    now = panel_shown('playlist')
+    assert now != shown, f'第{i + 1}次点击频道列表按钮没有切换状态'
+    shown = now
+    # 按钮状态色必须与实际展开状态一致：展开=皮肤高亮色，收起=普通图标色
+    assert bar._panel_active['playlist'] == shown, (bar._panel_active, shown)
+    assert bar._panel_active['epg'] == panel_shown('epg')
+    c = brightest(pbtn)
+    if shown:
+        assert c[0] > 200 and c[2] < 130, f'展开态图标未用高亮色: {c}'
+    else:
+        assert min(c) > 180, f'收起态图标未回到普通按钮色: {c}'
+assert panel_shown('playlist') == initial, '四次点击后应回到原状态'
 
 print('POTPLAYER OVERLAY OK')
 import sys as _sys

@@ -20,7 +20,7 @@
     "spacing": 8,
     "margins": [8, 0, 8, 0],
     "progress": "bottom",
-    "seek_height": 6,
+    "seek_height": 8,
     "volume_width": 70,
     "icon_color": "#e6e6e6",
     "panel_icon_color": "#f2c14e",

@@ -1626,6 +1626,24 @@ class LayoutEngine(QObject):
         self._sidebar.set_current(key)
         self._apply_splitter_sizes()
 
+    def toggle_sidebar_panel(self, key):
+        """底栏面板按钮：点一次必定切一次。
+
+        正在展示的页签再点 → 收起（另一个页签还开着时侧栏会留在原地，
+        看起来像「点了没反应」，所以一并折叠）；其余情况 → 展开并切到该页签。
+        """
+        sidebar = self._sidebar
+        if sidebar is None:
+            return self.window.panel_vis.toggle(key)
+        shown = (sidebar.isVisible() and not sidebar.collapsed
+                 and sidebar.current_tab == key)
+        if not shown:
+            self._on_tab_requested(key)
+            return
+        self.window.panel_vis.set_visible(key, False)
+        if sidebar._open_tabs and not sidebar.collapsed:
+            sidebar.set_collapsed(True)
+
     def _on_epg_visibility(self, visible):
         if self._timeline is not None:
             self._timeline.setVisible(bool(visible))

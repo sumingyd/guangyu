@@ -105,7 +105,7 @@ def test_extended_schema_drives_control_list_and_epg(tmp_path):
     assert spec.control_button_size == (30, 30)
     assert spec.control_spacing == 8
     assert spec.control_progress == 'bottom'
-    assert spec.control_seek_height == 6
+    assert spec.control_seek_height == 8
     assert spec.control_volume_width == 70
     assert spec.control_icon_color == '#e6e6e6'
     assert spec.control_panel_icon_color == '#f2c14e'

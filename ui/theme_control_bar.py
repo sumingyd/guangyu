@@ -11,8 +11,8 @@ from datetime import datetime
 
 from PySide6.QtCore import QEvent, QSize, QTimer, Qt
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QSizePolicy, QSlider, QToolButton,
-    QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QSizePolicy, QSlider, QSpacerItem,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 from core.log_manager import global_logger as logger
@@ -72,6 +72,7 @@ class ThemeControlBar(QFrame):
         self._saved_icons = {}
         self._saved_row_spacing = None
         self._progress_moved = False
+        self._progress_spacer = None
         self._panel_side = panel_side
         self._icon_size = int(icon_size or 0)
         self._button_size = tuple(button_size or ())
@@ -115,14 +116,7 @@ class ThemeControlBar(QFrame):
             self._info_row.addWidget(self._clock_label)
             outer.addLayout(self._info_row)
 
-        self._controls_host = QWidget(self)
-        self._controls_host.setObjectName("themeControlRow")
-        self._controls_layout = QHBoxLayout(self._controls_host)
-        self._controls_layout.setContentsMargins(0, 0, 0, 0)
-        self._controls_layout.setSpacing(4)
-        outer.addWidget(self._controls_host, 1)
-
-        # PotPlayer 式细进度线：贴在底栏最下沿，时间仍留在控制行里
+        # PotPlayer 式细进度线：贴在视频下沿、按钮行之上，时间仍留在控制行里
         self._seek_host = None
         self._seek_layout = None
         if style == 'embedded_potplayer' and self._progress_mode == 'bottom':
@@ -134,6 +128,13 @@ class ThemeControlBar(QFrame):
             self._seek_host.setFixedHeight(self._seek_height)
             outer.addWidget(self._seek_host, 0)
 
+        self._controls_host = QWidget(self)
+        self._controls_host.setObjectName("themeControlRow")
+        self._controls_layout = QHBoxLayout(self._controls_host)
+        self._controls_layout.setContentsMargins(0, 0, 0, 0)
+        self._controls_layout.setSpacing(4)
+        outer.addWidget(self._controls_host, 1)
+
         self._status_label = None
         if style == 'embedded_bevel':
             self._status_label = QLabel('STATUS: PLAYING')
@@ -142,6 +143,10 @@ class ThemeControlBar(QFrame):
             self._controls_layout.addWidget(self._status_label)
 
         self._panel_buttons = []
+        # 面板按钮 = (面板 key, 图标名, 按钮)；状态色跟随面板实际可见性
+        self._panel_items = []
+        self._panel_active = {}
+        self._panel_hooked = False
         if style in ('embedded', 'embedded_potplayer'):
             self._add_panel_button('playlist', 'list_view', '频道列表')
             self._add_panel_button('epg', 'calendar', '节目单')
@@ -186,19 +191,112 @@ class ThemeControlBar(QFrame):
         else:
             btn.setFixedSize(22 if compact else 26, 22 if compact else 24)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._apply_panel_icon(btn, icon_name, False)
+        btn.clicked.connect(lambda _checked=False, key=panel: self._toggle_panel(key))
+        self._controls_layout.addWidget(btn)
+        self._panel_buttons.append(btn)
+        self._panel_items.append((panel, icon_name, btn))
+
+    def _apply_panel_icon(self, btn, icon_name, active):
+        """面板按钮图标：展开态用皮肤高亮色，收起态与底栏其它按钮同色。"""
+        color = self._icon_rgb(panel=active)
         try:
             from ui.skin_registry import skin_icon
-            path = skin_icon(self.window, icon_name, self._icon_rgb(panel=True), 15)
+            path = skin_icon(self.window, icon_name, color, 15)
         except Exception:
-            path = AppStyles.get_icon(icon_name, self._icon_rgb(panel=True), 15)
+            path = AppStyles.get_icon(icon_name, color, 15)
         if path:
             from PySide6.QtGui import QIcon
             btn.setIcon(QIcon(path))
+            btn.setText('')
         else:
             btn.setText('☰')
-        btn.clicked.connect(lambda: self.window.panel_vis.toggle(panel))
-        self._controls_layout.addWidget(btn)
-        self._panel_buttons.append(btn)
+
+    def _panel_shown(self, panel):
+        """面板此刻是否真的展开着：页签打开、侧栏未折叠、且是当前页签。"""
+        try:
+            if not self.window.panel_vis.get_visible(panel):
+                return False
+        except Exception:
+            return False
+        sidebar = getattr(getattr(self.window, 'layout_engine', None),
+                          '_sidebar', None)
+        if sidebar is None or not sidebar.isVisible():
+            return True
+        if sidebar.collapsed:
+            return False
+        current = getattr(sidebar, 'current_tab', '')
+        return (not current) or current == panel
+
+    def sync_panel_buttons(self):
+        """按钮显示状态与面板实际可见性对齐（外部开关面板也要跟上）。"""
+        for panel, icon_name, btn in self._panel_items:
+            active = self._panel_shown(panel)
+            if self._panel_active.get(panel) == active:
+                continue
+            self._panel_active[panel] = active
+            try:
+                self._apply_panel_icon(btn, icon_name, active)
+            except RuntimeError:
+                pass
+
+    def _toggle_panel(self, panel):
+        """点一次切一次：展开的页签再点收起，其余情况展开并切到该页签。"""
+        engine = getattr(self.window, 'layout_engine', None)
+        toggle = getattr(engine, 'toggle_sidebar_panel', None)
+        if callable(toggle):
+            toggle(panel)
+        else:
+            self.window.panel_vis.toggle(panel)
+        self.sync_panel_buttons()
+
+    def _on_panel_state_changed(self, *_args):
+        self.sync_panel_buttons()
+
+    def _hook_panel_state(self):
+        """面板显隐 / 侧栏折叠 / 页签切换都要同步按钮状态，只挂一次。"""
+        if self._panel_hooked:
+            return
+        vis = getattr(self.window, 'panel_vis', None)
+        if vis is not None:
+            try:
+                vis.add_listener(self._on_panel_state_changed)
+            except Exception:
+                pass
+        sidebar = getattr(getattr(self.window, 'layout_engine', None),
+                          '_sidebar', None)
+        if sidebar is not None:
+            for name in ('collapse_changed', 'tab_requested'):
+                signal = getattr(sidebar, name, None)
+                if signal is None:
+                    continue
+                try:
+                    signal.connect(self._on_panel_state_changed)
+                except Exception:
+                    pass
+        self._panel_hooked = True
+
+    def _unhook_panel_state(self):
+        if not self._panel_hooked:
+            return
+        vis = getattr(self.window, 'panel_vis', None)
+        if vis is not None:
+            try:
+                vis.remove_listener(self._on_panel_state_changed)
+            except Exception:
+                pass
+        sidebar = getattr(getattr(self.window, 'layout_engine', None),
+                          '_sidebar', None)
+        if sidebar is not None:
+            for name in ('collapse_changed', 'tab_requested'):
+                signal = getattr(sidebar, name, None)
+                if signal is None:
+                    continue
+                try:
+                    signal.disconnect(self._on_panel_state_changed)
+                except Exception:
+                    pass
+        self._panel_hooked = False
 
     # ------------------------------------------------------------------
     def attach_controls(self):
@@ -233,9 +331,11 @@ class ThemeControlBar(QFrame):
         self._apply_progress_mode()
         self._apply_panel_side()
         self._apply_volume_width()
+        self._hook_panel_state()
+        self.sync_panel_buttons()
 
     def _apply_progress_mode(self):
-        """把进度滑块搬到最下沿细线（PotPlayer）或留在控制行内。"""
+        """把进度滑块搬到视频下沿的细线里（PotPlayer）或留在控制行内。"""
         slider = getattr(self.window, 'program_progress', None)
         group = getattr(self.window, 'progress_group', None)
         if slider is None or group is None or self._seek_layout is None:
@@ -244,6 +344,11 @@ class ThemeControlBar(QFrame):
             return
         group.removeWidget(slider)
         self._seek_layout.addWidget(slider, 1)
+        # 滑块搬走后两个时间标签会被行的拉伸撑到半条底栏，补一个弹簧收回右侧
+        if self._progress_spacer is None:
+            self._progress_spacer = QSpacerItem(
+                0, 0, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+            group.addItem(self._progress_spacer)
         self._progress_moved = True
 
     def _restore_progress_mode(self):
@@ -253,6 +358,9 @@ class ThemeControlBar(QFrame):
             return
         try:
             self._seek_layout.removeWidget(slider)
+            if self._progress_spacer is not None:
+                group.removeItem(self._progress_spacer)
+                self._progress_spacer = None
             # 原控制行顺序：开始时间、滑块、结束时间
             group.insertWidget(1, slider, 1)
         except RuntimeError:
@@ -411,6 +519,7 @@ class ThemeControlBar(QFrame):
     def detach_controls(self):
         if not self._attached:
             return
+        self._unhook_panel_state()
         self.set_fullscreen_active(False)
         self._fs_hide_timer.stop()
         self._restore_control_order()
@@ -456,6 +565,12 @@ class ThemeControlBar(QFrame):
 
     # ------------------------------------------------------------------
     def refresh_style(self):
+        self._apply_bar_style()
+        # 皮肤/配色变了，按钮图标要按新的高亮色重画
+        self._panel_active.clear()
+        self.sync_panel_buttons()
+
+    def _apply_bar_style(self):
         skin_qss = _skin_section(self.window)
         if skin_qss:
             self._apply_skin_style(skin_qss)
