@@ -353,12 +353,65 @@ class SettingsBasicSectionsMixin:
 
         scope_hint = QLabel(tr(
             "connection_scope_hint",
-            "TLS 校验只作用于播放器；网络超时同时用于播放器与订阅源/EPG 下载。"
+            "以上 TLS Verify 与超时用于播放器；订阅源 / M3U / EPG 下载的超时见下面两项。"
         ))
         scope_hint.setWordWrap(True)
         scope_hint.setObjectName("settingsHint")
         scope_hint.setStyleSheet(AppStyles.settings_hint_style())
         layout.addRow(scope_hint)
+
+        # 下载侧参数：订阅源 / M3U 超时与「扫描整理 → 网络参数」共用
+        # Network.timeout（两处显示同一个值）；EPG 单列 Network.epg_timeout，
+        # 默认 120s，避免弱网下 EPG 跟着订阅源的短超时一起失败。
+        download_timeout_items = [
+            (5, "5s"), (10, "10s"), (15, "15s"), (20, "20s"),
+            (30, "30s"), (45, "45s"), (60, "60s"), (90, "90s"), (120, "120s"),
+        ]
+        epg_timeout_items = [
+            (30, "30s"), (60, "60s"), (90, "90s"), (120, "120s"),
+            (180, "180s"), (300, "300s"),
+        ]
+
+        def _add_download_timeout(config_key, widget_name, label_key, label_default,
+                                  default_value, items):
+            combo = QComboBox()
+            combo.setObjectName(widget_name)
+            current = default_value
+            if self.window.config:
+                try:
+                    current = int(
+                        self.window.config.get_value(
+                            'Network', config_key, str(default_value)) or default_value)
+                except (TypeError, ValueError):
+                    current = default_value
+            selected = -1
+            for i, (val, text) in enumerate(items):
+                combo.addItem(text, val)
+                if val == current:
+                    selected = i
+            if selected < 0:
+                # 手改过配置里的非标准值也照实显示，不要静默换成近似档位
+                combo.addItem(f"{current}s", current)
+                selected = combo.count() - 1
+            combo.setCurrentIndex(selected)
+            layout.addRow(tr(label_key, label_default), combo)
+
+        _add_download_timeout('timeout', 'download_timeout_combo',
+                              'download_timeout_label', '订阅源 / M3U 下载超时:', 30,
+                              download_timeout_items)
+        _add_download_timeout('epg_timeout', 'epg_timeout_combo',
+                              'epg_timeout_label', 'EPG 下载超时:', 120,
+                              epg_timeout_items)
+
+        download_hint = QLabel(tr(
+            "download_scope_hint",
+            "订阅源 / M3U 下载超时与「扫描整理 → 网络参数」里的超时是同一个值；"
+            "EPG 下载超时只作用于 EPG 下载。保存后下一次下载即按新设置执行。"
+        ))
+        download_hint.setWordWrap(True)
+        download_hint.setObjectName("settingsHint")
+        download_hint.setStyleSheet(AppStyles.settings_hint_style())
+        layout.addRow(download_hint)
 
         return group
 

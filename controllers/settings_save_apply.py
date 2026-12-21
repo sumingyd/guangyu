@@ -483,6 +483,31 @@ class SettingsSaveApplyMixin:
             except Exception as e:
                 logger.debug(f"屏保配置热更新失败: {e}")
 
+    def _save_download_network_settings(self, dialog):
+        """写入订阅源 / M3U 与 EPG 的下载超时。
+
+        两项都在「网络 → 连接」分组：订阅源 / M3U 超时与扫描整理共用
+        Network.timeout，EPG 用 Network.epg_timeout。下载请求在每次发起时读
+        配置，因此保存后下一次下载立即生效；控件不存在（网络页未构建）时
+        一项都不写，保留已存配置。
+        """
+        config = self.window.config
+        if not config:
+            return
+        pairs = (
+            ('download_timeout_combo', 'Network', 'timeout'),
+            ('epg_timeout_combo', 'Network', 'epg_timeout'),
+        )
+        changed = False
+        for widget_name, section, key in pairs:
+            combo = dialog.findChild(QComboBox, widget_name)
+            if combo is None or combo.currentData() is None:
+                continue
+            config.set_value(section, key, str(int(combo.currentData())))
+            changed = True
+        if changed:
+            config.save_config()
+
     def _save_github_proxy_settings(self, dialog):
         """写入 GitHub 加速代理开关与代理地址，立即生效（下次请求即按新配置改写）。"""
         check = dialog.findChild(QCheckBox, "github_proxy_enabled_check")

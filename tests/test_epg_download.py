@@ -143,6 +143,48 @@ def test_timeout_reports_reason(manager, monkeypatch):
     assert "超时" in manager._last_epg_error
 
 
+def test_download_uses_configured_epg_timeout(manager, monkeypatch):
+    """EPG 下载超时必须取「设置 → 网络 → 连接 → EPG 下载超时」，不能硬编码 120s。"""
+    from types import SimpleNamespace
+
+    captured = {}
+
+    def fake_get(url, **kwargs):
+        captured.update(kwargs)
+        resp = requests.Response()
+        resp.status_code = 404
+        raise requests.exceptions.HTTPError("404 Client Error", response=resp)
+
+    monkeypatch.setattr("utils.http_session.get", fake_get)
+    manager._config = SimpleNamespace(
+        get_value=lambda section, key, default=None: '45' if key == 'epg_timeout' else default)
+
+    result = manager._load_single_epg("https://example.com/epg.xml")
+
+    assert result == {}
+    assert captured['timeout'] == 45
+
+
+def test_epg_download_timeout_defaults_without_config(manager):
+    assert manager._epg_download_timeout() == 120
+
+
+def test_timeout_reason_reflects_configured_seconds(manager, monkeypatch):
+    """超时提示里的秒数要跟实际配置一致，不能继续写死 120s。"""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        "utils.http_session.get",
+        lambda url, **kw: (_ for _ in ()).throw(requests.exceptions.ConnectTimeout("t")))
+    monkeypatch.setattr("time.sleep", lambda *_: None)
+    manager._config = SimpleNamespace(
+        get_value=lambda section, key, default=None: '30' if key == 'epg_timeout' else default)
+
+    manager._load_single_epg("https://example.com/slow.xml")
+
+    assert "30s" in manager._last_epg_error
+
+
 def test_valid_gzip_parses_and_clears_error(manager, monkeypatch, playlist):
     payload = gzip.compress(XMLTV.encode("utf-8"))
     monkeypatch.setattr(

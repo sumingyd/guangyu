@@ -963,6 +963,22 @@ class SubscriptionManager(Singleton):
         finally:
             lock.release()
 
+    def _epg_download_timeout(self) -> int:
+        """EPG 下载超时（秒）：取「设置 → 网络 → 连接 → EPG 下载超时」。
+
+        配置键 Network.epg_timeout，缺省 120s；每次下载时读，改完立即对下一次
+        下载生效。
+        """
+        config = getattr(self, '_config', None)
+        if config is None:
+            return 120
+        try:
+            raw = config.get_value('Network', 'epg_timeout', '120')
+            timeout = int(float(str(raw).strip())) if str(raw).strip() else 120
+        except (TypeError, ValueError):
+            return 120
+        return timeout if timeout > 0 else 120
+
     def _download_single_epg(self, epg_url: str, reusable: dict | None = None,
                              signature: str = '', cache_key: str = '') -> dict:
         """实际执行单个 EPG 源的下载与解析（调用方需持该 URL 的单飞锁）
@@ -1000,12 +1016,13 @@ class SubscriptionManager(Singleton):
         max_retries = 3
         attempts = 0
         last_error = None
+        epg_timeout = self._epg_download_timeout()
         for attempt in range(1, max_retries + 1):
             attempts = attempt
             try:
                 logger.info(f"正在下载EPG数据: {epg_url}" + (f" (第{attempt}次尝试)" if attempt > 1 else ""))
-                # 标量超时：连接与读取各自最多 120s（http_session 统一按标量处理）
-                response = _http_get(epg_url, timeout=120,
+                # 标量超时：连接与读取各自最多 epg_timeout 秒（http_session 统一按标量处理）
+                response = _http_get(epg_url, timeout=epg_timeout,
                                      headers={**headers, **conditional},
                                      allow_redirects=True, stream=True)
                 with response:
@@ -1098,7 +1115,7 @@ class SubscriptionManager(Singleton):
                     time.sleep(2)
             except requests.exceptions.Timeout as e:
                 last_error = e
-                self._last_epg_error = '请求超时(120s)'
+                self._last_epg_error = f'请求超时({epg_timeout}s)'
                 logger.warning(f"EPG数据下载超时(第{attempt}次): {e}")
                 if attempt < max_retries:
                     import time

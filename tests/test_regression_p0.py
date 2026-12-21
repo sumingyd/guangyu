@@ -1094,3 +1094,49 @@ class TestServerEndpointRestart:
         assert 'address in use' in message
 
 
+class TestDownloadNetworkSettings:
+    """网络 → 连接：下载超时落盘（键与下载侧读取一致）。"""
+
+    @staticmethod
+    def _ensure_app():
+        from PySide6.QtWidgets import QApplication
+        return QApplication.instance() or QApplication([])
+
+    def test_writes_download_timeouts(self):
+        from PySide6.QtWidgets import QComboBox, QWidget
+        from controllers.settings_file_ops import SettingsFileOperations
+
+        self._ensure_app()
+        w = MagicMock()
+        w.language_manager = None
+        dialog = QWidget()
+
+        combo = QComboBox(dialog)
+        combo.setObjectName('download_timeout_combo')
+        combo.addItem('45s', 45)
+        combo.setCurrentIndex(0)
+        epg_combo = QComboBox(dialog)
+        epg_combo.setObjectName('epg_timeout_combo')
+        epg_combo.addItem('180s', 180)
+        epg_combo.setCurrentIndex(0)
+
+        SettingsFileOperations(w)._save_download_network_settings(dialog)
+
+        w.config.set_value.assert_any_call('Network', 'timeout', '45')
+        w.config.set_value.assert_any_call('Network', 'epg_timeout', '180')
+        w.config.save_config.assert_called_once()
+
+    def test_skips_when_network_page_not_built(self):
+        from PySide6.QtWidgets import QWidget
+        from controllers.settings_file_ops import SettingsFileOperations
+
+        self._ensure_app()
+        w = MagicMock()
+        w.language_manager = None
+
+        SettingsFileOperations(w)._save_download_network_settings(QWidget())
+
+        w.config.set_value.assert_not_called()
+        w.config.save_config.assert_not_called()
+
+

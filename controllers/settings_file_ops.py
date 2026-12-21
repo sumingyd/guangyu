@@ -582,6 +582,7 @@ class SettingsFileOperations(
             self._apply_refresh_interval_changes()
             self._save_close_behavior(dialog)
             self._save_screensaver_settings(dialog)
+            self._save_download_network_settings(dialog)
             self._save_github_proxy_settings(dialog)
             self._save_server_settings(dialog)
             self._save_sync_settings(dialog)
