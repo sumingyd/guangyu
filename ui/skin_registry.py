@@ -536,6 +536,14 @@ def _validate_layout(layout):
     size = window.get('size') or [0, 0]
     if not isinstance(size, (list, tuple)) or len(size) != 2:
         raise SkinError('window.size 必须是 [宽, 高]')
+    # video_size 描述视频区（画面）宽高，窗口尺寸由引擎按标题栏+底栏补齐，
+    # 这样以后只调底栏高度时默认窗口尺寸会自动跟上
+    video_size = window.get('video_size') or [0, 0]
+    if not isinstance(video_size, (list, tuple)) or len(video_size) != 2:
+        raise SkinError('window.video_size 必须是 [宽, 高]')
+    video_size = tuple(_int(v, 'window.video_size', 0, 10000) for v in video_size)
+    if bool(video_size[0]) != bool(video_size[1]):
+        raise SkinError('window.video_size 宽高要么都为 0，要么都为正数')
     size = [_int(size[0], 'window.size[0]', 0, 7680),
             _int(size[1], 'window.size[1]', 0, 4320)]
     if (size[0] == 0) != (size[1] == 0):
@@ -612,6 +620,7 @@ def _validate_layout(layout):
             'chrome': chrome, 'titlebar': titlebar, 'menu': menu,
             'statusbar': statusbar, 'titlebar_height': titlebar_height,
             'size': tuple(size) if size[0] else (),
+            'video_size': video_size if video_size[0] else (),
             'color_mode': color_mode,
         },
         'panels': {
@@ -782,6 +791,7 @@ def spec_from_skin(package):
         nav_rail=bool(flags.get('nav_rail', False)),
         video_ratio=float(flags.get('video_ratio', 0.45) or 0.45),
         compact_window=tuple(window['size']),
+        video_size=tuple(window['video_size']),
         accent=package.accent,
         preferred_color_mode=window['color_mode'] or package.color_mode,
         window_chrome=window['chrome'],

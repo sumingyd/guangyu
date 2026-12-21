@@ -102,6 +102,18 @@ assert bar.isVisible(), '鼠标移出后底栏被自动隐藏'
 assert window.panel_vis.get_visible('playlist')
 assert window.panel_vis.get_visible('epg')
 
+# 3.1) 默认窗口尺寸按视频区 16:9 推算：整窗 = 视频区 + 标题栏 + 底栏
+engine._apply_compact_window(engine.spec.compact_window)
+for _ in range(4):
+    app.processEvents()
+target = engine._default_window_size(engine.spec.compact_window)
+assert target == (window.width(), window.height()), (target, window.size())
+assert window.height() == frame.height() + 34 + bar.height(), (
+    window.height(), frame.height(), bar.height())
+v_ratio = frame.width() / max(1, frame.height())
+assert abs(v_ratio - 16 / 9) < 0.01, f'视频区不是 16:9: {v_ratio:.3f}'
+assert frame.width() == 1280 and frame.height() == 720, frame.size()
+
 # 4) 关闭/展开列表前后，视频 widget 几何完全一致；窗口按侧栏宽度伸缩
 before = video_geometry()
 sidebar_w = sidebar.width()

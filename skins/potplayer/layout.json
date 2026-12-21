@@ -35,7 +35,8 @@
     "menu": "hamburger",
     "statusbar": "hidden",
     "titlebar_height": 34,
-    "size": [1280, 720],
+    "video_size": [1280, 720],
+    "size": [0, 0],
     "color_mode": "dark"
   },
   "panels": {

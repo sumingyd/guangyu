@@ -67,6 +67,8 @@ class LayoutThemeSpec:
     spectrum: bool = False
     video_ratio: float = 0.45
     compact_window: tuple = ()
+    # 视频区（画面）宽高：声明后窗口默认尺寸 = 视频区 + 标题栏 + 底栏，调底栏高度会自动跟上
+    video_size: tuple = ()
     # 仅用于主题自带控件的强调色（不改全局调色板）
     accent: str = ''
     # 窗口级皮肤：边框/标题栏/菜单/状态栏/控制条形态

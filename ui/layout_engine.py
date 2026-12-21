@@ -641,7 +641,7 @@ class LayoutEngine(QObject):
             except Exception as e:
                 logger.debug(f"保存布局主题失败: {e}")
             self._persist_state()
-            if self.spec.compact_window:
+            if self.spec.compact_window or getattr(self.spec, 'video_size', ()):
                 self._apply_compact_window(self.spec.compact_window)
             # 显式切换布局主题时套用该主题建议的配色（如 PotPlayer 的深色中性），
             # 只在主动切换时生效一次，不覆盖重启后用户自行调整的配色。
@@ -1534,15 +1534,45 @@ class LayoutEngine(QObject):
         self._spectrum.show()
         self._spectrum.raise_()
 
+    def _video_chrome_height(self):
+        """视频区之外的高度：自绘标题栏 + 底栏。取实际控件高度，底栏改高自动跟上。"""
+        title_h = 0
+        title = getattr(getattr(self, 'chrome', None), 'titlebar', None)
+        if title is not None:
+            title_h = max(0, title.height())
+        if not title_h:
+            title_h = int(self.spec.titlebar_height or 0)
+        bar_h = 0
+        if self.control_bar is not None:
+            bar_h = max(0, self.control_bar.height())
+        if not bar_h:
+            bar_h = int(self.spec.control_height or 0)
+        return title_h + bar_h
+
+    def _default_window_size(self, fallback=None):
+        """主题默认窗口尺寸（整窗）。
+
+        皮肤声明了 window.video_size 时按「视频区 + 标题栏 + 底栏」实时推算，
+        避免把底栏/标题栏算漏；否则沿用旧的 compact_window（整窗尺寸）。
+        """
+        extra = int(self._sidebar_extra or 0)
+        video = tuple(getattr(self.spec, 'video_size', ()) or ())
+        if len(video) == 2 and video[0] and video[1]:
+            return (int(video[0]) + extra, int(video[1]) + self._video_chrome_height())
+        size = fallback or self.spec.compact_window
+        if size and len(size) == 2:
+            return (int(size[0]) + extra, int(size[1]))
+        return None
+
     def _apply_compact_window(self, size):
         w = self.window
         try:
             if w.isMaximized() or w.isFullScreen():
                 return
-            width, height = int(size[0]), int(size[1])
-            # compact_window 描述的是视频区尺寸：侧栏占用的额外宽度要加回来，
-            # 否则切主题时窗口被缩到 1280，视频区被侧栏挤窄。
-            width += int(self._sidebar_extra or 0)
+            target = self._default_window_size(size)
+            if not target:
+                return
+            width, height = target
             w.resize(max(640, width), max(420, height))
             # 尺寸变化后布局还没重排，下一拍再定位频谱/控制条
             self._compact_timer.start()

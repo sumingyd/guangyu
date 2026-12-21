@@ -135,7 +135,9 @@ def test_potplayer_window_skin_contract():
     assert spec.sidebar_min_width <= spec.sidebar_width <= spec.sidebar_max_width
     assert set(spec.panels_default_open) == {'playlist', 'epg'}
     assert spec.panels_default_closed == ()
-    assert spec.compact_window == (1280, 720)
+    # 皮肤声明的是视频区尺寸，整窗尺寸由引擎补标题栏+底栏
+    assert spec.video_size == (1280, 720)
+    assert spec.compact_window == ()
     assert spec.accent
     assert spec.preferred_color_mode == 'dark'
 
