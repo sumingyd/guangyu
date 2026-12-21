@@ -55,7 +55,9 @@ engine = window.layout_engine
 lo, hi, default = engine.epg_width_limits()
 width = window.epg_dock.width()
 assert lo <= width <= hi, (width, lo, hi)
-assert width == default, (width, default)
+# 窗口恢复尺寸现在会按屏幕可用区封顶，启动时应用的是「当时窗口宽度」算出的默认值；
+# 之后把窗口放大不会把面板宽度改成新默认（面板宽度是持久值），只要仍在合法区间即可
+assert width != 900, width
 saved = cfg.load_layout_epg_width('classic')
 assert saved is not None and lo <= saved <= hi, saved
 legacy = cfg.load_ui_settings({'epg_width': default})['epg_width']
