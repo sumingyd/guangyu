@@ -345,7 +345,7 @@ class IPTVPlayer(
         x, y, width, height, _ = self.config.load_window_layout(
             default_x=100, default_y=100, default_width=1280, default_height=780
         )
-        x, y = self._clamp_window_position(x, y, width, height)
+        x, y, width, height = self._clamp_window_position(x, y, width, height)
         self.setGeometry(x, y, width, height)
         self.setMinimumSize(800, 600)
 

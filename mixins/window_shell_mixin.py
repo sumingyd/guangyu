@@ -615,20 +615,21 @@ class WindowShellMixin(PlayerContextMixin):
             logger.error(f"打开频道映射管理器失败: {str(ex)}")
 
     def _clamp_window_position(self, x, y, width, height):
-        """校正保存的窗口位置：显示器被拔掉或分辨率变化后窗口可能完全落在屏幕外。
+        """校正保存的窗口位置/尺寸：显示器被拔掉或分辨率变化后窗口可能完全落在屏幕外。
 
         要求窗口尽量完整落在某块屏幕的可用区内（含标题栏与关闭按钮），
-        多屏时优先选重叠面积最大的一块，再钳制 x/y；窗口比屏幕还大时贴左上。
+        多屏时优先选重叠面积最大的一块，再钳制 x/y；窗口比屏幕还大时把尺寸收到屏幕内。
+        返回 (x, y, width, height)。
         """
         try:
             from PySide6.QtCore import QRect
             from PySide6.QtWidgets import QApplication
             app = QApplication.instance()
             if app is None:
-                return x, y
+                return x, y, width, height
             screens = app.screens()
             if not screens:
-                return x, y
+                return x, y, width, height
             rect = QRect(x, y, width, height)
             best = None
             best_area = -1
@@ -640,23 +641,31 @@ class WindowShellMixin(PlayerContextMixin):
                     best_area = area
                     best = screen
             if best is None:
-                return x, y
+                return x, y, width, height
             avail = best.availableGeometry()
+            # 先收尺寸：保存值比屏幕还大时（例如侧栏加宽被反复累加）按屏幕可用区封顶
+            new_w = min(int(width), avail.width())
+            new_h = min(int(height), avail.height())
+            if (new_w, new_h) != (width, height):
+                logger.warning(
+                    f"保存的窗口尺寸({width}x{height})超出屏幕可用区"
+                    f"{avail.getRect()}，已收为({new_w}x{new_h})")
+            rect = QRect(x, y, new_w, new_h)
             if avail.contains(rect):
-                return x, y
+                return x, y, new_w, new_h
 
-            max_x = max(avail.x(), avail.x() + avail.width() - width)
-            max_y = max(avail.y(), avail.y() + avail.height() - height)
+            max_x = max(avail.x(), avail.x() + avail.width() - new_w)
+            max_y = max(avail.y(), avail.y() + avail.height() - new_h)
             new_x = min(max(x, avail.x()), max_x)
             new_y = min(max(y, avail.y()), max_y)
             if (new_x, new_y) != (x, y):
                 logger.warning(
                     f"保存的窗口位置({x},{y},{width}x{height})超出屏幕可用区，"
                     f"已钳制为({new_x},{new_y})，屏幕={avail.getRect()}")
-            return new_x, new_y
+            return new_x, new_y, new_w, new_h
         except Exception as e:
             logger.debug(f"校正窗口位置失败: {e}")
-            return x, y
+            return x, y, width, height
 
     def _center_dialog_on_screen(self, dialog):
         # 优先用主窗口所在屏幕，避免多显示器下弹到主屏

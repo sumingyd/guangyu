@@ -712,9 +712,16 @@ class PlaylistFileOpsMixin:
         if self.window.floating_dock:
             floating_settings['floating_width'] = self.window.floating_dock.width()
 
+        engine = getattr(self.window, 'layout_engine', None)
+        # 右侧列主题的窗口宽度里含「侧栏加宽量」：存盘时要扣掉，
+        # 否则下次启动恢复宽屏后再加一次侧栏，每启动一轮窗口就长一个侧栏宽度。
+        width = geometry.width()
+        extra = int(getattr(engine, '_sidebar_extra', 0) or 0)
+        if extra > 0:
+            width = max(200, width - extra)
         config.save_window_layout(
             x=geometry.x(), y=geometry.y(),
-            width=geometry.width(), height=geometry.height(),
+            width=width, height=geometry.height(),
             dividers=[]
         )
         config.save_ui_settings(floating_settings)
