@@ -1776,7 +1776,7 @@
   "yesterday": "Yesterday",
   "general_app_settings": "Application",
   "language_label": "Language:",
-  "general_app_hint": "Log level only filters the in-app log view; the log file always records every level (including debug).",
+  "general_app_hint": "Log level only affects console output (visible when launched from a command line); app.log always records every level (including debug).",
   "color_mode_label": "Color mode:",
   "visual_style_label": "Visual style:",
   "network_stream_settings": "Streaming Requests",

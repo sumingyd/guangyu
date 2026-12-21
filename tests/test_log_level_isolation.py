@@ -8,6 +8,8 @@ import logging
 import os
 from logging.handlers import RotatingFileHandler
 
+import pytest
+
 import core.log_manager as lm_module
 from core.log_manager import LogManager
 from utils.singleton import Singleton
@@ -72,6 +74,30 @@ def test_debug_still_lands_in_file_after_switching_to_error(monkeypatch, tmp_pat
         with open(manager.log_file, encoding='utf-8') as f:
             content = f.read()
         assert 'debug-should-stay-in-file' in content
+    finally:
+        _restore_logger(logger, saved_handlers)
+
+
+def test_console_handler_follows_display_level(monkeypatch, tmp_path):
+    """「日志等级」必须接到真实 handler：控制台跟随显示级别，文件仍 DEBUG。"""
+    import sys
+    if sys.stderr is None:
+        pytest.skip('当前进程没有 stderr，LogManager 不会挂控制台 handler')
+
+    manager, logger, saved_handlers = _fresh_log_manager(monkeypatch, tmp_path)
+    try:
+        console_handlers = [
+            h for h in logger.handlers
+            if isinstance(h, logging.StreamHandler)
+            and not isinstance(h, RotatingFileHandler)
+        ]
+        assert console_handlers, 'LogManager 应挂一个受日志等级控制的控制台 handler'
+
+        manager.set_level(logging.ERROR)
+
+        assert all(h.level == logging.ERROR for h in console_handlers)
+        file_handlers = [h for h in logger.handlers if isinstance(h, RotatingFileHandler)]
+        assert all(h.level == logging.DEBUG for h in file_handlers)
     finally:
         _restore_logger(logger, saved_handlers)
 

@@ -72,6 +72,8 @@ class LogManager(Singleton):
                 file_handler.setFormatter(formatter)
                 self.logger.addHandler(file_handler)
                 self.log_file = path
+                # 显示级 handler 只挂控制台：设置里的「日志等级」改的就是它
+                self._attach_console_handler(formatter)
                 if failures:
                     reason = '; '.join(failures)
                     self.init_errors.append(reason)
@@ -87,6 +89,27 @@ class LogManager(Singleton):
         self.init_errors.append(reason)
         self.logger.addHandler(logging.NullHandler())
         self._report_total_failure(reason)
+
+    def _attach_console_handler(self, formatter):
+        """挂一个受「日志等级」控制的控制台 handler。
+
+        打包后的窗口进程没有 stderr，此时不挂：等级设置就只对从命令行启动的
+        进程可见。文件 handler 不经过这里，始终按 DEBUG 落盘。
+        """
+        stream = sys.stderr if sys.stderr is not None else getattr(sys, '__stderr__', None)
+        if stream is None:
+            return
+        for handler in self.logger.handlers:
+            if isinstance(handler, RotatingFileHandler):
+                continue
+            if isinstance(handler, logging.StreamHandler):
+                # 已有控制台 handler（重复初始化）时只同步级别
+                handler.setLevel(self.level)
+                return
+        console_handler = logging.StreamHandler(stream)
+        console_handler.setLevel(self.level)
+        console_handler.setFormatter(formatter)
+        self.logger.addHandler(console_handler)
 
     def _report_total_failure(self, reason: str):
         message = f"日志初始化完全失败，无法写入任何日志文件: {reason}"

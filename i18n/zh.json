@@ -1776,7 +1776,7 @@
   "yesterday": "昨天",
   "general_app_settings": "应用",
   "language_label": "界面语言:",
-  "general_app_hint": "日志等级只影响应用内查看时的显示过滤，日志文件始终记录全部等级（含调试）。",
+  "general_app_hint": "日志等级只影响控制台输出（从命令行启动时可见）；日志文件 app.log 始终记录全部等级（含调试）。",
   "color_mode_label": "颜色模式:",
   "visual_style_label": "视觉风格:",
   "network_stream_settings": "流媒体请求",

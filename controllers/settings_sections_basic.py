@@ -158,7 +158,8 @@ class SettingsBasicSectionsMixin:
 
         hint = QLabel(tr(
             "general_app_hint",
-            "日志等级只影响应用内查看时的显示过滤，日志文件始终记录全部等级（含调试）。"
+            "日志等级只影响控制台输出（从命令行启动时可见）；"
+            "日志文件 app.log 始终记录全部等级（含调试）。"
         ))
         hint.setWordWrap(True)
         hint.setObjectName("settingsHint")
