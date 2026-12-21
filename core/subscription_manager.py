@@ -22,6 +22,135 @@ EPG_DOWNLOAD_REUSE_SECONDS = 60
 # 把 CCTV-1 等频道错误地排除出缓存，必须让旧缓存重下一次。
 EPG_CACHE_VERSION = 2
 
+# 流式读取 EPG 缓存时的块大小：缓冲区只需容纳"单个频道的节目数组"，
+# 不必把整份文件文本（几十 MB）驻留内存。
+EPG_CACHE_CHUNK_BYTES = 256 * 1024
+
+
+class _JsonStreamScanner:
+    """按块解码 UTF-8 JSON 文本，逐个 value 交给标准库 JSONDecoder 反序列化。
+
+    只为「缓存文件几十 MB、不想让整份文本和解析树同时驻留」的读取路径服务：
+    缓冲区只保留尚未消费的尾部，单个 value 解析完就丢掉它的文本，语法完全
+    由 json.JSONDecoder 负责，这里只处理顶层对象的分隔符。
+    """
+
+    def __init__(self, fp, chunk_size: int = EPG_CACHE_CHUNK_BYTES):
+        import codecs
+        import json
+
+        self._fp = fp
+        self._decoder = json.JSONDecoder()
+        self._decode_error = json.JSONDecodeError
+        self._chunk_size = chunk_size
+        self._utf8 = codecs.getincrementaldecoder('utf-8')()
+        self._buf = ''
+        self._pos = 0
+        self._eof = False
+
+    def _fill(self) -> bool:
+        """读入下一块并接到未消费的尾部；没有新内容时返回 False。"""
+        while not self._eof:
+            raw = self._fp.read(self._chunk_size)
+            if not raw:
+                self._eof = True
+                text = self._utf8.decode(b'', final=True)
+                if not text:
+                    return False
+            else:
+                text = self._utf8.decode(raw, final=False)
+                if not text:
+                    continue
+            tail = self._buf[self._pos:]
+            self._pos = 0
+            self._buf = tail + text
+            return True
+        return False
+
+    def _skip_ws(self):
+        while True:
+            buf = self._buf
+            pos = self._pos
+            while pos < len(buf) and buf[pos] in ' \t\r\n':
+                pos += 1
+            self._pos = pos
+            if pos < len(buf):
+                return
+            if not self._fill():
+                return
+
+    def peek(self) -> str:
+        self._skip_ws()
+        if self._pos >= len(self._buf):
+            raise ValueError('JSON 提前结束')
+        return self._buf[self._pos]
+
+    def consume(self, ch: str):
+        if self.peek() != ch:
+            raise ValueError(
+                f'JSON 结构异常：期望 {ch!r}，实际 {self._buf[self._pos:self._pos + 20]!r}'
+            )
+        self._pos += 1
+
+    def read_value(self):
+        """读一个 JSON 值；被块边界截断时继续读，直到能完整解析。"""
+        self._skip_ws()
+        while True:
+            try:
+                value, end = self._decoder.raw_decode(self._buf, self._pos)
+            except self._decode_error:
+                if not self._fill():
+                    raise
+                continue
+            # 数字（以及 true/false/null）在块边界上可能还没读完：下一个字符仍是
+            # 数字/小数点/指数符号时不能当它已经结束，补一块重新解析。
+            if not self._eof and self._may_extend_number(end):
+                if self._fill():
+                    continue
+            self._pos = end
+            return value
+
+    def _may_extend_number(self, end: int) -> bool:
+        buf = self._buf
+        if end >= len(buf):
+            return True
+        ch = buf[end]
+        return ch.isdigit() or ch in '.eE+-'
+
+    def read_object(self, expand_keys=()) -> dict:
+        """读一个 JSON 对象，结果与 json.load 同构。
+
+        expand_keys 里的键如果值是对象，则逐个 value 反序列化（EPG 缓存的
+        epg_data 用它：每个频道的节目数组解析完就放进结果，不必先建成整棵树）。
+        """
+        self.consume('{')
+        obj = {}
+        if self.peek() == '}':
+            self.consume('}')
+            return obj
+        expand = frozenset(expand_keys)
+        while True:
+            key = self.read_value()
+            if not isinstance(key, str):
+                raise ValueError('JSON 对象的键必须是字符串')
+            self.consume(':')
+            if key in expand and self.peek() == '{':
+                obj[key] = self.read_object()
+            else:
+                obj[key] = self.read_value()
+            nxt = self.peek()
+            if nxt == ',':
+                self.consume(',')
+                continue
+            self.consume('}')
+            return obj
+
+    def ensure_end(self):
+        """顶层对象之后只允许空白，与 json.load 拒绝多余内容的语义保持一致。"""
+        self._skip_ws()
+        if self._pos < len(self._buf):
+            raise ValueError('JSON 末尾存在多余内容')
+
 
 def normalize_epg_url(url: str) -> str:
     """归一化 EPG 地址，用于判断两个地址是否指向同一份节目单。
@@ -68,6 +197,8 @@ class SubscriptionManager(Singleton):
 
         self._config = ConfigManager()
         self._epg_data = {}
+        # EPG 数据修订号：每内容变化一次自增，用于让 EpgMatcher 的频道索引缓存失效
+        self._epg_data_revision = 0
         self._epg_channel_names = {}
         # epg 频道 id -> <icon src>（XMLTV <channel><icon src="..."/></channel>）
         self._epg_channel_icons = {}
@@ -285,6 +416,21 @@ class SubscriptionManager(Singleton):
             self._epg_filter_signature = signature
         return signature
 
+    def _bump_epg_data_revision(self) -> int:
+        """EPG 数据内容变化后递增修订号，保证频道索引缓存不会复用旧数据的索引。"""
+        with self._epg_lock:
+            self._epg_data_revision = getattr(self, '_epg_data_revision', 0) + 1
+            return self._epg_data_revision
+
+    def _epg_matcher_index_key(self, kind: str) -> tuple:
+        """频道索引缓存键：用途 + EPG 数据修订号 + 解析所用频道表指纹。
+
+        三个维度任一变化都视为失效：用途不同的索引内容不同（频道名全表 /
+        仅保留频道的表 / 台标回退表），修订号覆盖缓存重载与 EPG 更新，
+        频道表指纹覆盖按新频道表重新解析。
+        """
+        return (kind, getattr(self, '_epg_data_revision', 0), self.get_epg_filter_signature())
+
     def is_epg_loading(self) -> bool:
         """EPG 是否正在加载（供 UI 区分「加载中」与「本来就没有节目单」）"""
         return bool(getattr(self, '_epg_loading', False))
@@ -370,6 +516,7 @@ class SubscriptionManager(Singleton):
             }
             self._last_epg_update = datetime.now()
             self._epg_loading = bool(loading)
+            self._epg_data_revision = getattr(self, '_epg_data_revision', 0) + 1
         self._clear_epg_matcher_cache()
         self._notify_update_callbacks()
 
@@ -661,6 +808,7 @@ class SubscriptionManager(Singleton):
                         new_channels += 1
                 
                 self._last_epg_update = datetime.now()
+                self._bump_epg_data_revision()
             self._clear_epg_matcher_cache()
             self._record_epg_filter_signature()
             
@@ -724,6 +872,7 @@ class SubscriptionManager(Singleton):
                             self._epg_channel_sources[channel_id] = source_info
                             new_channels += 1
                     self._last_epg_update = datetime.now()
+                    self._bump_epg_data_revision()
                 self._clear_epg_matcher_cache()
                 self._record_epg_filter_signature()
 
@@ -1074,6 +1223,8 @@ class SubscriptionManager(Singleton):
             if kept_names:
                 with self._epg_lock:
                     self._epg_channel_names.update(kept_names)
+                    # 频道名表变了，按旧表建的索引不能再复用
+                    self._epg_data_revision = getattr(self, '_epg_data_revision', 0) + 1
             return result
         finally:
             if gc_was_enabled:
@@ -1241,6 +1392,9 @@ class SubscriptionManager(Singleton):
             return set(), stats
 
         target_ids = set()
+        # 整份频道表共用一个索引：这里对同一份 channel_names 连续匹配上千次，
+        # 每次重建索引会让解析阶段从秒级劣化到分钟级。
+        index = EpgMatcher.build_index(channel_names)
         for channel in channels:
             if not isinstance(channel, dict):
                 continue
@@ -1259,6 +1413,7 @@ class SubscriptionManager(Singleton):
                     tvg_id=channel.get('tvg_id') or None,
                     tvg_name=tvg_name,
                     comma_name=comma_name,
+                    index=index,
                 )
             except Exception:
                 matched = None
@@ -1323,8 +1478,10 @@ class SubscriptionManager(Singleton):
             if not self._epg_channel_icons:
                 return ''
             channel_names = dict(self._epg_channel_names)
+            kind = 'names'
             if not channel_names:
                 channel_names = {cid: cid for cid in self._epg_channel_icons}
+                kind = 'icons'
         if not channel_names:
             return ''
         try:
@@ -1332,6 +1489,7 @@ class SubscriptionManager(Singleton):
             detail = EpgMatcher.match_detail(
                 channel_name, channel_names, tvg_id=tvg_id,
                 tvg_name=tvg_name, comma_name=comma_name,
+                index_key=self._epg_matcher_index_key(kind),
             )
         except Exception as e:
             logger.debug(f"EPG 台标匹配失败: {e}")
@@ -1397,7 +1555,8 @@ class SubscriptionManager(Singleton):
                                 for epg_id in self._epg_data.keys()}
                 detail = EpgMatcher.match_detail(
                     channel_name, epg_channels,
-                    tvg_id=tvg_id, tvg_name=tvg_name, comma_name=comma_name
+                    tvg_id=tvg_id, tvg_name=tvg_name, comma_name=comma_name,
+                    index_key=self._epg_matcher_index_key('data'),
                 )
                 matched_id = detail.get('epg_id')
                 if matched_id and matched_id in self._epg_data:
@@ -1555,6 +1714,50 @@ class SubscriptionManager(Singleton):
         except Exception as e:
             logger.error(f"保存EPG缓存失败: {e}")
     
+    def clear_epg_cache_files(self) -> int:
+        """删除 EPG 磁盘缓存文件，返回删除个数。
+
+        缓存正文是 <cache_dir>/epg_cache.json，每个源的条件请求指纹是同一目录下的
+        epg_<digest>.http.json；只删正文会让下次刷新带着旧 ETag 发条件请求。
+        """
+        import glob
+
+        try:
+            cache_dir = self._get_cache_dir()
+        except Exception as e:
+            logger.warning(f"清理EPG缓存失败（取缓存目录）: {e}")
+            return 0
+
+        paths = [os.path.join(cache_dir, 'epg_cache.json')]
+        try:
+            paths.extend(glob.glob(os.path.join(cache_dir, 'epg_*.http.json')))
+        except OSError as e:
+            logger.warning(f"枚举EPG条件请求指纹失败: {e}")
+
+        removed = 0
+        for path in paths:
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+                    removed += 1
+            except OSError as e:
+                logger.warning(f"删除EPG缓存文件失败: {path} - {e}")
+        if removed:
+            logger.info(f"已清空EPG缓存文件: {removed} 个")
+        return removed
+
+    def _load_epg_cache_stream(self, cache_file: str) -> dict:
+        """流式读取 EPG 缓存文件，返回与 json.load 完全同构的对象。
+
+        整份文件文本不入驻内存：顶层对象逐键读取，epg_data 下的每个频道节目
+        数组解析完就放进结果，缓冲区只保留未消费的尾部。
+        """
+        with open(cache_file, 'rb') as f:
+            scanner = _JsonStreamScanner(f)
+            data = scanner.read_object(expand_keys=('epg_data',))
+            scanner.ensure_end()
+            return data
+
     def load_cached_epg_data(self) -> bool:
         """从缓存加载EPG数据
 
@@ -1573,8 +1776,13 @@ class SubscriptionManager(Singleton):
         try:
             file_size = os.path.getsize(cache_file)
             logger.info(f"load_cached_epg_data: loading {file_size} bytes from {cache_file}")
-            with open(cache_file, 'r', encoding='utf-8') as f:
-                data = json.load(f)
+            try:
+                data = self._load_epg_cache_stream(cache_file)
+            except Exception as stream_err:
+                # 任何解析异常都回退整份 json.load，行为与改动前完全一致
+                logger.warning(f"EPG缓存流式读取失败，回退整份 json.load: {stream_err}")
+                with open(cache_file, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
 
             # 只校验新格式（含 epg_data）的缓存版本；更早的裸字典格式没有
             # 频道表过滤，也就不存在负缓存污染问题，继续按旧逻辑读取。
@@ -1612,6 +1820,8 @@ class SubscriptionManager(Singleton):
                     self._last_epg_update = datetime.now()
                 # 旧缓存没有指纹；留空表示"不确定是按哪份频道表解析的"
                 self._epg_filter_signature = data.get('channel_table_signature', '') if isinstance(data, dict) else ''
+                # 缓存重载后 EPG 数据整体换了一份，按旧数据建的索引必须失效
+                self._epg_data_revision = getattr(self, '_epg_data_revision', 0) + 1
             self._clear_epg_matcher_cache()
             # 按来源切好缓存数据：冷启动刷新时收到 304 可以直接复用
             self._index_cached_source_slices()

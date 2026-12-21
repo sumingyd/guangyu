@@ -11,6 +11,14 @@ except Exception:  # pragma: no cover - 日志模块不可用时退化为标准 
 
 _MAX_CACHE_SIZE = 5000
 
+# 频道索引缓存：{调用方给的 key: 索引元组}。
+# 建一次索引要遍历全部 EPG 频道并做归一化（1284 频道约 10ms），而刷频道表时
+# 会对同一个频道集合连续匹配上千次，不缓存就等于重复做同样的工作。
+# 索引只含频道 id / 名称，不含节目数据，单份约 1MB 级。
+_MAX_INDEX_CACHE = 4
+_index_cache = OrderedDict()
+_index_cache_lock = threading.Lock()
+
 # 通用缀词：剥离后仍必须保留至少一个区分性词（地名/品牌名）才允许判等。
 # 顺序必须"长词优先"，否则"新闻综合"会被"综合"先吃掉一半。
 _GENERIC_SUFFIXES = (
@@ -180,6 +188,43 @@ class EpgMatcher:
     _cache_lock = threading.Lock()
 
     @classmethod
+    def build_index(cls, epg_channels):
+        """构建频道索引，返回 (by_id, by_name, by_norm_name, by_core_name, display_names)。
+
+        调用方可以自行建一次再通过 match_detail(index=...) 复用，避免
+        「每个频道都重建一遍全量索引」。
+        """
+        return cls._build_index(epg_channels)
+
+    @classmethod
+    def get_cached_index(cls, epg_channels, key=None):
+        """按调用方给定的 key 复用频道索引；key 为空时每次重建（不缓存）。
+
+        key 由调用方组合「EPG 数据版本 + 解析所用频道表指纹 + 用途」，
+        数据或频道表一变 key 就变，旧索引自然失效。索引内容只取决于
+        epg_channels，缓存不改变匹配结果。
+        """
+        if not key:
+            return cls.build_index(epg_channels)
+        with _index_cache_lock:
+            cached = _index_cache.get(key)
+            if cached is not None:
+                _index_cache.move_to_end(key)
+                return cached
+        index = cls.build_index(epg_channels)
+        with _index_cache_lock:
+            _index_cache[key] = index
+            while len(_index_cache) > _MAX_INDEX_CACHE:
+                _index_cache.popitem(last=False)
+        return index
+
+    @classmethod
+    def clear_index_cache(cls):
+        """清空频道索引缓存（EPG 数据或频道表变化后必须调用）"""
+        with _index_cache_lock:
+            _index_cache.clear()
+
+    @classmethod
     def _build_index(cls, epg_channels):
         by_id = {}
         by_name = {}
@@ -227,15 +272,23 @@ class EpgMatcher:
         return None, (ambiguous[0] if ambiguous else None), (ambiguous[1] if ambiguous else None)
 
     @classmethod
-    def match(cls, channel_name, epg_channels, tvg_id=None, tvg_name=None, comma_name=None):
+    def match(cls, channel_name, epg_channels, tvg_id=None, tvg_name=None, comma_name=None,
+              index=None, index_key=None):
         """兼容入口：只返回匹配到的 epg 频道 id（未匹配返回 None）。"""
         return cls.match_detail(
-            channel_name, epg_channels, tvg_id=tvg_id, tvg_name=tvg_name, comma_name=comma_name
+            channel_name, epg_channels, tvg_id=tvg_id, tvg_name=tvg_name,
+            comma_name=comma_name, index=index, index_key=index_key,
         ).get('epg_id')
 
     @classmethod
-    def match_detail(cls, channel_name, epg_channels, tvg_id=None, tvg_name=None, comma_name=None):
+    def match_detail(cls, channel_name, epg_channels, tvg_id=None, tvg_name=None, comma_name=None,
+                     index=None, index_key=None):
         """返回匹配详情（供 UI 展示"匹配到哪个 EPG 源 / 哪个频道 / 走哪一级命中"）。
+
+        Args:
+            index: 已构建好的索引（build_index 的返回值）。批量为同一份 EPG
+                频道集合匹配多个频道时传它，只建一次索引。
+            index_key: 走内部索引缓存时的键；不传 index 也不传 index_key 时每次重建。
 
         Returns:
             {
@@ -257,7 +310,9 @@ class EpgMatcher:
                 cls._smart_cache.move_to_end(cache_key)
                 return dict(cls._smart_cache[cache_key])
 
-        by_id, by_name, by_norm_name, by_core_name, display_names = cls._build_index(epg_channels)
+        if index is None:
+            index = cls.get_cached_index(epg_channels, index_key)
+        by_id, by_name, by_norm_name, by_core_name, display_names = index
 
         # 标识符优先级：tvg-id > tvg-name > 逗号后名称 > 频道名
         identifiers = (
@@ -391,3 +446,4 @@ class EpgMatcher:
     def clear_cache(cls):
         with cls._cache_lock:
             cls._smart_cache.clear()
+        cls.clear_index_cache()
