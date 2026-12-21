@@ -1211,7 +1211,7 @@ class ChannelController:
             w.remain_label.setText(w.language_manager.tr("waiting_to_play", "Waiting to play..."))
 
         w._set_progress_value(0)
-        w.progress_end.setText("--:--")
+        w.progress_end.setText("--:--:--")
 
         w.video_info.setText(f'{w.language_manager.tr("waiting_to_play", "Waiting to play...")}')
         w.audio_info.setText("--")

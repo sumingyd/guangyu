@@ -330,8 +330,8 @@ class ProgressController:
             except Exception as e:
                 logger.debug(f"VOD进度回退失败: {e}")
 
-        w.progress_start.setText("--:--")
-        w.progress_end.setText("--:--")
+        w.progress_start.setText("--:--:--")
+        w.progress_end.setText("--:--:--")
         w.time_label.setText("--:-- / --:--")
         w._set_progress_value(0)
         if hasattr(w, 'remain_label'):

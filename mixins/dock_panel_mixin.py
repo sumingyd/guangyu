@@ -481,7 +481,7 @@ class DockPanelMixin(PlayerContextMixin):
         self.progress_group = QHBoxLayout()
         self.progress_group.setSpacing(4)
 
-        self.progress_start = QLabel("--:--")
+        self.progress_start = QLabel("--:--:--")
         self.progress_start.setStyleSheet(AppStyles.player_progress_label_style())
         self.progress_group.addWidget(self.progress_start)
 
@@ -501,7 +501,7 @@ class DockPanelMixin(PlayerContextMixin):
         self._progress_total_seconds = 3600
         self.progress_group.addWidget(self.program_progress, 1)
 
-        self.progress_end = QLabel("--:--")
+        self.progress_end = QLabel("--:--:--")
         self.progress_end.setStyleSheet(AppStyles.player_progress_label_style())
         self.progress_group.addWidget(self.progress_end)
 

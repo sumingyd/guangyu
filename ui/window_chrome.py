@@ -7,9 +7,11 @@
   多显示器与 DPI 变化不缓存像素坐标。
 """
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
-from PySide6.QtGui import QAction, QCursor, QIcon
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QToolButton, QWidget
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QAction, QColor, QCursor, QIcon, QPainter, QPen
+from PySide6.QtWidgets import (
+    QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QToolButton, QWidget,
+)
 
 from core.log_manager import global_logger as logger
 from ui.styles import AppStyles
@@ -69,6 +71,75 @@ def build_system_menu(window, parent=None):
     return menu
 
 
+class WindowControlButton(QToolButton):
+    """PotPlayer 式窗口按钮：自绘细线图标，整格铺悬停底色。
+
+    原版标题栏右侧按钮是 24px 宽、与标题栏同高的直角格，图标是 1px 细线
+    （minimize 横线 / maximize 方框 / restore 错位双框 / close 叉），
+    鼠标悬停时铺一层浅灰，关闭按钮悬停变红并换白色图标。
+    """
+
+    HOVER_BG = '#3a3a3a'
+    CLOSE_HOVER_BG = '#e81123'
+    ICON_COLOR = '#b6b6b6'
+    ICON_HOVER_COLOR = '#ffffff'
+
+    def __init__(self, kind, slot, tip, size=(24, 30), parent=None):
+        super().__init__(parent)
+        self._kind = kind
+        self.setObjectName("titleBarButton")
+        self.setToolTip(tip)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setFixedSize(int(size[0]), int(size[1]))
+        if slot is not None:
+            self.clicked.connect(slot)
+
+    def set_kind(self, kind):
+        if kind != self._kind:
+            self._kind = kind
+            self.update()
+
+    def enterEvent(self, event):
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = self.rect()
+        close = self._kind == 'close'
+        if self.underMouse():
+            color = self.CLOSE_HOVER_BG if close else self.HOVER_BG
+            painter.fillRect(rect, QColor(color))
+        elif self.isDown():
+            painter.fillRect(rect, QColor(self.HOVER_BG))
+        icon = QColor(self.ICON_HOVER_COLOR if (close and self.underMouse())
+                      else self.ICON_COLOR)
+        pen = QPen(icon, 1.0)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        cx = rect.center().x() + 0.5
+        cy = rect.center().y() + 0.5
+        if self._kind == 'min':
+            painter.drawLine(QPointF(cx - 5, cy), QPointF(cx + 5, cy))
+        elif self._kind == 'max':
+            painter.drawRect(QRectF(cx - 4.5, cy - 4.5, 9, 9))
+        elif self._kind == 'restore':
+            painter.drawRect(QRectF(cx - 5.5, cy - 3.5, 7, 7))
+            painter.drawLine(QPointF(cx - 3.5, cy - 5.5), QPointF(cx + 5.5, cy - 5.5))
+            painter.drawLine(QPointF(cx + 5.5, cy - 5.5), QPointF(cx + 5.5, cy + 2.5))
+        else:
+            painter.drawLine(QPointF(cx - 4, cy - 4), QPointF(cx + 4, cy + 4))
+            painter.drawLine(QPointF(cx - 4, cy + 4), QPointF(cx + 4, cy - 4))
+        painter.end()
+
+
 class SimpleTitleBar(QWidget):
     """自绘标题栏：拖动区 + 双击最大化 + 最小化/最大化/关闭 + 汉堡菜单。"""
 
@@ -79,28 +150,37 @@ class SimpleTitleBar(QWidget):
         # 自定义 QWidget 默认不绘制样式表背景，主窗口底色是浅色时会露出白条
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedHeight(height)
+        self._bar_height = int(height)
         self._autohide = bool(autohide)
         self._drag_offset = None
+        # PotPlayer 皮肤用原版式样：菜单文字 + 细分隔线 + 细线窗口按钮
+        self._skin_buttons = False
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 0, 6, 0)
-        layout.setSpacing(6)
+        self._layout = QHBoxLayout(self)
+        self._layout.setContentsMargins(10, 0, 6, 0)
+        self._layout.setSpacing(6)
 
         self.menu_button = None
         if show_menu:
             self._create_menu_button()
 
+        self._divider = QFrame(self)
+        self._divider.setObjectName("titleBarDivider")
+        self._divider.setFixedWidth(1)
+        self._divider.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._divider.hide()
+        self._layout.addWidget(self._divider)
+
         self.title_label = QLabel("")
         self.title_label.setObjectName("titleBarTitle")
         self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        layout.addWidget(self.title_label)
-        layout.addStretch(1)
+        self._layout.addWidget(self.title_label)
+        self._layout.addStretch(1)
 
-        self.min_button = self._make_button("—", window.showMinimized, "最小化")
-        self.max_button = self._make_button("□", self._toggle_maximize, "最大化")
-        self.close_button = self._make_button("✕", window.close, "关闭")
-        for btn in (self.min_button, self.max_button, self.close_button):
-            layout.addWidget(btn)
+        self.min_button = None
+        self.max_button = None
+        self.close_button = None
+        self._create_window_buttons()
 
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
@@ -109,15 +189,84 @@ class SimpleTitleBar(QWidget):
         self.refresh_style()
         self.update_title()
 
+    def _create_window_buttons(self):
+        """按当前式样重建三个窗口按钮（默认文字按钮 / PotPlayer 细线按钮）。"""
+        for btn in (self.min_button, self.max_button, self.close_button):
+            if btn is not None:
+                self._layout.removeWidget(btn)
+                # 必须立刻隐藏并脱离父窗口：deleteLater 要等事件循环，
+                # 残留期间它会以旧几何(0,0)盖在标题栏左上角
+                btn.hide()
+                btn.setParent(None)
+                btn.deleteLater()
+        if self._skin_buttons:
+            size = (24, self._bar_height)
+            self.min_button = WindowControlButton(
+                'min', self.window.showMinimized, "最小化", size)
+            self.max_button = WindowControlButton(
+                'restore' if self.window.isMaximized() else 'max',
+                self._toggle_maximize, "最大化", size)
+            self.close_button = WindowControlButton(
+                'close', self.window.close, "关闭", size)
+        else:
+            self.min_button = self._make_button("—", self.window.showMinimized, "最小化")
+            self.max_button = self._make_button("□", self._toggle_maximize, "最大化")
+            self.close_button = self._make_button("✕", self.window.close, "关闭")
+        for btn in (self.min_button, self.max_button, self.close_button):
+            self._layout.addWidget(btn)
+        self.update_max_button()
+
+    def set_skin_style_mode(self, enabled):
+        """切换成 PotPlayer 原版式样：文字菜单 + 分隔线 + 细线窗口按钮。
+
+        其它主题保持原来的汉堡按钮与文字图标，互不影响。
+        """
+        enabled = bool(enabled)
+        if enabled == self._skin_buttons:
+            return
+        self._skin_buttons = enabled
+        if enabled:
+            self._layout.setContentsMargins(0, 0, 6, 0)
+            self._layout.setSpacing(0)
+            if self.menu_button is not None:
+                self.menu_button.setText("光屿 ˅")
+                self.menu_button.setMinimumWidth(0)
+                self.menu_button.setMaximumWidth(16777215)
+                self.menu_button.setFixedHeight(self._bar_height)
+        else:
+            self._layout.setContentsMargins(10, 0, 6, 0)
+            self._layout.setSpacing(6)
+            if self.menu_button is not None:
+                self.menu_button.setText("☰")
+                self.menu_button.setFixedSize(26, 24)
+        self._divider.setVisible(enabled)
+        self._create_window_buttons()
+
+    def set_bar_height(self, height):
+        height = int(height)
+        self._bar_height = height
+        self.setFixedHeight(height)
+        if self._skin_buttons:
+            for btn in (self.min_button, self.max_button, self.close_button):
+                if btn is not None:
+                    btn.setFixedSize(24, height)
+            if self.menu_button is not None:
+                self.menu_button.setFixedHeight(height)
+
     def _create_menu_button(self):
         """汉堡菜单入口：菜单栏隐藏时仍能进入全部应用菜单。"""
         if self.menu_button is not None:
             return
         button = QToolButton()
         button.setObjectName("titleBarMenu")
-        button.setText("☰")
-        button.setFixedSize(26, 24)
+        button.setText("光屿 ˅" if self._skin_buttons else "☰")
+        if self._skin_buttons:
+            button.setFixedHeight(self._bar_height)
+        else:
+            button.setFixedSize(26, 24)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
+        # 不抢焦点：否则默认样式会在菜单按钮上画一圈蓝色焦点框
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         button.clicked.connect(self._show_system_menu)
         self.layout().insertWidget(0, button)
         self.menu_button = button
@@ -154,7 +303,16 @@ class SimpleTitleBar(QWidget):
         skin_qss = _section_qss(self.window, 'titlebar')
         if skin_qss:
             self.setStyleSheet(skin_qss)
+            # 全局主题 QSS 里的 QToolButton 规则会给菜单按钮铺一块底色，
+            # 皮肤样式直接作用到子控件上才能压住它（透明底/悬停色才生效）
+            for child in (self.menu_button, self.title_label):
+                if child is not None:
+                    child.setStyleSheet(skin_qss)
             return
+        # 换回不带皮肤的主题时清掉子控件上的皮肤样式，避免残留
+        for child in (self.menu_button, self.title_label):
+            if child is not None:
+                child.setStyleSheet('')
         c = AppStyles._get_colors()
         accent = c.get('accent', '#4a9eff')
         text = AppStyles.get_color('player_panel_text')
@@ -189,7 +347,12 @@ class SimpleTitleBar(QWidget):
         self.update_max_button()
 
     def update_max_button(self):
-        self.max_button.setText("❐" if self.window.isMaximized() else "□")
+        maximized = self.window.isMaximized()
+        if isinstance(self.max_button, WindowControlButton):
+            self.max_button.set_kind('restore' if maximized else 'max')
+            self.max_button.setToolTip("还原" if maximized else "最大化")
+        else:
+            self.max_button.setText("❐" if maximized else "□")
 
     def _show_system_menu(self):
         menu = build_system_menu(self.window, self)
@@ -352,9 +515,12 @@ class WindowChromeManager(QObject):
         if self.titlebar is None:
             self.titlebar = SimpleTitleBar(self.window, height, autohide, show_menu)
         else:
-            self.titlebar.setFixedHeight(height)
+            self.titlebar.set_bar_height(height)
             self.titlebar._autohide = autohide
             self.titlebar.set_menu_visible(show_menu)
+        # 只有 PotPlayer 皮肤换成原版式样，其余主题保持原有按钮外观
+        self.titlebar.set_skin_style_mode(
+            getattr(spec, 'skin_id', '') == 'potplayer')
         self.titlebar.refresh_style()
         self.titlebar.update_title()
 

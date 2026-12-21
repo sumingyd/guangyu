@@ -84,8 +84,44 @@ assert bar._seek_host.height() == 20, bar._seek_host.height()
 order = bar._row_order()
 assert order[:4] == ('play', 'stop', 'prev', 'next'), order
 assert order[-1] == 'fullscreen', order
-assert bar._controls_layout.itemAt(bar._controls_layout.count() - 1).widget() \
-    in bar._panel_buttons, '面板按钮应在底栏最右侧'
+last = bar._controls_layout.itemAt(bar._controls_layout.count() - 1).widget()
+assert last is window.more_button, '「更多」应在图标组最右端，不能被当成徽章溢出'
+assert bar._controls_layout.itemAt(bar._controls_layout.count() - 2).widget() \
+    in bar._panel_buttons, '面板按钮应在图标组里、更多之前'
+
+# 1.1) 标题栏按原版 PotPlayer：30px 高、文字菜单 + 竖分隔线 + 细线窗口按钮
+from ui.window_chrome import WindowControlButton
+titlebar = engine.chrome.titlebar
+assert titlebar is not None and titlebar.isVisible()
+assert titlebar.height() == engine.spec.titlebar_height == 30, titlebar.height()
+assert titlebar._skin_buttons, 'PotPlayer 标题栏应使用原版按钮式样'
+assert titlebar._divider.isVisible(), '菜单与标题之间应有竖分隔线'
+assert '光屿' in titlebar.menu_button.text()
+for attr, kind in (('min_button', 'min'), ('max_button', 'max'),
+                   ('close_button', 'close')):
+    btn = getattr(titlebar, attr)
+    assert isinstance(btn, WindowControlButton), f'{attr} 不是细线按钮'
+    assert btn.width() == 24 and btn.height() == 30, (attr, btn.size())
+    assert btn._kind == kind, (attr, btn._kind)
+assert titlebar.close_button._kind == 'close' and titlebar.max_button._kind == 'max'
+
+# 1.2) 时间显示「当前 / 总长」，徽章行在时间之后、右侧图标组之前
+assert bar._time_sep is not None and bar._time_sep.isVisible(), '缺少时间分隔符'
+group = window.progress_group
+assert group.indexOf(bar._time_sep) > group.indexOf(window.progress_start)
+assert group.indexOf(bar._time_sep) < group.indexOf(window.progress_end)
+assert window.progress_start.objectName() == 'barTimeStart'
+assert window.progress_end.objectName() == 'barTimeEnd'
+assert window.progress_start.text() == '--:--:--', window.progress_start.text()
+assert window.progress_end.text() == '--:--:--', window.progress_end.text()
+chips = window.media_chips
+assert chips.parent() is bar._controls_host, '徽章行没有收进底栏'
+assert chips.isVisible(), '徽章行被隐藏'
+assert group.indexOf(chips) > group.indexOf(window.progress_end), \
+    '徽章行应在时间之后'
+assert chips.MAX_LINES == 1, '底栏徽章行必须是单行'
+assert chips._compact, '底栏徽章应使用紧凑内联样式'
+assert not chips._overflow.isVisible(), '底栏徽章不允许出现「…」溢出提示'
 
 # 2) 底栏不依赖鼠标移入：直接可见、按钮可点
 assert bar.isVisible()
@@ -108,7 +144,7 @@ for _ in range(4):
     app.processEvents()
 target = engine._default_window_size(engine.spec.compact_window)
 assert target == (window.width(), window.height()), (target, window.size())
-assert window.height() == frame.height() + 34 + bar.height(), (
+assert window.height() == frame.height() + engine.spec.titlebar_height + bar.height(), (
     window.height(), frame.height(), bar.height())
 v_ratio = frame.width() / max(1, frame.height())
 assert abs(v_ratio - 16 / 9) < 0.01, f'视频区不是 16:9: {v_ratio:.3f}'

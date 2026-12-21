@@ -26,6 +26,9 @@ class MediaChip(ElidedLabel):
         # 与「因为放不下被临时收起」区分，后者不改这个标记。
         self._eligible = True
         self._item_h = 22
+        self._pad_x = self.PAD_X
+        # 紧凑内联模式（PotPlayer 底栏）：不画胶囊底/描边，只留文字
+        self._compact = False
         self._bg = QColor(255, 255, 255, 16)
         self._border = QColor(255, 255, 255, 28)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -35,8 +38,18 @@ class MediaChip(ElidedLabel):
 
     def sizeHint(self) -> QSize:
         fm = QFontMetrics(self.font())
-        width = fm.horizontalAdvance(self.fullText()) + self.PAD_X * 2 + 2
+        width = fm.horizontalAdvance(self.fullText()) + self._pad_x * 2 + 2
         return QSize(max(18, width), self._item_h)
+
+    def set_compact(self, compact: bool):
+        """紧凑内联样式：去掉胶囊底与描边，左右留白收窄。"""
+        compact = bool(compact)
+        if compact == self._compact:
+            return
+        self._compact = compact
+        self._pad_x = 0 if compact else self.PAD_X
+        self.updateGeometry()
+        self.update()
 
     def set_item_height(self, height: int):
         self._item_h = max(12, int(height))
@@ -63,17 +76,18 @@ class MediaChip(ElidedLabel):
         self.update()
 
     def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = self.rect().adjusted(0, 0, -1, -1)
-        radius = rect.height() / 2
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._bg)
-        painter.drawRoundedRect(rect, radius, radius)
-        painter.setPen(QPen(self._border, 1))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect, radius, radius)
-        painter.end()
+        if not self._compact:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            rect = self.rect().adjusted(0, 0, -1, -1)
+            radius = rect.height() / 2
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(self._bg)
+            painter.drawRoundedRect(rect, radius, radius)
+            painter.setPen(QPen(self._border, 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect, radius, radius)
+            painter.end()
         super().paintEvent(event)
 
     def event(self, event):
@@ -143,6 +157,9 @@ class MediaChips(QWidget):
     GAP_X = 5
     GAP_Y = 3
     GAP_GROUP = 14
+    # 紧凑内联（PotPlayer 底栏）：项间只留文字间距，组间稍大，不分行
+    GAP_X_COMPACT = 12
+    GAP_GROUP_COMPACT = 18
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -154,6 +171,7 @@ class MediaChips(QWidget):
         self._managing_visibility = False
         self._relayout_pending = False
         self._last_width = -1
+        self._compact = False
 
         self._hdr = self._new_chip()
         self._hdr.hide()
@@ -165,7 +183,22 @@ class MediaChips(QWidget):
     def _new_chip(self) -> MediaChip:
         chip = MediaChip(self)
         chip.set_item_height(self._item_h)
+        chip.set_compact(self._compact)
         return chip
+
+    def set_compact(self, compact: bool):
+        """切换紧凑内联模式（底栏专用）：无胶囊、无「…」溢出提示。
+
+        放不下时按优先级（视频 → HDR → 音频 → 网络 → 缓冲）整枚收起，
+        而不是丢一个省略号；tooltip 仍保留未显示项的信息。
+        """
+        compact = bool(compact)
+        if compact == self._compact:
+            return
+        self._compact = compact
+        for chip in self.chip_widgets():
+            chip.set_compact(compact)
+        self.relayout()
 
     # ---------- 对外 API ----------
     def group(self, name: str) -> _ChipGroupProxy:
@@ -286,16 +319,22 @@ class MediaChips(QWidget):
             used_h = self._item_h
             for _ in range(5):
                 visible = [widget for widget in base if widget not in hidden]
-                if hidden:
-                    self._overflow.setText('…')
-                    self._overflow.setVisible(True)
-                else:
+                if self._compact:
+                    # 紧凑模式绝不显示「…」：放不下的整枚收起即可
                     self._overflow.setVisible(False)
-                items = visible + ([self._overflow] if hidden else [])
+                    items = visible
+                else:
+                    if hidden:
+                        self._overflow.setText('…')
+                        self._overflow.setVisible(True)
+                    else:
+                        self._overflow.setVisible(False)
+                    items = visible + ([self._overflow] if hidden else [])
                 dropped, used_h = self._place(items, width)
                 new_hidden = [widget for widget in base
                               if widget in hidden or widget in dropped]
-                if self._overflow in dropped and not new_hidden and len(visible) > 1:
+                if (not self._compact and self._overflow in dropped
+                        and not new_hidden and len(visible) > 1):
                     # 极端情况：连「…」都放不下，再收起最后一项给它让位
                     new_hidden = [visible[-1]]
                 if new_hidden == hidden:
@@ -319,8 +358,10 @@ class MediaChips(QWidget):
             self._in_relayout = False
 
     def _place(self, items, width):
-        gap_x, gap_y = self.GAP_X, self.GAP_Y
+        gap_x = self.GAP_X_COMPACT if self._compact else self.GAP_X
+        gap_y = self.GAP_Y
         item_h = self._item_h
+        gap_group = self.GAP_GROUP_COMPACT if self._compact else self.GAP_GROUP
         max_h = item_h * self.MAX_LINES + gap_y * (self.MAX_LINES - 1)
 
         x = 0
@@ -335,13 +376,14 @@ class MediaChips(QWidget):
             extra = 0
             if x > 0 and prev_group and group and group != prev_group:
                 # 组间留更大间距，不用分隔线也能看出分组
-                extra = self.GAP_GROUP - gap_x
+                extra = gap_group - gap_x
             if x > 0 and x + extra + chip_w > width:
                 x = 0
                 y += item_h + gap_y
                 extra = 0
                 prev_group = None
-            if y + item_h > max_h:
+            if y + item_h > max_h or (self._compact and chip_w >= width):
+                # 放不下一整枚就收起，不做半截省略
                 dropped.append(widget)
                 continue
             x += extra

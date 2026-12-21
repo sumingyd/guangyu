@@ -211,7 +211,7 @@ def test_bundled_potplayer_skin_is_valid_and_drives_structure():
     assert spec.sidebar_collapsed_width == 0
     assert spec.control_style == 'embedded_potplayer'
     assert spec.control_height == 61
-    assert spec.titlebar_height == 34
+    assert spec.titlebar_height == 30
     # 皮肤只声明视频区尺寸，整窗尺寸由引擎按「视频区 + 标题栏 + 底栏」推算
     assert spec.video_size == (1280, 720)
     assert spec.compact_window == ()

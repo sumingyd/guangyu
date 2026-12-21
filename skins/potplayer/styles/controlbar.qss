@@ -84,3 +84,22 @@ QLabel {
     font-size: {{caption_size}}px;
     padding: 0px 1px;
 }
+/* 时间：当前 / 总长，原版是亮白字；两侧留一点空隙，中间斜杠更暗 */
+QLabel#barTimeStart, QLabel#barTimeEnd {
+    color: #f0f0f0;
+    font-size: 12px;
+    padding: 0px 3px;
+}
+QLabel#barTimeSep {
+    color: #8f8f8f;
+    font-size: 12px;
+    padding: 0px 1px;
+}
+/* 媒体徽章（硬解/编码/分辨率…）：原版是亮白内联小字，没有胶囊底 */
+MediaChip {
+    color: #e6e6e6;
+    font-size: 11px;
+    background: transparent;
+    border: none;
+    padding: 0px;
+}

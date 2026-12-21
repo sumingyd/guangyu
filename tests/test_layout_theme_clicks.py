@@ -30,6 +30,11 @@ home = tempfile.mkdtemp(prefix='gy_click_')
 os.environ['HOME'] = home
 os.environ['XDG_CONFIG_HOME'] = os.path.join(home, '.config')
 os.environ['XDG_CACHE_HOME'] = os.path.join(home, '.cache')
+# Windows 下配置写在 %APPDATA%，不重定向会把切主题结果写进用户真实配置
+os.environ['APPDATA'] = os.path.join(home, 'appdata')
+os.environ['LOCALAPPDATA'] = os.path.join(home, 'localappdata')
+os.makedirs(os.environ['APPDATA'], exist_ok=True)
+os.makedirs(os.environ['LOCALAPPDATA'], exist_ok=True)
 
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtWidgets import QApplication, QWidget, QToolButton, QListWidgetItem

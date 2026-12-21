@@ -187,8 +187,8 @@ class PlaybackController:
             'program_desc': ("open_playlist_or_import,Open playlist or import file", "setText_tr"),
             'time_label': ("--:-- - --:--", "setText"),
             'remain_label': ("waiting_to_play,Waiting to play", "setText_tr"),
-            'progress_start': ("--:--", "setText"),
-            'progress_end': ("--:--", "setText"),
+            'progress_start': ("--:--:--", "setText"),
+            'progress_end': ("--:--:--", "setText"),
         }
 
         btn_color = AppStyles.get_color('player_panel_text')
@@ -827,9 +827,9 @@ class PlaybackController:
             self.window._progress_program_end = None
 
         if hasattr(self.window, 'progress_start'):
-            self.window.progress_start.setText("--:--")
+            self.window.progress_start.setText("--:--:--")
         if hasattr(self.window, 'progress_end'):
-            self.window.progress_end.setText("--:--")
+            self.window.progress_end.setText("--:--:--")
 
         if hasattr(self.window, 'current_program'):
             self.window.current_program.setText("")

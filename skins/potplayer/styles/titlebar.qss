@@ -1,38 +1,40 @@
-/* 自绘标题栏：扁平深色，标题左对齐，系统按钮低调 */
+/* 自绘标题栏：对齐原版 PotPlayer —— 深灰底、左侧产品名菜单 + 竖分隔线、
+   右侧细线窗口按钮（按钮本体由 WindowControlButton 自绘，QSS 只负责底色/文字） */
 QWidget#themeTitleBar {
-    background-color: {{panel_bg}};
-    border-bottom: 1px solid {{border}};
+    background-color: #1d1d1d;
+    border: none;
+    border-bottom: 1px solid #000000;
+}
+QFrame#titleBarDivider {
+    background-color: #000000;
+    border: none;
 }
 QLabel#titleBarTitle {
-    color: {{text}};
+    color: #8f8f8f;
     font-family: {{font}};
-    font-size: {{font_size}}px;
-    font-weight: 600;
-    padding-left: 4px;
+    font-size: 12px;
+    font-weight: 400;
+    padding-left: 10px;
     background: transparent;
 }
 QToolButton#titleBarMenu {
-    color: {{muted}};
+    color: #bfbfbf;
     background: transparent;
     border: none;
-    font-size: 14px;
+    font-family: {{font}};
+    font-size: 12px;
+    padding-left: 15px;
+    padding-right: 10px;
+    text-align: left;
 }
 QToolButton#titleBarMenu:hover {
-    color: {{accent}};
-    background-color: {{hover}};
-    border-radius: 3px;
+    color: #ffffff;
+    background-color: #2b2b2b;
 }
-QToolButton#titleBarButton {
-    color: {{muted}};
-    background: transparent;
+QToolButton#titleBarMenu:pressed {
+    color: {{accent_text}};
+    background-color: {{accent}};
+}
+QToolButton#titleBarMenu:focus {
     border: none;
-    font-size: 13px;
-}
-QToolButton#titleBarButton:hover {
-    color: {{text}};
-    background-color: {{hover}};
-    border-radius: 3px;
-}
-QToolButton#titleBarButton:pressed {
-    background-color: {{selection}};
 }

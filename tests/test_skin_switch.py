@@ -29,6 +29,11 @@ home = os.environ.get('GY_TEST_HOME') or tempfile.mkdtemp(prefix='gy_skin_')
 os.environ['HOME'] = home
 os.environ['XDG_CONFIG_HOME'] = os.path.join(home, '.config')
 os.environ['XDG_CACHE_HOME'] = os.path.join(home, '.cache')
+# Windows 下布局主题等配置写在 %APPDATA%，不重定向会读到用户真实皮肤选择
+os.environ['APPDATA'] = os.path.join(home, 'appdata')
+os.environ['LOCALAPPDATA'] = os.path.join(home, 'localappdata')
+os.makedirs(os.environ['APPDATA'], exist_ok=True)
+os.makedirs(os.environ['LOCALAPPDATA'], exist_ok=True)
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QWidget

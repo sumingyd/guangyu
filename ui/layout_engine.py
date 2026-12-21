@@ -312,9 +312,10 @@ class LayoutSidebar(QWidget):
         else:
             self.setMinimumWidth(self._min_width)
             self.setMaximumWidth(self._max_width)
-        # rail=0 的皮肤（PotPlayer）收起后不保留竖向窄条，整条侧栏隐藏
-        if rail <= 0:
-            self.setVisible(not collapsed)
+        # rail=0 的皮肤（PotPlayer）收起后不保留竖向窄条：收起时立刻隐藏；
+        # 展开的显示动作交给引擎（先加宽窗口再显示，否则视频列会被挤一帧）
+        if rail <= 0 and collapsed:
+            self.setVisible(False)
         if self._overlay:
             # 覆盖层宽度变化只改自己的几何，视频区不受影响
             self.resize(rail if collapsed else self._current_overlay_width(),
@@ -1652,32 +1653,73 @@ class LayoutEngine(QObject):
             self._on_sidebar_panel_visibility(key, visible)
         return _handler
 
+    def _begin_sidebar_transition(self):
+        """侧栏收起/展开期间冻结视频列宽度与重绘，避免露出中间帧。
+
+        不冻结时窗口 resize 与侧栏 hide/show 之间会被布局重算一次，
+        视频列先占满整窗（或被侧栏挤窄）再回到目标宽度，看起来就是闪一下。
+        """
+        w = self.window
+        frozen = None
+        host = getattr(w, 'video_host', None)
+        try:
+            if host is not None and host.isVisible() and host.width() > 0:
+                frozen = (host, host.width())
+                host.setFixedWidth(frozen[1])
+            w.setUpdatesEnabled(False)
+        except RuntimeError:
+            frozen = None
+        return frozen
+
+    def _end_sidebar_transition(self, frozen):
+        w = self.window
+        try:
+            if frozen is not None:
+                host = frozen[0]
+                host.setMinimumWidth(0)
+                host.setMaximumWidth(16777215)
+                host.updateGeometry()
+        except RuntimeError:
+            pass
+        try:
+            w.setUpdatesEnabled(True)
+            w.update()
+        except RuntimeError:
+            pass
+
     def _on_sidebar_panel_visibility(self, key, visible):
         w = self.window
         sidebar = self._sidebar
-        open_tabs = set(sidebar._open_tabs)
-        if visible:
-            open_tabs.add(key)
-            sidebar.update_open_tabs(open_tabs)
-            sidebar.set_current(key)
-            if sidebar.collapsed:
-                sidebar.set_collapsed(False)
-            sidebar.show()
-            if self.spec.uses_overlay_sidebar:
-                self._sync_sidebar_host()
-            else:
-                self._apply_splitter_sizes()
-        else:
-            open_tabs.discard(key)
-            sidebar.update_open_tabs(open_tabs)
-            if open_tabs:
-                sidebar.set_current(next(iter(open_tabs)))
-                self._apply_splitter_sizes()
-            else:
+        frozen = self._begin_sidebar_transition()
+        try:
+            open_tabs = set(sidebar._open_tabs)
+            if visible:
+                open_tabs.add(key)
+                sidebar.update_open_tabs(open_tabs)
+                sidebar.set_current(key)
+                if sidebar.collapsed:
+                    sidebar.set_collapsed(False)
                 if self.spec.uses_overlay_sidebar:
-                    # 列表全部关掉：窗口缩回原宽，不能留一条空白列
-                    self._release_sidebar_window_width()
-                sidebar.hide()
+                    # 由 _sync_sidebar_host 先把窗口加宽再显示侧栏，
+                    # 直接 show() 会在旧窗口中把视频列挤窄一帧
+                    self._sync_sidebar_host()
+                else:
+                    sidebar.show()
+                    self._apply_splitter_sizes()
+            else:
+                open_tabs.discard(key)
+                sidebar.update_open_tabs(open_tabs)
+                if open_tabs:
+                    sidebar.set_current(next(iter(open_tabs)))
+                    self._apply_splitter_sizes()
+                else:
+                    # 先隐藏侧栏再缩窗口：反序会让视频列先占满整窗再被挤回
+                    sidebar.hide()
+                    if self.spec.uses_overlay_sidebar:
+                        # 列表全部关掉：窗口缩回原宽，不能留一条空白列
+                        self._release_sidebar_window_width()
+        finally:
+            self._end_sidebar_transition(frozen)
         w.update_floating_position()
 
     def _on_tab_requested(self, key):
@@ -1686,7 +1728,11 @@ class LayoutEngine(QObject):
             self._sidebar.set_collapsed(False)
         self.window.panel_vis.set_visible(key, True)
         self._sidebar.set_current(key)
-        self._apply_splitter_sizes()
+        if self.spec.uses_overlay_sidebar:
+            # 先加宽窗口再显示侧栏，避免视频列被挤窄一帧
+            self._sync_sidebar_host()
+        else:
+            self._apply_splitter_sizes()
 
     def toggle_sidebar_panel(self, key):
         """底栏面板按钮：点一次必定切一次。
@@ -1841,6 +1887,15 @@ class LayoutEngine(QObject):
         except Exception:
             pass
         target = self._sidebar_effective_width()
+        frozen = self._begin_sidebar_transition()
+        try:
+            self._sync_sidebar_host_body(target)
+        finally:
+            self._end_sidebar_transition(frozen)
+
+    def _sync_sidebar_host_body(self, target):
+        sidebar = self._sidebar
+        w = self.window
         if self._sidebar_host_mode() == 'overlay':
             # 全屏/最大化：窗口几何由系统接管，侧栏覆盖在视频上
             if not bool(getattr(self, '_sidebar_overlay_active', False)):
@@ -1875,16 +1930,21 @@ class LayoutEngine(QObject):
                 w.top_layout.addWidget(sidebar, 0)
         except Exception:
             pass
-        sidebar.setFixedWidth(target)
         if was_overlay:
             # 退出全屏后窗口恢复的是进入前（带侧栏）的宽度，先补记加宽量
             self._sidebar_extra = int(getattr(self, '_pre_fullscreen_extra', 0) or 0)
             self._pre_fullscreen_extra = 0
+        # 展开（目标宽大于已加宽量）时先把窗口加宽，再让侧栏占位：
+        # 反序会在旧窗口里把视频列挤窄一帧，看起来就是抖一下
+        if target > self._sidebar_extra:
             self._grow_window_for_sidebar(target)
+            sidebar.setFixedWidth(target)
+            sidebar.setVisible(target > 0)
         else:
+            sidebar.setFixedWidth(target)
+            # 收起且无窄条时保持隐藏，否则窗口右端会留下一条空白列
+            sidebar.setVisible(target > 0)
             self._grow_window_for_sidebar(target)
-        # 收起且无窄条时保持隐藏，否则窗口右端会留下一条空白列
-        sidebar.setVisible(target > 0)
 
     def _on_overlay_width_changed(self, width):
         if not self.spec.uses_overlay_sidebar or self._sidebar is None:

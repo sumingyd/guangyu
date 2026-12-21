@@ -78,6 +78,10 @@ class ThemeControlBar(QFrame):
         self._volume_icon = None
         self._volume_gap = None
         self._volume_icon_gap = None
+        self._time_sep = None
+        self._time_names = {}
+        self._chips_moved = False
+        self._chips_max_lines = None
         self._panel_side = panel_side
         self._icon_size = int(icon_size or 0)
         self._button_size = tuple(button_size or ())
@@ -339,6 +343,8 @@ class ThemeControlBar(QFrame):
         self._apply_control_order()
         self._apply_transport_icons()
         self._apply_progress_mode()
+        self._attach_time_separator()
+        self._attach_media_chips()
         self._apply_panel_side()
         self._apply_volume_width()
         self._hook_panel_state()
@@ -408,6 +414,99 @@ class ThemeControlBar(QFrame):
         label.setPixmap(QPixmap(path))
         return label
 
+    def _attach_time_separator(self):
+        """时间显示成「当前 / 总长」：两个既有时间标签中间插一个斜杠。
+
+        两个标签保留各自更新链路，宽度按 8 字符（--:--:--）固定，
+        时长位数变化时不会左右跳动；起止标签分别右/左对齐，斜杠居中不漂移。
+        """
+        group = getattr(self.window, 'progress_group', None)
+        start = getattr(self.window, 'progress_start', None)
+        end = getattr(self.window, 'progress_end', None)
+        if group is None or start is None or end is None or self._time_sep is not None:
+            return
+        sep = QLabel('/')
+        sep.setObjectName("barTimeSep")
+        sep.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        index = group.indexOf(end)
+        group.insertWidget(index if index >= 0 else group.count(), sep)
+        self._time_sep = sep
+        from PySide6.QtGui import QFontMetrics
+        for label, name in ((start, 'barTimeStart'), (end, 'barTimeEnd')):
+            self._time_names[label] = label.objectName()
+            label.setObjectName(name)
+            label.setMinimumWidth(
+                QFontMetrics(label.font()).horizontalAdvance('--:--:--') + 2)
+        start.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        end.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+    def _restore_time_separator(self):
+        if self._time_sep is None:
+            return
+        group = getattr(self.window, 'progress_group', None)
+        if group is not None:
+            group.removeWidget(self._time_sep)
+        self._time_sep.deleteLater()
+        self._time_sep = None
+        for label, name in list(self._time_names.items()):
+            try:
+                label.setObjectName(name)
+                label.setMinimumWidth(0)
+                label.setAlignment(
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            except RuntimeError:
+                pass
+        self._time_names.clear()
+
+    def _attach_media_chips(self):
+        """把媒体徽章行（硬解/编码/分辨率/HDR…）搬进底栏：时间之后、右侧图标组之前。
+
+        紧凑密度主题原本会把徽章行藏起来（浮动面板被压成一条细控制条），
+        收进底栏后要显式显示，否则底栏只剩时间、没有任何状态信息。
+        """
+        chips = getattr(self.window, 'media_chips', None)
+        group = getattr(self.window, 'progress_group', None)
+        if chips is None or group is None or self._chips_moved:
+            return
+        row = getattr(self.window, 'media_row', None)
+        if row is not None:
+            row.removeWidget(chips)
+        chips.setParent(self._controls_host)
+        # 底栏只有一行高度，禁止徽章行折成两行把控制行撑高
+        self._chips_max_lines = getattr(chips, 'MAX_LINES', 2)
+        chips.MAX_LINES = 1
+        # 徽章行自己会占满剩余宽度：留着弹簧会让它只分到一部分宽，
+        # 放不下就弹出「…」溢出徽章，看起来像多余的占位
+        if self._progress_spacer is not None:
+            group.removeItem(self._progress_spacer)
+        # 紧凑内联：去掉胶囊底与「…」溢出提示
+        chips.set_compact(True)
+        # 不带对齐参数，否则布局不会让徽章行横向撑开（只会拿到 sizeHint 宽）
+        group.addWidget(chips, 0)
+        chips.setVisible(True)
+        chips.relayout()
+        self._chips_moved = True
+
+    def _restore_media_chips(self):
+        chips = getattr(self.window, 'media_chips', None)
+        if chips is None or not self._chips_moved:
+            return
+        group = getattr(self.window, 'progress_group', None)
+        if group is not None:
+            group.removeWidget(chips)
+            # 徽章行搬走后把弹簧还给时间行，时间仍靠左
+            if self._progress_spacer is not None:
+                group.addItem(self._progress_spacer)
+        row = getattr(self.window, 'media_row', None)
+        if row is not None:
+            row.insertWidget(0, chips, 1)
+        if self._chips_max_lines is not None:
+            chips.MAX_LINES = self._chips_max_lines
+            self._chips_max_lines = None
+        chips.set_compact(False)
+        chips.setVisible(not bool(getattr(self.window, '_control_bar_compact', False)))
+        self._chips_moved = False
+
     def _restore_progress_mode(self):
         slider = getattr(self.window, 'program_progress', None)
         group = getattr(self.window, 'progress_group', None)
@@ -415,6 +514,8 @@ class ThemeControlBar(QFrame):
             return
         try:
             self._seek_layout.removeWidget(slider)
+            # 先拆掉斜杠，恢复「开始 / 滑块 / 结束」的原始下标
+            self._restore_time_separator()
             if self._progress_spacer is not None:
                 group.removeItem(self._progress_spacer)
                 self._progress_spacer = None
@@ -489,6 +590,23 @@ class ThemeControlBar(QFrame):
         for btn in self._panel_buttons:
             self._controls_layout.removeWidget(btn)
             self._controls_layout.addWidget(btn, 0)
+        # 「更多」跟着图标组贴到最右端：原版这里是最右的菜单键，
+        # 留在徽章后面会被看成「徽章溢出提示」。
+        row = getattr(self.window, 'control_row', None)
+        more = getattr(self.window, 'more_button', None)
+        if row is not None and more is not None:
+            row.removeWidget(more)
+            self._controls_layout.addWidget(more, 0)
+
+    def _restore_more_button(self):
+        """「更多」回到控制行内：切回经典主题时排布/控件归属与原布局一致。"""
+        row = getattr(self.window, 'control_row', None)
+        more = getattr(self.window, 'more_button', None)
+        if row is None or more is None:
+            return
+        if more.parent() is self._controls_host:
+            self._controls_layout.removeWidget(more)
+            row.addWidget(more, 0)
 
     def _control_targets(self):
         """底栏逻辑名 -> (kind, 控件/布局)，供皮肤重排使用。"""
@@ -614,7 +732,10 @@ class ThemeControlBar(QFrame):
         self._unhook_panel_state()
         self.set_fullscreen_active(False)
         self._fs_hide_timer.stop()
+        # 先把「更多」放回控制行，再按保存的顺序重排，否则会漏掉它
+        self._restore_more_button()
         self._restore_control_order()
+        self._restore_media_chips()
         self._restore_progress_mode()
         self._restore_volume_width()
         row = getattr(self.window, 'control_row', None)
