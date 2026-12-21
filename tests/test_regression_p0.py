@@ -980,3 +980,52 @@ class TestP0_SettingsRuntimeParamsLogging:
         messages = [c.args[0] for c in mock_logger.debug.call_args_list if c.args]
         assert messages, '即时应用失败必须留下日志'
         assert all('mpv 已退出' in m for m in messages)
+
+
+class TestScreensaverSaveGuard:
+    """屏保页未构建时，保存别的设置不能把已存的屏保配置覆盖成默认值。"""
+
+    @staticmethod
+    def _ensure_app():
+        from PySide6.QtWidgets import QApplication
+        return QApplication.instance() or QApplication([])
+
+    def test_skips_when_screensaver_controls_absent(self):
+        from PySide6.QtWidgets import QWidget
+        from controllers.settings_file_ops import SettingsFileOperations
+
+        self._ensure_app()
+        w = MagicMock()
+        w.language_manager = None
+        dialog = QWidget()  # 「通用」页未构建：没有任何屏保控件
+
+        SettingsFileOperations(w)._save_screensaver_settings(dialog)
+
+        w.config.set_value.assert_not_called()
+        w.config.save_config.assert_not_called()
+        w.screensaver_controller.reload_config.assert_not_called()
+
+    def test_writes_both_keys_when_controls_present(self):
+        from PySide6.QtWidgets import QCheckBox, QComboBox, QWidget
+        from controllers.settings_file_ops import SettingsFileOperations
+
+        self._ensure_app()
+        w = MagicMock()
+        w.language_manager = None
+        dialog = QWidget()
+        check = QCheckBox(dialog)
+        check.setObjectName('screensaver_enabled_check')
+        check.setChecked(False)
+        combo = QComboBox(dialog)
+        combo.setObjectName('screensaver_idle_combo')
+        combo.addItem('10 分钟', 10)
+        combo.setCurrentIndex(0)
+
+        SettingsFileOperations(w)._save_screensaver_settings(dialog)
+
+        w.config.set_value.assert_any_call('ScreenSaver', 'enabled', 'false')
+        w.config.set_value.assert_any_call('ScreenSaver', 'idle_minutes', '10')
+        w.config.save_config.assert_called_once()
+        w.screensaver_controller.reload_config.assert_called_once()
+
+

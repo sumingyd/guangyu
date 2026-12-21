@@ -452,16 +452,29 @@ class SettingsSaveApplyMixin:
                 self.window.config.save_close_behavior(action)
 
     def _save_screensaver_settings(self, dialog):
-        """写入屏保开关与等待时间，并触发热更新。"""
+        """写入屏保开关与等待时间，并触发热更新。
+
+        「通用」页是按需构建的：用户只在别的分类里改设置时，这里拿不到控件，
+        此时必须跳过而不是写默认值——否则关掉屏保的用户只要保存一次别的
+        设置，屏保就会被打回「开启 / 5 分钟」。
+        """
         config = self.window.config
         if not config:
             return
         check = dialog.findChild(QCheckBox, "screensaver_enabled_check")
         combo = dialog.findChild(QComboBox, "screensaver_idle_combo")
-        enabled = check.isChecked() if check else True
-        minutes = combo.currentData() if combo and combo.currentData() is not None else 5
-        config.set_value('ScreenSaver', 'enabled', 'true' if enabled else 'false')
-        config.set_value('ScreenSaver', 'idle_minutes', str(int(minutes)))
+        if check is None and combo is None:
+            return
+        changed = False
+        if check is not None:
+            config.set_value(
+                'ScreenSaver', 'enabled', 'true' if check.isChecked() else 'false')
+            changed = True
+        if combo is not None and combo.currentData() is not None:
+            config.set_value('ScreenSaver', 'idle_minutes', str(int(combo.currentData())))
+            changed = True
+        if not changed:
+            return
         config.save_config()
         ctrl = getattr(self.window, 'screensaver_controller', None)
         if ctrl is not None:
