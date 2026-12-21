@@ -657,12 +657,11 @@ class ThemeControlBar(QFrame):
         否则皮肤里的 QToolButton/QSlider 规则会被旧的 per-widget 样式顶掉。
         """
         self.setStyleSheet(qss)
-        row = getattr(self.window, 'control_row', None)
-        if row is not None:
-            for widget in _iter_widgets(row):
-                if widget not in self._saved_styles:
-                    self._saved_styles[widget] = widget.styleSheet()
-                widget.setStyleSheet(qss)
+        # 进度滑块/音量条可能已被搬到细线带里，整条底栏的子孙控件都套一遍
+        for widget in self.findChildren(QWidget):
+            if widget not in self._saved_styles:
+                self._saved_styles[widget] = widget.styleSheet()
+            widget.setStyleSheet(qss)
         for btn in self._panel_buttons:
             if btn not in self._saved_styles:
                 self._saved_styles[btn] = btn.styleSheet()
@@ -710,17 +709,16 @@ class ThemeControlBar(QFrame):
             " padding: 0px 2px;"
             "}"
         )
-        row = getattr(self.window, 'control_row', None)
-        if row is not None:
-            for widget in _iter_widgets(row):
-                if widget not in self._saved_styles:
-                    self._saved_styles[widget] = widget.styleSheet()
-                if isinstance(widget, QToolButton):
-                    widget.setStyleSheet(button_qss)
-                elif isinstance(widget, QSlider):
-                    widget.setStyleSheet(slider_qss)
-                elif isinstance(widget, QLabel):
-                    widget.setStyleSheet(label_qss)
+        # 遍历整条底栏：进度滑块/音量条可能已被搬到细线带里
+        for widget in self.findChildren(QWidget):
+            if widget not in self._saved_styles:
+                self._saved_styles[widget] = widget.styleSheet()
+            if isinstance(widget, QToolButton):
+                widget.setStyleSheet(button_qss)
+            elif isinstance(widget, QSlider):
+                widget.setStyleSheet(slider_qss)
+            elif isinstance(widget, QLabel):
+                widget.setStyleSheet(label_qss)
         for btn in self._panel_buttons:
             btn.setStyleSheet(button_qss)
 
