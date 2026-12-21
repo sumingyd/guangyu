@@ -56,6 +56,8 @@ class LayoutThemeSpec:
     sidebar_max_width: int = 560
     sidebar_collapsible: bool = False
     sidebar_collapsed: bool = False
+    # 收起时保留的窄条宽度；34 = 保留展开按钮窄条，0 = 收起后整条侧栏隐藏
+    sidebar_collapsed_width: int = 34
     epg_form: str = EPG_FORM_DOCK
     control_density: str = CONTROL_FULL
     nav_rail: bool = False

@@ -141,9 +141,9 @@ sidebar_width = sidebar.width()
 window_width = window.width()
 sidebar.set_collapsed(True)
 app.processEvents(); app.processEvents()
-assert sidebar.collapsed and sidebar.width() == sidebar.COLLAPSED_WIDTH
+assert sidebar.collapsed and not sidebar.isVisible(), '收起后侧栏不应留下窄条'
 assert video_geometry() == before, '折叠侧栏改变了视频尺寸'
-assert window.width() == window_width - (sidebar_width - sidebar.COLLAPSED_WIDTH), \
+assert window.width() == window_width - sidebar_width, \
     (window_width, window.width(), sidebar_width)
 assert abs(bar.width() - window.video_host.width()) <= 1, '折叠后底栏宽度没跟上视频列'
 sidebar.set_collapsed(False)

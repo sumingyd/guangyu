@@ -8,7 +8,8 @@
     "min_width": 240,
     "max_width": 560,
     "collapsible": true,
-    "collapsed": false
+    "collapsed": false,
+    "collapsed_width": 0
   },
   "epg_form": "tab",
   "control": {

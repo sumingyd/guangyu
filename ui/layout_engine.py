@@ -59,6 +59,8 @@ class LayoutSidebar(QWidget):
         self._open_tabs = set()
         self._current = ''
         self._collapsed = False
+        # 收起时保留的窄条宽度；0 = 收起后整条侧栏隐藏（皮肤可覆盖）
+        self.collapsed_width = self.COLLAPSED_WIDTH
         self._icon_px = 14
         self._accent = ''
         self._overlay = False
@@ -300,18 +302,22 @@ class LayoutSidebar(QWidget):
         if collapsed == self._collapsed:
             return
         self._collapsed = collapsed
+        rail = max(0, int(self.collapsed_width))
         for btn in self._buttons.values():
             btn.setVisible(not collapsed and btn.isEnabled())
         self._stack.setVisible(not collapsed)
         if collapsed:
-            self.setMinimumWidth(self.COLLAPSED_WIDTH)
-            self.setMaximumWidth(self.COLLAPSED_WIDTH)
+            self.setMinimumWidth(rail)
+            self.setMaximumWidth(rail)
         else:
             self.setMinimumWidth(self._min_width)
             self.setMaximumWidth(self._max_width)
+        # rail=0 的皮肤（PotPlayer）收起后不保留竖向窄条，整条侧栏隐藏
+        if rail <= 0:
+            self.setVisible(not collapsed)
         if self._overlay:
             # 覆盖层宽度变化只改自己的几何，视频区不受影响
-            self.resize(self.COLLAPSED_WIDTH if collapsed else self._current_overlay_width(),
+            self.resize(rail if collapsed else self._current_overlay_width(),
                         self.height())
         self._resize_handle.setVisible(self._overlay and not collapsed)
         self._position_handle()
@@ -739,6 +745,9 @@ class LayoutEngine(QObject):
         if self._sidebar is not None:
             return self._sidebar
         sidebar = LayoutSidebar(self.window, self._splitter)
+        # 皮肤可声明收起时保留的窄条宽度（0 = 收起后整条侧栏隐藏）
+        sidebar.collapsed_width = int(getattr(
+            self.spec, 'sidebar_collapsed_width', LayoutSidebar.COLLAPSED_WIDTH))
         sidebar.tab_requested.connect(self._on_tab_requested)
         sidebar.collapse_changed.connect(self._on_collapse_changed)
         sidebar.width_changed.connect(self._on_overlay_width_changed)
@@ -884,7 +893,9 @@ class LayoutEngine(QObject):
             else:
                 self._splitter.addWidget(sidebar)
             self._ensure_video_host_in_splitter()
-        sidebar.show()
+        # rail=0 的皮肤收起后整条侧栏不显示，不能被这里的 show() 重新拉出来
+        if not (sidebar.collapsed and int(sidebar.collapsed_width) <= 0):
+            sidebar.show()
 
         for key in spec.sidebar_tabs:
             w.panel_vis.set_panel_handler(key, self._make_sidebar_handler(key))
@@ -1730,8 +1741,9 @@ class LayoutEngine(QObject):
         if total <= 0:
             return
         handle = self._splitter.handleWidth()
-        width = LayoutSidebar.COLLAPSED_WIDTH if self._sidebar.collapsed else self._current_width
-        width = min(width, max(LayoutSidebar.COLLAPSED_WIDTH, total - handle - 200))
+        rail = max(0, int(self._sidebar.collapsed_width))
+        width = rail if self._sidebar.collapsed else self._current_width
+        width = min(width, max(rail, total - handle - 200))
         sizes = [0] * self._splitter.count()
         sidebar_index = self._splitter.indexOf(self._sidebar)
         if sidebar_index >= 0:
@@ -1760,10 +1772,9 @@ class LayoutEngine(QObject):
                 return
         except Exception:
             pass
-        width = (LayoutSidebar.COLLAPSED_WIDTH if sidebar.collapsed
-                 else self._current_width)
-        width = min(width, max(LayoutSidebar.COLLAPSED_WIDTH,
-                               frame.width() - 160))
+        rail = max(0, int(sidebar.collapsed_width))
+        width = rail if sidebar.collapsed else self._current_width
+        width = min(width, max(rail, frame.width() - 160))
         height = max(1, frame.height())
         sidebar.setGeometry(max(0, frame.width() - width), 0, width, height)
         sidebar.raise_()
@@ -1775,7 +1786,7 @@ class LayoutEngine(QObject):
         sidebar = self._sidebar
         if sidebar is None:
             return 0
-        return (LayoutSidebar.COLLAPSED_WIDTH if sidebar.collapsed
+        return (max(0, int(sidebar.collapsed_width)) if sidebar.collapsed
                 else self._current_width)
 
     def _window_fixed_state(self):
@@ -1847,8 +1858,9 @@ class LayoutEngine(QObject):
                 sidebar.setParent(None)
                 sidebar.setParent(frame)
             sidebar.setFixedWidth(target)
+            # 先定可见性再定位：_position_overlay_sidebar 对隐藏控件直接返回
+            sidebar.setVisible(target > 0)
             self._position_overlay_sidebar()
-            sidebar.show()
             sidebar.raise_()
             return
         # 窗口模式：侧栏是新增的右侧列，窗口加宽，视频列宽度不变
@@ -1871,7 +1883,8 @@ class LayoutEngine(QObject):
             self._grow_window_for_sidebar(target)
         else:
             self._grow_window_for_sidebar(target)
-        sidebar.show()
+        # 收起且无窄条时保持隐藏，否则窗口右端会留下一条空白列
+        sidebar.setVisible(target > 0)
 
     def _on_overlay_width_changed(self, width):
         if not self.spec.uses_overlay_sidebar or self._sidebar is None:

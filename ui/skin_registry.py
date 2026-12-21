@@ -469,6 +469,9 @@ def _validate_layout(layout):
     if not min_w <= width <= max_w:
         raise SkinError(
             f'sidebar 宽度需满足 min<=width<=max: {min_w}/{width}/{max_w}')
+    # 收起窄条：未声明时沿用内置 34px；0 表示收起后整条侧栏隐藏
+    collapsed_width = _int(
+        side.get('collapsed_width', 34), 'sidebar.collapsed_width', 0, 60)
 
     control = layout.get('control') or {}
     if not isinstance(control, dict):
@@ -603,6 +606,7 @@ def _validate_layout(layout):
             'width': width, 'min_width': min_w, 'max_width': max_w,
             'collapsible': bool(side.get('collapsible', False)),
             'collapsed': bool(side.get('collapsed', False)),
+            'collapsed_width': collapsed_width,
         },
         'epg_form': epg_form,
         'control': {
@@ -762,6 +766,7 @@ def spec_from_skin(package):
         sidebar_max_width=side['max_width'],
         sidebar_collapsible=side['collapsible'],
         sidebar_collapsed=side['collapsed'],
+        sidebar_collapsed_width=side['collapsed_width'],
         epg_form=layout['epg_form'] or EPG_FORM_DOCK,
         control_density=CONTROL_COMPACT if density == 'compact' else CONTROL_FULL,
         control_height=control['height'],

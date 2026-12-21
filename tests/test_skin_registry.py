@@ -207,6 +207,8 @@ def test_bundled_potplayer_skin_is_valid_and_drives_structure():
     assert spec.skin_id == 'potplayer'
     assert spec.sidebar_mode == SIDEBAR_OVERLAY
     assert spec.sidebar_tabs == ('playlist', 'epg')
+    # PotPlayer 收起后不留 34px 窄条，整条侧栏隐藏
+    assert spec.sidebar_collapsed_width == 0
     assert spec.control_style == 'embedded_potplayer'
     assert spec.control_height == 61
     assert spec.titlebar_height == 34

@@ -40,6 +40,11 @@ home = tempfile.mkdtemp(prefix='gy_chrome_smoke_')
 os.environ['HOME'] = home
 os.environ['XDG_CONFIG_HOME'] = os.path.join(home, '.config')
 os.environ['XDG_CACHE_HOME'] = os.path.join(home, '.cache')
+# Windows 下配置写在 %APPDATA%，一起重定向，避免冒烟测试写坏真实配置
+os.environ['APPDATA'] = os.path.join(home, 'appdata')
+os.environ['LOCALAPPDATA'] = os.path.join(home, 'localappdata')
+os.makedirs(os.environ['APPDATA'], exist_ok=True)
+os.makedirs(os.environ['LOCALAPPDATA'], exist_ok=True)
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QWidget
@@ -201,7 +206,8 @@ for theme_id in ('classic', 'potplayer', 'mediacenter', 'minimal',
         sidebar.set_collapsed(True)
         app.processEvents()
         assert sidebar.collapsed
-        assert sidebar.width() == sidebar.COLLAPSED_WIDTH
+        # PotPlayer 收起后不留窄条：整条侧栏隐藏
+        assert not sidebar.isVisible()
         assert window.width() < width_before, '折叠侧栏后窗口未缩回'
         assert count_control_bars() == 1
         sidebar.set_collapsed(False)
@@ -368,6 +374,11 @@ home = tempfile.mkdtemp(prefix='gy_start_theme_')
 os.environ['HOME'] = home
 os.environ['XDG_CONFIG_HOME'] = os.path.join(home, '.config')
 os.environ['XDG_CACHE_HOME'] = os.path.join(home, '.cache')
+# Windows 下配置写在 %APPDATA%，一起重定向，避免测试写坏真实配置
+os.environ['APPDATA'] = os.path.join(home, 'appdata')
+os.environ['LOCALAPPDATA'] = os.path.join(home, 'localappdata')
+os.makedirs(os.environ['APPDATA'], exist_ok=True)
+os.makedirs(os.environ['LOCALAPPDATA'], exist_ok=True)
 '''
 
 _OVERRIDE_SCRIPT = _STARTUP_COMMON + r'''

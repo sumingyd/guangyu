@@ -75,6 +75,9 @@ class ThemeControlBar(QFrame):
         self._progress_spacer = None
         self._progress_lead = None
         self._volume_moved = False
+        self._volume_icon = None
+        self._volume_gap = None
+        self._volume_icon_gap = None
         self._panel_side = panel_side
         self._icon_size = int(icon_size or 0)
         self._button_size = tuple(button_size or ())
@@ -345,6 +348,8 @@ class ThemeControlBar(QFrame):
         """把进度滑块搬到视频下沿的细线里（PotPlayer）或留在控制行内。
 
         原版这条细线上右边还有音量条，一起搬过去；音量喇叭按钮仍留在按钮格。
+        音量条与进度线之间留出间隔并补一个喇叭图标，避免两条轨道首尾相接
+        看成一条长线。
         """
         slider = getattr(self.window, 'program_progress', None)
         group = getattr(self.window, 'progress_group', None)
@@ -356,6 +361,19 @@ class ThemeControlBar(QFrame):
         self._seek_layout.addWidget(slider, 1)
         volume = getattr(self.window, 'volume_slider', None)
         if volume is not None:
+            # 进度线与音量条之间的空白（原版同样断开，不连成一条）
+            self._volume_gap = QSpacerItem(
+                14, 0, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
+            self._seek_layout.addItem(self._volume_gap)
+            self._volume_icon = self._make_volume_icon()
+            if self._volume_icon is not None:
+                self._seek_layout.addWidget(self._volume_icon, 0)
+                self._volume_icon_gap = QSpacerItem(
+                    4, 0, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
+                self._seek_layout.addItem(self._volume_icon_gap)
+            # 音量条走独立的 QSS 规则（轨道更暗、非强调色填充），与进度线区分
+            volume.setObjectName('barVolumeSlider')
+            volume.setStyleSheet(volume.styleSheet())
             self._seek_layout.addWidget(volume, 0)
             self._volume_moved = True
         # 滑块搬走后两个时间标签会被行的拉伸撑到半条底栏，补一个弹簧收回右侧
@@ -369,6 +387,26 @@ class ThemeControlBar(QFrame):
                 12, 0, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
             group.insertItem(0, self._progress_lead)
         self._progress_moved = True
+
+    def _make_volume_icon(self):
+        """音量条左端的小喇叭：只做视觉锚点，不接管点击（按钮格里的喇叭仍可用）。"""
+        if self._seek_host is None:
+            return None
+        color = self._icon_rgb()
+        try:
+            from ui.skin_registry import skin_icon
+            path = skin_icon(self.window, 'volume', color, 13)
+        except Exception:
+            path = AppStyles.get_icon('volume', color, 13)
+        if not path:
+            return None
+        from PySide6.QtGui import QPixmap
+        label = QLabel(self._seek_host)
+        label.setObjectName("themeControlVolumeIcon")
+        label.setFixedSize(14, self._seek_height)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setPixmap(QPixmap(path))
+        return label
 
     def _restore_progress_mode(self):
         slider = getattr(self.window, 'program_progress', None)
@@ -388,8 +426,13 @@ class ThemeControlBar(QFrame):
             if self._volume_moved:
                 volume = getattr(self.window, 'volume_slider', None)
                 row = getattr(self.window, 'control_row', None)
-                if volume is not None and row is not None:
+                if volume is not None:
                     self._seek_layout.removeWidget(volume)
+                    # 音量条恢复常规样式（objectName 决定 QSS 规则）
+                    volume.setObjectName('')
+                    volume.setStyleSheet(volume.styleSheet())
+                self._drop_volume_decorations()
+                if volume is not None and row is not None:
                     # 音量条回到音喇叭按钮右边
                     btn = getattr(self.window, 'volume_button', None)
                     idx = row.indexOf(btn) if btn is not None else -1
@@ -401,6 +444,20 @@ class ThemeControlBar(QFrame):
         except RuntimeError:
             pass
         self._progress_moved = False
+
+    def _drop_volume_decorations(self):
+        """移除音量条前的间隔与喇叭图标，切回其它主题时不留残余控件。"""
+        if self._seek_layout is None:
+            return
+        if self._volume_icon is not None:
+            self._seek_layout.removeWidget(self._volume_icon)
+            self._volume_icon.deleteLater()
+            self._volume_icon = None
+        for name in ('_volume_gap', '_volume_icon_gap'):
+            item = getattr(self, name, None)
+            if item is not None:
+                self._seek_layout.removeItem(item)
+                setattr(self, name, None)
 
     def _apply_volume_width(self):
         """PotPlayer 音量条很短，宽度由皮肤声明；切回 classic 时还原。"""

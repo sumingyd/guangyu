@@ -58,6 +58,25 @@ QSlider::handle:horizontal {
 QSlider::handle:horizontal:hover {
     background: #ffffff;
 }
+/* 音量条：轨道更暗、填充中性灰，与橙色进度线明确区分，不再连成一条 */
+QSlider#barVolumeSlider::groove:horizontal {
+    background: #242424;
+    height: 2px;
+}
+QSlider#barVolumeSlider::sub-page:horizontal {
+    background: #8a8a8a;
+    height: 2px;
+}
+QSlider#barVolumeSlider::handle:horizontal {
+    background: #e8e8e8;
+    width: 7px;
+    height: 7px;
+    margin: -3px 0;
+    border-radius: 3px;
+}
+QLabel#themeControlVolumeIcon {
+    padding: 0px;
+}
 QLabel {
     color: #c2c2c2;
     background: transparent;
