@@ -37,10 +37,12 @@ env:
   MPV_SHA256: "d538b2fa4cb23cccbc8cacba2971c6d44ce3b04087503a72ea9eaf3a8fec256d"
   FFMPEG_URL: "https://github.com/GyanD/codexffmpeg/releases/download/2026-06-08-git-6028720d70/ffmpeg-2026-06-08-git-6028720d70-essentials_build.7z"
   FFMPEG_SHA256: "868634ab565f6220d7e066911311c4e41e1e9c44a4b0e953421d02b0b74cd2c4"
-  FFMPEG_LINUX_X86_64_URL: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-07-13-42/ffmpeg-n8.1.4-4-g49be4137df-linux64-gpl-8.1.tar.xz"
-  FFMPEG_LINUX_X86_64_SHA256: "7baa7bd1bd821cd112d4a39e6365df9780088dd6fc24bbc67a26dde963035b2d"
-  FFMPEG_LINUX_ARM64_URL: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-07-13-42/ffmpeg-n8.1.4-4-g49be4137df-linuxarm64-gpl-8.1.tar.xz"
-  FFMPEG_LINUX_ARM64_SHA256: "af1b26b6124dd57a81d6cf02fb148e8241b48f88c366e1e81ddd428c59eb764a"
+  # BtbN 会轮换旧的 autobuild 发布（原 autobuild-2026-12-07-13-42 已被删除，
+  # 下载直接 404 导致 Linux 两个作业在同一处失败），这里改钉当前仍可用的日期 tag
+  FFMPEG_LINUX_X86_64_URL: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-21-12-44/ffmpeg-n8.1.4-43-gfc652537fd-linux64-gpl-8.1.tar.xz"
+  FFMPEG_LINUX_X86_64_SHA256: "f3d8973db023b925eff8e4c99130e1f0ae0dd1c150f98fe40412d09f73dd4b6e"
+  FFMPEG_LINUX_ARM64_URL: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-21-12-44/ffmpeg-n8.1.4-43-gfc652537fd-linuxarm64-gpl-8.1.tar.xz"
+  FFMPEG_LINUX_ARM64_SHA256: "b8f26a04867c3bd1c555a50147ee6795c4f62f1ab03273ad02d2faaf7391c7cb"
   # CAVS 版 libmpv 仍发布在可变 tag 上；用固定 SHA256 锁住当前输入。
   # 重新构建 libmpv 后必须同步更新这里的哈希，否则发布构建会明确失败。
   CAVS_WINDOWS_SHA256: "37e730cdff6d64894f53b1641a78c31e7e5f619c96baa3be130083e25b8876d0"
