@@ -963,21 +963,32 @@ class SubscriptionManager(Singleton):
         finally:
             lock.release()
 
-    def _epg_download_timeout(self) -> int:
-        """EPG 下载超时（秒）：取「设置 → 网络 → 连接 → EPG 下载超时」。
+    def _epg_request_options(self) -> tuple[int, bool]:
+        """EPG 下载用的超时与证书校验。
 
-        配置键 Network.epg_timeout，缺省 120s；每次下载时读，改完立即对下一次
-        下载生效。
+        超时取「设置 → 网络 → 连接 → EPG 下载超时」（Network.epg_timeout，
+        缺省 120s）；证书校验取同页「下载时校验 TLS 证书」（Network.ssl_verify，
+        缺省校验）。两者都在每次下载时读，改完立即对下一次下载生效。
         """
+        timeout = 120
+        verify = True
         config = getattr(self, '_config', None)
         if config is None:
-            return 120
+            return timeout, verify
         try:
             raw = config.get_value('Network', 'epg_timeout', '120')
             timeout = int(float(str(raw).strip())) if str(raw).strip() else 120
+            if timeout <= 0:
+                timeout = 120
         except (TypeError, ValueError):
-            return 120
-        return timeout if timeout > 0 else 120
+            timeout = 120
+        try:
+            verify = str(
+                config.get_value('Network', 'ssl_verify', 'true')
+            ).strip().lower() != 'false'
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"读取下载证书校验设置失败，按校验处理: {e}")
+        return timeout, verify
 
     def _download_single_epg(self, epg_url: str, reusable: dict | None = None,
                              signature: str = '', cache_key: str = '') -> dict:
@@ -1016,7 +1027,7 @@ class SubscriptionManager(Singleton):
         max_retries = 3
         attempts = 0
         last_error = None
-        epg_timeout = self._epg_download_timeout()
+        epg_timeout, epg_verify = self._epg_request_options()
         for attempt in range(1, max_retries + 1):
             attempts = attempt
             try:
@@ -1024,7 +1035,8 @@ class SubscriptionManager(Singleton):
                 # 标量超时：连接与读取各自最多 epg_timeout 秒（http_session 统一按标量处理）
                 response = _http_get(epg_url, timeout=epg_timeout,
                                      headers={**headers, **conditional},
-                                     allow_redirects=True, stream=True)
+                                     allow_redirects=True, stream=True,
+                                     verify=epg_verify)
                 with response:
                     if http_cache.is_not_modified(response):
                         if reusable:

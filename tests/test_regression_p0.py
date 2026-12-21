@@ -1095,15 +1095,15 @@ class TestServerEndpointRestart:
 
 
 class TestDownloadNetworkSettings:
-    """网络 → 连接：下载超时落盘（键与下载侧读取一致）。"""
+    """网络 → 连接：下载超时与下载证书校验落盘（键与下载侧读取一致）。"""
 
     @staticmethod
     def _ensure_app():
         from PySide6.QtWidgets import QApplication
         return QApplication.instance() or QApplication([])
 
-    def test_writes_download_timeouts(self):
-        from PySide6.QtWidgets import QComboBox, QWidget
+    def test_writes_download_timeouts_and_tls_flag(self):
+        from PySide6.QtWidgets import QCheckBox, QComboBox, QWidget
         from controllers.settings_file_ops import SettingsFileOperations
 
         self._ensure_app()
@@ -1119,11 +1119,15 @@ class TestDownloadNetworkSettings:
         epg_combo.setObjectName('epg_timeout_combo')
         epg_combo.addItem('180s', 180)
         epg_combo.setCurrentIndex(0)
+        check = QCheckBox(dialog)
+        check.setObjectName('download_ssl_verify_check')
+        check.setChecked(False)
 
         SettingsFileOperations(w)._save_download_network_settings(dialog)
 
         w.config.set_value.assert_any_call('Network', 'timeout', '45')
         w.config.set_value.assert_any_call('Network', 'epg_timeout', '180')
+        w.config.set_value.assert_any_call('Network', 'ssl_verify', 'false')
         w.config.save_config.assert_called_once()
 
     def test_skips_when_network_page_not_built(self):

@@ -353,7 +353,8 @@ class SettingsBasicSectionsMixin:
 
         scope_hint = QLabel(tr(
             "connection_scope_hint",
-            "以上 TLS Verify 与超时用于播放器；订阅源 / M3U / EPG 下载的超时见下面两项。"
+            "以上 TLS Verify 与超时用于播放器；订阅源 / M3U / EPG 下载用下面两项超时与"
+            "「下载时校验 TLS 证书」。"
         ))
         scope_hint.setWordWrap(True)
         scope_hint.setObjectName("settingsHint")
@@ -403,10 +404,23 @@ class SettingsBasicSectionsMixin:
                               'epg_timeout_label', 'EPG 下载超时:', 120,
                               epg_timeout_items)
 
+        download_tls_check = QCheckBox(tr(
+            "download_tls_verify_label", "下载时校验 TLS 证书"))
+        download_tls_check.setObjectName("download_ssl_verify_check")
+        verify_enabled = True
+        if self.window.config:
+            verify_enabled = str(
+                self.window.config.get_value('Network', 'ssl_verify', 'true')
+            ).strip().lower() != 'false'
+        download_tls_check.setChecked(verify_enabled)
+        layout.addRow(download_tls_check)
+
         download_hint = QLabel(tr(
             "download_scope_hint",
             "订阅源 / M3U 下载超时与「扫描整理 → 网络参数」里的超时是同一个值；"
-            "EPG 下载超时只作用于 EPG 下载。保存后下一次下载即按新设置执行。"
+            "EPG 下载超时只作用于 EPG 下载。关闭「下载时校验 TLS 证书」只影响订阅源 / M3U / EPG "
+            "下载（自签证书、企业代理抓包时需要），播放器的证书校验仍由上面的 TLS Verify 控制。"
+            "保存后下一次下载即按新设置执行。"
         ))
         download_hint.setWordWrap(True)
         download_hint.setObjectName("settingsHint")

@@ -484,12 +484,12 @@ class SettingsSaveApplyMixin:
                 logger.debug(f"屏保配置热更新失败: {e}")
 
     def _save_download_network_settings(self, dialog):
-        """写入订阅源 / M3U 与 EPG 的下载超时。
+        """写入订阅源 / M3U / EPG 的下载超时与下载证书校验。
 
-        两项都在「网络 → 连接」分组：订阅源 / M3U 超时与扫描整理共用
-        Network.timeout，EPG 用 Network.epg_timeout。下载请求在每次发起时读
-        配置，因此保存后下一次下载立即生效；控件不存在（网络页未构建）时
-        一项都不写，保留已存配置。
+        这三项都在「网络 → 连接」分组：下载超时与扫描整理共用 Network.timeout，
+        EPG 用 Network.epg_timeout，证书校验用 Network.ssl_verify。下载请求在
+        每次发起时读配置，因此保存后下一次下载立即生效。控件不存在（网络页
+        未构建）时一项都不写，保留已存配置。
         """
         config = self.window.config
         if not config:
@@ -504,6 +504,10 @@ class SettingsSaveApplyMixin:
             if combo is None or combo.currentData() is None:
                 continue
             config.set_value(section, key, str(int(combo.currentData())))
+            changed = True
+        check = dialog.findChild(QCheckBox, "download_ssl_verify_check")
+        if check is not None:
+            config.set_value('Network', 'ssl_verify', 'true' if check.isChecked() else 'false')
             changed = True
         if changed:
             config.save_config()
