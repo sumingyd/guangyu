@@ -85,6 +85,16 @@ class SettingsNetworkSectionsMixin:
         host_hint.setStyleSheet(AppStyles.settings_hint_style())
         layout.addWidget(host_hint)
 
+        restart_hint = QLabel(tr(
+            "server_endpoint_restart_hint",
+            "服务只会在启动时读取端口与监听地址：保存时若服务正在运行且这两项有改动，"
+            "会立即按新地址重启一次服务，结果显示在状态栏。"
+        ))
+        restart_hint.setWordWrap(True)
+        restart_hint.setObjectName("settingsHint")
+        restart_hint.setStyleSheet(AppStyles.settings_hint_style())
+        layout.addWidget(restart_hint)
+
         button_row = QHBoxLayout()
         button_row.addStretch()
         toggle_button = QPushButton()

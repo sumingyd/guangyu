@@ -496,19 +496,69 @@ class SettingsSaveApplyMixin:
         github_proxy.save_settings(enabled, proxy)
 
     def _save_server_settings(self, dialog):
-        """写入 HTTP 服务设置（原独立对话框的保存逻辑，行为不变）。"""
+        """写入 HTTP 服务设置（原独立对话框的保存逻辑，行为不变）。
+
+        服务只在启动时读取端口/监听地址：运行中改这两项若只落盘，用户会以为
+        已经生效。这里在检测到变化时按新地址重启一次服务，并把实际端口回报
+        到状态栏。
+        """
         check = dialog.findChild(QCheckBox, "server_auto_start_check")
         spin = dialog.findChild(QSpinBox, "server_port_spin")
         combo = dialog.findChild(QComboBox, "server_host_combo")
         if check is None or spin is None or combo is None:
             return
         auto_start = check.isChecked()
+        port = spin.value()
+        host = combo.currentData() or '127.0.0.1'
+        previous = self.window.config.load_server_settings() if self.window.config else {}
         self.window.config.save_server_settings(
             enabled=auto_start,
-            port=spin.value(),
-            host=combo.currentData() or '127.0.0.1',
+            port=port,
+            host=host,
             auto_start=auto_start
         )
+        self._restart_server_if_endpoint_changed(previous, port, host)
+
+    def _restart_server_if_endpoint_changed(self, previous, port, host):
+        """服务运行中且端口/监听地址变化时，按新地址重启服务并回报结果。"""
+        if not isinstance(previous, dict):
+            return
+        if previous.get('port') == port and previous.get('host') == host:
+            return
+        try:
+            from server.app import get_server, set_main_window, start_server, stop_server
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"服务模块不可用，跳过端口热重启: {e}")
+            return
+        if not get_server().is_running():
+            # 未运行：下次启动服务时自然按新配置绑定，无需提示
+            return
+        set_main_window(self.window)
+        stop_server()
+        server = start_server(host=host, port=port)
+        started = server is not None and server.wait_started(2.0)
+        if started:
+            actual_port = server.port
+            msg = self._tr(
+                "server_restarted_new_endpoint",
+                "服务已按新地址重启: http://localhost:{port}"
+            ).format(port=actual_port)
+            if actual_port != port:
+                msg += "  " + self._tr(
+                    "server_port_shifted", "端口 {requested} 已被占用，已改用 {port}"
+                ).format(requested=port, port=actual_port)
+            logger.info(f"服务已按新地址重启: http://{host}:{actual_port}")
+        else:
+            err = getattr(server, 'start_error', '') if server is not None else ''
+            msg = self._tr(
+                "server_restart_failed",
+                "服务已停止，但新端口启动失败{reason}；请到「网络 → 服务设置」手动启动。"
+            ).format(reason=f"（{err}）" if err else "")
+            logger.error(f"按新端口重启服务失败: {err or '端口未绑定成功'}")
+        try:
+            self.window.status_bar_show_message(msg, 8000)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"提示服务重启结果失败: {e}")
 
     def _save_sync_settings(self, dialog):
         """写入局域网同步设置并立即生效（开启/关闭监听、端口变更重启）。"""

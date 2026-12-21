@@ -1029,3 +1029,68 @@ class TestScreensaverSaveGuard:
         w.screensaver_controller.reload_config.assert_called_once()
 
 
+class TestServerEndpointRestart:
+    """服务运行中改端口/监听地址后必须真正生效：按新地址重启并回报结果。"""
+
+    def _ops(self):
+        from controllers.settings_file_ops import SettingsFileOperations
+        w = MagicMock()
+        w.language_manager = None
+        return SettingsFileOperations(w)
+
+    def test_no_restart_when_server_not_running(self):
+        ops = self._ops()
+        with patch('server.app.get_server') as get_server, \
+                patch('server.app.stop_server') as stop, \
+                patch('server.app.start_server') as start:
+            get_server.return_value.is_running.return_value = False
+            ops._restart_server_if_endpoint_changed(
+                {'port': 8080, 'host': '127.0.0.1'}, 9090, '0.0.0.0')
+        stop.assert_not_called()
+        start.assert_not_called()
+        ops.window.status_bar_show_message.assert_not_called()
+
+    def test_no_restart_when_endpoint_unchanged(self):
+        ops = self._ops()
+        with patch('server.app.get_server') as get_server, \
+                patch('server.app.stop_server') as stop, \
+                patch('server.app.start_server') as start:
+            get_server.return_value.is_running.return_value = True
+            ops._restart_server_if_endpoint_changed(
+                {'port': 9090, 'host': '0.0.0.0'}, 9090, '0.0.0.0')
+        stop.assert_not_called()
+        start.assert_not_called()
+
+    def test_running_server_restarts_on_new_endpoint(self):
+        ops = self._ops()
+        server = MagicMock()
+        server.wait_started.return_value = True
+        server.port = 9090
+        with patch('server.app.get_server') as get_server, \
+                patch('server.app.stop_server') as stop, \
+                patch('server.app.start_server') as start:
+            get_server.return_value.is_running.return_value = True
+            start.return_value = server
+            ops._restart_server_if_endpoint_changed(
+                {'port': 8080, 'host': '127.0.0.1'}, 9090, '0.0.0.0')
+        stop.assert_called_once()
+        start.assert_called_once_with(host='0.0.0.0', port=9090)
+        message = ops.window.status_bar_show_message.call_args[0][0]
+        assert '9090' in message
+
+    def test_failed_restart_reports_manual_start(self):
+        ops = self._ops()
+        server = MagicMock()
+        server.wait_started.return_value = False
+        server.start_error = 'address in use'
+        with patch('server.app.get_server') as get_server, \
+                patch('server.app.stop_server'), \
+                patch('server.app.start_server') as start:
+            get_server.return_value.is_running.return_value = True
+            start.return_value = server
+            ops._restart_server_if_endpoint_changed(
+                {'port': 8080, 'host': '127.0.0.1'}, 9090, '0.0.0.0')
+        message = ops.window.status_bar_show_message.call_args[0][0]
+        assert 'address in use' in message
+
+
