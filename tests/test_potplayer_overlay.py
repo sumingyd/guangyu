@@ -115,6 +115,7 @@ for _ in range(4):
 assert not sidebar.isVisible()
 assert window.width() == window_w - sidebar_w, '收起列表后窗口未按侧栏宽度缩回'
 assert video_geometry() == before, f'关闭列表后视频尺寸变化 {before} -> {video_geometry()}'
+assert abs(bar.width() - window.video_host.width()) <= 1, '收起后底栏宽度没跟上视频列'
 
 window.panel_vis.set_visible('playlist', True)
 for _ in range(4):
@@ -132,11 +133,16 @@ assert sidebar.collapsed and sidebar.width() == sidebar.COLLAPSED_WIDTH
 assert video_geometry() == before, '折叠侧栏改变了视频尺寸'
 assert window.width() == window_width - (sidebar_width - sidebar.COLLAPSED_WIDTH), \
     (window_width, window.width(), sidebar_width)
+assert abs(bar.width() - window.video_host.width()) <= 1, '折叠后底栏宽度没跟上视频列'
 sidebar.set_collapsed(False)
 app.processEvents(); app.processEvents()
 assert not sidebar.collapsed
 assert video_geometry() == before, '展开侧栏改变了视频尺寸'
 assert window.width() == window_width, '展开后窗口宽度没有恢复'
+assert abs(bar.width() - window.video_host.width()) <= 1, '展开后底栏宽度没跟上视频列'
+# 侧栏满高到底：底端与内容区底边对齐（底栏不再压在侧栏下面）
+side_bottom = sidebar.mapTo(window.central_widget, sidebar.rect().bottomLeft()).y()
+assert abs(side_bottom - (window.central_widget.height() - 1)) <= 2, (side_bottom, window.central_widget.height())
 
 # 6) 拖动侧栏左边框改宽度，不触发视频 resize
 handle = sidebar._resize_handle

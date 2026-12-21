@@ -203,7 +203,14 @@ for _ in range(2):
         f'potplayer 旧壳未清干净: {shell_names()}'
     assert engine._sidebar.parent() is window.central_widget
     assert window.top_layout.indexOf(engine._sidebar) >= 0
-    assert engine.control_bar.parent() is window.central_widget
+    # 底栏收进视频列容器：侧栏满高到底，底栏宽度跟视频列同步
+    assert engine.control_bar.parent() is window.video_host, '底栏应放进视频列容器'
+    assert abs(engine.control_bar.width() - window.video_host.width()) <= 1, \
+        '底栏宽度应与视频列一致'
+    side_bottom = engine._sidebar.mapTo(
+        window.central_widget, engine._sidebar.rect().bottomLeft()).y()
+    assert abs(side_bottom - (window.central_widget.height() - 1)) <= 2, \
+        '侧栏没有从顶部到底'
 
 # classic 下真实点击频道列表项
 switch('classic')

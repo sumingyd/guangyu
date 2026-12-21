@@ -1237,8 +1237,10 @@ class LayoutEngine(QObject):
             panel_side=spec.control_panel_side)
         bar.attach_controls()
         if style.startswith('embedded'):
-            # 固定常驻在视频下方，全宽一条；不参与鼠标显隐，也不压住侧栏
-            w.content_layout.addWidget(bar)
+            # 固定常驻在视频下方，不参与鼠标显隐；有右侧列的主题要收进视频列
+            host = self._control_bar_host_layout()
+            if host is not None:
+                host.addWidget(bar)
         else:
             bar.setParent(w.central_widget)
             for target in (w.central_widget, w.video_frame):
@@ -1251,6 +1253,21 @@ class LayoutEngine(QObject):
         w._last_control_panel_h = height if style.startswith('embedded') else 0
         self._sync_control_bar_fullscreen()
 
+    def _control_bar_host_layout(self):
+        """嵌入底栏放在哪个布局里。
+
+        PotPlayer 这类「侧栏是右侧列」的主题：底栏收进视频列容器 video_host，
+        侧栏才能从顶部一直到底，底栏宽度自动等于视频列宽（展开/收起/切页签/
+        全屏都由布局同步，不会残留旧宽度）。其它主题仍贴窗口内容区底部。
+        """
+        w = self.window
+        if self.spec.uses_overlay_sidebar:
+            host = getattr(w, 'video_host', None)
+            layout = host.layout() if host is not None else None
+            if layout is not None:
+                return layout
+        return getattr(w, 'content_layout', None)
+
     def _teardown_control_bar(self):
         bar = self.control_bar
         self.control_bar = None
@@ -1261,9 +1278,13 @@ class LayoutEngine(QObject):
         except Exception as e:
             logger.debug(f"还原控制行失败: {e}")
         try:
-            layout = self.window.content_layout
-            if layout is not None and layout.indexOf(bar) >= 0:
-                layout.removeWidget(bar)
+            candidates = [self.window.content_layout]
+            host = getattr(self.window, 'video_host', None)
+            if host is not None and host.layout() is not None:
+                candidates.append(host.layout())
+            for layout in candidates:
+                if layout is not None and layout.indexOf(bar) >= 0:
+                    layout.removeWidget(bar)
         except Exception:
             pass
         bar.hide()

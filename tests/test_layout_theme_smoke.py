@@ -192,8 +192,9 @@ for theme_id in ('classic', 'potplayer', 'mediacenter', 'minimal',
         assert sidebar.parent() is window.central_widget
         assert window.top_layout.indexOf(sidebar) >= 0
         assert engine._splitter.indexOf(sidebar) < 0
-        # 控制条是视频下方唯一一条，全宽常驻
-        assert engine.control_bar.parent() is window.central_widget
+        # 控制条收在视频列容器里，只铺视频宽度（侧栏满高到底）
+        assert engine.control_bar.parent() is window.video_host
+        assert abs(engine.control_bar.width() - window.video_host.width()) <= 1
         # 折叠/展开只改窗口宽度，视频区几何与底栏都不变
         video_before = window.video_frame.geometry().getRect()
         width_before = window.width()
