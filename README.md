@@ -5,7 +5,7 @@
 [![PySide6](https://img.shields.io/badge/PySide6-6.7+-green.svg)](https://www.qt.io/qt-for-python)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-lightgrey.svg)](https://github.com/sumingyd/guangyu)
 
-**光屿 GuangYu** 是一款专业强大的 IPTV 播放器，跨平台支持 Windows / macOS / Linux 桌面端与 Android 手机 / 平板 / TV。以 **MPV 播放引擎为核心**，集成 FFprobe 流探测，覆盖「看、扫、管」完整链路：支持 EPG 电子节目单、频道台标自动匹配、HDR 显示、时移/回看、在线字幕下载、音频可视化、断点续播、片段导出等高级播放能力，同时提供频道扫描、批量验证、订阅管理等辅助工具。桌面端提供 21 种主题组合与中英双语界面，Android 端为液态玻璃界面，从扫描到观看一站式完成。
+**光屿 GuangYu** 是一款专业强大的 IPTV 播放器，跨平台支持 Windows / macOS / Linux 桌面端与 Android 手机 / 平板 / TV。以 **MPV 播放引擎为核心**，集成 FFprobe 流探测，覆盖「看、扫、管」完整链路：支持 EPG 电子节目单、频道台标自动匹配、HDR 显示、时移/回看、在线字幕下载、音频可视化、断点续播、片段导出等高级播放能力，同时提供频道扫描、批量验证、订阅管理等辅助工具。桌面端提供 21 种配色组合、7 套布局主题（含 PotPlayer 皮肤包）与中英双语界面，Android 端为液态玻璃界面，从扫描到观看一站式完成。
 
 > 🏷️ 原名 **IPTV-Scanner-Editor-Pro**（ISEP），已更名为 **光屿 GuangYu**，GitHub 旧链接自动重定向，历史数据与配置完全兼容。
 
@@ -33,7 +33,7 @@
 | 频道扫描      | IP 范围扫描、多协议(单播/组播/HTTP)、FFprobe 探测、自定义参数、追加扫描、智能重试                                                                                                                                                                                                                                                                                                                                                                         |
 | 批量操作      | 自动分类、清理名称、匹配台标、分配字段、按组排序、批量验证                                                                                                                                                                                                                                                                                                                                                                                              |
 | 频道管理      | M3U 导入导出、拖拽排序、分组筛选、右键操作、智能映射、频道分类、名称清理、拼音排序、多格式导出(M3U/TXT/Excel)、收藏、历史、去重、评分、批量编辑、快速跳转、撤销/重做                                                                                                                                                                                                                                                                                                                               |
-| 界面        | 21种主题组合、中英双语、三栏布局、悬浮面板、设置页（常规/播放设置/网络/订阅源管理/外观）、系统托盘、文件关联、拖放打开、丰富快捷键                                                                                                                                                                                                                                                                                                                                                                                |
+| 界面        | 21种配色组合、7套布局主题（另支持皮肤包）、中英双语、三栏布局、悬浮面板、设置页（左侧分类导航：订阅与存储/通用/播放/外观/网络/同步）、系统托盘、文件关联、拖放打开、丰富快捷键                                                                                                                                                                                                                                                                                                                                                                                |
 | 订阅        | 多源管理、独立缓存、智能更新(增量)、编辑功能、缓存回退、过期策略                                                                                                                                                                                                                                                                                                                                                                                          |
 | Web 服务器   | 内置 aiohttp 服务器、频道列表和播放接口、频道管理后台（来源区分、订阅只读、本地持久化）                                                                                                                                                                                                                                                                                                                                                                           |
 | Android 端 | Kotlin Compose 原生 UI、MPV+ExoPlayer 双内核（可手动切换，默认 MPV）、DLNA 投屏（SSDP 搜索+推流）、液态玻璃 UI（iOS 拟态玻璃质感+画布背景+深浅色主题+边缘折射）、界面模式（自动/强制手机/强制平板/强制 TV，强制横屏+伪横屏兜底）、竖屏/横屏双布局（横屏左右分屏：宫格频道卡+EPG 时间线 / 播放页视频+常驻功能面板）、竖屏手势分区（左亮度/右音量/中间换台）、TV 遥控器适配（DPAD 焦点导航+焦点高亮+台标显示+自动隐藏）、18 种全屏底栏样式（信息详情/居中悬浮/广播电视/机顶盒 OSD/影院 EPG 卡/仪表盘/海报卡片/节目时间轴等，弹窗实时预览切换）、EPG 时间线拟态玻璃化+懒加载、画中画（PiP 增强）、HDR 模式切换（设备能力检测+target-colorspace-hint）、WCG 广色域、PQ/HLG 差异化处理、运动补偿（minterpolate插帧）、分辨率提升（高质量缩放+细节增强）、AI超分辨率着色器（GLSL Shader）、智能预设（硬件检测+一键优化）、3D/360°视频、随机播放、书签管理、EPG 时间轴/日期切换、全局搜索、流质量检测（含首帧耗时）、播放失败分类建议、字幕样式、连拍截图、LAN 管理后台（虚拟遥控器+自动关闭开关）、MPV 软硬解切换、FCC 秒开换台（probesize/analyzeduration 对齐 PC 端）、同名备用线路/持续缓冲降级、数据持久化（覆盖安装不丢失）、版本检查更新（GitHub API + 自动提示新版本） |
@@ -370,6 +370,14 @@
 
   - **视觉风格**：拟态、扁平化、拟物、毛玻璃、Win11、Mac、iOS
 
+- **布局主题**：与配色正交，切换的是窗口结构（侧栏/节目单形态/控制条），内置 7 套
+
+  - **经典悬浮**（默认）、**PotPlayer 侧栏**、**媒体中心**、**极简浮动**、**TiviMate 节目单**、**Kodi 十尺**、**Winamp 紧凑**
+
+  - 皮肤包插件化：`skins/<id>/` 下放 `skin.json`（清单）+ `layout.json`（结构）+ `styles/*.qss` + `assets/`，启动时自动扫描加载，无需改代码；`classic` 为内置回退形态，非法包只记录日志并跳过
+
+  - 无边框窗口外壳与自绘标题栏由布局主题驱动，遇到窗口管理器兼容问题可在「布局主题」菜单里勾选「原生窗口外壳（兼容模式）」
+
 - **双语界面**：中文 / English 一键切换
 
 - **日志等级切换**：帮助菜单可切换 DEBUG / INFO / WARNING / ERROR 日志等级，方便调试和排查问题
@@ -462,19 +470,25 @@
 
 ### 🎛️ 设置页
 
-- **入口**：`工具菜单 → 设置`，对话框分为 5 个页签，底部固定「恢复默认 / 保存 / 取消」；「外观」页为即时预览，取消会回到打开前的档位
+- **入口**：`工具菜单 → 设置`，对话框为左侧分类导航 + 右侧单列选项（订阅与存储 / 通用 / 播放 / 外观 / 网络 / 同步），切换分类只换右栏内容；底部固定「恢复默认 / 保存 / 取消」；字号与界面缩放为即时预览，取消会回到打开前的档位
 
-- **常规**：应用级设置（界面语言、日志等级）、关闭窗口行为、屏保
+- **订阅与存储**：播放列表源与 EPG 源两张列表，支持新增/双击编辑/删除；播放列表源可勾选启用状态，保存时只对实际变化的源触发重载；下方为台标来源设置
 
-- **播放设置**：RTSP 传输方式、硬件解码等协议参数，以及循环模式、片头片尾跳过、视频/音频/字幕调整等播放扩展
+- **通用**：应用级设置（界面语言、日志等级）、关闭窗口行为、屏保
 
-- **网络**：连接设置（TLS 校验、网络超时）、流媒体请求（Referer/UA/HTTP 代理/自定义 Headers）、GitHub 加速代理、HTTP 服务（状态/认证码/启停/自启动/端口/监听地址）
+- **播放**：RTSP 传输方式、硬件解码等协议参数，以及循环模式、片头片尾跳过、视频/音频/字幕调整等播放扩展
 
-- **订阅源管理**：播放列表源与 EPG 源两栏，支持新增/双击编辑/删除；播放列表源可勾选启用状态，保存时只对实际变化的源触发重载
+- **外观**：字体大小档位与界面缩放（即时生效）、颜色模式、视觉风格、布局主题、窗口外壳（跟随主题 / 始终原生窗口）；颜色模式、视觉风格与布局主题点「保存」后生效
 
-- **外观**：字号档位与界面缩放
+- **网络**：连接设置（播放器用的 TLS Verify、网络超时，以及打开/首帧、探测、读取三项分超时）、流媒体请求（Referer/UA/HTTP 代理/自定义 Headers）、GitHub 加速代理、HTTP 服务（状态/认证码/启停/自启动/端口/监听地址）
 
-- **迁移说明**：原来的「网络流增强」「Web 服务器」入口已并入「网络」页签；「频道映射管理」仍在 `工具菜单 → 映射管理`
+  - 同页还提供下载侧参数：订阅源 / M3U 下载超时、EPG 下载超时、「下载时校验 TLS 证书」；前者与「扫描整理 → 网络参数」里的超时是同一个值
+
+  - 端口或监听地址改动后保存时，若服务正在运行，会立即按新地址重启一次服务，结果显示在状态栏
+
+- **同步**：局域网同步开关、设备名称、本机端口与运行状态，以及已配对设备列表与配对入口（对方核对 6 位验证码后点允许即可，之后不必每次输入）
+
+- **迁移说明**：原来的「网络流增强」「Web 服务器」入口已并入「网络」分类；「频道映射管理」仍在 `工具菜单 → 映射管理`
 
 ### 🌐 内置 Web 服务器
 
@@ -611,7 +625,7 @@ Android 端采用 **Kotlin Compose + Chaquopy Python 两层架构**，与 PC 端
 
   - 「关于」面板提供手动「检查更新」按钮，显示检查状态（检查中/最新/发现新版本/失败）
 
-  - 版本号从 `PackageManager` 动态读取（与 `build.gradle` versionName 一致）
+  - 版本号从 `PackageManager` 动态读取，而 APK 的 `versionName`/`versionCode` 由 `android/app/build.gradle` 在配置阶段读取根目录 `core/version.py` 生成，不在 gradle 里另写
 
 #### 构建要求
 
@@ -741,7 +755,7 @@ python main.py
 
 2. **配置订阅（可选）**
 
-   - 工具菜单 → 设置 → 「订阅源管理」页签
+   - 工具菜单 → 设置 → 「订阅与存储」分类
 
    - 添加多个播放列表源和 EPG 数据源地址
 
@@ -815,9 +829,15 @@ python main.py
 
 #### 主题与语言
 
-- 工具菜单 → 语言：切换 中文 / English（也可在 `设置 → 常规 → 应用` 中切换）
+- 工具菜单 → 语言：切换 中文 / English（也可在 `设置 → 通用 → 应用` 中切换）
 
-- 工具菜单 → 主题：3 种颜色模式 × 7 种视觉风格 = 21 种主题组合即时切换，全局生效
+- 工具菜单 → 主题：3 种颜色模式 × 7 种视觉风格 = 21 种配色组合即时切换，全局生效
+
+- 工具菜单 → 主题 → 布局主题：7 套结构主题（经典悬浮 / PotPlayer 侧栏 / 媒体中心 / 极简浮动 / TiviMate 节目单 / Kodi 十尺 / Winamp 紧凑）与已加载的皮肤包，切换后重建窗口外壳
+
+  - 同菜单底部可勾选「原生窗口外壳（兼容模式）」，个别窗口管理器下无边框外壳异常时改回系统标题栏
+
+  - 也可用启动参数临时指定：`python main.py --theme potplayer`（或 `--theme=potplayer`），只影响本次启动、不写回配置；主题 id 非法时回退经典布局
 
 #### 检查更新
 
@@ -841,10 +861,10 @@ python main.py
 
 ```
 guangyu/
-├── pyqt_player.py              # 主窗口 & 播放器核心（5个域Mixin + QMainWindow）
+├── pyqt_player.py              # 主窗口 & 播放器核心（5个域Mixin + 共享基类 + QMainWindow）
 ├── build.py                    # PyInstaller 打包脚本
 ├── requirements.txt            # Python 依赖
-├── mixins/                     # 按职责聚合的 5 个域 Mixin（从 IPTVPlayer 拆分的职责）
+├── mixins/                     # 1 个共享基类 + 按职责聚合的 5 个域 Mixin（从 IPTVPlayer 拆分的职责）
 │   ├── __init__.py             # Mixin 导出
 │   ├── context_mixin.py        # 共享基类：跨域协作对象、状态与公共能力
 │   ├── app_services_mixin.py   # 应用集成：服务/托盘/更新/设置入口
@@ -852,7 +872,15 @@ guangyu/
 │   ├── channel_browser_mixin.py# 频道浏览：频道数据/列表渲染/导入/台标缩略图
 │   ├── playback_view_mixin.py  # 播放呈现：播放控制/进度Seek/EPG节目信息
 │   └── dock_panel_mixin.py     # 面板：底部控制台 + EPG/频道列表侧栏
-├── tests/                      # 单元测试（27 个测试文件）
+├── skins/                      # 布局主题皮肤包（插件化，启动时扫描加载）
+│   └── potplayer/              # PotPlayer 侧栏：skin.json 清单 + layout.json 结构 + styles/*.qss + assets/icons
+├── release-notes/              # 各版本更新说明（发版时 CI 校验本文件存在且有效内容足够）
+├── scripts/                    # 构建辅助脚本
+│   ├── sync_android_python.py  # 把根目录共享 Python 包镜像到 Android 构建树（Gradle syncSharedPython 调用）
+│   ├── generate_logo_index.py  # 由 img/ 生成台标索引
+│   ├── generate_channel_rules.py # 生成频道分类规则
+│   └── ci/                     # libmpv/AVS 解码校验等 CI 脚本
+├── tests/                      # 单元测试（100 个 test_*.py）
 │   ├── conftest.py             # MockMainWindow 基类
 │   ├── qt_stub.py              # 无 Qt 环境下的 PySide6 桩
 │   ├── test_mixins*.py         # Mixin 冒烟测试（3 个批次）
@@ -874,7 +902,7 @@ guangyu/
 │   ├── play_state.py           # 播放状态枚举
 │   ├── playback_settings_store.py # 每文件播放设置存储（LRU 持久化）
 │   ├── subscription_manager.py # 订阅源管理（多源/独立缓存/增量更新）
-│   ├── version.py              # 版本信息
+│   ├── version.py              # 版本号唯一真源（CURRENT_VERSION；Android 的 versionName/versionCode 由此生成）
 │   └── stores/                 # 配置分片存储
 │       ├── audio_eq_store.py / video_eq_store.py # 音视频 EQ
 │       ├── bookmark_store.py / resume_store.py # 书签与断点
@@ -903,12 +931,12 @@ guangyu/
 │   ├── resume_playback_controller.py # 断点续播控制器
 │   ├── screensaver_controller.py # 屏保控制器
 │   ├── settings_dialog_layout.py # 设置窗口尺寸计算与记忆
-│   ├── settings_file_ops.py    # 设置文件操作入口（SettingsFileOperations）
+│   ├── settings_file_ops.py    # 设置对话框入口（SettingsFileOperations：左侧分类导航+右栏懒加载、保存/取消）
 │   ├── settings_help.py        # 关于/日志目录/使用说明
 │   ├── settings_save_apply.py  # 设置页读值/保存/应用
 │   ├── settings_sections_basic.py # 设置页基础分区（外观/通用/屏保/代理/连接/网络流）
 │   ├── settings_sections_common.py # 设置页共用控件样式
-│   ├── settings_sections_network.py # 设置页网络分区（HTTP 服务/局域网同步）
+│   ├── settings_sections_network.py # 网络分区（HTTP 服务）与同步分区（局域网同步/配对）
 │   ├── settings_sections_playback.py # 设置页播放分区（协议/播放附加项）
 │   ├── settings_sections_sources.py  # 设置页来源分区（台标/订阅源）
 │   ├── skip_intro_outro_controller.py # 跳过片头/片尾控制器
@@ -999,14 +1027,23 @@ guangyu/
 │   ├── channel_transition_overlay.py # 频道切换遮罩组件
 │   ├── elided_label.py        # 省略号文本标签
 │   ├── empty_state.py         # 空态组件（主按钮/提示）
+│   ├── epg_timeline_strip.py  # 节目单布局形态控件（overlay 单频道条 / multi 多频道时间轴）
 │   ├── epg_timeline_widget.py # EPG 时间轴组件
 │   ├── floating_dialog.py     # 悬浮对话框基类（Windows 隐藏任务栏图标）
+│   ├── layout_engine.py       # 布局引擎：按布局主题/皮肤包重排侧栏、节目单与控制条
+│   ├── layout_themes.py       # 布局主题规格（7 套内置）+ 皮肤包合并与回退
+│   ├── layout_widgets.py      # 布局主题专用控件（十尺导航/卡片带/底部信息条/频谱占位）
 │   ├── lyrics_widget.py       # 歌词显示组件（LRC 解析+滚动）
+│   ├── media_chips.py         # 媒体信息徽章（分辨率/编码/HDR 等内联控件）
 │   ├── menu_proxy_style.py    # 菜单代理样式
 │   ├── multi_screen_widget.py # 多屏窗口组件
 │   ├── palette.py             # 色板与语义色
 │   ├── quality_bar.py         # 质量评分条组件
 │   ├── screensaver_widget.py  # 屏保组件（时钟/频道/节目信息）
+│   ├── skin_registry.py       # 皮肤包注册表（扫描 skins/、校验清单、生成布局规格与 QSS）
+│   ├── theme_control_bar.py   # 主题化控制条（按布局主题排布按钮/进度/音量）
+│   ├── theme_startup.py       # 启动主题解析（--theme 参数、非法主题回退）
+│   ├── window_chrome.py       # 无边框窗口外壳与自绘标题栏
 │   ├── styles.py              # 样式聚合门面（21 套主题的样式实现拆分在 styles_* 子模块）
 │   ├── styles_base.py / styles_common.py / styles_decorations.py # 基础/公共/装饰样式
 │   ├── styles_dialog.py / styles_player.py / styles_window.py / styles_icons.py # 对话框/播放器/窗口/图标样式
@@ -1107,10 +1144,11 @@ guangyu/
     │   │   │       ├── UiMode.kt          # UI 模式枚举（手机/平板/TV + 强制模式）
     │   │   │       └── theme/              # 主题 + TvFocus（4dp 金色焦点边框）
     │   │   ├── python/                # 内嵌 Python 后端（Chaquopy 16.1.0）
-    │   │   │   └── android_bridge.py  # Python 服务启动入口（IPTV_DATA_DIR 设置 + 虚拟遥控器命令队列；运行时 import server/core/services 动态加载 PC 端模块）
+    │   │   │   ├── android_bridge.py  # Android 端唯一 Python 入口（IPTV_DATA_DIR 设置 + 虚拟遥控器命令队列；运行时 import server/core/services 动态加载 PC 端模块）
+    │   │   │   └── {core,models,server,services,utils}/ # 构建时由 scripts/sync_android_python.py 从根目录整目录生成，不入库
     │   │   ├── jniLibs/               # 原生库（arm64-v8a / armeabi-v7a / x86_64 / x86，构建时从 mpv-*.apk 提取）
     │   │   └── AndroidManifest.xml
-    │   └── build.gradle               # 应用级构建脚本
+    │   └── build.gradle               # 应用级构建脚本（配置阶段读取 core/version.py 生成 versionName/versionCode）
     ├── mpv-arm64.apk                  # 预打包 mpv 库 APK（arm64-v8a，提取 libmpv.so）
     ├── mpv-armeabi-v7a.apk            # 预打包 mpv 库 APK（armeabi-v7a）
     ├── mpv-x86_64.apk                 # 预打包 mpv 库 APK（x86_64，提取 libmpv.so）
