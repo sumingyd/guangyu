@@ -433,7 +433,14 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         if (instanceState.nativeInstanceAlive) {
             // mpv 命令走 mpv-io：退出播放页/重建视图时若核心被坏流卡住，
             // 主线程执行 stop 会直接 ANR；Surface 的 detach 仍留在主线程。
-            MpvIo.enqueue("view-destroy") {
+            // 带代次门控：新 MPVView 的 initialize() 会自增 activeGeneration，
+            // 排队期间若已被新 View 接管，这几个命令会直接丢弃，不会把新会话的
+            // VO / loadfile 拆掉（多画面切换会在同帧重建 View）。
+            MpvIo.submit(
+                "view-destroy",
+                myGeneration.toLong(),
+                { instanceState.activeGeneration.toLong() }
+            ) {
                 try {
                     MPVLib.command(arrayOf("stop"))
                     MPVLib.command(arrayOf("playlist-clear"))
@@ -446,9 +453,12 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             try {
                 // 只 detach 一次：surfaceDestroyed 可能已经 detach 过；
                 // 核心已废弃时跳过，否则主线程会等一把永远不放的核心锁（ANR）
-                if (surfaceAttached && !coreAbandoned) {
-                    MPVLib.detachSurface()
-                    surfaceAttached = false
+                synchronized(coreSurfaceLock) {
+                    if (surfaceAttached && !coreAbandoned) {
+                        MPVLib.detachSurface()
+                        coreSurface = null
+                        surfaceAttached = false
+                    }
                 }
             } catch (e: Throwable) {
                 Log.w(TAG, "destroy: detach failed: ${e.message}")
@@ -687,8 +697,13 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         }
         Log.i(TAG, "surfaceCreated: attaching surface (vo=$voInUse)")
         try {
-            MPVLib.attachSurface(holder.surface)
-            surfaceAttached = true
+            // 与延迟 detach 共用 coreSurfaceLock：保证「attach + coreSurface 记账」
+            // 是原子步骤，mpv-io 上的 detach 不会插在这次 attach 中间。
+            synchronized(coreSurfaceLock) {
+                MPVLib.attachSurface(holder.surface)
+                coreSurface = holder.surface
+                surfaceAttached = true
+            }
         } catch (e: Throwable) {
             Log.e(TAG, "surfaceCreated: attachSurface FAILED", e)
             TraceLog.error("render", "Surface 绑定失败（只有声音没画面的常见原因）: ${e.javaClass.simpleName}: ${e.message}")
@@ -830,17 +845,24 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         }
         // 正常路径也不在主线程等核心锁：detach 只是把 Surface 从 VO 摘掉，
         // mpv 侧持有 ANativeWindow 引用，延后几毫秒执行不会用到已销毁的 buffer。
+        val destroyedSurface = holder.surface
         MpvIo.enqueue("view-detach-surface") {
-            // detach 被延后执行期间可能已经有新 Surface 被 attach（旋转/重建 View）：
-            // 这时再 detach 会把新 Surface 一起摘掉，表现为黑屏。
-            if (surfaceAttached) {
-                Log.i(TAG, "surfaceDestroyed: 期间已重新 attach，跳过延迟 detach")
-                return@enqueue
-            }
-            try {
-                MPVLib.detachSurface()
-            } catch (e: Throwable) {
-                Log.w(TAG, "surfaceDestroyed: detachSurface failed: ${e.message}")
+            // detach 被延后执行期间可能已经有新 Surface 被 attach（旋转/重建 View/
+            // 多画面换布局都走 destroy + 新建）。mpv 核心与它的窗口是进程内唯一一份，
+            // 而 surfaceAttached 是**每个 View 实例各一份**：新 View 接管后旧实例的
+            // 该标志永远为 false，用它判断会把新窗口一并摘掉（黑屏或原生崩溃）。
+            // 因此按「核心当前 Surface 身份」比对，不是自己那颗就跳过。
+            synchronized(coreSurfaceLock) {
+                if (coreSurface !== destroyedSurface) {
+                    Log.i(TAG, "surfaceDestroyed: 核心当前 Surface 已更换，跳过延迟 detach")
+                    return@enqueue
+                }
+                try {
+                    MPVLib.detachSurface()
+                    coreSurface = null
+                } catch (e: Throwable) {
+                    Log.w(TAG, "surfaceDestroyed: detachSurface failed: ${e.message}")
+                }
             }
         }
     }
@@ -870,6 +892,22 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
          */
         @Volatile
         var coreAbandoned: Boolean = false
+
+        /**
+         * attach/detach 共用锁：延迟 detach 在 mpv-io 线程上执行，attach 在主线程，
+         * 两者必须互斥，否则可能摘掉对方刚装上的窗口。
+         */
+        private val coreSurfaceLock = Any()
+
+        /**
+         * 核心当前 attach 的 Surface（进程内唯一，所有 MPVView 共用一份）。
+         *
+         * 延迟 detach 只按这个身份比对：不是自己那一个 Surface 就跳过。
+         * 不能用各实例的 `surfaceAttached` 判断 —— 新 View 接管后旧实例的该标志
+         * 永远是 false，会把新窗口一起摘掉。
+         */
+        @Volatile
+        private var coreSurface: android.view.Surface? = null
 
         internal val sharedState = MpvInstanceState()
 
