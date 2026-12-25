@@ -158,6 +158,45 @@ internal fun AppViewModel.clearReminders() {
     showOsd("提醒", "已清空")
 }
 
+/**
+ * 删除频道后重排提醒的频道下标。
+ *
+ * 提醒的 id 与 channelIdx 都是频道在列表中的下标，删掉频道会让它后面的频道整体前移，
+ * 不重排就会到点切到错误的频道。被删除频道自己的提醒直接丢弃。
+ *
+ * @param oldChannels 删除前的频道列表（用于判断旧下标是否仍然有效）
+ * @param removedIndices 被删除频道在旧列表中的下标
+ */
+internal fun AppViewModel.reanchorRemindersAfterChannelDelete(
+    oldChannels: List<IptvChannel>,
+    removedIndices: Collection<Int>,
+) {
+    if (removedIndices.isEmpty()) return
+    val stored = userPrefs.getReminders()
+    if (stored.isEmpty()) return
+    val removed = removedIndices.toSet()
+    val removedSorted = removed.sorted()
+    val rebuilt = ArrayList<ReminderItem>(stored.size)
+    // 旧 id -> 新 id：已触发过的提醒也要跟着换 id，否则新 id 会被当成没提醒过再弹一次
+    val idMapping = HashMap<String, String>(stored.size)
+    stored.forEach { item ->
+        val idx = item.channelIdx
+        if (idx < 0 || idx in removed) return@forEach
+        if (oldChannels.isNotEmpty() && idx >= oldChannels.size) return@forEach
+        val shift = removedSorted.count { it < idx }
+        val newIdx = idx - shift
+        val newId = if (newIdx == idx) item.id else "${newIdx}_${item.programTitle}_${item.startTs}"
+        idMapping[item.id] = newId
+        rebuilt.add(if (newIdx == idx) item else item.copy(id = newId, channelIdx = newIdx))
+    }
+    if (rebuilt.size == stored.size && rebuilt == stored) return
+    userPrefs.setReminders(rebuilt)
+    _reminders.value = rebuilt
+    val keptNotified = notifiedReminderIds.mapNotNull { idMapping[it] }.toSet()
+    notifiedReminderIds.clear()
+    notifiedReminderIds.addAll(keptNotified)
+}
+
 internal fun AppViewModel.acceptTriggeredReminder() {
     val item = _triggeredReminder.value ?: return
     _triggeredReminder.value = null

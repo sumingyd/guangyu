@@ -248,6 +248,7 @@ internal fun PortraitToolsScreen(
     // 编辑模式（APTV 配置中心：编辑态显示删除按钮）
     var editMode by remember { mutableStateOf(false) }
     var deleteTargetIdx by remember { mutableStateOf(-1) }
+    var showDeleteLocalDialog by remember { mutableStateOf(false) }
     var deleteEpgIdx by remember { mutableStateOf(-1) }
     var showAddForm by remember { mutableStateOf(false) }
     var newUrl by remember { mutableStateOf("") }
@@ -324,8 +325,9 @@ internal fun PortraitToolsScreen(
         )
 
 
-        // 本地频道卡（固定第一）
-        AptvSectionHeader(stringResource(R.string.aptv_group_local))
+        // 订阅源卡片（APTV 配置中心样式：名称/频道数/启停/删除）
+        // 「本地」做成与订阅源同款的一条，排在最前，无启停开关
+        AptvSectionHeader(stringResource(R.string.aptv_group_sources))
         AptvGroupCard {
             val localCount = channels.count { it.source.isEmpty() }
             Row(
@@ -333,41 +335,40 @@ internal fun PortraitToolsScreen(
                     .focusRequester(entryFocus)
                     .fillMaxWidth()
                     .tvFocusBorder(cornerRadius = 10)
-                    .clickable {
+                    .clickable(enabled = !editMode) {
                         viewModel.setListSourceTab(ListSourceTab.LOCAL)
                         viewModel.setPortraitTab(PortraitTab.CHANNELS)
                     }
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(tvPalette.accentFill),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.Folder, contentDescription = null, tint = tvPalette.accentOn, modifier = Modifier.size(19.dp))
-                }
-                Spacer(modifier = Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(stringResource(R.string.tools_local_channels), color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp)
+                    Text(
+                        stringResource(R.string.aptv_local_list),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         stringResource(R.string.aptv_channels_count, localCount),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp
                     )
                 }
-                Icon(
-                    Icons.Default.ChevronRight, contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                    modifier = Modifier.size(18.dp)
-                )
+                // 编辑模式：删除整条本地列表（与订阅源同款入口）
+                if (editMode && localCount > 0) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = stringResource(R.string.aptv_delete_local_title),
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .tvFocusBorder(cornerRadius = 11, focusedScale = 1.25f)
+                            .clickable { showDeleteLocalDialog = true }
+                    )
+                }
             }
-        }
-
-        // 订阅源卡片（APTV 配置中心样式：名称/频道数/启停/删除）
-        AptvSectionHeader(stringResource(R.string.aptv_group_sources))
-        AptvGroupCard {
             if (sources.isEmpty()) {
                 Text(
                     text = stringResource(R.string.aptv_no_sources),
@@ -435,6 +436,36 @@ internal fun PortraitToolsScreen(
                         )
                     }
                 }
+            }
+            // 导入本地列表（原「打开播放列表」入口，跟随本地列表放在卡片底部）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvFocusBorder(cornerRadius = 10)
+                    .clickable {
+                        if (!viewModel.isSafAvailable()) viewModel.showFileBrowser()
+                        else playlistLauncher.launch(arrayOf(
+                            "application/x-mpegurl", "application/vnd.apple.mpegurl",
+                            "audio/x-mpegurl", "video/x-mpegurl",
+                            "text/plain", "application/octet-stream"
+                        ))
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.PlaylistAdd,
+                    contentDescription = null,
+                    tint = tvPalette.accentGraphic,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    stringResource(R.string.aptv_import_local),
+                    color = tvPalette.accentText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
             // 添加订阅源（与 EPG 源统一：卡片内底部行）
             Row(
@@ -670,14 +701,6 @@ internal fun PortraitToolsScreen(
             AptvRow(Icons.Default.Folder, stringResource(R.string.tools_open_local_folder), stringResource(R.string.tools_open_local_folder_desc)) {
                 viewModel.requestLocalFolderPicker()
             }
-            AptvRow(Icons.Default.PlaylistAdd, stringResource(R.string.tools_open_playlist), stringResource(R.string.tools_open_playlist_desc)) {
-                if (!viewModel.isSafAvailable()) viewModel.showFileBrowser()
-                else playlistLauncher.launch(arrayOf(
-                    "application/x-mpegurl", "application/vnd.apple.mpegurl",
-                    "audio/x-mpegurl", "video/x-mpegurl",
-                    "text/plain", "application/octet-stream"
-                ))
-            }
             AptvRow(Icons.Default.Link, stringResource(R.string.tools_open_network_stream), stringResource(R.string.tools_open_network_stream_desc)) {
                 splitDetailOrToggle(isLandscape, viewModel.openUrlDialogOpen, { OpenUrlPanelContent(viewModel) }) { viewModel.toggleOpenUrlDialog() }
             }
@@ -710,6 +733,20 @@ internal fun PortraitToolsScreen(
                 deleteTargetIdx = -1
             },
             onDismiss = { deleteTargetIdx = -1 }
+        )
+    }
+    if (showDeleteLocalDialog) {
+        AptvAlertDialog(
+            title = stringResource(R.string.aptv_delete_local_title),
+            message = stringResource(R.string.aptv_delete_local_confirm),
+            confirmText = stringResource(R.string.aptv_action_delete),
+            dismissText = stringResource(R.string.aptv_action_cancel),
+            destructive = true,
+            onConfirm = {
+                viewModel.clearLocalChannels(false)
+                showDeleteLocalDialog = false
+            },
+            onDismiss = { showDeleteLocalDialog = false }
         )
     }
     if (deleteEpgIdx >= 0) {

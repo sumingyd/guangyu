@@ -162,6 +162,10 @@
     <string name="settings_edit">Edit</string>
     <string name="aptv_group_local">Local</string>
     <string name="aptv_channels_count">%d channels</string>
+    <string name="aptv_local_list">Local List</string>
+    <string name="aptv_import_local">Import Local List</string>
+    <string name="aptv_delete_local_title">Delete local list</string>
+    <string name="aptv_delete_local_confirm">Delete all channels in the local list? This cannot be undone, and program reminders set for these channels are cancelled as well.</string>
     <string name="aptv_action_add">Add</string>
     <string name="aptv_action_delete">Delete</string>
     <string name="aptv_action_cancel">Cancel</string>

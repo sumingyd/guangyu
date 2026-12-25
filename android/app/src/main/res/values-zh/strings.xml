@@ -161,6 +161,10 @@
     <string name="settings_edit">编辑</string>
     <string name="aptv_group_local">本地</string>
     <string name="aptv_channels_count">%d 个频道</string>
+    <string name="aptv_local_list">本地列表</string>
+    <string name="aptv_import_local">导入本地列表</string>
+    <string name="aptv_delete_local_title">删除本地列表</string>
+    <string name="aptv_delete_local_confirm">确定删除本地列表？其中的频道将全部移除且无法恢复，已设置的节目提醒也会一并取消。</string>
     <string name="aptv_action_add">添加</string>
     <string name="aptv_action_delete">删除</string>
     <string name="aptv_action_cancel">取消</string>

@@ -507,10 +507,13 @@ internal fun AppViewModel.convergeFavoritesWithPython() {
 }
 
 internal fun AppViewModel.deleteChannel(idx: Int, deleteFiles: Boolean = false) {
+    // 删除前先留列表快照：提醒按频道下标绑定，删完要按旧下标重排（见 reanchorRemindersAfterChannelDelete）
+    val snapshot = _channels.value
     viewModelScope.launch {
         val result = repository.deleteChannel(idx, deleteFiles)
         result.fold(
             onSuccess = { r ->
+                reanchorRemindersAfterChannelDelete(snapshot, listOf(idx))
                 exitLocalSelection()
                 showOsd("已删除频道", localDeleteFileHint(r.filesDeleted, r.filesSkipped, deleteFiles))
                 loadChannels()
@@ -523,10 +526,14 @@ internal fun AppViewModel.deleteChannel(idx: Int, deleteFiles: Boolean = false) 
 }
 
 internal fun AppViewModel.clearLocalChannels(deleteFiles: Boolean = false) {
+    // 清空前留列表快照：本地频道（source 为空）的旧下标用于重排提醒
+    val snapshot = _channels.value
+    val localIndices = snapshot.indices.filter { snapshot[it].source.isEmpty() }
     viewModelScope.launch {
         val result = repository.clearLocalChannels(deleteFiles)
         result.fold(
             onSuccess = { r ->
+                reanchorRemindersAfterChannelDelete(snapshot, localIndices)
                 exitLocalSelection()
                 val hint = localDeleteFileHint(r.filesDeleted, r.filesSkipped, deleteFiles)
                 showOsd("已清空", listOf("删除 ${r.cleared} 个本地频道", hint).filter { it.isNotBlank() }
@@ -577,10 +584,13 @@ internal fun AppViewModel.exitLocalSelection() {
 internal fun AppViewModel.deleteSelectedLocalChannels(deleteFiles: Boolean = false) {
     val indices = _selectedLocalIndices.value.sorted()
     if (indices.isEmpty()) return
+    // 删除前留列表快照：旧下标用于重排提醒
+    val snapshot = _channels.value
     viewModelScope.launch {
         val result = repository.deleteChannels(indices, deleteFiles)
         result.fold(
             onSuccess = { r ->
+                reanchorRemindersAfterChannelDelete(snapshot, indices)
                 exitLocalSelection()
                 val hint = localDeleteFileHint(r.filesDeleted, r.filesSkipped, deleteFiles)
                 showOsd("已删除", listOf("删除 ${r.deleted} 个本地频道", hint).filter { it.isNotBlank() }
