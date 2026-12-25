@@ -1249,21 +1249,45 @@ internal fun AppViewModel.exportScanResultsAsM3u() {
 
 internal fun AppViewModel.importScanResultsToChannels(includeSuspected: Boolean = false) {
     // 默认只收确证有效；用户勾选「含疑似」后把疑似档一并导入
-    val validResults = _scanResults.value.filter {
+    val usableResults = _scanResults.value.filter {
         if (includeSuspected) it.isUsable else it.isConfirmed
     }
-    if (validResults.isEmpty()) {
-        showOsd("导入", if (includeSuspected) "无可导入频道" else "无有效频道可导入")
+    if (usableResults.isEmpty()) {
+        // OSD 在竖屏不渲染、面板打开时也可能被盖住，这里同时写面板内错误位并补 Toast，
+        // 避免用户点了导入完全没有任何反馈。
+        val msg = if (includeSuspected) "无可导入频道" else "无有效频道可导入（疑似频道需先勾选「含疑似」）"
+        _scanError.value = msg
+        showOsd("导入", msg)
+        toastScanImport(msg)
         return
     }
 
     viewModelScope.launch {
         _scanLoading.value = true
+        _scanError.value = ""
         try {
+            // 扫描结束时后端已把有效频道并入频道列表，这里按归一化地址剔除已存在项，
+            // 避免「扫描自动入库 + 导入」产生重复条目
+            val existingKeys = fetchChannelUrlKeys()
+            val seenKeys = HashSet<String>()
+            val pending = mutableListOf<ScanResult>()
+            for (result in usableResults) {
+                val key = normalizeScanUrl(result.url)
+                if (key.isEmpty() || !seenKeys.add(key) || key in existingKeys) continue
+                pending.add(result)
+            }
+            if (pending.isEmpty()) {
+                val msg = "扫描结果已在频道列表中，无需重复导入"
+                _scanError.value = msg
+                showOsd("导入", msg)
+                toastScanImport(msg)
+                return@launch
+            }
+
             // 构造 M3U 格式内容
             val m3uContent = buildString {
                 appendLine("#EXTM3U")
-                for (result in validResults) {
+                for (result in pending) {
                     val name = result.name.ifBlank { result.url }
                     val group = result.group.ifBlank { "扫描结果" }
                     appendLine("#EXTINF:-1 tvg-name=\"$name\" group-title=\"$group\",$name")
@@ -1272,9 +1296,10 @@ internal fun AppViewModel.importScanResultsToChannels(includeSuspected: Boolean 
             }
 
             val importResult = repository.importChannels(m3uContent, "扫描结果导入")
-            importResult.onSuccess { count ->
-                // 刷新频道列表
+            importResult.onSuccess { (count, _) ->
+                // 刷新频道列表，并切到「本地」页签（导入的扫描频道 source 为空，只出现在本地页签）
                 loadChannels()
+                setChannelsTab(ChannelTab.LOCAL)
                 showOsd("导入", "已导入 $count 个频道到播放列表")
                 Log.i(AppViewModel.TAG, "importScanResultsToChannels: imported $count channels")
             }.onFailure { e ->
@@ -1288,6 +1313,54 @@ internal fun AppViewModel.importScanResultsToChannels(includeSuspected: Boolean 
             _scanLoading.value = false
         }
     }
+}
+
+/** 导入扫描结果时的可见提示：OSD 在竖屏不渲染、面板内也容易被盖住，补一条 Toast */
+private fun AppViewModel.toastScanImport(message: String) {
+    runCatching {
+        android.widget.Toast.makeText(
+            getApplication(), message, android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
+}
+
+/** 与 Python 端 services/channel_dedup_service.normalize_stream_url 同口径的地址归一化 */
+private fun normalizeScanUrl(raw: String): String {
+    var u = raw.trim()
+    if (u.contains('$')) u = u.substringBefore('$')
+    u = u.trimEnd(',', ' ').trim()
+    if (u.isEmpty()) return ""
+    val schemeEnd = u.indexOf("://")
+    if (schemeEnd <= 0) return u.lowercase()
+    val scheme = u.substring(0, schemeEnd).lowercase()
+    var rest = u.substring(schemeEnd + 3)
+    val hash = rest.indexOf('#')
+    if (hash >= 0) rest = rest.substring(0, hash)
+    val authorityEnd = rest.indexOfFirst { it == '/' || it == '?' }
+    val authority = (if (authorityEnd >= 0) rest.substring(0, authorityEnd) else rest).lowercase()
+    if (authority.isEmpty()) return u.lowercase()
+    val tail = if (authorityEnd >= 0) rest.substring(authorityEnd) else ""
+    return "$scheme://$authority$tail"
+}
+
+/** 拉取 Python 侧当前频道列表的所有播放地址归一化键（扫描结束会直接入库，必须以服务端为准） */
+private suspend fun AppViewModel.fetchChannelUrlKeys(): Set<String> {
+    val keys = HashSet<String>()
+    var page = 1
+    var fetched = 0
+    var total = Int.MAX_VALUE
+    while (fetched < total) {
+        val loaded = repository.getChannels(page = page, size = 1_000).getOrNull() ?: break
+        if (loaded.channels.isEmpty()) break
+        total = loaded.total
+        fetched += loaded.channels.size
+        for (c in loaded.channels) {
+            val key = normalizeScanUrl(c.url)
+            if (key.isNotEmpty()) keys.add(key)
+        }
+        page++
+    }
+    return keys
 }
 
 
