@@ -473,7 +473,15 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     // 横屏：手机横屏 + TV横屏，统一侧边栏风格，支持触控+遥控器
     val portraitSplit = isPortrait && !multiViewState.active && !forceLandscape
 
+    // 4K 会话计数：同一 Surface 上第 2 次及以后的 4K 会话先尝试沿用原 Surface，
+    // 只有确认 configure 失败（无首帧/硬解退化）才重建一次（见 AppViewModel.noteSurface4kSession）
+    val sessionFileLoaded by player.fileLoaded.collectAsState()
+    val sessionVideoHeight by player.videoHeight.collectAsState()
+
     // 旋转后换 Surface：Realtek 系解码器在旧 Surface 上继续 4K 会话会报 0x80001000。
+    // 只有 4K（>=2160）才换渲染面；1080P 及以下交给 surfaceChanged 改
+    // android-surface-size —— 旋转时重建 SurfaceView 会让 mpv 的 vo 线程在
+    // 「旧 Surface 引用已删除、新窗口刚 attach」之间读到失效引用被 CheckJNI abort。
     // 首次组合不算旋转（否则启动就白重建一次）。
     val rotationSurfaceArmed = remember { androidx.compose.runtime.mutableStateOf(false) }
     LaunchedEffect(isPortrait) {
@@ -481,13 +489,10 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
             rotationSurfaceArmed.value = true
             return@LaunchedEffect
         }
-        viewModel.requestSurfaceReset("rotation")
+        if (sessionVideoHeight >= 2160) {
+            viewModel.requestSurfaceReset("rotation")
+        }
     }
-
-    // 4K 会话计数：同一 Surface 上第 2 次及以后的 4K 会话先尝试沿用原 Surface，
-    // 只有确认 configure 失败（无首帧/硬解退化）才重建一次（见 AppViewModel.noteSurface4kSession）
-    val sessionFileLoaded by player.fileLoaded.collectAsState()
-    val sessionVideoHeight by player.videoHeight.collectAsState()
     LaunchedEffect(sessionFileLoaded, sessionVideoHeight) {
         if (!sessionFileLoaded || sessionVideoHeight < 2160) return@LaunchedEffect
         viewModel.noteSurface4kSession("${viewModel.playerType.value.name}:${viewModel.currentPlaybackUrl}")

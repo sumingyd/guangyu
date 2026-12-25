@@ -432,7 +432,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         pendingVoUntilSize = false
         if (instanceState.nativeInstanceAlive) {
             // mpv 命令走 mpv-io：退出播放页/重建视图时若核心被坏流卡住，
-            // 主线程执行 stop 会直接 ANR；Surface 的 detach 仍留在主线程。
+            // 主线程执行 stop 会直接 ANR。
             // 带代次门控：新 MPVView 的 initialize() 会自增 activeGeneration，
             // 排队期间若已被新 View 接管，这几个命令会直接丢弃，不会把新会话的
             // VO / loadfile 拆掉（多画面切换会在同帧重建 View）。
@@ -445,23 +445,20 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
                     MPVLib.command(arrayOf("stop"))
                     MPVLib.command(arrayOf("playlist-clear"))
                     MPVLib.setPropertyString("force-window", "no")
+                    // detach 也放进这条任务：必须先 vo=null 再删 Surface 全局引用，
+                    // 且不能与 surfaceCreated 的 attach 交错（旋转时那条路径会让
+                    // mpv 的 vo 线程读到已删除引用，CheckJNI abort）
                     MPVLib.setPropertyString("vo", "null")
+                    synchronized(coreSurfaceLock) {
+                        if (surfaceAttached && !coreAbandoned) {
+                            MPVLib.detachSurface()
+                            coreSurface = null
+                        }
+                    }
+                    surfaceAttached = false
                 } catch (e: Throwable) {
                     Log.w(TAG, "destroy: reset failed: ${e.message}")
                 }
-            }
-            try {
-                // 只 detach 一次：surfaceDestroyed 可能已经 detach 过；
-                // 核心已废弃时跳过，否则主线程会等一把永远不放的核心锁（ANR）
-                synchronized(coreSurfaceLock) {
-                    if (surfaceAttached && !coreAbandoned) {
-                        MPVLib.detachSurface()
-                        coreSurface = null
-                        surfaceAttached = false
-                    }
-                }
-            } catch (e: Throwable) {
-                Log.w(TAG, "destroy: detach failed: ${e.message}")
             }
             instanceState.nativeInstanceAlive = false
             Log.i(TAG, "destroy: instance kept alive, state reset (gen=$myGeneration)")
@@ -509,40 +506,55 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             return
         }
         voInUse = vo
+        // Surface 与尺寸在调用线程取快照，真正操作都投到 mpv-io 串行队列：
+        // 「vo=null → detach → attach → 尺寸 → force-window/vo」整段不可被
+        // surfaceCreated/surfaceDestroyed 的任务插队，避免 vo 线程读到已删除的
+        // Surface 引用（CheckJNI abort）。调用方后续的 loadfile 也在同一队列，
+        // 提交顺序保证 reattach 先于新的 loadfile。
+        val surface = holder.surface
+        val size = surfaceSizeString(holder)
         Log.i(TAG, "reattachSurfaceWithVo: switching to vo=$vo")
-        try {
-            // Step 1: 释放当前 VO 模块
-            MPVLib.setPropertyString("force-window", "no")
-            MPVLib.setPropertyString("vo", "null")
-            if (surfaceAttached) {
-                MPVLib.detachSurface()
-                surfaceAttached = false
-            }
-            Log.i(TAG, "reattachSurfaceWithVo: detached old VO")
+        MpvIo.submit(
+            "view-reattach-vo",
+            myGeneration.toLong(),
+            { instanceState.activeGeneration.toLong() }
+        ) {
+            try {
+                // Step 1: 释放当前 VO 模块
+                MPVLib.setPropertyString("force-window", "no")
+                MPVLib.setPropertyString("vo", "null")
+                synchronized(coreSurfaceLock) {
+                    if (surfaceAttached) {
+                        MPVLib.detachSurface()
+                        coreSurface = null
+                        surfaceAttached = false
+                    }
+                }
+                Log.i(TAG, "reattachSurfaceWithVo: detached old VO")
 
-            // Step 2: 重新 attach surface 并设置新 VO
-            val s = holder.surface
-            if (s != null && s.isValid) {
-                MPVLib.attachSurface(s)
-                surfaceAttached = true
-                // 与 surfaceCreated 保持一致：尺寸先于 VO 写入
-                val size = surfaceSizeString(holder)
-                if (size != null) {
-                    MPVLib.setPropertyString("android-surface-size", size)
+                // Step 2: 重新 attach surface 并设置新 VO
+                if (surface != null && surface.isValid) {
+                    MPVLib.attachSurface(surface)
+                    surfaceAttached = true
+                    coreSurface = surface
+                    // 与 surfaceCreated 保持一致：尺寸先于 VO 写入
+                    if (size != null) {
+                        MPVLib.setPropertyString("android-surface-size", size)
+                    }
+                    if (vo == "gpu" || vo == "gpu-next") {
+                        MPVLib.setPropertyString("opengl-pbo", "yes")
+                    }
+                    MPVLib.setPropertyString("force-window", "yes")
+                    MPVLib.setPropertyString("vo", vo)
+                    Log.i(TAG, "reattachSurfaceWithVo: attached surface with vo=$vo, surface=${size ?: "unknown"}")
+                } else {
+                    // Surface 不可用：只设置 vo，等 surfaceCreated 回调时 attach
+                    MPVLib.setPropertyString("vo", vo)
+                    Log.w(TAG, "reattachSurfaceWithVo: surface not valid, vo set without reattach")
                 }
-                if (vo == "gpu" || vo == "gpu-next") {
-                    MPVLib.setPropertyString("opengl-pbo", "yes")
-                }
-                MPVLib.setPropertyString("force-window", "yes")
-                MPVLib.setPropertyString("vo", vo)
-                Log.i(TAG, "reattachSurfaceWithVo: attached surface with vo=$vo, surface=${surfaceSizeString(holder) ?: "unknown"}")
-            } else {
-                // Surface 不可用：只设置 vo，等 surfaceCreated 回调时 attach
-                MPVLib.setPropertyString("vo", vo)
-                Log.w(TAG, "reattachSurfaceWithVo: surface not valid, vo set without reattach")
+            } catch (e: Throwable) {
+                Log.e(TAG, "reattachSurfaceWithVo failed", e)
             }
-        } catch (e: Throwable) {
-            Log.e(TAG, "reattachSurfaceWithVo failed", e)
         }
     }
 
@@ -661,6 +673,9 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             val s = holder.surface
             if (s != null && s.isValid) {
                 MPVLib.attachSurface(s)
+                // 记账：延迟 detach 的「核心当前 Surface 身份」校验依赖它
+                coreSurface = s
+                surfaceAttached = true
                 MPVLib.setPropertyString("force-window", "yes")
                 MPVLib.setPropertyString("vo", voInUse)
                 Log.i(TAG, "ensureInstanceAlive: surface re-attached")
@@ -696,36 +711,9 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             return
         }
         Log.i(TAG, "surfaceCreated: attaching surface (vo=$voInUse)")
-        try {
-            // 与延迟 detach 共用 coreSurfaceLock：保证「attach + coreSurface 记账」
-            // 是原子步骤，mpv-io 上的 detach 不会插在这次 attach 中间。
-            synchronized(coreSurfaceLock) {
-                MPVLib.attachSurface(holder.surface)
-                coreSurface = holder.surface
-                surfaceAttached = true
-            }
-        } catch (e: Throwable) {
-            Log.e(TAG, "surfaceCreated: attachSurface FAILED", e)
-            TraceLog.error("render", "Surface 绑定失败（只有声音没画面的常见原因）: ${e.javaClass.simpleName}: ${e.message}")
-        }
-
-        // 关键顺序：android-surface-size 必须先于 VO 建立写入。
-        //
-        // 旧实现是 vo=null → force-window=yes → vo=voInUse，而尺寸要等后面的
-        // surfaceChanged 才写入。VO 因此在“尺寸未知（0x0）”的窗口上完成初始化，
-        // 部分 GPU/驱动此后不会重连 BufferQueue，表现为只有声音没有画面；
-        // 只有再完整重建一次 VO（用户切一次 VO / 旋转）才恢复。
-        //
-        // 现在：有尺寸就“先写尺寸再建 VO”；拿不到尺寸就完全推迟到 surfaceChanged。
-        val size = surfaceSizeString(holder)
-        if (size != null) {
-            MPVLib.setPropertyString("android-surface-size", size)
-            createVoNow(size)
-            loadPendingPathAfterSurface()
-        } else {
-            pendingVoUntilSize = true
-            Log.i(TAG, "surfaceCreated: 尺寸未知，VO 延迟到 surfaceChanged 建立")
-        }
+        // attach / 尺寸 / force-window / vo 全部压进 mpv-io 的一条代次任务，
+        // 与 surfaceDestroyed、destroy() 的 detach 任务排同一条串行队列。
+        enqueueBindSurface(holder.surface, surfaceSizeString(holder), "surfaceCreated")
 
         // 通知 MpvController 取消 pendingEndFileError，防止旋转后误报断流
         onSurfaceRebuilt?.invoke()
@@ -745,12 +733,83 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             return
         }
         val size = "${width}x$height"
-        MPVLib.setPropertyString("android-surface-size", size)
-        if (pendingVoUntilSize) {
-            pendingVoUntilSize = false
-            Log.i(TAG, "surfaceChanged: 尺寸就绪($size)，现在建立 VO")
-            createVoNow(size)
-            loadPendingPathAfterSurface()
+        val surface = holder.surface
+        MpvIo.submit(
+            "view-surface-size",
+            myGeneration.toLong(),
+            { instanceState.activeGeneration.toLong() }
+        ) {
+            // 按核心当前 Surface 身份校验：旧 View 的尺寸回调不能写进新 View 的会话
+            if (coreSurface !== surface) {
+                Log.i(TAG, "surfaceChanged: 核心当前 Surface 已更换，跳过尺寸写入($size)")
+                return@submit
+            }
+            MPVLib.setPropertyString("android-surface-size", size)
+            // pendingVoUntilSize 在 mpv-io 上读：此时 surfaceCreated 的 bind 任务
+            // 一定已经先执行完（同一串行队列），不会漏建 VO
+            if (pendingVoUntilSize) {
+                pendingVoUntilSize = false
+                Log.i(TAG, "surfaceChanged: 尺寸就绪($size)，现在建立 VO")
+                createVoNow(size)
+                loadPendingPathAfterSurface()
+            }
+        }
+    }
+
+    /**
+     * 把「attach Surface → 写尺寸 → force-window/vo → 恢复播放」压成 mpv-io 上的
+     * 一条代次任务。
+     *
+     * 旋转/重建 View/多画面切布局时，detach 与随后的 attach 原先分属两条线程，
+     * 中间还会插进 vo / force-window 写入；mpv 的 vo 线程会在「Surface 全局引用
+     * 已删除、新窗口尚未 attach」之间读到失效引用，调 ANativeWindow_fromSurface
+     * 时被 CheckJNI 判成 use of deleted global → SIGABRT。放同一条串行队列后，
+     * detach（先 vo=null）与 attach（成功后才写 vo）不会互相交错。
+     */
+    private fun enqueueBindSurface(surface: android.view.Surface, size: String?, reason: String) {
+        MpvIo.submit(
+            "view-bind-surface",
+            myGeneration.toLong(),
+            { instanceState.activeGeneration.toLong() }
+        ) {
+            if (!surface.isValid) {
+                Log.w(TAG, "bindSurface($reason): Surface 已失效，跳过 attach")
+                return@submit
+            }
+            val attached = try {
+                // 与延迟 detach 共用 coreSurfaceLock：保证「attach + coreSurface 记账」
+                // 是原子步骤
+                synchronized(coreSurfaceLock) {
+                    MPVLib.attachSurface(surface)
+                    coreSurface = surface
+                    surfaceAttached = true
+                }
+                true
+            } catch (e: Throwable) {
+                Log.e(TAG, "bindSurface($reason): attachSurface FAILED", e)
+                TraceLog.error("render", "Surface 绑定失败（只有声音没画面的常见原因）: ${e.javaClass.simpleName}: ${e.message}")
+                false
+            }
+            // attach 失败必须短路：mpv 侧没有有效窗口时继续写尺寸/vo，会让 vo 线程
+            // 拿上一颗已被删除的 Surface 引用重建 VO（CheckJNI 直接 abort）。
+            if (!attached) return@submit
+
+            // 关键顺序：android-surface-size 必须先于 VO 建立写入。
+            //
+            // 旧实现是 vo=null → force-window=yes → vo=voInUse，而尺寸要等后面的
+            // surfaceChanged 才写入。VO 因此在“尺寸未知（0x0）”的窗口上完成初始化，
+            // 部分 GPU/驱动此后不会重连 BufferQueue，表现为只有声音没有画面；
+            // 只有再完整重建一次 VO（用户切一次 VO / 旋转）才恢复。
+            //
+            // 现在：有尺寸就“先写尺寸再建 VO”；拿不到尺寸就完全推迟到 surfaceChanged。
+            if (size != null) {
+                MPVLib.setPropertyString("android-surface-size", size)
+                createVoNow(size)
+                loadPendingPathAfterSurface()
+            } else {
+                pendingVoUntilSize = true
+                Log.i(TAG, "bindSurface($reason): 尺寸未知，VO 延迟到 surfaceChanged 建立")
+            }
         }
     }
 
@@ -858,6 +917,9 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
                     return@enqueue
                 }
                 try {
+                    // 先摘 vo 再 detach：让 mpv 的 vo 线程在 Surface 全局引用被删除前
+                    // 完成 VO 释放，避免它随后重建 VO 时读到已删除引用（CheckJNI abort）
+                    MPVLib.setPropertyString("vo", "null")
                     MPVLib.detachSurface()
                     coreSurface = null
                 } catch (e: Throwable) {
