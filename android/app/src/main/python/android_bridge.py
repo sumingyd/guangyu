@@ -1010,46 +1010,92 @@ def clear_local_channels(delete_files=False):
         return _err(str(e))
 
 
+def _describe_parse_failure(stats):
+    """把解析统计翻成用户能看懂的一句话，同时用于失败提示与日志"""
+    if not stats:
+        return '解析结果为空'
+    extinf = int(stats.get('extinf') or 0)
+    skipped = int(stats.get('skipped_invalid_url') or 0)
+    if extinf <= 0:
+        return '没有找到任何频道行'
+    if skipped > 0:
+        reason = stats.get('skip_reason') or '地址无效'
+        return f'{extinf} 条频道行的播出地址都无效（{reason}）'
+    return f'{extinf} 条频道行里没有可用的播出地址'
+
+
 def import_channels(content, name=''):
-    """解析 M3U 内容并追加到频道列表。返回 {imported, epg_url} 或 {error}
+    """解析 M3U 内容并追加到频道列表。返回 {imported, format, epg_url} 或 {error}
 
     如果 M3U 头部包含 x-tvg-url 属性，会提取 EPG URL 并返回，
     调用方可据此自动添加 EPG 订阅源。
+
+    解析不出任何频道时返回 error，而不是 imported=0：调用方据此提示失败，
+    界面上不会再出现「导入成功 / 已导入 0 个频道」。
+
+    日志只记录长度、格式与开头摘要：畸形播放列表可能是单行上百 MB，
+    把原文写进日志既可能撑爆堆，也会把有效信息全部轮转掉。
     """
+    from services.m3u_parser import (
+        detect_playlist_format, extract_tvg_url_from_header,
+        parse_m3u_content, preview_for_log,
+    )
+    raw = content if isinstance(content, str) else ''
+    fmt = 'unknown'
+    stats = {}
     try:
         ctx = _get_ctx()
         if ctx is None:
             return _err('not inited')
-        from services.m3u_parser import parse_m3u_content, extract_tvg_url_from_header
-        channels, header_attrs = parse_m3u_content(content)
+        fmt = detect_playlist_format(raw)
+        _log(f'import_channels 开始: name={preview_for_log(name, 80)!r} '
+             f'字符数={len(raw)} 格式={fmt}')
+        if fmt == 'empty':
+            _log('import_channels 失败: 内容为空，未解析到任何频道', 'W')
+            return _err('文件内容为空，未解析到任何频道')
+        if fmt == 'html':
+            _log(f'import_channels 失败: 内容是网页而不是播放列表 '
+                 f'摘要={preview_for_log(raw, 200)!r}', 'W')
+            return _err('文件内容是网页而不是播放列表，请检查下载地址')
+        channels, header_attrs = parse_m3u_content(raw, stats=stats)
         # 提取 M3U 头部的 x-tvg-url EPG 地址
         epg_url = ''
         if header_attrs and header_attrs.get('epg_url'):
             epg_url = header_attrs['epg_url']
         else:
             # fallback: 直接从第一行提取
-            for line in content.splitlines()[:5]:
+            for line in raw.splitlines()[:5]:
                 if line.startswith('#EXTM3U'):
                     epg_url = extract_tvg_url_from_header(line) or ''
                     break
-        if channels:
-            # 给新频道 id 和 source 标记
-            # source='' 表示手动导入的频道（非订阅源），在 Android 端 LOCAL tab 显示
-            base_id = len(ctx._channels)
-            for i, c in enumerate(channels):
-                c['id'] = base_id + i + 1
-                c['source'] = ''  # 手动导入 = 本地频道
-            ctx._channels.extend(channels)
-            # 持久化：导入的频道重启后不丢失
-            ctx._save_channels_to_cache()
-            result = {'imported': len(channels)}
-            if epg_url:
-                result['epg_url'] = epg_url
-            return _ok(result)
-        return _ok({'imported': 0})
+        if not channels:
+            reason = _describe_parse_failure(stats)
+            _log(f'import_channels 失败: {reason} 格式={fmt} 字符数={len(raw)} '
+                 f'频道行={stats.get("extinf", 0)} 无效地址={stats.get("skipped_invalid_url", 0)} '
+                 f'摘要={preview_for_log(raw, 200)!r}', 'W')
+            return _err(f'未解析到任何频道（{reason}）')
+        # 给新频道 id 和 source 标记
+        # source='' 表示手动导入的频道（非订阅源），在 Android 端 LOCAL tab 显示
+        base_id = len(ctx._channels)
+        for i, c in enumerate(channels):
+            c['id'] = base_id + i + 1
+            c['source'] = ''  # 手动导入 = 本地频道
+        ctx._channels.extend(channels)
+        # 持久化：导入的频道重启后不丢失
+        ctx._save_channels_to_cache()
+        local_total = sum(1 for c in ctx._channels if not c.get('source', ''))
+        result = {'imported': len(channels), 'format': fmt}
+        if epg_url:
+            result['epg_url'] = epg_url
+        _log(f'import_channels 完成: 格式={fmt} 解析={len(channels)} '
+             f'频道总数={len(ctx._channels)} 本地频道数={local_total} '
+             f'epg_url={"有" if epg_url else "无"}')
+        return _ok(result)
     except Exception as e:
+        _log(f'import_channels 异常: 格式={fmt} 字符数={len(raw)} '
+             f'{type(e).__name__}: {preview_for_log(e, 300)}', 'E')
         _ab_logger.exception('import_channels failed')
-        return _err(str(e))
+        return _err(f'{type(e).__name__}: {preview_for_log(e, 300)}')
 # -------------------------------------------------------------------
 # 订阅源管理
 # -------------------------------------------------------------------

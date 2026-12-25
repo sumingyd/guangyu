@@ -2237,38 +2237,110 @@ internal fun AppViewModel.playUrl(url: String) {
     _showHome.value = false  // 切换到播放器界面
 }
 
+/**
+ * 导入结果提示的兜底通道。
+ * 竖屏下 OSD 根本不渲染、横屏时又常被面板盖住，导入失败会表现成「点了没反应」，
+ * 所以失败一定要补一条 Toast，不能只写 OSD。
+ */
+private fun AppViewModel.toastImportResult(message: String) {
+    runCatching {
+        android.widget.Toast.makeText(
+            getApplication(), message, android.widget.Toast.LENGTH_LONG
+        ).show()
+    }
+}
+
+/** 导入后等界面频道列表刷新的上限：loadChannels 是异步的，日志要等它真的落地 */
+private const val IMPORT_REFRESH_WAIT_MS = 15_000L
+
 internal fun AppViewModel.importPlaylist(uri: Uri) {
     viewModelScope.launch {
         showOsd("正在导入播放列表...")
+        val app = getApplication<Application>()
+        // 选中的文件与显示名先落日志：事后只看日志也要能确认「导的是哪一个文件」
+        val displayName = resolveLocalSourceName(app, uri)
+        val uriText = uri.toString().take(200)
+        val beforeCount = _channels.value.size
         val content = withContext(Dispatchers.IO) {
             try {
-                getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                app.contentResolver.openInputStream(uri)?.use {
                     it.bufferedReader().readText()
                 }
             } catch (e: Exception) {
-                Log.e(AppViewModel.TAG, "importPlaylist read failed", e)
+                Log.e(AppViewModel.TAG, "importPlaylist read failed: $displayName", e)
+                TraceLog.error(
+                    "import",
+                    "播放列表读取失败 name=$displayName uri=$uriText: " +
+                        "${e.javaClass.simpleName}: ${e.message?.take(200)}"
+                )
                 null
             }
         } ?: run {
             showOsd("导入失败", "无法读取文件")
+            toastImportResult("导入失败：无法读取文件")
             return@launch
         }
+        TraceLog.event(
+            "import",
+            "开始导入 name=$displayName 字符数=${content.length} uri=$uriText " +
+                "导入前频道数=$beforeCount"
+        )
         val result = repository.importChannels(content)
         result.fold(
             onSuccess = { (count, epgUrl) ->
-                showOsd("导入成功", "已导入 $count 个频道")
-                setChannelsTab(ChannelTab.LOCAL)
-                loadChannels()
-                // 自动添加 M3U 中定义的 EPG 源
-                if (epgUrl.isNotEmpty()) {
-                    addEpgSourceFromM3u(epgUrl)
+                if (count <= 0) {
+                    // Python 侧已把「解析出 0 条」判为失败，这里兜住任何漏网的 0，绝不显示导入成功
+                    reportImportFailure("未解析到任何频道", displayName, content.length, beforeCount)
+                } else {
+                    showOsd("导入成功", "已导入 $count 个频道")
+                    toastImportResult("已导入 $count 个频道")
+                    setChannelsTab(ChannelTab.LOCAL)
+                    loadChannels()
+                    // 刷新是异步的：等列表真的涨到「导入前 + 本次条数」再记一条，
+                    // 日志才能分别对出「写进去了多少」和「界面刷新成了多少」
+                    val expected = beforeCount + count
+                    val refreshed = withTimeoutOrNull(IMPORT_REFRESH_WAIT_MS) {
+                        channels.first { it.size >= expected }
+                    }
+                    val list = refreshed ?: _channels.value
+                    val localCount = list.count { it.source.isEmpty() }
+                    TraceLog.event(
+                        "import",
+                        "导入完成 name=$displayName 解析=$count " +
+                            "epgUrl=${if (epgUrl.isEmpty()) "无" else "有"} " +
+                            "期望频道数=$expected 刷新后频道数=${list.size} " +
+                            "本地频道数=$localCount " +
+                            "刷新${if (refreshed == null) "超时（可能加载失败）" else "已生效"}"
+                    )
+                    // 自动添加 M3U 中定义的 EPG 源
+                    if (epgUrl.isNotEmpty()) {
+                        addEpgSourceFromM3u(epgUrl)
+                    }
                 }
             },
             onFailure = { e ->
-                showOsd("导入失败", e.message ?: "")
+                reportImportFailure(
+                    e.message ?: "未知错误", displayName, content.length, beforeCount
+                )
             }
         )
     }
+}
+
+/** 导入失败的统一出口：OSD + Toast + 日志（日志带文件、长度与失败原因，绝不写正文） */
+private fun AppViewModel.reportImportFailure(
+    reason: String,
+    displayName: String,
+    contentChars: Int,
+    beforeCount: Int,
+) {
+    showOsd("导入失败", reason)
+    toastImportResult("导入失败：$reason")
+    TraceLog.error(
+        "import",
+        "导入失败 name=$displayName 字符数=$contentChars 导入前频道数=$beforeCount " +
+            "原因=${reason.take(200)}"
+    )
 }
 
 /** mpv 支持的外挂字幕扩展名（按真实扩展名保存，不能一律改写成 .srt） */

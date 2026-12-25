@@ -54,6 +54,40 @@ def looks_like_m3u(content: str) -> bool:
 
 MAX_M3U_BYTES = 128 * 1024 * 1024
 
+# 日志里只放摘要：畸形播放列表可能是单行上百 MB（整份文件没有换行），
+# 原样写进 app.log 会撑爆内存并把有效信息全部轮转掉。
+LOG_PREVIEW_CHARS = 160
+
+
+def preview_for_log(text: Any, limit: int = LOG_PREVIEW_CHARS) -> str:
+    """把任意文本压成适合写日志的单行摘要：只留开头一段，并注明原始长度。"""
+    if text is None:
+        return ''
+    try:
+        s = str(text)
+    except Exception:
+        return ''
+    flat = s.replace('\r', ' ').replace('\n', ' ')
+    if len(flat) <= limit:
+        return flat
+    return f'{flat[:limit]}...（截断，原文 {len(s)} 字符）'
+
+
+def detect_playlist_format(content: str) -> str:
+    """按内容粗判播放列表格式，仅供日志与失败提示使用，不改变解析行为。"""
+    if not content or not content.strip():
+        return 'empty'
+    if looks_like_m3u(content):
+        return 'm3u'
+    head = content.lstrip('\ufeff').lstrip()[:512].lower()
+    if head.startswith('<!doctype') or head.startswith('<html'):
+        return 'html'
+    if head.startswith('{') or head.startswith('['):
+        return 'json'
+    if '://' in head:
+        return 'txt'
+    return 'unknown'
+
 
 def is_gzip(data: bytes) -> bool:
     return len(data) >= 2 and data[0] == 0x1F and data[1] == 0x8B
@@ -494,15 +528,26 @@ def _inherit_header_attrs(channel: Dict[str, Any], header_attrs: Dict[str, str])
                 channel['_all_tags'][k] = v
 
 
-def parse_m3u_content(content: str) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
+def parse_m3u_content(content: str, stats: Optional[Dict[str, Any]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
+    """解析 M3U 内容，返回 (频道列表, 头部属性)。
+
+    stats 非空时按引用回填解析统计（extinf 行数、解析条数、被丢弃的无效地址数
+    及主要原因），供调用方写「为什么没解析出频道」的日志与失败提示，
+    避免为了统计再扫一遍可能上百 MB 的原文。
+    """
     channels: List[Dict[str, Any]] = []
     if not content:
+        if stats is not None:
+            stats.update({'extinf': 0, 'parsed': 0, 'skipped_invalid_url': 0, 'skip_reason': ''})
         return channels, {}
     lines = content.splitlines()
     current_channel: Optional[Dict[str, Any]] = None
     current_group: Union[str, List[str]] = '未分类'
     genre_group_active = False
     header_attrs = {}
+    extinf_lines = 0
+    skipped_invalid_url = 0
+    skip_reasons: Dict[str, int] = {}
 
     for line in lines:
         line = line.strip()
@@ -520,6 +565,7 @@ def parse_m3u_content(content: str) -> Tuple[List[Dict[str, Any]], Dict[str, str
             continue
 
         if line.startswith('#EXTINF:'):
+            extinf_lines += 1
             extinf_content = line[8:].strip()
             current_channel, current_group, genre_group_active = _parse_extinf_line(
                 extinf_content, current_group, genre_group_active
@@ -578,7 +624,12 @@ def parse_m3u_content(content: str) -> Tuple[List[Dict[str, Any]], Dict[str, str
                     channels.append(current_channel)
                 else:
                     ch_name = current_channel.get('name', '?')
-                    logger.debug(f"M3U解析跳过: 频道'{ch_name}' URL无效({reason}): {url}")
+                    skipped_invalid_url += 1
+                    skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
+                    logger.debug(
+                        f"M3U解析跳过: 频道'{preview_for_log(ch_name, 60)}' "
+                        f"URL无效({reason}): {preview_for_log(url)}"
+                    )
                 current_channel = None
             else:
                 url = line.strip()
@@ -598,9 +649,19 @@ def parse_m3u_content(content: str) -> Tuple[List[Dict[str, Any]], Dict[str, str
                     _inherit_header_attrs(ch, header_attrs)
                     channels.append(ch)
                 else:
-                    logger.debug(f"M3U解析跳过: 裸URL无效({reason}): {url}")
+                    skipped_invalid_url += 1
+                    skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
+                    logger.debug(f"M3U解析跳过: 裸URL无效({reason}): {preview_for_log(url)}")
 
     for i, ch in enumerate(channels):
         ch['id'] = i + 1
+
+    if stats is not None:
+        stats['extinf'] = extinf_lines
+        stats['parsed'] = len(channels)
+        stats['skipped_invalid_url'] = skipped_invalid_url
+        stats['skip_reason'] = (
+            max(skip_reasons, key=skip_reasons.get) if skip_reasons else ''
+        )
 
     return channels, header_attrs
