@@ -414,6 +414,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
 
     override fun destroy() {
         stopSurfaceNudge()
+        cancelSurfaceReloadProbe()
         holder.removeCallback(this)
         if (myGeneration != instanceState.activeGeneration) {
             Log.i(TAG, "destroy: skipped (myGen=$myGeneration, activeGen=$instanceState.activeGeneration)")
@@ -469,6 +470,9 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
 
     private var filePath: String? = null
     private var voInUse: String = DEFAULT_VO
+
+    /** Surface 重建后的补帧探测任务（窗口内帧号不前进才重载一次），主线程 Handler */
+    private var surfaceReloadProbe: Runnable? = null
 
     @Volatile
     private var myGeneration: Int = 0
@@ -582,6 +586,8 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         // loadfile，与新地址竞争导致画面停留在上一个频道。
         instanceState.savedPlaybackPath = null
         filePath = null
+        // 新地址进来：上一颗 Surface 的补帧探测不能再用旧 path 重载
+        cancelSurfaceReloadProbe()
         // 确保 mpv 核心存活：如果核心已 shutdown，先重新创建
         if (!ensureInstanceAlive()) {
             Log.e(TAG, "playFile: mpv instance not alive, cannot play")
@@ -692,7 +698,10 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         }
     }
 
-    override fun stop() = delegate.stop()
+    override fun stop() {
+        cancelSurfaceReloadProbe()
+        delegate.stop()
+    }
 
     // ---- SurfaceHolder.Callback ----
 
@@ -845,38 +854,104 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
     }
 
     /**
-     * VO 就绪后加载待播放路径。
+     * Surface 就绪后的收尾：默认不重新 loadfile，只有确实没有画面时才补一次。
      *
-     * 文件已在播放时也需要重新 loadfile：重建解码器→VO 管线，
-     * 确保视频帧正确输出到新 Surface（与 MPVTextureView 行为对齐）。
+     * 过去这里无条件 `loadfile` 恢复渲染，旋转一次就把整条流拆掉重连
+     * （START_FILE → 首帧实测 250~500ms），用户看到的就是每次旋转闪黑/重新缓冲。
+     * VO 已经在 `enqueueBindSurface` 里重建到新 Surface 上，mpv 会把下一帧直接送到
+     * 新窗口，不需要重建解码链。
+     *
+     * 例外：`mediacodec_embed` 直写与硬解（Surface 与解码器绑定）仍必须重载；
+     * 其余路径给 [SURFACE_RELOAD_PROBE_MS] 的观察窗口，一帧都没解出来才重载一次。
      */
     private fun loadPendingPathAfterSurface() {
         if (coreAbandoned) {
             Log.w(TAG, "loadPendingPathAfterSurface: 核心已废弃，跳过 loadfile（避免主线程等死锁）")
             return
         }
-        if (filePath != null) {
-            Log.i(TAG, "surfaceCreated: 播放缓存的 filePath=$filePath")
-            MPVLib.command(arrayOf("loadfile", filePath as String))
-            MPVLib.setPropertyBoolean("pause", false)
-            filePath = null
+        val pending = filePath
+        filePath = null
+        val path = pending ?: try {
+            MPVLib.getPropertyString("path")
+        } catch (_: Throwable) {
+            null
+        }
+        if (path.isNullOrEmpty()) {
+            Log.i(TAG, "loadPendingPathAfterSurface: 无待播路径，等待外部 playFile")
             return
         }
-        try {
-            val currentPath = MPVLib.getPropertyString("path")
-            if (!currentPath.isNullOrEmpty()) {
-                Log.i(TAG, "surfaceCreated: re-loading current path=$currentPath to restore render")
-                // pause 是核心属性、跨 loadfile 保持：先读后还原，
-                // 用户暂停时旋转不应被强制续播（新文件分支的 pause=false 才是播放意图）
-                val wasPaused = try { MPVLib.getPropertyBoolean("pause") } catch (_: Exception) { false }
-                MPVLib.command(arrayOf("loadfile", currentPath))
-                MPVLib.setPropertyBoolean("pause", wasPaused == true)
-            } else {
-                Log.i(TAG, "surfaceCreated: no pending filePath, waiting for external playFile")
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "loadPendingPathAfterSurface failed: ${e.message}")
+        if (requiresReloadOnSurfaceRebuild()) {
+            Log.i(TAG, "loadPendingPathAfterSurface: 重载 $path（vo=$voInUse 为 Surface 直写解码，需重建解码链）")
+            reloadForSurface(path)
+            return
         }
+        // 暂停中不补帧：帧号本来就不前进，重载只会把暂停的流拆掉重建一次
+        val wasPaused = try { MPVLib.getPropertyBoolean("pause") } catch (_: Exception) { false }
+        if (wasPaused == true) {
+            Log.i(TAG, "loadPendingPathAfterSurface: 已暂停，跳过帧号探测")
+            return
+        }
+        val baseline = try {
+            MPVLib.getPropertyInt("estimated-frame-number") ?: 0
+        } catch (_: Throwable) {
+            0
+        }
+        cancelSurfaceReloadProbe()
+        val gen = myGeneration
+        val probe = Runnable {
+            surfaceReloadProbe = null
+            MpvIo.submit(
+                "view-surface-frame-probe",
+                gen.toLong(),
+                { instanceState.activeGeneration.toLong() }
+            ) {
+                val frames = try {
+                    MPVLib.getPropertyInt("estimated-frame-number")
+                } catch (_: Throwable) {
+                    null
+                }
+                if (frames != null && frames > baseline) {
+                    Log.i(TAG, "loadPendingPathAfterSurface: 新 Surface 已出帧($baseline→$frames)，不重载")
+                } else {
+                    Log.w(TAG, "loadPendingPathAfterSurface: ${SURFACE_RELOAD_PROBE_MS}ms 内帧号未前进($baseline→$frames)，重载一次 $path")
+                    reloadForSurface(path)
+                }
+            }
+        }
+        surfaceReloadProbe = probe
+        nudgeHandler.postDelayed(probe, SURFACE_RELOAD_PROBE_MS)
+    }
+
+    /**
+     * Surface 与解码器绑定的路径：换 Surface 后必须重建解码链，否则不出画。
+     * - vo=mediacodec_embed：解码器直写显示 Surface，换面后必须重载；
+     * - hwdec-current 是非 copy 的硬件解码（如 mediacodec）：解码输出同样绑定 Surface。
+     * copy-back 与软解的输出不绑 Surface，靠 VO 重建就能接管下一帧。
+     */
+    private fun requiresReloadOnSurfaceRebuild(): Boolean {
+        if (voInUse == "mediacodec_embed") return true
+        val current = try {
+            MPVLib.getPropertyString("hwdec-current") ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+        return current.isNotEmpty() && current != "no" && !current.contains("copy")
+    }
+
+    /** 重载并保留用户的暂停意图（pause 是核心属性，跨 loadfile 保持） */
+    private fun reloadForSurface(path: String) {
+        try {
+            val wasPaused = try { MPVLib.getPropertyBoolean("pause") } catch (_: Exception) { false }
+            MPVLib.command(arrayOf("loadfile", path))
+            MPVLib.setPropertyBoolean("pause", wasPaused == true)
+        } catch (e: Throwable) {
+            Log.w(TAG, "reloadForSurface failed: ${e.message}")
+        }
+    }
+
+    private fun cancelSurfaceReloadProbe() {
+        surfaceReloadProbe?.let { nudgeHandler.removeCallbacks(it) }
+        surfaceReloadProbe = null
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -889,6 +964,8 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         // 通知 MpvController 提前设置 suppressFileErrorFlag，
         // 防止 surfaceCreated 重新 loadfile 触发的 END_FILE 事件误报断流
         onSurfaceAboutToDestroy?.invoke()
+        // 这颗 Surface 的补帧探测作废：新的 surfaceCreated 会重新安排
+        cancelSurfaceReloadProbe()
         pendingVoUntilSize = false
         Log.i(TAG, "surfaceDestroyed: detaching surface")
         if (!surfaceAttached) return
@@ -938,6 +1015,12 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         /** 布局 nudge：最多推 30 次、每次间隔 100ms（surface 到位即停） */
         private const val SURFACE_NUDGE_MAX = 30
         private const val SURFACE_NUDGE_INTERVAL_MS = 100L
+
+        /**
+         * Surface 重建后观察帧号是否前进的窗口。500~600ms 内一帧都没解出来
+         * （帧号不前进）才补一次 loadfile；正常路径靠 VO 重建接管下一帧，不重载。
+         */
+        private const val SURFACE_RELOAD_PROBE_MS = 550L
 
         /**
          * 本会话已判定 vo=gpu 黑帧（PixelCopy 判据），之后重建的 gpu VO 都带

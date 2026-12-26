@@ -1704,6 +1704,20 @@ internal fun AppViewModel.mpvGetPath(): String {
 return if (mpvSingleton == _player.value) mpvSingleton.getPath() else ""
 }
 
+/**
+ * 当前帧号（estimated-frame-number）；读不到返回 -1。
+ *
+ * 旋转兜底用它判断「是否还在出帧」：宽高在换 Surface 期间一直是上一条流的值，
+ * 拿它当判据既不会触发兜底、也分不清「没画面」与「还没读到尺寸」。
+ */
+internal suspend fun AppViewModel.mpvFrameNumber(timeoutMs: Long = 400): Int {
+    val controller = mpvSingleton
+    if (controller != _player.value) return -1
+    val deferred = kotlinx.coroutines.CompletableDeferred<Int>()
+    controller.probeFrameNumber { deferred.complete(it) }
+    return withTimeoutOrNull(timeoutMs) { deferred.await() } ?: -1
+}
+
 
 internal fun AppViewModel.mpvRefreshSurface() {
 if (mpvSingleton == _player.value) mpvSingleton.refreshSurface()
@@ -1969,8 +1983,9 @@ private fun AppViewModel.sampleExoBufferState(
 
 /**
  * 持续缓冲观测（第 5 条）：起播窗口后每 500ms 采样一次，交给共享 BufferGate 判定。
- * 闸门内部做双水位滞回（进入 1s / 退出 3s）、8 秒起播宽限与 5 秒无出帧断流判定，
- * 连续缓冲 9 秒或 22 秒内 3 次缓冲才触发降级。
+ * 闸门内部做双水位滞回（直播进入 0.3s 且连续两次采样 / 退出 3s）、8 秒起播宽限与
+ * 5 秒无出帧断流判定，连续缓冲 9 秒或 22 秒内 3 次缓冲才触发降级。
+ * 换 Surface 后闸门会先重置，且 1.5 秒内不换线（重建不是流质量问题）。
  */
 internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
     stopBufferWatch()
@@ -1982,12 +1997,33 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
         var keyframeSkipActive = false
         // 进入“只解关键帧”前的 vd-lavc-skipframe 原值，恢复时按它还原
         var keyframeSkipPrev: String? = null
+        // 已处理过的 Surface 重建时间 / 已触发过换线的降级原因（只在跃迁时动作一次）
+        var handledSurfaceRebuildAt = 0L
+        var handledDegradeReason = ""
         while (isActive) {
             delay(AppViewModel.BUFFER_POLL_MS)
             if (generation != playAttemptGeneration) return@launch
 
             val player = _player.value
             if (player == null) continue
+            // 重建渲染面（旋转/换 Surface）不是流质量问题：先清掉闸门里残留的缓冲状态，
+            // 本轮采样作废。否则重建前的 degrade 会在重建后第一拍就触发换线。
+            if (player is MpvController) {
+                val rebuiltAt = player.lastSurfaceRebuiltAtMs
+                if (rebuiltAt != 0L && rebuiltAt != handledSurfaceRebuildAt) {
+                    handledSurfaceRebuildAt = rebuiltAt
+                    withContext(Dispatchers.IO) { StreamGuardBridge.resetGate() }
+                    Log.i(AppViewModel.TAG, "Buffer gate: surface rebuilt, gate reset")
+                    continue
+                }
+                // 重建后 1.5s 内不换线：这段时间缓存与帧号本来就在恢复
+                if (rebuiltAt != 0L &&
+                    android.os.SystemClock.elapsedRealtime() - rebuiltAt <
+                    AppViewModel.SURFACE_REBUILD_FAILOVER_GUARD_MS
+                ) {
+                    continue
+                }
+            }
             // 换台窗口内不读任何 mpv 属性：旧探测/旧解码可能正持核心锁，
             // 此时每 500ms 的缓冲采样会排队并放大争用。换台结束后恢复。
             if (player is MpvController && player.isSwitchInProgress()) {

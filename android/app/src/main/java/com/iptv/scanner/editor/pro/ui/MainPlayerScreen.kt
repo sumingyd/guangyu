@@ -514,31 +514,27 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
 // 优化策略：
 // 1. 使用 remember（无 key）保持同一个 movableContentOf，避免旋转时重建 AndroidView
 // 2. 旋转只触发 surfaceDestroyed → surfaceCreated 生命周期
-// 3. surfaceCreated 中检测到 path 非空会自动恢复渲染
-// 4. 本 LaunchedEffect 作为快速兜底：缩短等待时间至 300ms，
-//    使用渐进式重试（300ms → 500ms → 800ms），减少旋转中断时间
+// 3. surfaceCreated 里重绑 Surface 并重建 VO，一般不需要再 loadfile
+// 4. 本 LaunchedEffect 只做兜底：等 800ms（+ 400ms 采样）后看帧号有没有前进，
+//    帧号不前进才重载一次。判据不用 videoWidth/videoHeight —— 换 Surface 期间
+//    这两个值还是上一条流的，旋转后立刻就是非 0，兜底永远不会触发；
+//    偶尔读不到 0x0 又会误判成「没恢复」，把整条流拆掉重连（闪黑）。
 // -----------------------------------------------------------------
 LaunchedEffect(isPortrait) {
 if (viewModel.playerType.value == PlayerType.MPV && viewModel.mpv.fileLoaded.value) {
 Log.i("MainPlayerScreen", "Rotation detected: isPortrait=$isPortrait")
-// 快速检测：300ms 后检查视频是否恢复（surfaceCreated 通常在 100-200ms 内完成）
-kotlinx.coroutines.delay(300)
-var path = viewModel.mpvGetPath()
-var w = viewModel.mpv.videoWidth.value
-var h = viewModel.mpv.videoHeight.value
-Log.i("MainPlayerScreen", "After rotation (300ms): path=$path, ${w}x${h}")
-if (path.isNotEmpty() && (w == 0 || h == 0)) {
-// 第一次重试：等待 200ms 后再次检查
-kotlinx.coroutines.delay(200)
-w = viewModel.mpv.videoWidth.value
-h = viewModel.mpv.videoHeight.value
-if (w == 0 || h == 0) {
-Log.i("MainPlayerScreen", "Video not restored after 500ms, reloading: $path")
+kotlinx.coroutines.delay(800)
+val path = viewModel.mpvGetPath()
+val framesBefore = viewModel.mpvFrameNumber()
+kotlinx.coroutines.delay(400)
+val framesAfter = viewModel.mpvFrameNumber()
+Log.i("MainPlayerScreen", "After rotation (1200ms): path=$path, frames=$framesBefore→$framesAfter")
+if (path.isNotEmpty() && framesAfter <= framesBefore) {
+Log.i("MainPlayerScreen", "Frames not advancing after rotation, reloading: $path")
 viewModel.mpvSuppressFileError()
 viewModel.mpv.playFile(path)
 kotlinx.coroutines.delay(300)
 viewModel.mpvClearSuppressFileError()
-}
 } else if (path.isEmpty()) {
 val savedPath = com.iptv.scanner.editor.pro.mpv.MPVView.sharedState.savedPlaybackPath
 if (savedPath != null) {

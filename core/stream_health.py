@@ -102,6 +102,9 @@ class BufferGateConfig:
     exit_buffer_sec: float = 3.0
     enter_hold_sec: float = 0.5
     exit_hold_sec: float = 1.0
+    # 连续多少次低位采样才认定进入缓冲。直播流（demuxer 缓存常年不足 1 秒）
+    # 单次采样就会命中，必须连续两次才允许进入 BUFFERING（Android 侧用 2）。
+    low_confirm_samples: int = 1
     startup_grace_sec: float = 8.0
     stall_timeout_sec: float = 5.0
     degrade_episode_count: int = 3
@@ -164,6 +167,7 @@ class BufferGate:
         self._still_since: Optional[float] = None
         self._episodes: Deque[float] = deque()
         self._last_episode_ended_at = 0.0
+        self._low_hits = 0
 
     @property
     def state(self) -> str:
@@ -178,6 +182,7 @@ class BufferGate:
         self._still_since = None
         self._episodes.clear()
         self._last_episode_ended_at = 0.0
+        self._low_hits = 0
 
     def update(self, now: float, sample: BufferSample) -> BufferGateDecision:
         cfg = self.config
@@ -230,12 +235,15 @@ class BufferGate:
         if self._state == self.NORMAL:
             self._high_since = None
             if low:
+                self._low_hits += 1
                 if self._low_since is None:
                     self._low_since = now
-                if (now - self._low_since) >= cfg.enter_hold_sec:
+                if (self._low_hits >= cfg.low_confirm_samples and
+                        now - self._low_since >= cfg.enter_hold_sec):
                     self._state = self.BUFFERING
                     self._buffering_since = now
                     self._low_since = None
+                    self._low_hits = 0
                     just_entered = True
                     if (not self._episodes or
                             now - self._last_episode_ended_at >= cfg.degrade_episode_min_gap_sec):
@@ -243,8 +251,10 @@ class BufferGate:
                     self._prune_episodes(now)
             else:
                 self._low_since = None
+                self._low_hits = 0
         else:  # BUFFERING
             self._low_since = None
+            self._low_hits = 0
             if high:
                 if self._high_since is None:
                     self._high_since = now

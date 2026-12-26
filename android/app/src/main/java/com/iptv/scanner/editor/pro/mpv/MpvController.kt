@@ -266,6 +266,16 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     @Volatile
     private var suppressFileErrorFlag = false
 
+    /**
+     * 最近一次 Surface 重建（surfaceCreated）的时间。
+     *
+     * 重建渲染面不是流质量问题：缓冲观测据此在重建后的一小段时间内不触发换线，
+     * 否则重建期间缓存/帧号本来就在恢复，会被判成「持续缓冲」立刻换源。
+     */
+    @Volatile
+    var lastSurfaceRebuiltAtMs: Long = 0L
+        private set
+
     private val _speed = MutableStateFlow(1.0)
     override val speed: StateFlow<Double> = _speed.asStateFlow()
 
@@ -414,6 +424,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         view.onSurfaceRebuilt = {
             cancelPendingFileError()
             clearSuppressFileError(delayMs = 1000)
+            lastSurfaceRebuiltAtMs = android.os.SystemClock.elapsedRealtime()
         }
 
         view.onSurfaceAboutToDestroy = {
@@ -1931,6 +1942,23 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
 
     fun markNeedPreStop() = playbackController.markNeedPreStop()
     fun getPath(): String = playbackController.getPath()
+
+    /**
+     * 异步读当前帧号（estimated-frame-number）。
+     *
+     * 旋转兜底要判断「是否还在出帧」，但这个属性只能在 mpv-io 上读；
+     * 主线程同步读会在核心被坏流卡住时直接 ANR，所以走投递 + 回调。
+     */
+    fun probeFrameNumber(onResult: (Int) -> Unit) {
+        MpvIo.submit("probe-frame-number", null, null) {
+            val frames = try {
+                MPVLib.getPropertyInt("estimated-frame-number") ?: -1
+            } catch (_: Throwable) {
+                -1
+            }
+            onResult(frames)
+        }
+    }
     override fun stop() {
         // 细粒度计时锚点：stopPlay() → 这里 → playbackController.stop() 之间
         // 现场出现过 9.5s 空档（自然定格点停止），分段打点定位到底卡在哪一段

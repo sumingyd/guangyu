@@ -2730,6 +2730,9 @@ internal var musicQueueRestored: Boolean = false
         /** 缓冲状态轮询间隔 */
         internal const val BUFFER_POLL_MS = 500L
 
+        /** Surface 重建后的观察窗口：这段时间内不因缓冲判定换线 */
+        internal const val SURFACE_REBUILD_FAILOVER_GUARD_MS = 1_500L
+
         // ---------------- 同名备用线路（第 4 条） ----------------
         /** 同一次换台最多自动切换线路次数 */
         internal const val MAX_AUTO_FAILOVER_PER_SWITCH = 2

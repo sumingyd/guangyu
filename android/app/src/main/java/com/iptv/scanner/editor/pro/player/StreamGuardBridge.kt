@@ -96,6 +96,21 @@ object StreamGuardBridge {
         }
     }
 
+    /**
+     * 只清缓冲闸门（Surface 重建/换渲染面时用）。
+     *
+     * 重建渲染面不是流质量问题：保留重连预算与健康统计，只把「是否在缓冲」的
+     * 判定状态清空，避免重建前残留的 degrade 在重建后的第一次采样就触发换线。
+     */
+    @Synchronized
+    fun resetGate() {
+        try {
+            module?.callAttr("stream_guard_reset_gate", SESSION)
+        } catch (e: Throwable) {
+            Log.w(TAG, "resetGate failed: ${e.message}")
+        }
+    }
+
     @Synchronized
     fun update(
         videoBufferSec: Double,

@@ -3107,10 +3107,15 @@ def _stream_guard_session(session_id='default', now=None):
                 'gate': BufferGate(BufferGateConfig(
                     startup_grace_sec=8.0,
                     stall_timeout_sec=5.0,
-                    enter_buffer_sec=1.0,
+                    # 直播流：mpv 的 demuxer-cache-duration 常年只有 0.2~0.6 秒，
+                    # 用 1 秒水位会把正常播放判成持续缓冲（实测健康 4K 频道每 500ms
+                    # 都报 degrade=continuous）。真正的卡顿看 paused-for-cache，
+                    # 水位只做兜底，并要求连续两次采样才进入缓冲。
+                    enter_buffer_sec=0.3,
                     exit_buffer_sec=3.0,
                     enter_hold_sec=0.5,
                     exit_hold_sec=1.0,
+                    low_confirm_samples=2,
                     degrade_episode_count=3,
                     degrade_episode_window_sec=22.0,
                     degrade_episode_min_gap_sec=0.7,
@@ -3130,6 +3135,24 @@ def stream_guard_reset(session_id='default'):
     with _stream_guard_lock:
         _stream_guard_sessions.pop(key, None)
     return _ok({'ok': True})
+
+
+def stream_guard_reset_gate(session_id='default'):
+    """Surface 重建（旋转/换渲染面）：只清缓冲闸门。
+
+    重建渲染面不是流质量问题：只重置闸门状态，保留重连预算与健康统计，
+    否则重建前残留的 degrade 会在重建后的第一次采样就触发换线。
+    """
+    try:
+        key = str(session_id or 'default')
+        with _stream_guard_lock:
+            session = _stream_guard_sessions.get(key)
+            if session is not None:
+                session['gate'].reset()
+        return _ok({'ok': True})
+    except Exception as e:
+        _ab_logger.exception('stream_guard_reset_gate failed')
+        return _err(str(e))
 
 
 def stream_guard_update(session_id='default', sample_json='{}', now_ms=0):
