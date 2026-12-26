@@ -30,6 +30,7 @@ import com.iptv.scanner.editor.pro.data.IptvEpgSource
 import com.iptv.scanner.editor.pro.data.IptvGroup
 import com.iptv.scanner.editor.pro.data.IptvRepository
 import com.iptv.scanner.editor.pro.data.IptvSource
+import com.iptv.scanner.editor.pro.data.IptvLocalSource
 import com.iptv.scanner.editor.pro.data.IptvStatus
 import com.iptv.scanner.editor.pro.data.LogoFallbackBus
 import com.iptv.scanner.editor.pro.data.MappingEntry
@@ -798,6 +799,10 @@ internal var switchPlayJob: Job? = null
     // 订阅源管理
     internal val _sources = MutableStateFlow<List<IptvSource>>(emptyList())
     val sources: StateFlow<List<IptvSource>> = _sources.asStateFlow()
+
+    // 本地列表（多条本地源，与订阅源同构的条目）
+    internal val _localSources = MutableStateFlow<List<IptvLocalSource>>(emptyList())
+    val localSources: StateFlow<List<IptvLocalSource>> = _localSources.asStateFlow()
 
     internal val _sourceLoading = MutableStateFlow(false)
     val sourceLoading: StateFlow<Boolean> = _sourceLoading.asStateFlow()

@@ -121,6 +121,8 @@ data class IptvChannel(
     @SerialName("status") val status: String = "待检测",
     /** 频道来源：空=手动添加/本地频道，非空=订阅源 URL */
     @SerialName("source") val source: String = "",
+    /** 本地频道所属本地列表条目 id；订阅频道与历史遗留频道可能为空 */
+    @SerialName("local_source") val localSource: String = "",
 )
 
 @Serializable
@@ -154,6 +156,19 @@ data class IptvEpgSource(
     @SerialName("url") val url: String = "",
     @SerialName("name") val name: String = "",
     @SerialName("last_update") val lastUpdate: String? = null,
+)
+
+/**
+ * 本地列表条目（与订阅源同构的一条：名称、频道数、启停）。
+ * localSourceId 是稳定的身份标识，频道通过 local_source 字段指向它。
+ */
+@Serializable
+data class IptvLocalSource(
+    @SerialName("local_source_id") val localSourceId: String = "",
+    @SerialName("name") val name: String = "",
+    @SerialName("enabled") val enabled: Boolean = true,
+    @SerialName("kind") val kind: String = "",
+    @SerialName("channel_count") val channelCount: Int = 0,
 )
 
 @Serializable

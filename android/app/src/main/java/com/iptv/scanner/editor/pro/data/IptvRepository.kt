@@ -225,9 +225,14 @@ class IptvRepository private constructor() {
     // 频道 CRUD
     // -----------------------------------------------------------------
 
-    /** 添加频道，返回新频道的索引 */
-    suspend fun addChannel(url: String, name: String, group: String = ""): Result<Int> {
-        val result = callPyTyped<IdxResponse>("add_channel", url, name, group)
+    /** 添加频道，返回新频道的索引。localSource 为空时归入默认本地列表 */
+    suspend fun addChannel(
+        url: String,
+        name: String,
+        group: String = "",
+        localSource: String = "",
+    ): Result<Int> {
+        val result = callPyTyped<IdxResponse>("add_channel", url, name, group, localSource)
         return result.map { it.idx }
     }
 
@@ -253,6 +258,27 @@ class IptvRepository private constructor() {
     /** 清空所有本地频道（source 为空的频道），返回清除数量与文件统计 */
     suspend fun clearLocalChannels(deleteFiles: Boolean = false): Result<ClearedResponse> =
         callPyTyped<ClearedResponse>("clear_local_channels", deleteFiles)
+
+    // -----------------------------------------------------------------
+    // 本地列表（多条本地源）
+    // -----------------------------------------------------------------
+
+    /** 本地列表条目（名称/频道数/启停），与订阅源同构 */
+    suspend fun getLocalSources(): Result<List<IptvLocalSource>> =
+        callPyTyped("get_local_sources_json")
+
+    /** 新建一条本地列表，返回条目（含 id） */
+    suspend fun addLocalSource(name: String, kind: String = ""): Result<IptvLocalSource> =
+        callPyTyped("add_local_source", name, kind)
+
+    /** 切换本地列表启停 */
+    suspend fun setLocalSourceEnabled(localSourceId: String, enabled: Boolean): Result<Unit> =
+        callPyTyped<OkResponse>("set_local_source_enabled", localSourceId, enabled.toString())
+            .map { Unit }
+
+    /** 删除一条本地列表及其名下频道（不动本地文件） */
+    suspend fun deleteLocalSource(localSourceId: String): Result<DeletedResponse> =
+        callPyTyped<DeletedResponse>("delete_local_source", localSourceId)
 
     /** 从 M3U 内容导入频道，返回导入数量和可选的 EPG URL（从 M3U 头部 x-tvg-url 提取） */
     suspend fun importChannels(content: String, name: String = ""): Result<Pair<Int, String>> {

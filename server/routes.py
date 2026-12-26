@@ -1212,9 +1212,16 @@ async def handle_channels_import(request):
         ctx = get_context()
         if not ctx or not hasattr(ctx, '_channels'):
             return _json_error('上下文未初始化', 503)
+        if not channels:
+            # 解析不出频道时不建空条目，避免配置中心多出一条 0 频道的本地列表
+            return _json_success(imported=0)
+        # 每次导入单独生成一条本地列表，名称取接口给的 name（缺省「导入列表」）
+        local_source = ctx.add_local_source(data.get('name') or '导入列表', kind='import')
+        local_source_id = local_source['local_source_id']
         base_id = len(ctx._channels)
         for i, c in enumerate(channels):
             c['source'] = ''
+            c['local_source'] = local_source_id
             c.setdefault('id', base_id + i + 1)
         with getattr(ctx, '_channels_lock', _noop_lock):
             ctx._channels.extend(channels)

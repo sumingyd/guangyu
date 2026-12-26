@@ -117,12 +117,13 @@ null
 showOsd("导入失败", "无法读取文件")
 return@launch
 }
-val result = repository.importChannels(content)
+val result = repository.importChannels(content, File(path).name)
 result.fold(
 onSuccess = { (count, epgUrl) ->
 showOsd("导入成功", "已导入 $count 个频道")
 setChannelsTab(ChannelTab.LOCAL)
 loadChannels()
+loadLocalSources()
 // 自动添加 M3U 中定义的 EPG 源
 if (epgUrl.isNotEmpty()) {
 addEpgSourceFromM3u(epgUrl)
@@ -1295,10 +1296,13 @@ internal fun AppViewModel.importScanResultsToChannels(includeSuspected: Boolean 
                 }
             }
 
-            val importResult = repository.importChannels(m3uContent, "扫描结果导入")
+            // 扫描结果单独一条本地列表，名称带导入时间便于区分多次导入
+            val stamp = SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+            val importResult = repository.importChannels(m3uContent, "扫描结果 $stamp")
             importResult.onSuccess { (count, _) ->
                 // 刷新频道列表，并切到「本地」页签（导入的扫描频道 source 为空，只出现在本地页签）
                 loadChannels()
+                loadLocalSources()
                 setChannelsTab(ChannelTab.LOCAL)
                 showOsd("导入", "已导入 $count 个频道到播放列表")
                 Log.i(AppViewModel.TAG, "importScanResultsToChannels: imported $count channels")

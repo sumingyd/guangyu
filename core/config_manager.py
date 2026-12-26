@@ -591,6 +591,55 @@ class ConfigManager(Singleton):
             sources[index]['last_update'] = timestamp
             self.save_playlist_sources(sources)
 
+    def load_local_sources(self) -> list:
+        """加载本地列表（多条本地源）定义
+
+        Returns:
+            [{'local_source_id': str, 'name': str, 'enabled': bool,
+              'kind': str, 'created_at': str}]
+        """
+        with self._lock:
+            section = 'LocalSources'
+            sources = []
+            count = self._parse_int(self.get_value(section, 'count', '0') or '0')
+            for i in range(count):
+                local_source_id = self.get_value(section, f'id_{i}', '') or ''
+                if not local_source_id:
+                    continue
+                sources.append({
+                    'local_source_id': local_source_id,
+                    'name': self.get_value(section, f'name_{i}', '') or '',
+                    'enabled': self._parse_bool(
+                        self.get_value(section, f'enabled_{i}', 'True'), True),
+                    'kind': self.get_value(section, f'kind_{i}', '') or '',
+                    'created_at': self.get_value(section, f'created_at_{i}', '') or '',
+                })
+            return sources
+
+    def save_local_sources(self, sources: list):
+        """保存本地列表（多条本地源）定义
+
+        Args:
+            sources: [{'local_source_id': str, 'name': str, 'enabled': bool,
+                       'kind': str, 'created_at': str}]
+        """
+        section = 'LocalSources'
+        entries = [
+            s for s in (sources or [])
+            if isinstance(s, dict) and s.get('local_source_id')
+        ]
+        self.set_value(section, 'count', str(len(entries)))
+        for i, source in enumerate(entries):
+            self.set_value(section, f'id_{i}', str(source.get('local_source_id', '')))
+            self.set_value(section, f'name_{i}', str(source.get('name', '') or ''))
+            self.set_value(section, f'enabled_{i}', str(bool(source.get('enabled', True))))
+            self.set_value(section, f'kind_{i}', str(source.get('kind', '') or ''))
+            self.set_value(section, f'created_at_{i}', str(source.get('created_at', '') or ''))
+        self._cleanup_stale_indexed_keys(
+            section, len(entries),
+            suffixes=('id', 'name', 'enabled', 'kind', 'created_at'))
+        return self.save_config()
+
     def save_epg_sources(self, sources: list):
         """保存多个EPG源配置
 

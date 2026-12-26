@@ -165,6 +165,8 @@
     <string name="aptv_import_local">导入本地列表</string>
     <string name="aptv_delete_local_title">删除本地列表</string>
     <string name="aptv_delete_local_confirm">确定删除本地列表？其中的频道将全部移除且无法恢复，已设置的节目提醒也会一并取消。</string>
+    <string name="aptv_no_local_sources">暂无本地列表，点击下方"导入本地列表"添加</string>
+    <string name="aptv_delete_local_source_confirm">确定删除「%1$s」？其中的 %2$d 个频道将全部移除且无法恢复，已设置的节目提醒也会一并取消；本地文件不会被删除。</string>
     <string name="aptv_action_add">添加</string>
     <string name="aptv_action_delete">删除</string>
     <string name="aptv_action_cancel">取消</string>

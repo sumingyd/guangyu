@@ -269,6 +269,8 @@ internal fun AppViewModel.startBackgroundStatusRefresh() {
                         Log.i(AppViewModel.TAG, "channels total changed: $lastTotal → ${status.channelsTotal}, reload")
                         lastTotal = status.channelsTotal
                         loadChannels()
+                        // 扫描入库/本地列表增删都会改变频道数，条目列表一并刷新
+                        loadLocalSources()
                     }
                     // EPG 换了一份（启动期后台下载完成/手动重载）：Kotlin 侧的 epgCache
                     // 与 _currentEpg 是旧快照，不重建的话左侧列表和底栏会一直显示
@@ -2101,14 +2103,21 @@ internal fun AppViewModel.startBufferWatch(idx: Int, generation: Long) {
                 return@launch
             }
             if (decision.degradeReason.isNotEmpty()) {
-                Log.i(AppViewModel.TAG, "Buffer gate: degrade=${decision.degradeReason}")
-                if (tryPlaybackFailover(
-                        idx, generation, "buffer-${decision.degradeReason}",
-                        preferLower = true,
-                    )
-                ) {
-                    return@launch
+                // 只在状态跃迁时动作一次：闸门锁在 BUFFERING 时会一直返回同一个原因，
+                // 每 500ms 重试换线既刷日志，也会在冷却/无备用线路时反复弹提示。
+                if (decision.degradeReason != handledDegradeReason) {
+                    handledDegradeReason = decision.degradeReason
+                    Log.i(AppViewModel.TAG, "Buffer gate: degrade=${decision.degradeReason}")
+                    if (tryPlaybackFailover(
+                            idx, generation, "buffer-${decision.degradeReason}",
+                            preferLower = true,
+                        )
+                    ) {
+                        return@launch
+                    }
                 }
+            } else {
+                handledDegradeReason = ""
             }
         }
     }

@@ -765,13 +765,20 @@ def get_groups_json():
 # 频道 CRUD（standalone 模式直接操作 _channels）
 # -------------------------------------------------------------------
 
-def add_channel(url, name, group=''):
-    """添加频道到列表末尾。返回 {idx} 或 {error}"""
+def add_channel(url, name, group='', local_source=''):
+    """添加频道到列表末尾。返回 {idx} 或 {error}
+
+    local_source 为本地列表条目 id（打开文件夹/单个文件时由 Kotlin 传入）；
+    为空或条目已不存在时归入默认条目「本地频道」。
+    """
     try:
         _log(f'add_channel: name={name}, url={url}, group={group}')
         ctx = _get_ctx()
         if ctx is None:
             return _err('not inited')
+        local_source_id = str(local_source or '').strip()
+        if not local_source_id or not ctx.has_local_source(local_source_id):
+            local_source_id = ctx._ensure_default_local_source()['local_source_id']
         new_ch = {
             'name': str(name), 'url': str(url), 'group': str(group or '未分类'),
             'logo': '', 'tvg_id': '', 'tvg_name': '', 'tvg_chno': '',
@@ -780,6 +787,7 @@ def add_channel(url, name, group=''):
             'resolution': '', 'valid': None, 'validity': None, 'status': '待检测',
             'id': len(ctx._channels) + 1,
             'source': '',  # 空源 = 手动添加/本地频道
+            'local_source': local_source_id,
         }
         ctx._channels.append(new_ch)
         # 持久化：进程重启后添加的频道不丢失
@@ -932,6 +940,8 @@ def delete_channel(idx, delete_files=False):
             return _err('只能删除本地频道，订阅频道请通过订阅源管理移除')
         entry = ctx._channels.pop(idx)
         files_deleted, files_skipped = _remove_channel_files([entry], delete_files)
+        # 删掉最后一条频道后，对应本地列表条目也一并移除，避免留下删不掉的空行
+        ctx.prune_empty_local_sources()
         # 持久化：删除后立即保存，防止已删除频道在重启后复活
         ctx._save_channels_to_cache()
         return _ok({
@@ -978,6 +988,7 @@ def delete_channels(indices, delete_files=False):
         files_deleted, files_skipped = _remove_channel_files(removed, delete_files)
         for i in valid:
             ctx._channels.pop(i)
+        ctx.prune_empty_local_sources()
         # 持久化：删除后立即保存，防止已删除频道在重启后复活
         ctx._save_channels_to_cache()
         return _ok({
@@ -991,15 +1002,14 @@ def delete_channels(indices, delete_files=False):
 
 
 def clear_local_channels(delete_files=False):
-    """清空所有本地频道（source 为空的频道）。返回 {cleared, files_deleted, files_skipped}"""
+    """清空所有本地频道与本地列表条目。返回 {cleared, files_deleted, files_skipped}"""
     try:
         ctx = _get_ctx()
         if ctx is None:
             return _err('not inited')
-        local_channels = [c for c in ctx._channels if not c.get('source', '')]
+        # 停用条目名下的频道也要一起清掉，否则重新启用后会“复活”
+        local_channels = ctx.remove_all_local_channels()
         files_deleted, files_skipped = _remove_channel_files(local_channels, delete_files)
-        ctx._channels = [c for c in ctx._channels if c.get('source', '')]
-        ctx._save_channels_to_cache()
         return _ok({
             'cleared': len(local_channels),
             'files_deleted': files_deleted,
@@ -1007,6 +1017,63 @@ def clear_local_channels(delete_files=False):
         })
     except Exception as e:
         _ab_logger.exception('clear_local_channels failed')
+        return _err(str(e))
+
+
+# -------------------------------------------------------------------
+# 本地列表（多条本地源）
+# -------------------------------------------------------------------
+
+def get_local_sources_json():
+    """返回本地列表条目（含每条名下频道数，停用条目也计数）"""
+    try:
+        ctx = _get_ctx()
+        if ctx is None:
+            return _err('not inited')
+        return _ok(ctx.get_local_sources())
+    except Exception as e:
+        _ab_logger.exception('get_local_sources_json failed')
+        return _err(str(e))
+
+
+def add_local_source(name, kind=''):
+    """新建一条本地列表条目（暂不含频道），返回条目 JSON"""
+    try:
+        ctx = _get_ctx()
+        if ctx is None:
+            return _err('not inited')
+        entry = ctx.add_local_source(_local_source_name(name), kind=str(kind or ''))
+        entry['channel_count'] = 0
+        return _ok(entry)
+    except Exception as e:
+        _ab_logger.exception('add_local_source failed')
+        return _err(str(e))
+
+
+def set_local_source_enabled(local_source_id, enabled='true'):
+    """切换本地列表启停。停用的条目不参与本地列表展示，频道数据仍保留"""
+    try:
+        ctx = _get_ctx()
+        if ctx is None:
+            return _err('not inited')
+        if not ctx.set_local_source_enabled(str(local_source_id), _truthy(enabled)):
+            return _err('本地列表不存在')
+        return _ok({'ok': True})
+    except Exception as e:
+        _ab_logger.exception('set_local_source_enabled failed')
+        return _err(str(e))
+
+
+def delete_local_source(local_source_id):
+    """删除一条本地列表及其名下频道（不动本地文件）。返回 {deleted}"""
+    try:
+        ctx = _get_ctx()
+        if ctx is None:
+            return _err('not inited')
+        removed = ctx.delete_local_source(str(local_source_id))
+        return _ok({'deleted': removed})
+    except Exception as e:
+        _ab_logger.exception('delete_local_source failed')
         return _err(str(e))
 
 
@@ -1022,6 +1089,18 @@ def _describe_parse_failure(stats):
         reason = stats.get('skip_reason') or '地址无效'
         return f'{extinf} 条频道行的播出地址都无效（{reason}）'
     return f'{extinf} 条频道行里没有可用的播出地址'
+
+
+def _local_source_name(raw):
+    """本地列表名称：取文件名并去掉播放列表扩展名，空名兜底「导入列表」。"""
+    text = str(raw or '').strip()
+    if not text:
+        return '导入列表'
+    for ext in ('.m3u8', '.m3u', '.txt'):
+        if text.lower().endswith(ext):
+            name = text[: -len(ext)].strip()
+            return name or text
+    return text
 
 
 def import_channels(content, name=''):
@@ -1074,12 +1153,16 @@ def import_channels(content, name=''):
                  f'频道行={stats.get("extinf", 0)} 无效地址={stats.get("skipped_invalid_url", 0)} '
                  f'摘要={preview_for_log(raw, 200)!r}', 'W')
             return _err(f'未解析到任何频道（{reason}）')
+        # 每导入一份播放列表生成一条本地列表，名称取文件名（不含扩展名）
+        entry = ctx.add_local_source(_local_source_name(name), kind='import')
+        entry_id = entry['local_source_id']
         # 给新频道 id 和 source 标记
         # source='' 表示手动导入的频道（非订阅源），在 Android 端 LOCAL tab 显示
         base_id = len(ctx._channels)
         for i, c in enumerate(channels):
             c['id'] = base_id + i + 1
             c['source'] = ''  # 手动导入 = 本地频道
+            c['local_source'] = entry_id
         ctx._channels.extend(channels)
         # 持久化：导入的频道重启后不丢失
         ctx._save_channels_to_cache()

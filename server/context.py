@@ -7,6 +7,13 @@ import logging
 from typing import Optional, List, Dict
 
 from core.config_manager import ConfigManager
+from core.local_sources import (
+    DEFAULT_LOCAL_SOURCE_ID,
+    count_channels_by_local_source,
+    normalize_local_channel_sources,
+    partition_local_channels,
+    new_local_source,
+)
 from core.subscription_manager import normalize_epg_url
 from services.stream_protocols import is_validatable_stream_url
 from services.m3u_parser import load_m3u_from_url_data, parse_m3u_content, extract_tvg_url_from_header
@@ -334,11 +341,18 @@ class StandaloneScanner:
             with self._lock:
                 self._scan_results = scan_results
             if found_channels and not self._stop_event.is_set():
+                # 每次扫描入库单独生成一条本地列表，名称带导入时间便于区分
+                scan_source = self._ctx.add_local_source(
+                    f'扫描结果 {time.strftime("%m-%d %H:%M")}', kind='scan')
+                scan_source_id = scan_source['local_source_id']
                 # 追加到现有频道列表（不覆盖订阅源加载的频道）
                 with self._ctx._channels_lock:
                     merged, added = merge_scanned_channels(
                         self._ctx._channels, found_channels, append
                     )
+                    for channel in added:
+                        channel['source'] = ''
+                        channel['local_source'] = scan_source_id
                     self._ctx._channels = merged
                     if append:
                         self.last_message = (
@@ -347,6 +361,11 @@ class StandaloneScanner:
                         )
                     else:
                         self.last_message = f'完成：发现 {len(found_channels)} 个有效频道'
+                if added:
+                    # 非追加模式会清掉上一轮扫描频道，对应条目已空，一并移除
+                    self._ctx.prune_empty_local_sources(keep={scan_source_id})
+                else:
+                    self._ctx.delete_local_source(scan_source_id)
                 # 持久化到 channels_cache.json：进程重启后扫描频道不丢失
                 self._ctx._save_channels_to_cache()
                 self._ctx._last_load_time = time.time()
@@ -650,6 +669,11 @@ class ServerContext:
         self._last_load_time = 0.0
         self._standalone_scanner: Optional[StandaloneScanner] = None
         self._epg_parser = None  # standalone 模式下使用的 EPG 解析器
+        # 本地列表（多条本地源）：条目定义 + 停用条目名下暂存的频道。
+        # 停用条目的频道不进 _channels，避免出现在本地列表里；数据写缓存时一并落盘。
+        self._local_sources: List[Dict] = []
+        self._local_sources_lock = threading.RLock()
+        self._parked_local_channels: List[Dict] = []
         # 订阅源加载状态（独立于扫描整理功能）
         self._source_loading = False
         self._source_load_status: Dict = {'loading': False, 'total': 0, 'loaded': 0, 'channels': 0, 'message': '空闲', 'warning': ''}
@@ -661,6 +685,12 @@ class ServerContext:
         if self._standalone:
             self._config = ConfigManager()
             self._standalone_scanner = StandaloneScanner(self)
+            # 本地列表定义先于频道缓存加载：缓存迁移要按启停状态分区
+            try:
+                self._local_sources = self._config.load_local_sources() or []
+            except Exception as e:
+                logger.warning(f"加载本地列表定义失败: {e}")
+                self._local_sources = []
             # 先从本地缓存加载频道（进程重启后立即可用，无需等待网络）
             self._load_channels_from_cache()
             threading.Thread(target=self._load_channels_from_file, daemon=True).start()
@@ -726,10 +756,20 @@ class ServerContext:
                         if src and src not in known_sources:
                             c['source'] = ''
                             stale_count += 1
+                    # 旧版本散装本地频道（导入/手动添加/扫描入库）没有 local_source，
+                    # 统一迁到默认条目「本地频道」，频道数与数据不变
+                    migrated = self._normalize_local_channels(channels)
+                    visible, parked = partition_local_channels(channels, self._local_sources)
                     with self._channels_lock:
-                        self._channels = channels
+                        self._channels = visible
+                        self._parked_local_channels = parked
                     if stale_count:
                         logger.info(f"频道缓存中有 {stale_count} 个频道来自已删除的订阅源，已转为本地频道")
+                    if migrated:
+                        logger.info("频道缓存已完成本地列表归属迁移")
+                    # 清理没有任何频道的条目（例如上次异常退出留下的空条目）
+                    self.prune_empty_local_sources()
+                    if stale_count or migrated:
                         self._save_channels_to_cache()
                     # 设置 _last_load_time 防止 reload_if_needed 立即触发同步 HTTP 重载
                     # （后台 _load_channels_from_file 线程会异步更新频道和网络拉取完成后刷新此时间戳）
@@ -748,7 +788,8 @@ class ServerContext:
         try:
             cache_path = self._get_channels_cache_path()
             with self._channels_lock:
-                channels_snapshot = list(self._channels)
+                # 停用条目名下的频道不参与展示，但必须随缓存一起落盘，否则启用后数据就丢了
+                channels_snapshot = list(self._channels) + list(self._parked_local_channels)
             data = {'channels': channels_snapshot, 'saved_at': time.time()}
             # 原子写入：临时文件名唯一，避免导入/重载并发写同一 .tmp 互相截断
             import tempfile
@@ -769,6 +810,184 @@ class ServerContext:
                 raise
         except Exception as e:
             logger.warning(f"保存频道缓存失败: {e}")
+
+    # -----------------------------------------------------------------
+    # 本地列表（多条本地源）
+    # -----------------------------------------------------------------
+
+    def get_local_sources(self) -> List[Dict]:
+        """返回本地源条目（含每条名下的频道数，停用条目也计数）。"""
+        with self._local_sources_lock:
+            sources = [dict(s) for s in self._local_sources]
+        counts = self.get_local_channel_counts()
+        for source in sources:
+            source['channel_count'] = counts.get(source.get('local_source_id', ''), 0)
+        return sources
+
+    def get_local_channel_counts(self) -> Dict[str, int]:
+        """按本地源统计频道数，包含停用条目暂存的频道。"""
+        with self._channels_lock:
+            channels = list(self._channels) + list(self._parked_local_channels)
+        return count_channels_by_local_source(channels)
+
+    def has_local_source(self, local_source_id: str) -> bool:
+        """判断本地源条目是否存在（批量添加频道时避免反复统计全量频道）。"""
+        with self._local_sources_lock:
+            return any(
+                s.get('local_source_id') == local_source_id
+                for s in self._local_sources
+            )
+
+    def add_local_source(self, name: str, kind: str = '') -> Dict:
+        """新增一条本地源定义（暂不含频道）。"""
+        entry = new_local_source(name, kind=kind)
+        with self._local_sources_lock:
+            self._local_sources.append(entry)
+            self._persist_local_sources()
+        logger.info(f"新增本地列表「{entry['name']}」({entry['local_source_id']})")
+        return dict(entry)
+
+    def set_local_source_enabled(self, local_source_id: str, enabled: bool) -> bool:
+        """切换本地源启停：停用的条目不参与本地列表展示，频道数据仍保留。"""
+        with self._local_sources_lock:
+            matched = False
+            for source in self._local_sources:
+                if source.get('local_source_id') == local_source_id:
+                    source['enabled'] = bool(enabled)
+                    matched = True
+                    break
+            if not matched:
+                return False
+            self._persist_local_sources()
+        self._apply_local_source_visibility(local_source_id)
+        return True
+
+    def delete_local_source(self, local_source_id: str) -> int:
+        """删除一条本地源及其名下频道（不动本地文件），返回删除的频道数。"""
+        with self._local_sources_lock:
+            before = len(self._local_sources)
+            self._local_sources = [
+                s for s in self._local_sources
+                if s.get('local_source_id') != local_source_id
+            ]
+            if len(self._local_sources) == before:
+                return 0
+            self._persist_local_sources()
+        removed = 0
+        with self._channels_lock:
+            kept = [c for c in self._channels if c.get('local_source', '') != local_source_id]
+            removed += len(self._channels) - len(kept)
+            self._channels = kept
+            kept_parked = [
+                c for c in self._parked_local_channels
+                if c.get('local_source', '') != local_source_id
+            ]
+            removed += len(self._parked_local_channels) - len(kept_parked)
+            self._parked_local_channels = kept_parked
+        self._save_channels_to_cache()
+        logger.info(f"删除本地列表 {local_source_id}，移除 {removed} 个频道")
+        return removed
+
+    def remove_all_local_channels(self) -> List[Dict]:
+        """清空全部本地频道（含停用条目暂存的），并移除本地源定义。
+
+        返回被移除的频道，调用方据此决定是否连带删除本地文件。
+        """
+        with self._channels_lock:
+            removed = [c for c in self._channels if not c.get('source', '')]
+            removed.extend(self._parked_local_channels)
+            self._channels = [c for c in self._channels if c.get('source', '')]
+            self._parked_local_channels = []
+        with self._local_sources_lock:
+            has_entries = bool(self._local_sources)
+            self._local_sources = []
+            if has_entries:
+                self._persist_local_sources()
+        self._save_channels_to_cache()
+        return removed
+
+    def prune_empty_local_sources(self, keep=()) -> int:
+        """移除名下已没有频道的本地源条目，避免留下删不掉的空行。"""
+        counts = self.get_local_channel_counts()
+        keep = set(keep)
+        with self._local_sources_lock:
+            kept = [
+                s for s in self._local_sources
+                if s.get('local_source_id') in keep
+                or counts.get(s.get('local_source_id', ''), 0) > 0
+            ]
+            removed = len(self._local_sources) - len(kept)
+            if removed:
+                self._local_sources = kept
+                self._persist_local_sources()
+        return removed
+
+    def _ensure_default_local_source(self) -> Dict:
+        """确保默认条目「本地频道」存在（手动添加等无明确来源的本地频道归入）。"""
+        with self._local_sources_lock:
+            for source in self._local_sources:
+                if source.get('local_source_id') == DEFAULT_LOCAL_SOURCE_ID:
+                    return dict(source)
+            entry = new_local_source('', kind='default')
+            entry['local_source_id'] = DEFAULT_LOCAL_SOURCE_ID
+            entry['name'] = '本地频道'
+            self._local_sources.append(entry)
+            self._persist_local_sources()
+            return dict(entry)
+
+    def _normalize_local_channels(self, channels: List[Dict]) -> bool:
+        """把没有归属的本地频道迁到默认条目，返回是否有改动。"""
+        with self._local_sources_lock:
+            sources_changed, channels_changed = normalize_local_channel_sources(
+                channels, self._local_sources)
+            if sources_changed:
+                self._persist_local_sources()
+        return sources_changed or channels_changed
+
+    def _persist_local_sources(self):
+        if not self._config:
+            return
+        try:
+            self._config.save_local_sources([dict(s) for s in self._local_sources])
+        except Exception as e:
+            logger.warning(f"保存本地列表定义失败: {e}")
+
+    def _apply_local_source_visibility(self, local_source_id: str):
+        """按条目的启停状态在可见列表与停用暂存之间搬动频道。"""
+        with self._local_sources_lock:
+            enabled = any(
+                s.get('local_source_id') == local_source_id and s.get('enabled', True)
+                for s in self._local_sources
+            )
+        moved = 0
+        with self._channels_lock:
+            if enabled:
+                restored = [
+                    c for c in self._parked_local_channels
+                    if c.get('local_source', '') == local_source_id
+                ]
+                if restored:
+                    self._parked_local_channels = [
+                        c for c in self._parked_local_channels
+                        if c.get('local_source', '') != local_source_id
+                    ]
+                    self._channels.extend(restored)
+                    moved = len(restored)
+            else:
+                hidden = [
+                    c for c in self._channels
+                    if c.get('local_source', '') == local_source_id
+                ]
+                if hidden:
+                    self._channels = [
+                        c for c in self._channels
+                        if c.get('local_source', '') != local_source_id
+                    ]
+                    self._parked_local_channels.extend(hidden)
+                    moved = len(hidden)
+        if moved:
+            self._save_channels_to_cache()
+            logger.info(f"本地列表 {local_source_id} 启停切换，搬动 {moved} 个频道")
 
     def _carry_over_channel_state(self, new_channels: List[Dict],
                                   old_channels: List[Dict]) -> List[Dict]:
@@ -1164,14 +1383,20 @@ class ServerContext:
         with self._channels_lock:
             if 0 <= idx < len(self._channels):
                 self._channels.pop(idx)
-                return True
-            return False
+            else:
+                return False
+        # 删掉最后一条频道后，对应本地列表条目也一并移除，避免留下删不掉的空行
+        self.prune_empty_local_sources()
+        return True
 
     def add_channel(self, data: dict) -> int:
         """线程安全地添加频道
 
         Returns: 新频道的索引
         """
+        # 本地频道必须有所属本地列表：手动添加没有来源，归默认条目
+        if not data.get('source') and not data.get('local_source'):
+            data['local_source'] = self._ensure_default_local_source()['local_source_id']
         with self._channels_lock:
             data['id'] = len(self._channels) + 1
             self._channels.append(data)
@@ -1182,6 +1407,11 @@ class ServerContext:
 
         Returns: 导入的频道数量
         """
+        if any(not c.get('source') and not c.get('local_source') for c in channels):
+            default_id = self._ensure_default_local_source()['local_source_id']
+            for c in channels:
+                if not c.get('source') and not c.get('local_source'):
+                    c['local_source'] = default_id
         with self._channels_lock:
             base_id = len(self._channels)
             for i, c in enumerate(channels):

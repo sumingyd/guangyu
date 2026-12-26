@@ -256,6 +256,57 @@ internal fun AppViewModel.toggleSourceEnabled(idx: Int, enabled: Boolean) {
     }
 }
 
+// -------------------------------------------------------------------
+// 本地列表（多条本地源，与订阅源同构）
+// -------------------------------------------------------------------
+
+internal fun AppViewModel.loadLocalSources() {
+    viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) { repository.getLocalSources() }
+        result.onSuccess { _localSources.value = it }
+            .onFailure { Log.w(AppViewModel.TAG, "loadLocalSources failed: ${it.message}") }
+    }
+}
+
+internal fun AppViewModel.setLocalSourceEnabled(localSourceId: String, enabled: Boolean) {
+    if (localSourceId.isBlank()) return
+    viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            repository.setLocalSourceEnabled(localSourceId, enabled)
+        }
+        result.onSuccess {
+            // 停用条目的频道不参与本地列表展示，两端都要刷新
+            loadLocalSources()
+            loadChannels()
+        }.onFailure { showOsd("更新失败", it.message ?: "") }
+    }
+}
+
+internal fun AppViewModel.deleteLocalSource(localSourceId: String) {
+    if (localSourceId.isBlank()) return
+    viewModelScope.launch {
+        // 删除前留快照：该条目名下的频道整体移除，节目提醒要按旧下标重排
+        val snapshot = _channels.value
+        val removedIndices = snapshot.indices.filter { snapshot[it].localSource == localSourceId }
+        val result = withContext(Dispatchers.IO) { repository.deleteLocalSource(localSourceId) }
+        result.onSuccess { r ->
+            reanchorRemindersAfterChannelDelete(snapshot, removedIndices)
+            exitLocalSelection()
+            showOsd("已删除", "移除 ${r.deleted} 个频道")
+            loadLocalSources()
+            loadChannels()
+        }.onFailure { showOsd("删除失败", it.message ?: "") }
+    }
+}
+
+/** 为一次本地导入（文件夹/单个文件）新建条目，返回条目 id（失败返回 null）。 */
+internal suspend fun AppViewModel.createLocalSourceEntry(
+    name: String,
+    kind: String,
+): String? = withContext(Dispatchers.IO) {
+    repository.addLocalSource(name, kind).getOrNull()?.localSourceId
+}
+
 internal fun AppViewModel.reloadSources(auto: Boolean = false) {
     // 单飞：已有重载在跑时直接合并本次请求，避免并发触发多轮重载（每次都会重下 EPG）
     if (sourceReloadJob?.isActive == true) {

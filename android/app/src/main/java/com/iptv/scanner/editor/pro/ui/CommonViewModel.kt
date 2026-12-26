@@ -1873,13 +1873,16 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
                     // 没有长期授权：播完这次就好，不生成重启即失效的条目
                     Log.i(AppViewModel.TAG, "playLocalVideo: skip addChannel (no persistable grant)")
                 } else if (existingIdx < 0) {
-                    // 新文件：添加为本地频道（同步等待完成）
-                    val addResult = repository.addChannel(playUrl, fileName, localGroup)
+                    // 新文件：单独生成一条本地列表（名称取文件名），再把文件加进去
+                    val localSourceName = sourceName.substringBeforeLast('.').ifBlank { sourceName }
+                    val localSourceId = createLocalSourceEntry(localSourceName, "file") ?: ""
+                    val addResult = repository.addChannel(playUrl, fileName, localGroup, localSourceId)
                     addResult.onSuccess { addedIdx ->
+                        loadLocalSources()
                         // 直接在当前频道列表中追加，不依赖异步 loadChannels
                         val newChannel = IptvChannel(
                             name = fileName, url = playUrl, group = localGroup,
-                            source = ""
+                            source = "", localSource = localSourceId,
                         )
                         _channels.value = _channels.value + newChannel
                         val newIdx = _channels.value.indexOfLast { it.url == playUrl }
@@ -1895,6 +1898,13 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
                         }
                     }.onFailure { e ->
                         Log.w(AppViewModel.TAG, "playLocalVideo: addChannel failed: ${e.message}")
+                        if (localSourceId.isNotEmpty()) {
+                            // 没加进去就删掉刚建的空条目
+                            viewModelScope.launch {
+                                repository.deleteLocalSource(localSourceId)
+                                loadLocalSources()
+                            }
+                        }
                     }
                 } else {
                     userPrefs.addToHistory(existingIdx)
@@ -2020,7 +2030,7 @@ internal fun AppViewModel.openLocalFolderFromPath(
             return@launch
         }
         if (appendOnly) {
-            addLocalFolderEntries(entries, playFirst = false)
+            addLocalFolderEntries(entries, playFirst = false, folderName = dir.name)
         } else {
             _pendingLocalFolder.value = LocalFolderPending(
                 folderName = dir.name,
@@ -2037,29 +2047,50 @@ internal fun AppViewModel.confirmPendingLocalFolder(appendOnly: Boolean) {
     val pending = _pendingLocalFolder.value ?: return
     if (pending.loading || pending.entries.isEmpty()) return
     _pendingLocalFolder.value = null
-    addLocalFolderEntries(pending.entries, playFirst = !appendOnly)
+    addLocalFolderEntries(pending.entries, playFirst = !appendOnly, folderName = pending.folderName)
 }
 
-private fun AppViewModel.addLocalFolderEntries(entries: List<LocalFolderEntry>, playFirst: Boolean) {
+/**
+ * 把文件夹里的文件加入本地列表。
+ * 一次打开文件夹生成一条本地列表，名称取文件夹名，条目内包含该目录扫到的文件。
+ */
+private fun AppViewModel.addLocalFolderEntries(
+    entries: List<LocalFolderEntry>,
+    playFirst: Boolean,
+    folderName: String = "",
+) {
     viewModelScope.launch {
         val firstUrl = entries.first().url
         var added = 0
+        var localSourceId = ""
         val newChannels = mutableListOf<IptvChannel>()
         withContext(Dispatchers.IO) {
             val existingUrls = _channels.value.mapTo(mutableSetOf()) { it.url }
             for (entry in entries) {
                 if (entry.url in existingUrls) continue
-                repository.addChannel(entry.url, entry.name, entry.group).onSuccess {
+                // 第一条真正要新增的频道才建条目，避免空文件夹留下空条目
+                if (localSourceId.isEmpty()) {
+                    localSourceId = createLocalSourceEntry(
+                        folderName.ifBlank { "本地文件夹" }, "folder"
+                    ) ?: ""
+                }
+                repository.addChannel(entry.url, entry.name, entry.group, localSourceId).onSuccess {
                     added++
                     existingUrls.add(entry.url)
                     newChannels += IptvChannel(
-                        name = entry.name, url = entry.url, group = entry.group, source = ""
+                        name = entry.name, url = entry.url, group = entry.group, source = "",
+                        localSource = localSourceId,
                     )
                 }.onFailure { e ->
                     Log.w(AppViewModel.TAG, "addLocalFolderEntries failed: ${entry.url} ${e.message}")
                 }
             }
+            if (added == 0 && localSourceId.isNotEmpty()) {
+                // 一个都没加成功：删掉刚建的空条目，不在列表里留空行
+                repository.deleteLocalSource(localSourceId)
+            }
         }
+        loadLocalSources()
         if (newChannels.isNotEmpty()) {
             _channels.value = _channels.value + newChannels
             _groups.value = (_groups.value + newChannels.map { it.group })
@@ -2285,7 +2316,7 @@ internal fun AppViewModel.importPlaylist(uri: Uri) {
             "开始导入 name=$displayName 字符数=${content.length} uri=$uriText " +
                 "导入前频道数=$beforeCount"
         )
-        val result = repository.importChannels(content)
+        val result = repository.importChannels(content, displayName)
         result.fold(
             onSuccess = { (count, epgUrl) ->
                 if (count <= 0) {
@@ -2296,6 +2327,8 @@ internal fun AppViewModel.importPlaylist(uri: Uri) {
                     toastImportResult("已导入 $count 个频道")
                     setChannelsTab(ChannelTab.LOCAL)
                     loadChannels()
+                    // 每次导入都会生成一条本地列表条目，刷新配置中心的条目列表
+                    loadLocalSources()
                     // 刷新是异步的：等列表真的涨到「导入前 + 本次条数」再记一条，
                     // 日志才能分别对出「写进去了多少」和「界面刷新成了多少」
                     val expected = beforeCount + count
