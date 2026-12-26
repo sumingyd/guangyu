@@ -78,6 +78,21 @@ MPV_AVAILABLE = False
 libmpv = None
 _last_load_error = ""
 
+# libmpv 加载失败日志去重：一次加载会依次尝试多个候选路径，失败后调用方往往
+# 立刻重试（起播失败重试、界面反复查询可用性），旧实现每次都把同样的错误完整刷
+# 一遍，实测 49 秒写出 9915 行、占满整个 app.log。现在按「候选路径 + 错误类型」
+# 累计，同一进程内每条只完整报一次，之后仅在第 10/100/1000/10000 次补一条计数摘要。
+_load_failure_stats = {}
+_load_failure_lock = threading.Lock()
+_LOAD_FAILURE_REPEAT_STEPS = (10, 100, 1000, 10000)
+
+_LOAD_FAILURE_FIRST = 'first'
+_LOAD_FAILURE_REPEAT = 'repeat'
+_LOAD_FAILURE_SILENT = 'silent'
+
+# 所有候选路径都失败时的那条汇总日志，用固定键参与同样的去重
+_ALL_CANDIDATES_KEY = '<所有候选路径>'
+
 
 def _ensure_env_initialized():
     global libmpv_path, mpv_dir, _env_initialized
@@ -116,6 +131,40 @@ def _ensure_env_initialized():
             os.environ['LD_LIBRARY_PATH'] = mpv_dir + (os.pathsep + existing if existing else '')
 
 
+# winerror 拿不到数值时用于识别 126（ERROR_MOD_NOT_FOUND：依赖 DLL 缺失）的文本标记。
+# ctypes 在 Windows 上把 126 表述为 "Could not find module 'xxx' (or one of its
+# dependencies)"；其他语言/封装层可能给出 Win32 原始文案或中文文案。
+_WINERROR_126_MARKERS = (
+    'could not find module',
+    'or one of its dependencies',
+    'the specified module could not be found',
+    '找不到指定的模块',
+)
+
+
+def _exception_texts(exc):
+    """收集异常对象上的文本形态（自身、__cause__、__context__、args），供语义识别用。"""
+    texts = [str(exc), repr(exc)]
+    for attr in ('__cause__', '__context__'):
+        chained = getattr(exc, attr, None)
+        if chained is not None:
+            texts.append(str(chained))
+    try:
+        texts.extend(str(a) for a in (getattr(exc, 'args', ()) or ()))
+    except Exception:
+        pass
+    return texts
+
+
+def _text_looks_like_winerror_126(exc):
+    """从异常文本判断是否属于 126 语义。"""
+    for text in _exception_texts(exc):
+        low = (text or '').lower()
+        if any(marker in low for marker in _WINERROR_126_MARKERS):
+            return True
+    return False
+
+
 def _extract_real_winerror(exc):
     """从异常中提取真正的 winerror。
 
@@ -123,6 +172,9 @@ def _extract_real_winerror(exc):
     但丢失了原始异常的 winerror（原始异常保存在 __cause__ 中）。
     这导致 ctypes.CDLL 加载失败时，无法从 winerror 判断具体原因
     （126=依赖缺失, 193=文件损坏, 5=访问拒绝, None=文件不存在）。
+
+    数值完全拿不到时退一步按异常文本识别 126 语义：否则专门为 126 准备的
+    依赖诊断（VC++ 运行库检查）永远落进 else 分支，从来没有执行过。
     """
     # 直接获取 winerror
     winerror = getattr(exc, 'winerror', None)
@@ -134,7 +186,47 @@ def _extract_real_winerror(exc):
         winerror = getattr(cause, 'winerror', None)
         if winerror is not None:
             return winerror
+    if _text_looks_like_winerror_126(exc):
+        return 126
     return None
+
+
+def _error_kind(exc):
+    """把异常归成去重键里的「错误类型」，并返回对应的 winerror。
+
+    有数值时用 winerror（同一路径的 126 与 193 要分别可见）；
+    没有数值时退回异常类名 + 文本指纹，避免把不同错误合并成一条。
+    """
+    if exc is None:
+        return 'unknown', None
+    winerror = _extract_real_winerror(exc)
+    if winerror is not None:
+        return f"winerror={winerror}", winerror
+    kind = type(exc).__name__
+    text = (str(exc) or '').strip().splitlines()
+    if text:
+        kind = f"{kind}: {text[0][:120]}"
+    return kind, None
+
+
+def _record_load_failure(path, kind):
+    """按「候选路径 + 错误类型」累计 libmpv 加载失败次数。
+
+    Returns:
+        (mode, count)：first 首次出现，调用方完整写日志；
+        repeat 达到 10/100/1000/10000 次，补一条计数摘要；
+        silent 只累计，不写盘。
+    """
+    key = (os.path.normpath(str(path)), kind)
+    with _load_failure_lock:
+        entry = _load_failure_stats.setdefault(key, {'count': 0})
+        entry['count'] += 1
+        count = entry['count']
+    if count == 1:
+        return _LOAD_FAILURE_FIRST, count
+    if count in _LOAD_FAILURE_REPEAT_STEPS:
+        return _LOAD_FAILURE_REPEAT, count
+    return _LOAD_FAILURE_SILENT, count
 
 
 def _log_file_diag(path, prefix=""):
@@ -147,6 +239,33 @@ def _log_file_diag(path, prefix=""):
             logger.warning(f"{prefix}文件不存在: {path}")
     except Exception as e:
         logger.debug(f"_log_file_diag: {e}")
+
+
+# libmpv 官方 Windows 构建依赖的 VC++ 运行库
+_VCRUNTIME_DLLS = ('MSVCP140.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll')
+
+# 上次 VC++ 运行库检查的结论（None 表示还没查过）；结论不变时不重复写日志
+_vc_runtime_missing = None
+
+
+def _check_vc_runtime():
+    """126（ERROR_MOD_NOT_FOUND）时检查 System32 下的 VC++ 运行库。
+
+    Returns:
+        missing：缺失的 DLL 文件名列表，空列表表示运行库齐全。
+    """
+    global _vc_runtime_missing
+    system_dir = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')
+    missing = [name for name in _VCRUNTIME_DLLS
+               if not os.path.exists(os.path.join(system_dir, name))]
+    if missing != _vc_runtime_missing:
+        if missing:
+            logger.warning(f"libmpv 依赖缺失：缺少 VC++ 运行库，System32 下缺少 {', '.join(missing)}")
+        else:
+            logger.info("libmpv 依赖缺失：VC++ 运行库已安装"
+                        f"（{', '.join(_VCRUNTIME_DLLS)} 均存在）")
+        _vc_runtime_missing = missing
+    return missing
 
 
 def _is_mpv_available():
@@ -310,8 +429,15 @@ def _ensure_libmpv_loaded():
         except OSError as e:
             last_error = e
             # PyInstaller 的 PyInstallerImportError 继承自 OSError 但丢失了 winerror，
-            # 需要从 __cause__ 获取原始异常的 winerror 才能判断真正的失败原因
-            winerror = _extract_real_winerror(e)
+            # 需要从 __cause__（或异常文本里的 126 语义）判断真正的失败原因
+            kind, winerror = _error_kind(e)
+            mode, repeat = _record_load_failure(path, kind)
+            if mode == _LOAD_FAILURE_SILENT:
+                continue
+            if mode == _LOAD_FAILURE_REPEAT:
+                logger.warning(
+                    f"libmpv加载失败（同一错误重复 {repeat} 次，之后只累计计数）: {path} -> {kind}")
+                continue
             _log_file_diag(path, "libmpv加载失败诊断: ")
             if winerror == 126:
                 # ERROR_MOD_NOT_FOUND: 文件存在但依赖的 DLL 缺失（通常是 VC++ Runtime）
@@ -326,16 +452,26 @@ def _ensure_libmpv_loaded():
             else:
                 cause = getattr(e, '__cause__', None)
                 cause_str = str(cause) if cause else str(e)
-                logger.warning(f"libmpv路径加载失败，尝试下一个: {path} -> winerror={winerror}, {cause_str}")
+                logger.warning(f"libmpv路径加载失败，尝试下一个: {path} -> {kind}, {cause_str}")
             continue
         except Exception as e:
             last_error = e
+            kind, _ = _error_kind(e)
+            mode, repeat = _record_load_failure(path, kind)
+            if mode == _LOAD_FAILURE_SILENT:
+                continue
+            if mode == _LOAD_FAILURE_REPEAT:
+                logger.warning(
+                    f"libmpv加载失败（同一错误重复 {repeat} 次，之后只累计计数）: {path} -> {kind}")
+                continue
             logger.warning(f"libmpv路径加载失败，尝试下一个: {path} -> {e}")
             continue
 
-    # 所有路径均失败：输出诊断信息
-    logger.error(f"加载libmpv失败（所有候选路径均失败）: {last_error}")
+    # 所有路径均失败：输出诊断信息（按错误类型去重，反复重试时不再整段重刷）
+    summary_kind, summary_winerror = _error_kind(last_error)
+    summary_mode, summary_repeat = _record_load_failure(_ALL_CANDIDATES_KEY, summary_kind)
     diag_msg = "libmpv加载失败"
+    has_diag = False
     if is_linux():
         # Linux 的 OSError 文本本身已包含 "cannot open shared object file" 等原因，
         # 之前只写日志不返回，界面只能看到笼统的"加载失败"，用户无从下手。
@@ -347,36 +483,42 @@ def _ensure_libmpv_loaded():
             "Fedora: sudo dnf install mpv-libs，Arch: sudo pacman -S mpv），"
             "或把 libmpv.so 放到程序目录的 mpv/ 文件夹后重启。"
         )
-        logger.error(f"诊断: {diag_msg}")
+        has_diag = True
     elif is_windows():
-        winerror = _extract_real_winerror(last_error) if last_error else None
+        winerror = summary_winerror
         if winerror == 126:
             # ERROR_MOD_NOT_FOUND: 检查 VC++ Runtime 是否存在并提供解决建议
-            system_dir = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')
-            vcruntime_files = ['MSVCP140.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll']
-            missing = [f for f in vcruntime_files if not os.path.exists(os.path.join(system_dir, f))]
+            missing = _check_vc_runtime()
             if missing:
                 diag_msg = (f"libmpv加载失败：Visual C++ Runtime 缺失（缺少 {', '.join(missing)}）。"
                             f"请安装 VC++ Redistributable: https://aka.ms/vs/17/release/vc_redist.x64.exe")
-                logger.error(f"诊断: {diag_msg}")
             else:
                 diag_msg = ("libmpv加载失败：依赖 DLL 缺失（VC++ Runtime 已安装，"
                             "可能是其他依赖项问题）。建议重新下载程序或安装 mpv 播放器。")
-                logger.error(f"诊断: {diag_msg}")
+            has_diag = True
         elif winerror == 193:
             # ERROR_BAD_EXE_FORMAT: 文件存在但损坏或架构不匹配
             # onefile 模式下 112MB 的 libmpv-2.dll 解压不完整是最可能的原因
             diag_msg = ("libmpv加载失败：DLL 文件可能损坏（onefile 解压不完整）或架构不匹配。"
                         "建议重新下载程序，或从 shinchiro/mpv-winbuild-cmake releases 下载 libmpv-2.dll 放到程序同目录。")
-            logger.error(f"诊断: {diag_msg}")
+            has_diag = True
         elif winerror == 5:
             diag_msg = "libmpv加载失败：访问被拒绝，可能是杀毒软件拦截。请将程序加入白名单。"
-            logger.error(f"诊断: {diag_msg}")
+            has_diag = True
         else:
             cause = getattr(last_error, '__cause__', None) if last_error else None
             cause_str = str(cause) if cause else str(last_error)
             diag_msg = f"libmpv加载失败（winerror={winerror}）: {cause_str}"
+            has_diag = True
+
+    if summary_mode == _LOAD_FAILURE_FIRST:
+        logger.error(f"加载libmpv失败（所有候选路径均失败）: {last_error}")
+        if has_diag:
             logger.error(f"诊断: {diag_msg}")
+    elif summary_mode == _LOAD_FAILURE_REPEAT:
+        logger.warning(
+            f"libmpv加载失败（同一错误重复 {summary_repeat} 次，之后只累计计数）: {summary_kind}")
+
     _last_load_error = diag_msg
     _mpv_loaded = False
     return False
