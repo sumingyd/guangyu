@@ -811,7 +811,9 @@ viewModel.mpv.setMute(savedMute)
                                         Modifier
                                     }
                                 )
-                                .background(Color.Black)
+                            // 不要在这层加 background：窗口一旦被判定为不透明，
+                            // SurfaceView（视频层）会被 SurfaceFlinger 整层裁掉，
+                            // 表现就是只有声音没有画面。黑底交给 SurfaceView 自己。
                         ) {
                             primaryPlayer(surfaceResetToken)
                             // 竖屏视频覆盖层：单击切换控制层 + 双击全屏 + 上下滑动换台

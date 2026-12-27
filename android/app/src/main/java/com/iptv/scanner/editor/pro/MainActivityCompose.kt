@@ -201,6 +201,16 @@ class MainActivityCompose : ComponentActivity() {
         return true
     }
 
+    /**
+     * 窗口底色 Drawable：全程复用同一个实例。
+     *
+     * 每次重组都 `ColorDrawable(...)` + `setBackgroundDrawable(...)` 会反复触发窗口
+     * relayout，窗口层可能被标成不透明，SurfaceView（视频层）会被整层裁掉。
+     */
+    private val windowBgDrawable = android.graphics.drawable.ColorDrawable(
+        android.graphics.Color.TRANSPARENT
+    )
+
     /** 按应用内 themeMode 直接指定窗口底色（不依赖 values-night 的系统暗色判定）。 */
     private fun applyWindowBackground(themeMode: String) {
         PaletteLoader.ensureLoaded(applicationContext)
@@ -278,11 +288,20 @@ class MainActivityCompose : ComponentActivity() {
                 // 窗口底色必须跟随「应用内主题模式」，不能只靠 values-night/styles.xml：
                 // 那份 windowBackground 由系统暗色开关决定，车机系统是深色时，应用内切浅色
                 // 后窗口底色仍是 #0A0A14，Compose 任何透出的区域（启动屏、边到边、过渡帧）都是黑的。
-                val windowBg = MaterialTheme.colorScheme.background
+                //
+                // 只在底色真正变化时设一次，并复用同一个 Drawable：放在 SideEffect 里
+                // 每次重组都 new 一个再 set，等于持续改窗口底色、反复触发窗口 relayout，
+                // 窗口层可能被标成不透明，SurfaceView（视频层）被整层裁掉 → 只有声音没画面。
+                val windowBg = MaterialTheme.colorScheme.background.toArgb()
+                androidx.compose.runtime.LaunchedEffect(windowBg) {
+                    if (windowBgDrawable.color != windowBg) {
+                        windowBgDrawable.setColor(windowBg)
+                        // PhoneWindow 对同一个 Drawable 实例会提前 return，先清再设强制重新应用
+                        window.setBackgroundDrawable(null)
+                        window.setBackgroundDrawable(windowBgDrawable)
+                    }
+                }
                 androidx.compose.runtime.SideEffect {
-                    window.setBackgroundDrawable(
-                        android.graphics.drawable.ColorDrawable(windowBg.toArgb())
-                    )
                     androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
                         isAppearanceLightStatusBars = !darkTheme
                         isAppearanceLightNavigationBars = !darkTheme

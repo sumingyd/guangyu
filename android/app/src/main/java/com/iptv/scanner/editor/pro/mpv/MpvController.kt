@@ -170,8 +170,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     private var ladderTerminalUsed = false
 
     /**
-     * vo=gpu 黑帧兜底：PixelCopy 抓 SurfaceView 实际像素，连续 3s 纯黑才切换。
-     * 只对 vo=gpu 生效，每次会话最多切换一次。
+     * 黑帧兜底：PixelCopy 抓 SurfaceView 实际像素，连续 3s 纯黑才切换。
+     * 覆盖 vo=gpu（→ gpu-dumb-mode）与 vo=gpu-next（→ 原地重挂渲染面），每次会话最多切一次。
      */
     private val gpuBlackWatchdog = GpuBlackWatchdog(object : GpuBlackWatchdog.Host {
         override fun surfaceView(): SurfaceView? = mpvView?.asView() as? SurfaceView
@@ -208,6 +208,24 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 true
             } catch (e: Throwable) {
                 Log.e(TAG, "gpu-black: apply gpu-next failed", e)
+                false
+            }
+        }
+
+        override fun reattachCurrentVo(): Boolean {
+            return try {
+                val view = mpvView ?: return false
+                val vo = _actualVo.value.ifEmpty { _voCache }
+                if (vo.isEmpty() || vo == "null") return false
+                // 重挂：vo=null → detach → attach → 尺寸 → force-window/vo，全程在 mpv-io 上串行
+                view.reattachSurfaceWithVo(vo)
+                // 只换了 VO/窗口、解码链没重建：重载一次让新 VO 拿到帧
+                val path = try { MPVLib.getPropertyString("path") } catch (_: Throwable) { null }
+                if (!path.isNullOrEmpty()) playFile(path)
+                Log.i(TAG, "gpu-black: reattached vo=$vo + reload path=$path")
+                true
+            } catch (e: Throwable) {
+                Log.e(TAG, "gpu-black: reattachCurrentVo failed", e)
                 false
             }
         }

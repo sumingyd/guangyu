@@ -27,9 +27,11 @@ import `is`.xyz.mpv.MPVLib
  * - 连续 3 次采样确认有画面则本路停止采样，避免长时间空转。
  *
  * 动作（每次会话只做一次，不来回切）：
- * 1. vo=gpu + gpu-dumb-mode=yes（实测该组合能让这台机器恢复画面）；
- * 2. 仍黑或组合不可用 → vo=gpu-next；
- * 3. 每次切换后重新用像素校验，成功/失败都落日志。
+ * 1. vo=gpu-next：先原地重挂渲染面（detach → attach → vo=null → vo=gpu-next + 重载），
+ *    这条路径能修好「VO 建在旧窗口/旧尺寸上」导致的纯黑；
+ * 2. vo=gpu → vo=gpu + gpu-dumb-mode=yes（实测该组合能让这台机器恢复画面）；
+ * 3. 仍黑或组合不可用 → vo=gpu-next（或再退 gpu + dumb mode）；
+ * 4. 每次切换后重新用像素校验，成功/失败都落日志。
  */
 internal class GpuBlackWatchdog(private val host: Host) {
 
@@ -41,6 +43,9 @@ internal class GpuBlackWatchdog(private val host: Host) {
 
         /** 退回 vo=gpu-next；返回是否已发起 */
         fun applyGpuNext(): Boolean
+
+        /** 原地重挂当前 vo 的渲染面（detach → attach → vo=null → vo）并重载；返回是否已发起 */
+        fun reattachCurrentVo(): Boolean
 
         /** 设备/会话是否允许运行（arm32 电视运行中切 vo 会退出进程，不启用） */
         fun canRun(): Boolean
@@ -70,6 +75,9 @@ internal class GpuBlackWatchdog(private val host: Host) {
     private var verifyBlackStreak = 0
     private var verifyDeadline = 0L
 
+    /** 启动时的实际 vo（gpu / gpu-next），采样与动作都按它分支 */
+    private var startVo = "gpu"
+
     fun start() {
         if (doneThisSession) return
         if (!host.canRun()) {
@@ -77,12 +85,13 @@ internal class GpuBlackWatchdog(private val host: Host) {
             return
         }
         val vo = readString("vo")
-        if (vo != null && vo != "gpu") {
-            log("skip: vo=$vo (only vo=gpu)")
+        if (vo != null && vo != "gpu" && vo != "gpu-next") {
+            log("skip: vo=$vo (only vo=gpu / vo=gpu-next)")
             return
         }
         cancelInternal()
         token++
+        startVo = vo ?: "gpu"
         phase = Phase.SETTLE
         blackStreak = 0
         healthyStreak = 0
@@ -90,13 +99,13 @@ internal class GpuBlackWatchdog(private val host: Host) {
         lastPos = Double.NaN
         lastSkipReason = null
         val myToken = token
-        log("start: vo=$vo, settle=${SETTLE_MS}ms before sampling")
+        log("start: vo=$startVo, settle=${SETTLE_MS}ms before sampling")
         handler.postDelayed({
             if (myToken != token) return@postDelayed
-            // 稳定期后再读一次实际 vo：只对 gpu 生效
+            // 稳定期后再读一次实际 vo：只对启动时那条 VO 生效
             val now = readString("vo")
-            if (now != "gpu") {
-                log("stop: vo=$now (only vo=gpu)")
+            if (now != startVo) {
+                log("stop: vo=$now (launched with $startVo)")
                 phase = Phase.IDLE
                 return@postDelayed
             }
@@ -132,7 +141,7 @@ internal class GpuBlackWatchdog(private val host: Host) {
             skipAndReschedule(myToken, verify, "not playing (pause/cache/eof/seek/idle/no-progress)")
             return
         }
-        if (!verify && readString("vo") != "gpu") {
+        if (!verify && readString("vo") != startVo) {
             log("stop: vo changed to ${readString("vo")} during sampling")
             phase = Phase.IDLE
             return
@@ -212,7 +221,7 @@ internal class GpuBlackWatchdog(private val host: Host) {
         lastSkipReason = null
         sampleCount++
         log(
-            "sample=$sampleCount vo=gpu black=$isBlack nonblack=${pct(stats.nonBlack)} " +
+            "sample=$sampleCount vo=$startVo black=$isBlack nonblack=${pct(stats.nonBlack)} " +
                 "meanLuma=${fmt(stats.meanLuma)} colorful=${pct(stats.colorful)} pos=${fmt(pos)} " +
                 "streak=$blackStreak/$BLACK_STREAK"
         )
@@ -243,11 +252,27 @@ internal class GpuBlackWatchdog(private val host: Host) {
         doneThisSession = true
         phase = Phase.VERIFY
         sampleCount = 0
+        // gpu-next 没有 dumb-mode：先原地重挂渲染面（修「VO 建在旧窗口/旧尺寸上」的纯黑），
+        // gpu 仍走原来验证过的 dumb-mode 组合。
+        val action = if (startVo == "gpu-next") "reattach-vo" else "gpu-dumb-mode"
         log(
-            "TRIGGER: vo=gpu black=${blackStreak}/${BLACK_STREAK} " +
+            "TRIGGER: vo=$startVo black=${blackStreak}/${BLACK_STREAK} " +
                 "(nonblack=${pct(stats.nonBlack)}<5%, meanLuma=${fmt(stats.meanLuma)}<12, " +
-                "colorful=${pct(stats.colorful)}<2%) -> action=gpu-dumb-mode"
+                "colorful=${pct(stats.colorful)}<2%) -> action=$action"
         )
+        if (startVo == "gpu-next") {
+            val applied = try { host.reattachCurrentVo() } catch (e: Throwable) {
+                log("reattachCurrentVo failed: ${e.message}")
+                false
+            }
+            if (!applied) {
+                log("reattach unavailable, fallback to gpu + dumb-mode")
+                switchToGpuDumbMode(myToken)
+                return
+            }
+            beginVerify(myToken, "reattach-vo")
+            return
+        }
         val applied = try { host.applyGpuDumbMode() } catch (e: Throwable) {
             log("applyGpuDumbMode failed: ${e.message}")
             false
@@ -273,13 +298,34 @@ internal class GpuBlackWatchdog(private val host: Host) {
     }
 
     private fun failVerify(myToken: Int) {
-        if (verifyAction == "gpu-dumb-mode") {
-            log("verify FAILED: still black after gpu-dumb-mode")
-            switchToGpuNext(myToken)
-        } else {
-            log("verify FAILED: still black after $verifyAction, no more fallback")
-            finish()
+        when (verifyAction) {
+            "gpu-dumb-mode" -> {
+                log("verify FAILED: still black after gpu-dumb-mode")
+                switchToGpuNext(myToken)
+            }
+            "reattach-vo" -> {
+                log("verify FAILED: still black after reattach-vo")
+                switchToGpuDumbMode(myToken)
+            }
+            else -> {
+                log("verify FAILED: still black after $verifyAction, no more fallback")
+                finish()
+            }
         }
+    }
+
+    /** 退到 vo=gpu + gpu-dumb-mode=yes（这台 Mali 机器上实测能恢复画面的组合） */
+    private fun switchToGpuDumbMode(myToken: Int) {
+        val applied = try { host.applyGpuDumbMode() } catch (e: Throwable) {
+            log("applyGpuDumbMode failed: ${e.message}")
+            false
+        }
+        if (!applied) {
+            log("gpu-dumb-mode unavailable, give up")
+            finish()
+            return
+        }
+        beginVerify(myToken, "gpu-dumb-mode")
     }
 
     private fun switchToGpuNext(myToken: Int) {

@@ -414,7 +414,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
 
     override fun destroy() {
         stopSurfaceNudge()
-        cancelSurfaceReloadProbe()
+        cancelSurfaceProbes()
         holder.removeCallback(this)
         if (myGeneration != instanceState.activeGeneration) {
             Log.i(TAG, "destroy: skipped (myGen=$myGeneration, activeGen=$instanceState.activeGeneration)")
@@ -473,6 +473,12 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
 
     /** Surface 重建后的补帧探测任务（窗口内帧号不前进才重载一次），主线程 Handler */
     private var surfaceReloadProbe: Runnable? = null
+
+    /** attachSurface 失败后的一次补绑任务（主线程 Handler，400ms 后重试） */
+    private var bindRetry: Runnable? = null
+
+    /** bind 成功后 800ms 的「VO 已建但渲染面不在屏幕上」诊断任务 */
+    private var voVisibilityProbe: Runnable? = null
 
     @Volatile
     private var myGeneration: Int = 0
@@ -587,7 +593,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         instanceState.savedPlaybackPath = null
         filePath = null
         // 新地址进来：上一颗 Surface 的补帧探测不能再用旧 path 重载
-        cancelSurfaceReloadProbe()
+        cancelSurfaceProbes()
         // 确保 mpv 核心存活：如果核心已 shutdown，先重新创建
         if (!ensureInstanceAlive()) {
             Log.e(TAG, "playFile: mpv instance not alive, cannot play")
@@ -699,7 +705,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
     }
 
     override fun stop() {
-        cancelSurfaceReloadProbe()
+        cancelSurfaceProbes()
         delegate.stop()
     }
 
@@ -748,10 +754,19 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             myGeneration.toLong(),
             { instanceState.activeGeneration.toLong() }
         ) {
-            // 按核心当前 Surface 身份校验：旧 View 的尺寸回调不能写进新 View 的会话
+            // 按核心当前 Surface 身份校验：旧 View 的尺寸回调不能写进新 View 的会话。
+            // 但「VO 仍待建」时不能直接放弃：bind 可能因 Surface 失效被跳过、
+            // coreSurface 还停在旧值，此时这条 surfaceChanged 是建 VO 的唯一机会。
             if (coreSurface !== surface) {
-                Log.i(TAG, "surfaceChanged: 核心当前 Surface 已更换，跳过尺寸写入($size)")
-                return@submit
+                if (!pendingVoUntilSize) {
+                    Log.i(TAG, "surfaceChanged: 核心当前 Surface 已更换，跳过尺寸写入($size)")
+                    return@submit
+                }
+                Log.w(TAG, "surfaceChanged: 核心 Surface 身份不匹配但 VO 仍待建，按当前 Surface 补 bind($size)")
+                if (!attachSurfaceOnIo(surface, "surfaceChanged-rebind")) {
+                    pendingVoUntilSize = false
+                    return@submit
+                }
             }
             MPVLib.setPropertyString("android-surface-size", size)
             // pendingVoUntilSize 在 mpv-io 上读：此时 surfaceCreated 的 bind 任务
@@ -761,6 +776,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
                 Log.i(TAG, "surfaceChanged: 尺寸就绪($size)，现在建立 VO")
                 createVoNow(size)
                 loadPendingPathAfterSurface()
+                scheduleVoVisibilityDiagnostic("surfaceChanged/size=$size")
             }
         }
     }
@@ -775,51 +791,157 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
      * 时被 CheckJNI 判成 use of deleted global → SIGABRT。放同一条串行队列后，
      * detach（先 vo=null）与 attach（成功后才写 vo）不会互相交错。
      */
-    private fun enqueueBindSurface(surface: android.view.Surface, size: String?, reason: String) {
+    private fun enqueueBindSurface(
+        surface: android.view.Surface,
+        size: String?,
+        reason: String,
+        allowRetry: Boolean = true,
+    ) {
         MpvIo.submit(
             "view-bind-surface",
             myGeneration.toLong(),
             { instanceState.activeGeneration.toLong() }
         ) {
-            if (!surface.isValid) {
-                Log.w(TAG, "bindSurface($reason): Surface 已失效，跳过 attach")
-                return@submit
-            }
-            val attached = try {
-                // 与延迟 detach 共用 coreSurfaceLock：保证「attach + coreSurface 记账」
-                // 是原子步骤
-                synchronized(coreSurfaceLock) {
-                    MPVLib.attachSurface(surface)
-                    coreSurface = surface
-                    surfaceAttached = true
-                }
-                true
-            } catch (e: Throwable) {
-                Log.e(TAG, "bindSurface($reason): attachSurface FAILED", e)
-                TraceLog.error("render", "Surface 绑定失败（只有声音没画面的常见原因）: ${e.javaClass.simpleName}: ${e.message}")
-                false
-            }
+            bindSurfaceOnIo(surface, size, reason, allowRetry)
+        }
+    }
+
+    /**
+     * mpv-io 上的实际绑定动作（attach → 尺寸 → VO → 恢复播放）。
+     *
+     * attach 失败不再「短路后无人负责」：失败时复位 pendingVoUntilSize 并在主线程
+     * 400ms 后拿当前 holder.surface 再绑一次（代次门控仍在 submit 里），
+     * 两次都失败才落错误日志。
+     */
+    private fun bindSurfaceOnIo(
+        surface: android.view.Surface,
+        size: String?,
+        reason: String,
+        allowRetry: Boolean,
+    ) {
+        if (!surface.isValid) {
+            Log.w(TAG, "bindSurface($reason): Surface 已失效，跳过 attach")
+            pendingVoUntilSize = false
+            return
+        }
+        if (!attachSurfaceOnIo(surface, reason)) {
             // attach 失败必须短路：mpv 侧没有有效窗口时继续写尺寸/vo，会让 vo 线程
             // 拿上一颗已被删除的 Surface 引用重建 VO（CheckJNI 直接 abort）。
-            if (!attached) return@submit
+            // 但「短路」不能等于「永远不补」：延迟一次重试，仍失败才放弃。
+            pendingVoUntilSize = false
+            if (allowRetry) scheduleBindRetry(reason) else {
+                TraceLog.error("render", "Surface 绑定重试仍失败（只有声音没画面的原因之一）: $reason")
+            }
+            return
+        }
 
-            // 关键顺序：android-surface-size 必须先于 VO 建立写入。
-            //
-            // 旧实现是 vo=null → force-window=yes → vo=voInUse，而尺寸要等后面的
-            // surfaceChanged 才写入。VO 因此在“尺寸未知（0x0）”的窗口上完成初始化，
-            // 部分 GPU/驱动此后不会重连 BufferQueue，表现为只有声音没有画面；
-            // 只有再完整重建一次 VO（用户切一次 VO / 旋转）才恢复。
-            //
-            // 现在：有尺寸就“先写尺寸再建 VO”；拿不到尺寸就完全推迟到 surfaceChanged。
-            if (size != null) {
-                MPVLib.setPropertyString("android-surface-size", size)
-                createVoNow(size)
-                loadPendingPathAfterSurface()
-            } else {
-                pendingVoUntilSize = true
-                Log.i(TAG, "bindSurface($reason): 尺寸未知，VO 延迟到 surfaceChanged 建立")
+        // 关键顺序：android-surface-size 必须先于 VO 建立写入。
+        //
+        // 旧实现是 vo=null → force-window=yes → vo=voInUse，而尺寸要等后面的
+        // surfaceChanged 才写入。VO 因此在“尺寸未知（0x0）”的窗口上完成初始化，
+        // 部分 GPU/驱动此后不会重连 BufferQueue，表现为只有声音没有画面；
+        // 只有再完整重建一次 VO（用户切一次 VO / 旋转）才恢复。
+        //
+        // 现在：有尺寸就“先写尺寸再建 VO”；拿不到尺寸就完全推迟到 surfaceChanged。
+        if (size != null) {
+            MPVLib.setPropertyString("android-surface-size", size)
+            createVoNow(size)
+            loadPendingPathAfterSurface()
+            scheduleVoVisibilityDiagnostic("$reason/size=$size")
+        } else {
+            pendingVoUntilSize = true
+            Log.i(TAG, "bindSurface($reason): 尺寸未知，VO 延迟到 surfaceChanged 建立")
+        }
+    }
+
+    /** 在 mpv-io 上 attach + 记账（与延迟 detach 共用锁，保证是原子步骤） */
+    private fun attachSurfaceOnIo(surface: android.view.Surface, reason: String): Boolean = try {
+        synchronized(coreSurfaceLock) {
+            MPVLib.attachSurface(surface)
+            coreSurface = surface
+            surfaceAttached = true
+        }
+        true
+    } catch (e: Throwable) {
+        Log.e(TAG, "bindSurface($reason): attachSurface FAILED", e)
+        TraceLog.error(
+            "render",
+            "Surface 绑定失败（只有声音没画面的常见原因）: ${e.javaClass.simpleName}: ${e.message}"
+        )
+        false
+    }
+
+    /**
+     * attach 失败后的一次补绑：主线程取当前 Surface 快照（holder 只能在主线程读），
+     * 再投回 mpv-io。代次门控在 enqueueBindSurface 的 submit 里。
+     */
+    private fun scheduleBindRetry(reason: String) {
+        bindRetry?.let { nudgeHandler.removeCallbacks(it) }
+        val gen = myGeneration
+        val retry = Runnable {
+            bindRetry = null
+            if (gen != myGeneration) return@Runnable
+            if (!isSurfaceValid) {
+                Log.w(TAG, "bindRetry($reason): Surface 已不可用，放弃重试")
+                return@Runnable
+            }
+            val surface = holder.surface ?: return@Runnable
+            Log.i(TAG, "bindRetry($reason): ${BIND_RETRY_DELAY_MS}ms 后重新 attachSurface")
+            enqueueBindSurface(surface, surfaceSizeString(holder), "$reason-retry", allowRetry = false)
+        }
+        bindRetry = retry
+        nudgeHandler.postDelayed(retry, BIND_RETRY_DELAY_MS)
+    }
+
+    /**
+     * VO 已建立但渲染面不在屏幕上（被上层窗口遮挡 / 整层被裁掉）的现场诊断。
+     *
+     * mpv 侧 vo-configured=true、帧号也在前进，唯独 View 不可见时，
+     * 屏幕上就是「只有声音没有画面」。这类现场过去只能靠 dumpsys SurfaceFlinger 才能看出来，
+     * 因此在这里把两侧证据同时落到 app.log。
+     */
+    private fun scheduleVoVisibilityDiagnostic(reason: String) {
+        voVisibilityProbe?.let { nudgeHandler.removeCallbacks(it) }
+        val gen = myGeneration
+        val probe = Runnable {
+            voVisibilityProbe = null
+            if (gen != myGeneration) return@Runnable
+            val attached = isAttachedToWindow
+            val shown = isShown
+            val rect = android.graphics.Rect()
+            val hasRect = getGlobalVisibleRect(rect) && rect.width() > 0 && rect.height() > 0
+            MpvIo.submit(
+                "view-vo-visibility",
+                gen.toLong(),
+                { instanceState.activeGeneration.toLong() }
+            ) {
+                val configured = try {
+                    MPVLib.getPropertyBoolean("vo-configured")
+                } catch (_: Throwable) {
+                    null
+                }
+                val vo = try { MPVLib.getPropertyString("vo") } catch (_: Throwable) { null }
+                val frames = try {
+                    MPVLib.getPropertyInt("estimated-frame-number")
+                } catch (_: Throwable) {
+                    null
+                }
+                val detail = "vo-configured=$configured vo=$vo attached=$attached shown=$shown " +
+                    "visibleRect=${if (hasRect) rect.flattenToString() else "none"} " +
+                    "frames=$frames gen=$gen reason=$reason"
+                if (configured == true && (!shown || !hasRect)) {
+                    Log.w(TAG, "VO 可见性异常: $detail")
+                    TraceLog.error(
+                        "render",
+                        "VO 已建立但渲染面不在屏幕上（只有声音没画面的典型现场）: $detail"
+                    )
+                } else {
+                    Log.i(TAG, "VO 可见性正常: $detail")
+                }
             }
         }
+        voVisibilityProbe = probe
+        nudgeHandler.postDelayed(probe, VO_VISIBILITY_PROBE_MS)
     }
 
     /** 当前 Surface 的有效尺寸；拿不到返回 null（0x0 视为无效） */
@@ -954,6 +1076,15 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         surfaceReloadProbe = null
     }
 
+    /** 取消这颗 Surface 上所有未执行的探测/重试任务（销毁、换台、停止、Surface 失效时） */
+    private fun cancelSurfaceProbes() {
+        cancelSurfaceReloadProbe()
+        bindRetry?.let { nudgeHandler.removeCallbacks(it) }
+        bindRetry = null
+        voVisibilityProbe?.let { nudgeHandler.removeCallbacks(it) }
+        voVisibilityProbe = null
+    }
+
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         if (!instanceState.nativeInstanceAlive) {
             Log.i(TAG, "surfaceDestroyed: native instance not active, skipping")
@@ -965,7 +1096,7 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
         // 防止 surfaceCreated 重新 loadfile 触发的 END_FILE 事件误报断流
         onSurfaceAboutToDestroy?.invoke()
         // 这颗 Surface 的补帧探测作废：新的 surfaceCreated 会重新安排
-        cancelSurfaceReloadProbe()
+        cancelSurfaceProbes()
         pendingVoUntilSize = false
         Log.i(TAG, "surfaceDestroyed: detaching surface")
         if (!surfaceAttached) return
@@ -1021,6 +1152,12 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
          * （帧号不前进）才补一次 loadfile；正常路径靠 VO 重建接管下一帧，不重载。
          */
         private const val SURFACE_RELOAD_PROBE_MS = 550L
+
+        /** attachSurface 失败后的补绑延迟：留一帧以上给旧 Surface 引用彻底失效 */
+        private const val BIND_RETRY_DELAY_MS = 400L
+
+        /** bind 成功后多久采一次「VO 已建但渲染面不可见」的诊断 */
+        private const val VO_VISIBILITY_PROBE_MS = 800L
 
         /**
          * 本会话已判定 vo=gpu 黑帧（PixelCopy 判据），之后重建的 gpu VO 都带
