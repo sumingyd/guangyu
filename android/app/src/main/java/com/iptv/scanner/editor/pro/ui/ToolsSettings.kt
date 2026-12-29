@@ -228,6 +228,11 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CompareArrows
@@ -1513,6 +1518,11 @@ internal fun PortraitToolsScreen(
     // 横屏（TV/平板）首页：面板入口走右侧详情路由（master-detail），竖屏走弹窗
     val isLandscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
         android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    // 播放工具已平铺到本页，行的文案/可用性跟着播放态走（与播放工具面板一致）：
+    // 暂停/继续按当前暂停态切换，截图在直写 Surface 时置灰，退出回看仅在回看/时移时出现
+    val paused by viewModel.mpv.paused.collectAsState()
+    val showExitCatchup by viewModel.showExitCatchup.collectAsState()
+    val surfaceDirect = viewModel.actualVo.collectAsState().value == "mediacodec_embed"
 
     // 底栏 TAB 的 UP 落点：源管理搬走后，工具页首项是「频道工具」的第一行
     val entryFocus = remember { FocusRequester() }
@@ -1575,11 +1585,65 @@ internal fun PortraitToolsScreen(
             }
         }
 
-        // 播放工具（截图/切片/EPG时间轴/搜索/提醒等，播放时也可从控制浮层进入）
+        // 播放工具（原「播放工具面板」二级页的条目直接平铺；播放时仍可从控制浮层进入面板）
         AptvSectionHeader(stringResource(R.string.aptv_group_player_tools))
         AptvGroupCard {
-            AptvRow(Icons.Default.Tune, stringResource(R.string.aptv_player_tools), stringResource(R.string.aptv_player_tools_desc)) {
-                splitDetailOrToggle(isLandscape, viewModel.playerToolsOpen, { PlayerToolsPanel(viewModel = viewModel) }) { viewModel.togglePlayerToolsPanel() }
+            // —— 播放控制：对应面板里「暂停/继续、停止、返回分屏、频道信息、退出回看」——
+            AptvRow(
+                if (paused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                if (paused) "继续播放" else "暂停播放",
+                subtitle = "播放 / 暂停当前频道"
+            ) {
+                viewModel.mpv.setPause(!paused)
+            }
+            AptvRow(Icons.Default.Stop, "停止播放", subtitle = "停止当前播放") {
+                viewModel.stopPlay()
+            }
+            AptvRow(Icons.Default.FullscreenExit, "返回分屏", subtitle = "左视频 + 右面板") {
+                // 面板里是「关面板 + 进分屏」；平铺后没有面板可关，只做进分屏
+                viewModel.setLandscapeSplitMode(true)
+            }
+            AptvRow(Icons.Default.Info, "频道信息", subtitle = "当前频道详情") {
+                viewModel.toggleChannelInfo()
+            }
+            if (showExitCatchup) {
+                AptvRow(Icons.AutoMirrored.Filled.Backspace, "退出回看/时移", subtitle = "恢复直播") {
+                    viewModel.exitCatchup()
+                }
+            }
+            // —— 各工具面板：点击行为与二级页一致（横屏压右侧详情，竖屏弹窗）——
+            AptvRow(
+                Icons.Default.CameraAlt,
+                stringResource(R.string.tools_screenshot),
+                subtitle = if (surfaceDirect) "直写 Surface 播放中不可用，切回 GPU 后恢复"
+                else stringResource(R.string.tools_screenshot_desc),
+                disabled = surfaceDirect
+            ) {
+                splitDetailOrToggle(isLandscape, viewModel.screenshotPanelOpen, { ScreenshotPanel(viewModel = viewModel) }) { viewModel.toggleScreenshotPanel() }
+            }
+            AptvRow(Icons.Default.Movie, stringResource(R.string.tools_clip_export), subtitle = stringResource(R.string.tools_clip_export_desc)) {
+                splitDetailOrToggle(isLandscape, viewModel.clipExportPanelOpen, { ClipExportPanel(viewModel) }) { viewModel.toggleClipExportPanel() }
+            }
+            AptvRow(Icons.Default.CalendarMonth, stringResource(R.string.tools_epg_timeline), subtitle = stringResource(R.string.tools_epg_timeline_desc)) {
+                splitDetailOrToggle(isLandscape, viewModel.epgTimelineOpen, { EpgTimelinePanel(viewModel = viewModel) }) { viewModel.toggleEpgTimelinePanel() }
+            }
+            AptvRow(Icons.Default.Search, stringResource(R.string.tools_global_search), subtitle = stringResource(R.string.tools_global_search_desc)) {
+                splitDetailOrToggle(isLandscape, viewModel.searchPanelOpen, { SearchPanel(viewModel) }) { viewModel.toggleSearchPanel() }
+            }
+            AptvRow(Icons.Default.Notifications, stringResource(R.string.tools_reminder), subtitle = stringResource(R.string.tools_reminder_desc)) {
+                splitDetailOrToggle(isLandscape, viewModel.reminderPanelOpen, { ReminderPanel(viewModel) }) { viewModel.toggleReminderPanel() }
+            }
+            AptvRow(Icons.Default.History, stringResource(R.string.tools_resume), subtitle = stringResource(R.string.tools_resume_desc)) {
+                splitDetailOrToggle(isLandscape, viewModel.resumePanelOpen, { ResumePanel(viewModel) }) { viewModel.toggleResumePanel() }
+            }
+            AptvRow(Icons.Default.Bookmark, stringResource(R.string.tools_bookmark), subtitle = stringResource(R.string.tools_bookmark_desc)) {
+                splitDetailOrToggle(isLandscape, viewModel.bookmarkPanelOpen, { BookmarkPanel(viewModel) }) { viewModel.toggleBookmarkPanel() }
+            }
+            AptvRow(Icons.Default.Analytics, stringResource(R.string.tools_audio_visualizer), subtitle = stringResource(R.string.tools_audio_visualizer_desc)) {
+                splitDetailOrToggle(isLandscape, viewModel.audioVisualizerOpen, { AudioVisualizerPanel(viewModel) }) { viewModel.toggleAudioVisualizer() }
+            }
+            AptvRow(Icons.Default.Subtitles, stringResource(R.string.tools_lyrics), subtitle = stringResource(R.string.tools_lyrics_desc)) {
+                splitDetailOrToggle(isLandscape, viewModel.lyricsOpen, { LyricsPanel(viewModel = viewModel) }) { viewModel.toggleLyricsPanel() }
             }
         }
     }
