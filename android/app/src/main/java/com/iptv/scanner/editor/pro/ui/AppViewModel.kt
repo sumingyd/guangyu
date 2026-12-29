@@ -602,6 +602,12 @@ internal val taskProgress: StateFlow<TaskProgress?> = _taskProgress.asStateFlow(
 /** 当前占用进度条的任务标识，见 [publishTaskProgress] */
 internal var taskProgressOwner: Any? = null
 
+/** 进度条静默看门狗：任务卡死时兜底收起，见 [publishTaskProgress] */
+internal var taskProgressStallJob: Job? = null
+
+/** 最近一次进度更新时刻（elapsedRealtime），静默看门狗据此判定任务是否已卡死 */
+internal var taskProgressUpdatedAt: Long = 0L
+
 /** 预览图批量任务的进度条 owner（关闭预览图/取消时用它收掉底部条） */
 internal var thumbnailTaskOwner: Any? = null
 

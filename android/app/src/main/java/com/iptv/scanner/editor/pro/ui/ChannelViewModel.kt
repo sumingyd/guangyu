@@ -55,6 +55,7 @@ import com.iptv.scanner.editor.pro.data.SpeedConfig
 import com.iptv.scanner.editor.pro.player.PlayerCapabilities
 import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.player.ProgressHelper
+import com.iptv.scanner.editor.pro.player.probe.ProbeOutcome
 import com.iptv.scanner.editor.pro.player.probe.StreamProbeResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1538,6 +1539,19 @@ private fun AppViewModel.startThumbnailGeneration(
             dir.mkdirs()
             ThumbnailStore.load(dir)
         }
+        // 索引自愈：标记成功、但文件其实不存在的条目必须清掉。
+        // 旧版本在「有媒体轨但没解出帧」时写的是 outcome=ok、rev=0（文件从未生成），
+        // 结果 shouldProbe 认为这条已完成、列表还拿到一个打不开的路径：
+        // 既不出图，也永远不会重新探测——这正是「大量频道一直空白」的根源之一。
+        val lostFiles = index.entries
+            .filter { it.value.isOk && !ThumbnailStore.fileFor(dir, it.value.md5, it.value.rev).exists() }
+            .map { it.key }
+            .toSet()
+        if (lostFiles.isNotEmpty()) {
+            lostFiles.forEach { index.remove(it) }
+            _thumbnailPaths.value = _thumbnailPaths.value - lostFiles
+            TraceLog.warn("thumb", "索引自愈：${lostFiles.size} 条成功记录的文件已丢失，重新排队")
+        }
         // index 里已经可用的图先回填，避免重复探测（上次启动留下的）
         val cached = index.entries
             .filter { it.value.isOk }
@@ -1547,20 +1561,26 @@ private fun AppViewModel.startThumbnailGeneration(
         if (cached.isNotEmpty()) {
             _thumbnailPaths.value = _thumbnailPaths.value + cached
         }
+        // 本次要补的清单 = 调用方算出的缺失 + 刚被清掉索引的那些
+        val pending = if (lostFiles.isEmpty()) {
+            missing
+        } else {
+            (missing + channelsToGen.filter { it.url in lostFiles }).distinctBy { it.url }
+        }
         val now = System.currentTimeMillis()
         // 退避期内的失败条目本次不再探测（死链不反复重扫），但仍计入进度
-        val skipped = missing.count { !ThumbnailStore.shouldProbe(index[it.url], now) }
+        val skipped = pending.count { !ThumbnailStore.shouldProbe(index[it.url], now) }
         var done = skipped
-        _thumbnailGenProgress.value = Pair(done, missing.size)
+        _thumbnailGenProgress.value = Pair(done, pending.size)
         // 底部进度条：预览图批量生成可能跑几十秒，OSD 在竖屏不渲染，只能用底部条反馈
         val progressOwner = Any().also { thumbnailTaskOwner = it }
         var taskFailed = false
-        publishTaskProgress(progressOwner, "正在获取预览图", done, missing.size)
+        publishTaskProgress(progressOwner, "正在获取预览图", done, pending.size)
         // 暂停日志里的 remaining 由这里提供，便于与恢复时的 remaining 逐次对齐
         val scanOwner = Any()
-        PlaybackScanGate.setRemainingProvider(scanOwner) { (missing.size - done).coerceAtLeast(0) }
+        PlaybackScanGate.setRemainingProvider(scanOwner) { (pending.size - done).coerceAtLeast(0) }
         try {
-            val todo = missing.filter { ch ->
+            val todo = pending.filter { ch ->
                 // 正在播放/起播的频道不另开连接：mpv 正在建 FCC 会话，再开一条会抢单播配额；
                 // 这一路的预览图由 captureChannelThumbnail（播放器抓帧）负责。
                 ch.url != currentPlaybackUrl && ThumbnailStore.shouldProbe(index[ch.url], now)
@@ -1568,6 +1588,8 @@ private fun AppViewModel.startThumbnailGeneration(
             forEachProbed(
                 items = todo,
                 urlOf = { it.url },
+                // 预览图是「要出结果」的任务：播放期间按降级并发继续跑，不整体挂起
+                respectPlaybackGate = false,
                 probe = { ch ->
                     probeQuietly(
                         url = ch.url,
@@ -1579,8 +1601,8 @@ private fun AppViewModel.startThumbnailGeneration(
                 handle = { ch, result -> applyProbeResult(app, dir, index, ch, result) },
                 onProgress = { progress, _ ->
                     done = skipped + progress
-                    _thumbnailGenProgress.value = Pair(done, missing.size)
-                    publishTaskProgress(progressOwner, "正在获取预览图", done, missing.size)
+                    _thumbnailGenProgress.value = Pair(done, pending.size)
+                    publishTaskProgress(progressOwner, "正在获取预览图", done, pending.size)
                     // 每 10 条落一次索引：进程被杀也不会丢掉已生成的图（写盘在 IO 线程）
                     if (progress % 10 == 0) {
                         withContext(Dispatchers.IO) { ThumbnailStore.save(dir, index) }
@@ -1605,7 +1627,7 @@ private fun AppViewModel.startThumbnailGeneration(
                     progressOwner,
                     "预览图获取失败",
                     done,
-                    missing.size,
+                    pending.size,
                     failed = true,
                     retry = TaskRetry.THUMBNAIL,
                 )
@@ -1613,7 +1635,7 @@ private fun AppViewModel.startThumbnailGeneration(
                 finishTaskProgress(progressOwner)
             }
             if (thumbnailTaskOwner === progressOwner) thumbnailTaskOwner = null
-            Log.i(AppViewModel.TAG, "generateMissingThumbnails: batch done, $done/${missing.size}")
+            Log.i(AppViewModel.TAG, "generateMissingThumbnails: batch done, $done/${pending.size}")
         }
     }
 }
@@ -1681,8 +1703,17 @@ private suspend fun AppViewModel.applyProbeResult(
             markThumbFailure(index, url, previous, "io_error")
         }
     } else {
-        // 区分连不上 / 连上但无媒体 / 有媒体但解不出帧：三种都会退避，但状态文案不同
-        markThumbFailure(index, url, previous, result.outcome.name.lowercase())
+        when {
+            // 被取消（播放会话抢占 / 批次收尾）：这条根本没跑完，不能算失败。
+            // 记成失败会白吃一次退避，下次要等 30s 才重试。
+            result.outcome == ProbeOutcome.CANCELLED -> Unit
+            // 有媒体轨但没解出帧：不能写成「成功」。之前这里落库的是 outcome=ok + rev=0，
+            // 而对应文件从未生成，于是 shouldProbe 判定「已完成」、列表拿到打不开的路径，
+            // 频道图永远是空白且再也不重试。这里单独记成 no_frame，进正常退避重试。
+            result.ok -> markThumbFailure(index, url, previous, "no_frame")
+            // 区分连不上 / 连上但无媒体 / 超时：三种都会退避，但状态文案不同
+            else -> markThumbFailure(index, url, previous, result.outcome.name.lowercase())
+        }
     }
 }
 
@@ -1692,6 +1723,8 @@ private fun markThumbFailure(
     previous: ThumbnailStore.Entry?,
     outcome: String,
 ) {
+    // 已有可用图的条目不做降级：探测只在缺图时发起，这里兜住并发/自愈的异常路径
+    if (previous?.isOk == true) return
     val attempts = (previous?.attempts ?: 0) + 1
     index[url] = ThumbnailStore.Entry(
         md5 = previous?.md5 ?: ThumbnailStore.md5(url),
@@ -1702,6 +1735,10 @@ private fun markThumbFailure(
         attempts = attempts,
         nextAt = System.currentTimeMillis() + ThumbnailStore.backoffMs(attempts),
     )
+    // 失败原因按类型合并成一条：现场能看出「大部分失败是哪一类」，又不会刷爆 app.log
+    if (attempts == 1) {
+        TraceLog.warnThrottled("thumb", "thumb-fail:$outcome", "预览图探测失败 reason=$outcome（同类型 60s 内合并）")
+    }
 }
 
 
@@ -1931,7 +1968,11 @@ internal fun AppViewModel.loadThumbnailPaths() {
                 for (url in urls) {
                     val entry = index[url] ?: continue
                     if (!entry.isOk) continue
-                    local[url] = ThumbnailStore.fileFor(dir, entry.md5, entry.rev).absolutePath
+                    // 索引说成功、文件却不在（旧版本「有媒体但没解出帧」会写成 ok/rev=0）：
+                    // 不能把这条路径交给列表，否则卡片永远是一张打不开的图
+                    val file = ThumbnailStore.fileFor(dir, entry.md5, entry.rev)
+                    if (!file.exists()) continue
+                    local[url] = file.absolutePath
                 }
                 local
             }

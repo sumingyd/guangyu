@@ -14,6 +14,7 @@ import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import com.iptv.scanner.editor.pro.ui.ScanCancelRegistry
 import com.iptv.scanner.editor.pro.ui.formatBitrateCompact
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -21,11 +22,48 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+/**
+ * 一次探针的可打断句柄。
+ *
+ * 把这条探针建出来的 `MediaExtractor` / `MediaCodec` / `MediaMetadataRetriever` 登记进来，
+ * 硬超时（[StreamProbe] 的 `execute`）或看门狗到点时在外部线程上统一释放，
+ * 让阻塞在原生调用里的那条连接尽快退出。
+ */
+private class ProbeAbort {
+
+    private val closers = CopyOnWriteArrayList<() -> Unit>()
+
+    /**
+     * 本次打断是不是「被外面叫停」（播放会话抢占 / 任务取消），而不是探针自己超时。
+     *
+     * 两者在结果上都是「连接被 release、原生调用抛异常」，但对调用方的含义完全不同：
+     * 叫停不该记成这条频道的失败（否则会白吃一次退避，下次还要等 30s 才重试）。
+     */
+    @Volatile
+    var aborted: Boolean = false
+        private set
+
+    fun onAbort(closer: () -> Unit) {
+        closers.add(closer)
+    }
+
+    /** 外部叫停：登记「这是取消」，再释放连接 */
+    fun cancel() {
+        aborted = true
+        abort()
+    }
+
+    fun abort() {
+        for (closer in closers) runCatching { closer() }
+    }
+}
 
 /**
  * 探针结论。关键是**把「连不上」和「连上但无媒体」分开**：
@@ -183,21 +221,38 @@ data class StreamProbeResult(
  *    直接采样成 ARGB，避免整帧 ARGB 分配；
  * 3. 个别设备/流上 `MediaCodec -> ImageReader` 组合会失败（configure 抛错或始终不出图），
  *    此时才回退 [MediaMetadataRetriever] 单独取帧——这是**失败路径**，正常路径不会多开连接；
- * 4. 全局并发上限 [ProbeRuntime.MAX_CONCURRENCY]（2），播放会话期间降级为只取元数据；
- * 5. WebP 编码不在这里做（位图交回调用方，编码必须在 IO 线程完成）。
+ * 4. 全局并发上限 [ProbeRuntime.IDLE_CONCURRENCY]（4），播放会话期间降到
+ *    [ProbeRuntime.PLAYBACK_CONCURRENCY]（1）并加间隔——降级而不是停止；
+ * 5. 取帧失败（解码没出图 / 连不上 / 没有媒体）时换一条新连接重试一次，
+ *    再把最终失败态交给调用方落库退避，避免死链每轮都重来；
+ * 6. WebP 编码不在这里做（位图交回调用方，编码必须在 IO 线程完成）。
  */
 object StreamProbe {
 
     private const val TAG = "probe"
     private const val DEFAULT_TIMEOUT_MS = 12_000L
-    private const val FRAME_WAIT_MS = 1_800L
+
+    /**
+     * 首帧等待窗口。
+     *
+     * 实测（Sony BRAVIA + 本地 FCC 代理，1920x1080 h264 直播 TS）：新建一条连接后
+     * 到解出第一帧要 1.6~4.7s（含 TS 头解析 + 等到最近一个 IDR）。原值 1800ms 只够
+     * 一条顺畅的连接，稍有抖动就整条探针「有媒体但没帧」，被当成失败退避掉。
+     */
+    private const val FRAME_WAIT_MS = 4_000L
     private const val LOOP_SLICE_US = 4_000
 
-    /** 全局并发闸门：探针 = 一条真实媒体连接，上限必须低（历史坑：并发抢 FCC 单播配额） */
-    private val permits = Semaphore(ProbeRuntime.MAX_CONCURRENCY)
+    /** 单条探针的硬时限在 [DEFAULT_TIMEOUT_MS] 之外的宽限（取帧 + MMR 兜底 + 收尾） */
+    private const val HARD_DEADLINE_GRACE_MS = 6_000L
 
-    /** 播放会话期间额外收紧到 1：降级而不是放开 */
-    private val playbackGate = Semaphore(1)
+    /** 失败重试一次之前的间隔：给 FCC 会话一点释放时间，立刻重连常打在同一个失败上 */
+    private const val RETRY_DELAY_MS = 250L
+
+    /** 全局并发闸门：探针 = 一条真实媒体连接，上限必须有限（历史坑：并发抢 FCC 单播配额） */
+    private val permits = Semaphore(ProbeRuntime.IDLE_CONCURRENCY)
+
+    /** 播放会话期间额外收紧到 1：降级而不是挂起 */
+    private val playbackGate = Semaphore(ProbeRuntime.PLAYBACK_CONCURRENCY)
 
     suspend fun probe(
         url: String,
@@ -211,13 +266,43 @@ object StreamProbe {
             return StreamProbeResult(url, ProbeOutcome.UNSUPPORTED, error = "空地址")
         }
         val degraded = ProbeRuntime.playbackActive
-        // 降级只作用于「取帧」；元数据探测仍然串行排队，不会因为播放而放开并发
+        // 降级只作用于「并发」；播放期间照样取帧，否则电视端永远补不齐预览图
         val grabFrame = wantFrame && ProbeRuntime.allowFrameGrab()
-        return permits.withPermit {
-            // 播放会话期间再串一层单槽：并发从 2 降到 1，不与播放器抢带宽
+        val first = permits.withPermit {
             if (degraded) playbackGate.withPermit { execute(url, maxEdge, grabFrame, timeoutMs, source, headers, degraded) }
             else execute(url, maxEdge, grabFrame, timeoutMs, source, headers, degraded)
         }
+        // 需要首帧却没拿到（或明确失败）：换一条新连接重试一次。
+        // 只重试一次、只重试取帧路径：批量扫描只要元数据，重试会把整批时间翻倍。
+        if (!needsRetry(first, grabFrame)) return first
+        TraceLog.warn(
+            TAG,
+            "首次探测没拿到首帧（outcome=${first.outcome}），换一条连接重试一次",
+            url
+        )
+        delay(RETRY_DELAY_MS)
+        val retryDegraded = ProbeRuntime.playbackActive
+        val second = permits.withPermit {
+            if (retryDegraded) {
+                playbackGate.withPermit { execute(url, maxEdge, grabFrame, timeoutMs, source, headers, retryDegraded) }
+            } else {
+                execute(url, maxEdge, grabFrame, timeoutMs, source, headers, retryDegraded)
+            }
+        }
+        // 重试仍无帧：保留第一次的元数据（第二次可能是纯连接失败），把帧失败如实带回
+        return when {
+            second.frame != null -> second
+            first.ok && !second.ok -> first
+            else -> second
+        }
+    }
+
+    /** 是否需要「换连接重试一次」：只有取帧路径需要，取消/不支持不重试 */
+    private fun needsRetry(result: StreamProbeResult, grabFrame: Boolean): Boolean {
+        if (!grabFrame) return false
+        if (result.outcome == ProbeOutcome.CANCELLED) return false
+        if (result.outcome == ProbeOutcome.UNSUPPORTED) return false
+        return result.frame == null
     }
 
     private suspend fun execute(
@@ -230,11 +315,34 @@ object StreamProbe {
         degraded: Boolean,
     ): StreamProbeResult = withContext(Dispatchers.IO) {
         val started = SystemClock.elapsedRealtime()
-        val raw = try {
-            runProbe(url, maxEdge, wantFrame, timeoutMs, source, headers)
-        } catch (t: Throwable) {
-            Log.w(TAG, "probe 异常 url=${TraceLog.redactUrl(url)}: ${t.javaClass.simpleName} ${t.message}")
-            StreamProbeResult(url, classify(t), error = t.toString())
+        // 单条探针的硬时限。runProbe 里的看门狗只能「尽力打断」（release 一条正阻塞在
+        // setDataSource 上的 extractor/MMR 并不保证调用会返回），而阻塞中的协程既收不到
+        // 取消、也不会自己退出：它会一直占着全局探针许可，把后面整批探针和进度条一起拖死
+        // （现场：底部条停在「正在读取频道信息 286/497」不再动）。
+        // 所以探针放到独立线程上跑，到点就不再等它，主动断开在跑连接后按超时返回，
+        // 许可一定归还给下一批。
+        val hardDeadlineMs = timeoutMs + HARD_DEADLINE_GRACE_MS
+        val abort = ProbeAbort()
+        val holder = AtomicReference<StreamProbeResult?>(null)
+        val worker = Thread({
+            holder.set(runProbeSafely(url, maxEdge, wantFrame, timeoutMs, source, headers, abort))
+        }, "probe-worker").apply {
+            isDaemon = true
+            start()
+        }
+        try {
+            worker.join(hardDeadlineMs)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        val raw = holder.get() ?: run {
+            TraceLog.warn(TAG, "探测硬超时 ${hardDeadlineMs}ms 未返回，放弃等待并归还许可", url)
+            abort.abort()
+            StreamProbeResult(
+                url = url,
+                outcome = ProbeOutcome.TIMEOUT,
+                error = "硬超时 ${hardDeadlineMs}ms",
+            )
         }
         val result = raw.copy(degraded = degraded)
         TraceLog.event(
@@ -244,10 +352,31 @@ object StreamProbe {
                 "audio=${result.audioCodec}/${result.sampleRate}/${result.audioChannels} " +
                 "connect=${result.connectMs}ms frame=${result.firstFrameMs}ms " +
                 "frameBitmap=${result.frame != null} degraded=$degraded " +
-                "总耗时=${SystemClock.elapsedRealtime() - started}ms",
+                "aborted=${abort.aborted} 总耗时=${SystemClock.elapsedRealtime() - started}ms",
             url
         )
-        result
+        // 被外部叫停（播放会话抢占 / 任务取消）：连接是被 release 掉的，抛出来的异常
+        // 与「真的连不上」长得一样，这里必须以取消为准，否则会白记一次失败退避。
+        if (abort.aborted && result.outcome != ProbeOutcome.CANCELLED) {
+            result.copy(outcome = ProbeOutcome.CANCELLED, error = "探针被取消（播放会话抢占/任务取消）")
+        } else {
+            result
+        }
+    }
+
+    private fun runProbeSafely(
+        url: String,
+        maxEdge: Int,
+        wantFrame: Boolean,
+        timeoutMs: Long,
+        source: String,
+        headers: Map<String, String>,
+        abort: ProbeAbort,
+    ): StreamProbeResult = try {
+        runProbe(url, maxEdge, wantFrame, timeoutMs, source, headers, abort)
+    } catch (t: Throwable) {
+        Log.w(TAG, "probe 异常 url=${TraceLog.redactUrl(url)}: ${t.javaClass.simpleName} ${t.message}")
+        StreamProbeResult(url, classify(t), error = t.toString())
     }
 
     private fun runProbe(
@@ -257,16 +386,23 @@ object StreamProbe {
         timeoutMs: Long,
         source: String,
         headers: Map<String, String>,
+        abort: ProbeAbort,
     ): StreamProbeResult {
         val t0 = SystemClock.elapsedRealtime()
         val extractor = MediaExtractor()
         val codecRef = AtomicReference<MediaCodec?>(null)
+        val retrieverRef = AtomicReference<MediaMetadataRetriever?>(null)
         val finished = AtomicBoolean(false)
         val timedOut = AtomicBoolean(false)
-        val watchdog = startWatchdog(timeoutMs, finished, timedOut, extractor, codecRef)
+        // 硬超时与看门狗都在别的线程上打断这条连接：先把三个句柄登记好
+        abort.onAbort { runCatching { extractor.release() } }
+        abort.onAbort { codecRef.get()?.let { runCatching { it.stop() } } }
+        abort.onAbort { retrieverRef.get()?.let { runCatching { it.release() } } }
+        val watchdog = startWatchdog(timeoutMs, finished, timedOut, abort)
         // 登记在跑连接：播放会话开始时 PlaybackScanGate.abortAll() 会立刻 release，
-        // 而不是等这条探针自然跑完（与改造前的 MMR 登记同一语义）
-        ScanCancelRegistry.register(extractor) { runCatching { extractor.release() } }
+        // 而不是等这条探针自然跑完（与改造前的 MMR 登记同一语义）。
+        // 走 cancel()：release 引发的异常要记成「被叫停」，不能记成这条频道的失败。
+        ScanCancelRegistry.register(extractor) { abort.cancel() }
         FccSessionTrace.open(source, url)
         try {
             try {
@@ -352,7 +488,7 @@ object StreamProbe {
                 Log.d(TAG, "MediaCodec 取帧失败，改用 MMR 兜底: ${t.javaClass.simpleName} ${t.message}")
                 null
             }
-            val frame = bitmap ?: fallbackFrame(url, maxEdge)
+            val frame = bitmap ?: fallbackFrame(url, maxEdge, retrieverRef)
             if (frame != null) {
                 result = result.copy(frame = frame, firstFrameMs = SystemClock.elapsedRealtime() - frameStart)
             }
@@ -514,9 +650,17 @@ object StreamProbe {
     /**
      * 失败路径兜底：只在 `MediaCodec -> ImageReader` 失败时才多开一条 MMR 连接。
      * 正常路径不会走到这里，所以「每频道一条连接」的目标不受影响。
+     *
+     * [retrieverRef] 把这条连接交给硬超时句柄：MMR 的 `setDataSource` 同样没有超时参数，
+     * 卡死时只能从外部 release 把它打断，否则它会一直占着探针许可。
      */
-    private fun fallbackFrame(url: String, maxEdge: Int): Bitmap? {
+    private fun fallbackFrame(
+        url: String,
+        maxEdge: Int,
+        retrieverRef: AtomicReference<MediaMetadataRetriever?>? = null,
+    ): Bitmap? {
         val retriever = MediaMetadataRetriever()
+        retrieverRef?.set(retriever)
         return try {
             retriever.setDataSource(url, emptyMap<String, String>())
             retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
@@ -525,6 +669,7 @@ object StreamProbe {
             Log.d(TAG, "MMR 兜底取帧失败: ${t.javaClass.simpleName}")
             null
         } finally {
+            retrieverRef?.compareAndSet(retriever, null)
             runCatching { retriever.release() }
         }
     }
@@ -533,8 +678,7 @@ object StreamProbe {
         timeoutMs: Long,
         finished: AtomicBoolean,
         timedOut: AtomicBoolean,
-        extractor: MediaExtractor,
-        codecRef: AtomicReference<MediaCodec?>,
+        abort: ProbeAbort,
     ): Thread = Thread({
         try {
             Thread.sleep(timeoutMs)
@@ -545,20 +689,34 @@ object StreamProbe {
         timedOut.set(true)
         // MediaExtractor.setDataSource 是阻塞的原生调用，没有超时参数：
         // 超时只能靠 release 打断，让阻塞中的 read 立刻返回异常
-        runCatching { extractor.release() }
-        runCatching { codecRef.get()?.stop() }
+        abort.abort()
         TraceLog.warn(TAG, "探测超时 ${timeoutMs}ms，已打断")
     }, "probe-watchdog").apply {
         isDaemon = true
         start()
     }
 
+    /**
+     * 异常 → 结论。
+     *
+     * 之前所有异常一律归到 UNREACHABLE，现场只能看到「连不上」，分不清是超时、
+     * 协议不支持还是真的拒连；这三类的重试价值完全不同（超时值得重试一次，
+     * 协议不支持重试也没用），因此按异常类型与消息分开记。
+     */
     private fun classify(t: Throwable): ProbeOutcome = when (t) {
         is SocketTimeoutException -> ProbeOutcome.TIMEOUT
+        is UnsupportedOperationException -> ProbeOutcome.UNSUPPORTED
         is UnknownHostException -> ProbeOutcome.UNREACHABLE
         is ConnectException -> ProbeOutcome.UNREACHABLE
         is SSLException -> ProbeOutcome.UNREACHABLE
-        is IOException -> ProbeOutcome.UNREACHABLE
+        is IOException -> {
+            val message = (t.message ?: "").lowercase()
+            when {
+                message.contains("timed out") || message.contains("timeout") -> ProbeOutcome.TIMEOUT
+                message.contains("unsupport") -> ProbeOutcome.UNSUPPORTED
+                else -> ProbeOutcome.UNREACHABLE
+            }
+        }
         else -> ProbeOutcome.UNREACHABLE
     }
 

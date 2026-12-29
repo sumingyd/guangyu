@@ -3,25 +3,42 @@ package com.iptv.scanner.editor.pro.player.probe
 /**
  * 探针运行时状态（纯 Kotlin，无 Android 依赖，便于单测）。
  *
- * 只有一个语义：**播放会话期间降级**。
- * 播放时把探针从「取首帧 + 元数据」降级为「只取元数据」（不创建解码器、不解码），
- * 并且调用方原本的 [com.iptv.scanner.editor.pro.ui.PlaybackScanGate] 仍然整体挂起批量任务；
- * 这里兜住那些不走闸门的零散调用（单条补测、Python 侧扫描），保证播放时不会因为有
- * 探针在跑而抢 FCC 单播配额。
+ * 语义只有一条：**播放会话期间降级，而不是停止**。
+ * 播放时同时只允许 [PLAYBACK_CONCURRENCY] 条探针连接（空闲时 [IDLE_CONCURRENCY] 条），
+ * 并且每条之间留一点间隔，避免和播放器抢 FCC 单播配额；批量任务本身继续往前跑，
+ * 不再整体挂起——电视端开机即起播，一旦整体挂起，预览图就永远不会生成
+ * （现场：13 小时日志里 47 次「后台扫描暂停」，只有 1 次恢复）。
  *
  * 由 PlaybackScanGate 在 pause/resume 时写入，探针只读。
  */
 object ProbeRuntime {
 
-    /** 同时进行的探针上限（低并发是硬约束：每条探针都是一条真实媒体连接） */
-    const val MAX_CONCURRENCY = 2
+    /** 空闲时同时进行的探针上限：与 APTV 同档（每条探针 = 一条真实媒体连接） */
+    const val IDLE_CONCURRENCY = 4
+
+    /** 播放会话期间同时进行的探针上限：降级为 1 条，不与播放抢带宽与解码器 */
+    const val PLAYBACK_CONCURRENCY = 1
+
+    /** 播放会话期间相邻两条探针之间的间隔，进一步压低凑在一起的连接数 */
+    const val PLAYBACK_ITEM_DELAY_MS = 400L
 
     /** 播放会话是否正在进行（含起播阶段）；true 时探针降级 */
     @Volatile
     var playbackActive: Boolean = false
 
-    /** 当前是否允许解码首帧（播放期间不取帧，避免与播放器抢解码器与带宽） */
-    fun allowFrameGrab(): Boolean = !playbackActive
+    /** 当前允许的并发条数（播放期间自动降到 [PLAYBACK_CONCURRENCY]） */
+    fun concurrency(): Int = if (playbackActive) PLAYBACK_CONCURRENCY else IDLE_CONCURRENCY
+
+    /** 相邻两条探针之间的间隔（播放期间放慢，空闲时全速） */
+    fun itemDelayMs(): Long = if (playbackActive) PLAYBACK_ITEM_DELAY_MS else 0L
+
+    /**
+     * 当前是否允许解码首帧。
+     *
+     * 播放期间仍允许：降级手段是「并发降到 1 + 加间隔」，不是「不取帧」。
+     * 不取帧等于不生成预览图，而电视端几乎全程在播放，那样预览图永远补不齐。
+     */
+    fun allowFrameGrab(): Boolean = true
 
     /** 仅供单测：复位 */
     internal fun resetForTest() {

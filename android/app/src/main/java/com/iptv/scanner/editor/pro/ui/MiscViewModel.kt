@@ -519,6 +519,8 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
                     return@launch
                 }
                 delay(5000L)
+                // 心跳：解析期间一直不更新进度的话，底部条的静默看门狗会把它当成卡死收掉
+                if (notify) publishTaskProgress(progressOwner, "正在解析节目单")
                 val sources = withContext(Dispatchers.IO) { repository.getEpgSources() }
                     .getOrDefault(emptyList())
                 if (sources.any { !it.lastUpdate.isNullOrBlank() }) {

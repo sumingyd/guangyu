@@ -19,6 +19,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -28,7 +29,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewModelScope
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
  * 底部进度条承载的耗时任务类型（失败时可点「重试」重新触发同一件事）。
@@ -58,6 +64,19 @@ internal data class TaskProgress(
 }
 
 /**
+ * 进度条静默超时：这么久没有任何进度更新就判定任务已经卡死，主动收起。
+ *
+ * 进度条原本只由任务自己的 `finally` 收掉（[finishTaskProgress]）。可任务一旦卡在
+ * 不可中断的阻塞调用里（探针建连、桥调用），`finally` 永远执行不到，底部条就会永远停在
+ * 「正在读取频道信息 286/497」。这里是最后一层兜底：到点释放占用并收起；
+ * 任务若随后又有进度更新，会重新占回进度条。
+ */
+private const val PROGRESS_STALL_TIMEOUT_MS = 90_000L
+
+/** 静默检查间隔 */
+private const val PROGRESS_STALL_CHECK_MS = 5_000L
+
+/**
  * 发布/更新进度条。
  *
  * 同一时刻只承载一个任务：[owner] 是任务的唯一标识，已有其他任务在展示时本次直接忽略，
@@ -75,7 +94,46 @@ internal fun AppViewModel.publishTaskProgress(
     if (taskProgressOwner !== owner) return
     _taskProgress.value = TaskProgress(title = title, done = done, total = total, failed = failed, retry = retry)
     // 失败态停在底部条上等用户点「重试」：释放占用，避免后续任务因为 owner 没清空而永远显示不出来
-    if (failed) taskProgressOwner = null
+    if (failed) {
+        taskProgressOwner = null
+        stopTaskProgressWatchdog()
+        return
+    }
+    taskProgressUpdatedAt = SystemClock.elapsedRealtime()
+    startTaskProgressWatchdog(owner)
+}
+
+/**
+ * 启动静默看门狗（每个占用者一条）。
+ *
+ * 占用者在正常收尾时都会清掉这条循环：`finally` 里的 [finishTaskProgress]、
+ * 失败态里释放 owner、以及看门狗自己触发的那次。因此「已经有一条在跑」就意味着
+ * 正在看的就是当前占用者。
+ */
+private fun AppViewModel.startTaskProgressWatchdog(owner: Any) {
+    if (taskProgressStallJob?.isActive == true) return
+    taskProgressStallJob = viewModelScope.launch {
+        while (isActive) {
+            delay(PROGRESS_STALL_CHECK_MS)
+            if (taskProgressOwner !== owner) return@launch
+            // 播放会话期间后台扫描本来就被设计成挂起（PlaybackScanGate），不算卡死
+            if (PlaybackScanGate.isPaused()) {
+                taskProgressUpdatedAt = SystemClock.elapsedRealtime()
+                continue
+            }
+            val silentMs = SystemClock.elapsedRealtime() - taskProgressUpdatedAt
+            if (silentMs >= PROGRESS_STALL_TIMEOUT_MS) {
+                TraceLog.warn("task", "进度条静默 ${silentMs}ms 无更新（${_taskProgress.value?.title ?: "-"}），自动收起")
+                finishTaskProgress(owner)
+                return@launch
+            }
+        }
+    }
+}
+
+private fun AppViewModel.stopTaskProgressWatchdog() {
+    taskProgressStallJob?.cancel()
+    taskProgressStallJob = null
 }
 
 /** 任务结束（成功/取消/异常都调用）：只有当前占用者才能把进度条收掉 */
@@ -83,12 +141,14 @@ internal fun AppViewModel.finishTaskProgress(owner: Any) {
     if (taskProgressOwner !== owner) return
     taskProgressOwner = null
     _taskProgress.value = null
+    stopTaskProgressWatchdog()
 }
 
 /** 强制清空（切换订阅源、停止预览图等需要立刻打断反馈的场景） */
 internal fun AppViewModel.clearTaskProgress() {
     taskProgressOwner = null
     _taskProgress.value = null
+    stopTaskProgressWatchdog()
 }
 
 /** 点「重试」：按失败任务类型重新触发同一件事 */
