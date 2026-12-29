@@ -2,6 +2,8 @@ package com.iptv.scanner.editor.pro.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -92,23 +94,19 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
     val currentIdx by viewModel.currentIdx.collectAsState()
     val favorites by viewModel.favorites.collectAsState()
     val history by viewModel.history.collectAsState()
-    val localSelectionMode by viewModel.localSelectionMode.collectAsState()
-    val selectedLocalIndices by viewModel.selectedLocalIndices.collectAsState()
+    val selectionMode by viewModel.selectionMode.collectAsState()
+    val selectedChannelIndices by viewModel.selectedChannelIndices.collectAsState()
     var showClearLocalConfirm by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var pendingDeleteIdx by remember { mutableStateOf<Int?>(null) }
-    val localAllIndices = remember(channels, selectedGroup) {
-        channels.mapIndexedNotNull { index, c ->
-            val isLocal = c.source.isEmpty() || ProgressHelper.isLocalFile(c.url)
-            if (isLocal && (selectedGroup.isEmpty() || c.group == selectedGroup)) index else null
-        }
-    }
 
     // 订阅源加载态：服务端状态 + 本地重载标志，任一为真即视为加载中
     val iptvStatus by viewModel.iptvStatus.collectAsState()
     val localSourceLoading by viewModel.sourceLoading.collectAsState()
     // 已失效的本地条目（文件被删 / 授权被撤销）：列表里直接标出来，避免点进去才发现
     val invalidLocalMedia by viewModel.localMediaInvalid.collectAsState()
+    // 探针健康结论：频道行右侧的健康角标直接消费它
+    val probeHealthMap by viewModel.probeHealth.collectAsState()
 
     val closeFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -128,10 +126,7 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
     // 仅 TV 且用户按过 OK 时才允许输入，避免聚焦即弹键盘
     var searchTyping by remember { mutableStateOf(false) }
 
-    // 切走本地页签时退出多选，避免选择状态残留
-    LaunchedEffect(tab) {
-        if (tab != ChannelTab.LOCAL) viewModel.exitLocalSelection()
-    }
+    // 批量选择状态跨页签保留：切页签不强制退出（顶栏有「退出」，返回键也先退批量）
 
     // 根据 tab 过滤分组（与 TvUnifiedPanel 对齐）：
     // - LOCAL tab：只显示本地频道的分组，避免显示订阅分组误导用户
@@ -261,26 +256,42 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
 
             Divider(color = MaterialTheme.colorScheme.surfaceVariant)
 
-            // 本地频道操作条：与竖屏、平板、TV 侧边栏共用同一套多选/清空逻辑
-            if (tab == ChannelTab.LOCAL && filteredChannels.isNotEmpty()) {
+            // 批量选择顶栏：「退出 / 当前列表名 / 操作 N 项 / 全选」；
+            // 非批量时保留页签操作条（批量选择任意页签可用，清空只针对本地）
+            val tabTitle = when (tab) {
+                ChannelTab.LOCAL -> "本地频道"
+                ChannelTab.FAV -> "收藏"
+                ChannelTab.HIST -> "历史"
+                else -> "订阅频道"
+            }
+            if (selectionMode) {
+                ChannelSelectionTopBar(
+                    listName = tabTitle,
+                    selectedCount = selectedChannelIndices.size,
+                    totalCount = filteredChannels.size,
+                    onExit = { viewModel.exitSelection() },
+                    onSelectAll = { viewModel.selectAllChannels(filteredChannels.map { it.second }) },
+                    compact = true
+                )
+            } else if (filteredChannels.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "本地频道",
+                        text = tabTitle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 12.sp
                     )
                     Spacer(modifier = Modifier.weight(1f))
-                    if (!localSelectionMode) {
-                        TextButton(
-                            onClick = { viewModel.enterLocalSelection() },
-                            contentPadding = PaddingValues(horizontal = 6.dp),
-                            modifier = Modifier.tvFocusBorder(cornerRadius = 8)
-                        ) {
-                            Text("多选", fontSize = 12.sp)
-                        }
+                    TextButton(
+                        onClick = { viewModel.enterSelection() },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                        modifier = Modifier.tvFocusBorder(cornerRadius = 8)
+                    ) {
+                        Text("批量选择", fontSize = 12.sp)
+                    }
+                    if (tab == ChannelTab.LOCAL) {
                         TextButton(
                             onClick = { showClearLocalConfirm = true },
                             contentPadding = PaddingValues(horizontal = 6.dp),
@@ -327,14 +338,17 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
                             onAddSource = { viewModel.toggleSourceManager() },
                             onRefresh = { viewModel.reloadSources() },
                             onPlay = { viewModel.playChannel(it) },
-                            selectionMode = tab == ChannelTab.LOCAL && localSelectionMode,
-                            selectedIndices = selectedLocalIndices,
-                            onToggleSelect = { viewModel.toggleLocalSelection(it) },
+                            selectionMode = selectionMode,
+                            selectedIndices = selectedChannelIndices,
+                            onToggleSelect = { viewModel.toggleSelection(it) },
+                            onLongPress = { viewModel.openChannelMenu(it) },
                             canDelete = tab == ChannelTab.LOCAL,
                             onDelete = { pendingDeleteIdx = it },
                             focusSignal = listFocusSignal,
                             backToSearchFocus = if (!compact && !noSearch) searchFocusRequester else null,
                             invalidUrls = invalidLocalMedia,
+                            searchQuery = searchQuery,
+                            probeHealth = probeHealthMap,
                             modifier = Modifier.weight(0.62f)
                         )
                     }
@@ -350,24 +364,33 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
                         onAddSource = { viewModel.toggleSourceManager() },
                         onRefresh = { viewModel.reloadSources() },
                         onPlay = { viewModel.playChannel(it) },
-                        selectionMode = tab == ChannelTab.LOCAL && localSelectionMode,
-                        selectedIndices = selectedLocalIndices,
-                        onToggleSelect = { viewModel.toggleLocalSelection(it) },
+                        selectionMode = selectionMode,
+                        selectedIndices = selectedChannelIndices,
+                        onToggleSelect = { viewModel.toggleSelection(it) },
+                        onLongPress = { viewModel.openChannelMenu(it) },
                         canDelete = tab == ChannelTab.LOCAL,
                         onDelete = { pendingDeleteIdx = it },
                         focusSignal = listFocusSignal,
                         backToSearchFocus = if (!compact && !noSearch) searchFocusRequester else null,
-                        invalidUrls = invalidLocalMedia
+                        invalidUrls = invalidLocalMedia,
+                        searchQuery = searchQuery,
+                        probeHealth = probeHealthMap
                     )
                 }
             }
 
-            if (tab == ChannelTab.LOCAL && localSelectionMode) {
-                LocalSelectionBar(
-                    selectedCount = selectedLocalIndices.size,
-                    totalCount = filteredChannels.size,
-                    onSelectAll = { viewModel.selectAllLocal(localAllIndices) },
-                    onCancel = { viewModel.exitLocalSelection() },
+            if (selectionMode) {
+                // 收藏/取消收藏/刷新预览图对所有页签开放，删除只对本地条目开放
+                ChannelSelectionActionBar(
+                    selectedCount = selectedChannelIndices.size,
+                    canDelete = tab == ChannelTab.LOCAL,
+                    onFavorite = { viewModel.setFavoriteBulk(selectedChannelIndices, true) },
+                    onUnfavorite = { viewModel.setFavoriteBulk(selectedChannelIndices, false) },
+                    onRefreshThumbnails = {
+                        viewModel.refreshChannelThumbnails(
+                            selectedChannelIndices.mapNotNull { channels.getOrNull(it) }
+                        )
+                    },
                     onDelete = { showBatchDeleteConfirm = true },
                     compact = true,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
@@ -396,10 +419,10 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
         )
     }
     if (showBatchDeleteConfirm) {
-        val fileCount = countLocalFiles(channels, selectedLocalIndices)
+        val fileCount = countLocalFiles(channels, selectedChannelIndices)
         DestructiveConfirmDialog(
             title = "删除选中频道",
-            text = "将删除 ${selectedLocalIndices.size} 个列表条目，此操作不可恢复。" +
+            text = "将删除 ${selectedChannelIndices.size} 个列表条目，此操作不可恢复。" +
                 "勾选「同时删除本地文件」会一并删除最多 $fileCount 个属于应用管理目录的文件。",
             confirmText = "删除",
             onDismiss = { showBatchDeleteConfirm = false },
@@ -408,7 +431,7 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
             checkedHint = "仅删除应用管理目录内的文件；超出范围的文件会跳过。",
             onConfirmChecked = { checked ->
                 showBatchDeleteConfirm = false
-                viewModel.deleteSelectedLocalChannels(checked)
+                viewModel.deleteSelectedChannels(checked)
             }
         )
     }
@@ -465,6 +488,8 @@ private fun ChannelListContent(
     selectionMode: Boolean = false,
     selectedIndices: Set<Int> = emptySet(),
     onToggleSelect: (Int) -> Unit = {},
+    /** 长按：打开频道上下文菜单 */
+    onLongPress: (Int) -> Unit = {},
     canDelete: Boolean = false,
     onDelete: (Int) -> Unit = {},
     /** 搜索框按 下/右 时递增：把焦点落到当前可见的第一条频道 */
@@ -473,6 +498,10 @@ private fun ChannelListContent(
     backToSearchFocus: FocusRequester? = null,
     /** 已失效的本地条目 URL（文件被删 / 授权被撤销） */
     invalidUrls: Set<String> = emptySet(),
+    /** 搜索词：用于区分「搜索无结果」与「本来就没有频道」 */
+    searchQuery: String = "",
+    /** 探针健康结论：url -> 可播放/超时/连不上/无媒体 */
+    probeHealth: Map<String, ChannelHealth> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     if (filteredChannels.isEmpty()) {
@@ -480,6 +509,7 @@ private fun ChannelListContent(
             tab = tab,
             loading = sourceLoading,
             sourceWarning = sourceWarning,
+            searchQuery = searchQuery,
             groupName = if (tab == ChannelTab.SUB || tab == ChannelTab.LOCAL) selectedGroup else "",
             onAddSource = onAddSource,
             onRefresh = onRefresh,
@@ -589,9 +619,11 @@ private fun ChannelListContent(
                     selectionMode = selectionMode,
                     selected = selectedIndices.contains(idx),
                     onToggleSelect = { onToggleSelect(idx) },
+                    onLongPress = { onLongPress(idx) },
                     canDelete = canDelete,
                     onDelete = { onDelete(idx) },
                     invalid = channel.url in invalidUrls,
+                    health = probeHealth[channel.url],
                     onClick = { if (selectionMode) onToggleSelect(idx) else onPlay(idx) },
                     modifier = if (index == focusRowIndex) Modifier.focusRequester(rowFocusRequester) else Modifier
                 )
@@ -775,6 +807,7 @@ fun ChannelTabsRow(
 /**
  * 频道列表项。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChannelListItem(
     channel: IptvChannel,
@@ -785,9 +818,12 @@ private fun ChannelListItem(
     selectionMode: Boolean = false,
     selected: Boolean = false,
     onToggleSelect: () -> Unit = {},
+    onLongPress: () -> Unit = {},
     canDelete: Boolean = false,
     onDelete: () -> Unit = {},
     invalid: Boolean = false,
+    /** 探针健康结论：只印失败态（超时/连不上/无媒体），可播放不占位保持行距干净 */
+    health: ChannelHealth? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -802,7 +838,7 @@ private fun ChannelListItem(
                     RoundedCornerShape(8.dp)
                 ) else Modifier
             )
-            .clickable { onClick() }
+            .combinedClickable(onClick = onClick, onLongClick = onLongPress)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -837,6 +873,18 @@ private fun ChannelListItem(
             }
         }
 
+        // 健康角标：超时 / 连不上 / 无媒体
+        val healthValue = health
+        if (healthValue != null && healthValue.isFailure) {
+            Spacer(modifier = Modifier.width(8.dp))
+            ChannelHealthBadge(
+                health = healthValue,
+                latency = null,
+                showLatency = false,
+                fontSize = 11.sp
+            )
+        }
+
         // 失效标记：文件被删或 SAF 授权被撤销，条目仍在但播不了
         if (invalid) {
             Spacer(modifier = Modifier.width(8.dp))
@@ -854,12 +902,10 @@ private fun ChannelListItem(
         }
         if (selectionMode) {
             Spacer(modifier = Modifier.width(6.dp))
-            Icon(
-                imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                contentDescription = if (selected) "已选中" else "未选中",
-                tint = if (selected) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
+            ChannelSelectionDot(
+                selected = selected,
+                onToggle = onToggleSelect,
+                modifier = Modifier.size(22.dp)
             )
         } else if (canDelete) {
             Spacer(modifier = Modifier.width(6.dp))

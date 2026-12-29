@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -170,6 +171,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.iptv.scanner.editor.pro.player.CatchupHelper
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.DropdownMenu
@@ -195,6 +197,18 @@ private val badgeDisplayBlocklist = setOf(
     "HTTP", "HTTPS", "RTSP", "UDP", "RTP", "RTMP"
 )
 
+private val resolutionBadgeRegex = Regex("""(\d{3,4}[PIK]|[248]K)""")
+
+/**
+ * 「显示分辨率与帧率」开关用：识别分辨率（1080P / 4K）与帧率（25FPS）徽章。
+ * 关掉该项时只隐藏这两类，码率等其它徽章保留。
+ */
+internal fun isResolutionOrFpsBadge(badge: String): Boolean {
+    val upper = badge.uppercase(java.util.Locale.US)
+    if (upper.endsWith("FPS")) return true
+    return resolutionBadgeRegex.matches(upper)
+}
+
 /**
  * 竖屏列表页：APTV风格全屏布局，支持分组底部弹窗、订阅源选择、列表/宫格模式
  */
@@ -212,6 +226,7 @@ internal fun PortraitListScreen(
     val selectedGroup by viewModel.selectedGroup.collectAsState()
     val listSourceTab by viewModel.listSourceTab.collectAsState()
     val viewMode by viewModel.listViewMode.collectAsState()
+    val homeView by viewModel.homeChannelView.collectAsState()
     val epgCacheVersion by viewModel.epgCacheVersion.collectAsState()
     val history by viewModel.history.collectAsState()
     val sources by viewModel.sources.collectAsState()
@@ -236,8 +251,8 @@ internal fun PortraitListScreen(
     val thumbnailEnabled by viewModel.thumbnailEnabled.collectAsState()
     val thumbnailGenProgress by viewModel.thumbnailGenProgress.collectAsState()
     val mediaInfoMap by viewModel.mediaInfoMap.collectAsState()
-    val localSelectionMode by viewModel.localSelectionMode.collectAsState()
-    val selectedLocalIndices by viewModel.selectedLocalIndices.collectAsState()
+    val selectionMode by viewModel.selectionMode.collectAsState()
+    val selectedChannelIndices by viewModel.selectedChannelIndices.collectAsState()
     var showClearLocalConfirm by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var pendingDeleteIdx by remember { mutableStateOf<Int?>(null) }
@@ -285,6 +300,14 @@ internal fun PortraitListScreen(
         if (searchQuery.isBlank()) displayChannels
         else displayChannels.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
     }
+    // 音乐播放模式：只列本地「本地音乐」分组，不受订阅/本地页签与分组筛选影响
+    val musicChannels = remember(channels, searchQuery) {
+        val local = channels.filter {
+            it.group == LOCAL_MUSIC_GROUP && ProgressHelper.isLocalFile(it.url)
+        }
+        if (searchQuery.isBlank()) local
+        else local.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+    }
     // 频道→原始下标映射，供多选“全选”把当前可见项换算成删除接口需要的索引
     val channelIndexMap = remember(channels) {
         HashMap<IptvChannel, Int>(channels.size * 2).apply {
@@ -306,6 +329,10 @@ internal fun PortraitListScreen(
         else sources.find { it.url == selectedSource }?.name?.ifEmpty { selectedSource.substringAfterLast("/").take(20) }
             ?: selectedSource.substringAfterLast("/").take(20)
     }
+    // 当前列表名：大标题与批量选择顶栏共用一份，避免两处文案不一致
+    val listTitle = if (listSourceTab == ListSourceTab.LOCAL) "本地频道"
+        else if (selectedSource.isNotEmpty()) sourceDisplayName
+        else "全部频道"
 
     Column(
         modifier = Modifier
@@ -316,8 +343,24 @@ internal fun PortraitListScreen(
         var showGroupSheet by remember { mutableStateOf(false) }
         var showSourceSheet by remember { mutableStateOf(false) }
         var viewMenuExpanded by remember { mutableStateOf(false) }
+        var showViewSheet by remember { mutableStateOf(false) }
         // 搜索关键词只有函数级 searchQuery 一份：头部输入框直接写入它，
         // 列表过滤与空态判断都读同一份状态。
+        //
+        // 批量选择时顶栏整条换成「退出 / 当前列表名 / 操作 N 项 / 全选」，
+        // 退出批量后恢复原来的分组入口 + 标题 + 搜索框。
+        if (selectionMode) {
+            ChannelSelectionTopBar(
+                listName = listTitle,
+                selectedCount = selectedChannelIndices.size,
+                totalCount = searchedChannels.size,
+                onExit = { viewModel.exitSelection() },
+                onSelectAll = {
+                    viewModel.selectAllChannels(searchedChannels.mapNotNull { channelIndexMap[it] })
+                },
+                modifier = Modifier.padding(top = 6.dp)
+            )
+        } else {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -325,18 +368,21 @@ internal fun PortraitListScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 左侧：分组入口（APTV 用源名行做分组切换）—— 玻璃胶囊（包裹内容宽度，不撑满整行）
-            AptvGlassChip(cornerRadius = 14.dp) {
-                Text(
-                    text = if (selectedGroup.isEmpty()) "全部分组" else selectedGroup,
-                    color = tvPalette.accentText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .clickable { showGroupSheet = true }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                )
+            // 音乐播放模式只列「本地音乐」分组，不提供分组切换
+            if (homeView != HomeChannelView.MUSIC) {
+                AptvGlassChip(cornerRadius = 14.dp) {
+                    Text(
+                        text = if (selectedGroup.isEmpty()) "全部分组" else selectedGroup,
+                        color = tvPalette.accentText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clickable { showGroupSheet = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
             }
             Spacer(modifier = Modifier.weight(1f))
             // 右侧：源切换（多源切换，对齐 APTV 配置切换）—— 玻璃圆形按钮
@@ -351,23 +397,42 @@ internal fun PortraitListScreen(
                 }
             }
             Spacer(modifier = Modifier.width(6.dp))
-            // 右侧：视图切换 + 预览图菜单
+            // 右侧：视图模式（频道列表 / 电视节目单 / 音乐播放）
             AptvGlassChip(cornerRadius = 20.dp, modifier = Modifier.size(40.dp)) {
-                IconButton(
-                    onClick = {
-                        viewModel.setListViewMode(
-                            if (viewMode == ListViewMode.LIST) ListViewMode.THUMBNAIL
-                            else ListViewMode.LIST
-                        )
-                    },
-                    modifier = Modifier.size(40.dp)
-                ) {
+                IconButton(onClick = { showViewSheet = true }, modifier = Modifier.size(40.dp)) {
                     Icon(
-                        imageVector = if (viewMode == ListViewMode.LIST) Icons.Default.GridView else Icons.Default.ViewList,
-                        contentDescription = "切换视图",
+                        imageVector = when (homeView) {
+                            HomeChannelView.CHANNELS ->
+                                if (viewMode == ListViewMode.LIST) Icons.Default.ViewList else Icons.Default.GridView
+                            HomeChannelView.EPG -> Icons.Default.CalendarMonth
+                            HomeChannelView.MUSIC -> Icons.Default.MusicNote
+                        },
+                        contentDescription = "切换视图模式",
                         tint = AptvAccent,
                         modifier = Modifier.size(20.dp)
                     )
+                }
+            }
+            // 频道列表模式下保留原有的宫格 / 单列表快捷切换
+            if (homeView == HomeChannelView.CHANNELS) {
+                Spacer(modifier = Modifier.width(2.dp))
+                AptvGlassChip(cornerRadius = 20.dp, modifier = Modifier.size(40.dp)) {
+                    IconButton(
+                        onClick = {
+                            viewModel.setListViewMode(
+                                if (viewMode == ListViewMode.LIST) ListViewMode.THUMBNAIL
+                                else ListViewMode.LIST
+                            )
+                        },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (viewMode == ListViewMode.LIST) Icons.Default.GridView else Icons.Default.ViewList,
+                            contentDescription = "切换列表样式",
+                            tint = AptvAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.width(2.dp))
@@ -394,9 +459,11 @@ internal fun PortraitListScreen(
             }
         }
         Text(
-            text = if (listSourceTab == ListSourceTab.LOCAL) "本地频道"
-                   else if (selectedSource.isNotEmpty()) sourceDisplayName
-                   else "全部频道",
+            text = when (homeView) {
+                HomeChannelView.CHANNELS -> listTitle
+                HomeChannelView.EPG -> "电视节目单"
+                HomeChannelView.MUSIC -> "本地音乐"
+            },
             color = MaterialTheme.colorScheme.onBackground,
             fontSize = 26.sp,
             fontWeight = FontWeight.Bold,
@@ -426,7 +493,11 @@ internal fun PortraitListScreen(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     placeholder = {
-                        Text("搜索频道", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                        Text(
+                            if (homeView == HomeChannelView.MUSIC) "搜索音乐" else "搜索频道",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 14.sp
+                        )
                     },
                     singleLine = true,
                     colors = androidx.compose.material3.TextFieldDefaults.colors(
@@ -445,11 +516,132 @@ internal fun PortraitListScreen(
                 )
             }
         }
+        }
         // 缩略图生成进度提示已移除（后台静默执行）
 
-        // 分组选择底部弹窗
+        // 视图模式选择底部弹窗：频道列表 / 电视节目单 / 音乐播放（+ 频道列表样式）
+        if (showViewSheet) {
+            val viewSheetState = rememberModalBottomSheetState()
+            ModalBottomSheet(
+                onDismissRequest = { showViewSheet = false },
+                sheetState = viewSheetState,
+                containerColor = Color.Transparent
+            ) {
+                com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
+                    enabled = com.iptv.scanner.editor.pro.ui.LocalLiquidGlass.current &&
+                        com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
+                    cornerRadius = 28.dp,
+                    staticGlass = true,
+                    fallbackColor = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(com.iptv.scanner.editor.pro.ui.theme.glassPanelScrim(0.78f))
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "视图模式",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                        HomeChannelView.entries.forEach { view ->
+                            val selected = view == homeView
+                            Surface(
+                                color = if (selected) AptvAccent.copy(alpha = 0.12f) else Color.Transparent,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                                    .clickable {
+                                        viewModel.setHomeChannelView(view)
+                                        showViewSheet = false
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = when (view) {
+                                            HomeChannelView.CHANNELS -> Icons.Default.ViewList
+                                            HomeChannelView.EPG -> Icons.Default.CalendarMonth
+                                            HomeChannelView.MUSIC -> Icons.Default.MusicNote
+                                        },
+                                        contentDescription = null,
+                                        tint = if (selected) tvPalette.accentText else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = view.label,
+                                            fontSize = 15.sp,
+                                            color = if (selected) tvPalette.accentText else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = when (view) {
+                                                HomeChannelView.CHANNELS -> "宫格与单列表两种样式"
+                                                HomeChannelView.EPG -> "每个频道一行，当前与下一档节目"
+                                                HomeChannelView.MUSIC -> "只列本地音乐，点条目进播放页"
+                                            },
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (selected) {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = AptvAccent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        // 频道列表样式：仅在频道列表模式下有意义
+                        if (homeView == HomeChannelView.CHANNELS) {
+                            Text(
+                                text = "列表样式",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth().padding(start = 32.dp, top = 14.dp, bottom = 6.dp)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = viewMode == ListViewMode.THUMBNAIL,
+                                    onClick = { viewModel.setListViewMode(ListViewMode.THUMBNAIL) },
+                                    label = { Text("宫格", fontSize = 13.sp) }
+                                )
+                                FilterChip(
+                                    selected = viewMode == ListViewMode.LIST,
+                                    onClick = { viewModel.setListViewMode(ListViewMode.LIST) },
+                                    label = { Text("单列表", fontSize = 13.sp) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 分组选择底部弹窗（对齐 APTV：全部强调卡 + 图标/名称/计数行 + 底部内嵌搜索）
         if (showGroupSheet) {
             val sheetState = rememberModalBottomSheetState()
+            // 弹窗内独立的过滤词：只影响分组行，不牵动首页列表
+            var groupQuery by remember { mutableStateOf("") }
+            val visibleGroups = remember(groupList, groupQuery) {
+                if (groupQuery.isBlank()) groupList
+                else groupList.filter { it.first.contains(groupQuery.trim(), ignoreCase = true) }
+            }
             ModalBottomSheet(
                 onDismissRequest = { showGroupSheet = false },
                 sheetState = sheetState,
@@ -467,55 +659,162 @@ internal fun PortraitListScreen(
                         .clip(RoundedCornerShape(28.dp))
                         .background(com.iptv.scanner.editor.pro.ui.theme.glassPanelScrim(0.78f))
                 ) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    item {
-                        Text(
-                            text = "选择分组",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
-                    }
-                    item {
-                        Surface(
-                            color = if (selectedGroup.isEmpty()) AptvAccent.copy(alpha = 0.12f) else Color.Transparent,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp).clickable {
-                                viewModel.setSelectedGroup("")
-                                showGroupSheet = false
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "选择分组",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        textAlign = TextAlign.Center
+                    )
+                    LazyColumn(
+                        // 上限高度按屏高换算：分组很多时列表内部滚动，底部搜索框始终留在弹窗内
+                        // （写死 dp 在 960dp 及更矮的机型上会把搜索框挤出屏幕）
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(
+                                max = (LocalConfiguration.current.screenHeightDp * 0.28f)
+                                    .coerceIn(180f, 340f).dp
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        item {
+                            // 「全部」强调卡：主色文字 + 频道总数
+                            Surface(
+                                color = AptvAccent.copy(alpha = if (selectedGroup.isEmpty()) 0.20f else 0.12f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 3.dp)
+                                    .tvFocusBorder(cornerRadius = 10)
+                                    .clickable {
+                                        viewModel.setSelectedGroup("")
+                                        showGroupSheet = false
+                                    }
                             ) {
-                                Text("全部频道", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
-                                Text("${filteredChannels.size}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp).fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("📺", fontSize = 15.sp)
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "全部频道",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tvPalette.accentText,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "${filteredChannels.size}",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = tvPalette.accentText
+                                    )
+                                }
+                            }
+                        }
+                        items(visibleGroups) { (group, count) ->
+                            Surface(
+                                color = if (selectedGroup == group) AptvAccent.copy(alpha = 0.12f) else Color.Transparent,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                                    .tvFocusBorder(cornerRadius = 8)
+                                    .clickable {
+                                        viewModel.setSelectedGroup(group)
+                                        showGroupSheet = false
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    // 分组图标：按名称关键词给 emoji，未命中用通用电视台标图标
+                                    val emoji = groupEmoji(group)
+                                    if (emoji != null) {
+                                        Text(emoji, fontSize = 14.sp)
+                                    } else {
+                                        Icon(
+                                            Icons.Default.Tv,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = group,
+                                        fontSize = 15.sp,
+                                        color = if (selectedGroup == group) tvPalette.accentText else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "$count",
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        if (visibleGroups.isEmpty() && groupQuery.isNotBlank()) {
+                            item {
+                                Text(
+                                    text = "没有匹配的分组",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 16.dp)
+                                )
                             }
                         }
                     }
-                    items(groupList) { (group, count) ->
-                        Surface(
-                            color = if (selectedGroup == group) AptvAccent.copy(alpha = 0.12f) else Color.Transparent,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp).clickable {
-                                viewModel.setSelectedGroup(group)
-                                showGroupSheet = false
-                            }
+                    // 底部内嵌搜索框（过滤分组，不发请求、不改列表）
+                    AptvGlassChip(
+                        cornerRadius = 10.dp,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(group, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Text("$count", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            androidx.compose.material3.TextField(
+                                value = groupQuery,
+                                onValueChange = { groupQuery = it },
+                                placeholder = {
+                                    Text(
+                                        "搜索分组",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 14.sp
+                                    )
+                                },
+                                singleLine = true,
+                                colors = androidx.compose.material3.TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                    cursorColor = AptvAccent
+                                ),
+                                textStyle = androidx.compose.ui.text.TextStyle(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 14.sp
+                                ),
+                                modifier = Modifier.fillMaxWidth().tvTextField()
+                            )
                         }
                     }
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
                 }
             }
@@ -636,7 +935,7 @@ internal fun PortraitListScreen(
                 ) {
                 Column(
                     // 底栏是悬浮在内容之上的，弹窗最后一项必须留出它的高度，
-                    // 否则“清空本地频道”会被“频道/收藏/工具/设置”挡住。
+                    // 否则“清空本地频道”会被“频道/收藏/配置/工具/设置”挡住。
                     modifier = Modifier.fillMaxWidth().padding(bottom = 88.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -665,10 +964,11 @@ internal fun PortraitListScreen(
                         viewModel.generateMissingThumbnails(displayChannels)
                     })
                     menuItems.add("清除预览图" to { viewModel.clearAllThumbnails() })
+                    // 批量选择任意页签可用；清空只针对本地频道
+                    if (filteredChannels.isNotEmpty() && !selectionMode) {
+                        menuItems.add("批量选择" to { viewModel.enterSelection() })
+                    }
                     if (listSourceTab == ListSourceTab.LOCAL && filteredChannels.isNotEmpty()) {
-                        if (!localSelectionMode) {
-                            menuItems.add("多选删除" to { viewModel.enterLocalSelection() })
-                        }
                         menuItems.add("清空本地频道" to { showClearLocalConfirm = true })
                     }
                     menuItems.forEachIndexed { idx, (label, action) ->
@@ -698,6 +998,22 @@ internal fun PortraitListScreen(
                 }
                 }
             }
+        }
+
+        // 音乐播放模式：只列本地「本地音乐」分组，点条目直接进音乐播放页
+        if (homeView == HomeChannelView.MUSIC) {
+            ChannelMusicPanel(
+                musicChannels = musicChannels,
+                channels = channels,
+                currentIdx = currentIdx,
+                fileLoaded = fileLoaded,
+                viewModel = viewModel,
+                onPlayAll = {
+                    // 未选曲时按队列顺序从头开始播
+                    viewModel.musicChannelIndices().firstOrNull()?.let { viewModel.playChannel(it) }
+                }
+            )
+            return
         }
 
         // 本地列表为空时显示快捷入口
@@ -747,35 +1063,41 @@ internal fun PortraitListScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(24.dp))
-                Text("暂无本地文件\n点击下方按钮打开本地视频/音乐", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    LOCAL_MEDIA_IMPORT_HINT,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                    fontSize = 12.sp,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                // 空态走共用组件：一行标题 + 一句下一步，下方保留三个导入入口
+                EmptyStateView(
+                    title = "本地还没有文件",
+                    subtitle = LOCAL_MEDIA_IMPORT_HINT,
+                    primaryAction = "打开本地文件" to {
+                        if (!viewModel.isSafAvailable()) viewModel.showMediaFileBrowser()
+                        else videoLauncher.launch(arrayOf("video/*", "audio/*", "application/x-matroska", "application/octet-stream"))
+                    },
+                    extra = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { viewModel.requestLocalFolderPicker() }) { Text("打开本地文件夹") }
+                            TextButton(onClick = {
+                                if (!viewModel.isSafAvailable()) viewModel.showFileBrowser()
+                                else playlistLauncher.launch(arrayOf(
+                                    "application/x-mpegurl", "application/vnd.apple.mpegurl",
+                                    "audio/x-mpegurl", "video/x-mpegurl",
+                                    "text/plain", "application/octet-stream"
+                                ))
+                            }) { Text("导入播放列表") }
+                        }
+                    }
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                TextButton(onClick = {
-                    if (!viewModel.isSafAvailable()) viewModel.showMediaFileBrowser()
-                    else videoLauncher.launch(arrayOf("video/*", "audio/*", "application/x-matroska", "application/octet-stream"))
-                }) { Text("打开本地文件") }
-                Spacer(modifier = Modifier.height(4.dp))
-                TextButton(onClick = { viewModel.requestLocalFolderPicker() }) { Text("打开本地文件夹") }
-                Spacer(modifier = Modifier.height(4.dp))
-                TextButton(onClick = {
-                    if (!viewModel.isSafAvailable()) viewModel.showFileBrowser()
-                    else playlistLauncher.launch(arrayOf(
-                        "application/x-mpegurl", "application/vnd.apple.mpegurl",
-                        "audio/x-mpegurl", "video/x-mpegurl",
-                        "text/plain", "application/octet-stream"
-                    ))
-                }) { Text("导入播放列表") }
             }
             return
         }
 
         if (searchedChannels.isEmpty()) {
+            if (homeView == HomeChannelView.EPG && searchQuery.isBlank()) {
+                EmptyStateView(
+                    title = "还没有可显示的节目单",
+                    subtitle = "添加订阅源或导入本地频道后，这里会按频道列出当前与下一档节目",
+                    modifier = Modifier.fillMaxSize()
+                )
+                return
+            }
             ChannelEmptyState(
                 tab = if (listSourceTab == ListSourceTab.LOCAL) ChannelTab.LOCAL else ChannelTab.SUB,
                 loading = iptvStatus?.sourceLoading == true || localSourceLoading,
@@ -790,9 +1112,18 @@ internal fun PortraitListScreen(
 
         // ---- APTV风格全宽布局（无左右分栏） ----
         Box(modifier = Modifier.fillMaxSize()) {
-            val localSelection = listSourceTab == ListSourceTab.LOCAL && localSelectionMode
-            if (viewMode == ListViewMode.LIST) {
-                ChannelListPanel(
+            // 批量选择在任意页签可用；收藏/预览图对所有条目开放，删除只对本地条目开放
+            val selecting = selectionMode
+            when {
+                homeView == HomeChannelView.EPG -> ChannelEpgGuidePanel(
+                    displayChannels = searchedChannels,
+                    channels = channels,
+                    currentIdx = currentIdx,
+                    fileLoaded = fileLoaded,
+                    viewModel = viewModel,
+                    epgCacheVersion = epgCacheVersion
+                )
+                viewMode == ListViewMode.LIST -> ChannelListPanel(
                     displayChannels = searchedChannels,
                     channels = channels,
                     currentIdx = currentIdx,
@@ -804,15 +1135,14 @@ internal fun PortraitListScreen(
                     viewModel = viewModel,
                     showDelete = listSourceTab == ListSourceTab.LOCAL,
                     onDelete = { idx -> pendingDeleteIdx = idx },
-                    selectionMode = localSelection,
-                    selectedIndices = selectedLocalIndices,
-                    onToggleSelect = { idx -> viewModel.toggleLocalSelection(idx) },
-                    onLongPressLocal = { idx -> viewModel.enterLocalSelection(idx) },
+                    selectionMode = selecting,
+                    selectedIndices = selectedChannelIndices,
+                    onToggleSelect = { idx -> viewModel.toggleSelection(idx) },
+                    onLongPress = { idx -> viewModel.openChannelMenu(idx) },
                     latencyMap = latencyMap,
                     mediaInfoMap = mediaInfoMap
                 )
-            } else {
-                ChannelThumbnailPanel(
+                else -> ChannelThumbnailPanel(
                     displayChannels = searchedChannels,
                     channels = channels,
                     currentIdx = currentIdx,
@@ -823,31 +1153,36 @@ internal fun PortraitListScreen(
                     viewModel = viewModel,
                     showDelete = listSourceTab == ListSourceTab.LOCAL,
                     onDelete = { idx -> pendingDeleteIdx = idx },
-                    selectionMode = localSelection,
-                    selectedIndices = selectedLocalIndices,
-                    onToggleSelect = { idx -> viewModel.toggleLocalSelection(idx) },
-                    onLongPressLocal = { idx -> viewModel.enterLocalSelection(idx) },
+                    selectionMode = selecting,
+                    selectedIndices = selectedChannelIndices,
+                    onToggleSelect = { idx -> viewModel.toggleSelection(idx) },
+                    onLongPress = { idx -> viewModel.openChannelMenu(idx) },
                     latencyMap = latencyMap,
                     groupList = groupList,
                     mediaInfoMap = mediaInfoMap
                 )
             }
-            if (localSelection) {
-                LocalSelectionBar(
-                    selectedCount = selectedLocalIndices.size,
-                    totalCount = searchedChannels.size,
-                    onSelectAll = {
-                        viewModel.selectAllLocal(searchedChannels.mapNotNull { channelIndexMap[it] })
+            // 批量选择操作条只对频道列表/节目单两种模式有意义（音乐模式没有频道多选）
+            if (selecting && homeView != HomeChannelView.MUSIC) {
+                ChannelSelectionActionBar(
+                    selectedCount = selectedChannelIndices.size,
+                    // 订阅频道不允许删除：本地页签才给删除按钮
+                    canDelete = listSourceTab == ListSourceTab.LOCAL,
+                    onFavorite = { viewModel.setFavoriteBulk(selectedChannelIndices, true) },
+                    onUnfavorite = { viewModel.setFavoriteBulk(selectedChannelIndices, false) },
+                    onRefreshThumbnails = {
+                        viewModel.refreshChannelThumbnails(
+                            selectedChannelIndices.mapNotNull { channels.getOrNull(it) }
+                        )
                     },
-                    onCancel = { viewModel.exitLocalSelection() },
                     onDelete = {
-                        if (selectedLocalIndices.isNotEmpty()) showBatchDeleteConfirm = true
+                        if (selectedChannelIndices.isNotEmpty()) showBatchDeleteConfirm = true
                     },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 12.dp)
                         // 底栏是悬浮 62dp + 上下留白 + 系统导航栏，选择条必须抬到它上方，
-                        // 否则触摸会点到后面的“频道/收藏/工具/设置”Tab。
+                        // 否则触摸会点到后面的“频道/收藏/配置/工具/设置”Tab。
                         .padding(top = 12.dp, bottom = 88.dp)
                 )
             }
@@ -872,10 +1207,10 @@ internal fun PortraitListScreen(
             )
         }
         if (showBatchDeleteConfirm) {
-            val fileCount = countLocalFiles(channels, selectedLocalIndices)
+            val fileCount = countLocalFiles(channels, selectedChannelIndices)
             DestructiveConfirmDialog(
                 title = "删除选中频道",
-                text = "将删除 ${selectedLocalIndices.size} 个列表条目，此操作不可恢复。" +
+                text = "将删除 ${selectedChannelIndices.size} 个列表条目，此操作不可恢复。" +
                     "勾选「同时删除本地文件」会一并删除最多 $fileCount 个属于应用管理目录的文件。",
                 confirmText = "删除",
                 onDismiss = { showBatchDeleteConfirm = false },
@@ -884,7 +1219,7 @@ internal fun PortraitListScreen(
                 checkedHint = "仅删除应用管理目录内的文件；超出范围的文件会跳过。",
                 onConfirmChecked = { checked ->
                     showBatchDeleteConfirm = false
-                    viewModel.deleteSelectedLocalChannels(checked)
+                    viewModel.deleteSelectedChannels(checked)
                 }
             )
         }
@@ -905,66 +1240,6 @@ internal fun PortraitListScreen(
                     viewModel.deleteChannel(idx, checked)
                 }
             )
-        }
-    }
-}
-
-@Composable
-internal fun LocalSelectionBar(
-    selectedCount: Int,
-    totalCount: Int,
-    onSelectAll: () -> Unit,
-    onCancel: () -> Unit,
-    onDelete: () -> Unit,
-    modifier: Modifier = Modifier,
-    compact: Boolean = false
-) {
-    val fontSize = if (compact) 11.sp else 13.sp
-    val hPad = if (compact) 8.dp else 14.dp
-    val vPad = if (compact) 4.dp else 8.dp
-    val spacing = if (compact) 4.dp else 14.dp
-    val buttonPadding = PaddingValues(horizontal = if (compact) 4.dp else 8.dp)
-    AptvGlassChip(cornerRadius = 16.dp, modifier = modifier) {
-        Row(
-            modifier = Modifier
-                // 玻璃关闭时 AptvGlassChip 不画底，这里补一层实底保证工具栏可读
-                .background(
-                    if (LocalLiquidGlass.current) Color.Transparent
-                    else MaterialTheme.colorScheme.surfaceVariant,
-                    RoundedCornerShape(16.dp)
-                )
-                .padding(horizontal = hPad, vertical = vPad),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(spacing)
-        ) {
-            Text(
-                text = if (compact) "已选 $selectedCount" else "已选 $selectedCount/$totalCount",
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = fontSize,
-                fontWeight = FontWeight.Medium
-            )
-            TextButton(
-                onClick = onSelectAll,
-                enabled = selectedCount < totalCount,
-                contentPadding = buttonPadding
-            ) {
-                Text("全选", fontSize = fontSize)
-            }
-            TextButton(onClick = onCancel, contentPadding = buttonPadding) {
-                Text("取消", fontSize = fontSize)
-            }
-            TextButton(
-                onClick = onDelete,
-                enabled = selectedCount > 0,
-                contentPadding = buttonPadding
-            ) {
-                Text(
-                    "删除",
-                    fontSize = fontSize,
-                    color = if (selectedCount > 0) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
         }
     }
 }
@@ -1053,12 +1328,20 @@ private fun ChannelListPanel(
     selectionMode: Boolean = false,
     selectedIndices: Set<Int> = emptySet(),
     onToggleSelect: (Int) -> Unit = {},
-    onLongPressLocal: (Int) -> Unit = {},
+    /** 长按：统一打开上下文菜单（查看详情/批量/收藏/预览图/复制链接/删除） */
+    onLongPress: (Int) -> Unit = {},
     latencyMap: Map<String, Int> = emptyMap(),
     mediaInfoMap: Map<String, String> = emptyMap()
 ) {
     // 缩略图写入版本：每次成功回填 +1，用来破掉 Coil 的旧图缓存
     val thumbEpoch by viewModel.thumbnailEpoch.collectAsState()
+    // 健康角标：直接消费探针结果（可播放/超时/连不上/无媒体）
+    val probeHealth by viewModel.probeHealth.collectAsState()
+    // 频道显示开关（设置 - 频道显示）：关掉后对应信息块整块不占位
+    val showLatency by viewModel.channelShowLatency.collectAsState()
+    val showResolution by viewModel.channelShowResolution.collectAsState()
+    val showGroupBadge by viewModel.channelShowGroupBadge.collectAsState()
+    val showPreview by viewModel.channelShowThumbnail.collectAsState()
     // 同名多路流（同一频道的高清/标清等不同码流）在名称后追加分辨率后缀，
     // 否则两条同名频道在列表里完全一样，看起来像少了一条
     val duplicateNames = remember(displayChannels) { duplicateChannelNames(displayChannels) }
@@ -1099,9 +1382,9 @@ private fun ChannelListPanel(
                 remember(epgCacheVersion, idx) { viewModel.getCachedCurrentProgram(idx) }
             } else null
             val thumbPath = thumbnailPaths[channel.url]
-            val hasThumb = remember(thumbPath, thumbEpoch) {
-                thumbPath != null && File(thumbPath).exists()
-            }
+            // 路径来自 index.tsv（启动时读一份索引），这里不再逐行 File.exists()：
+            // 滚动时每行一次磁盘 stat 是列表掉帧的直接来源
+            val hasThumb = thumbPath != null
             val latency = latencyMap[channel.url]
 
             // 频道行：圆角玻璃卡片（磨砂+光斑+描边），当前播放行叠加品牌色高亮
@@ -1135,10 +1418,9 @@ private fun ChannelListPanel(
                             }
                         },
                         onLongClick = {
-                            if (idx >= 0) {
-                                if (showDelete) onLongPressLocal(idx)
-                                else viewModel.toggleFavoriteByIndex(idx)
-                            }
+                            // 长按一律弹上下文菜单：订阅/收藏/历史页签也能收藏、
+                            // 批量选择、刷新预览图，不再像以前那样直接切收藏造成误触
+                            if (idx >= 0) onLongPress(idx)
                         }
                     )
             ) {
@@ -1146,47 +1428,52 @@ private fun ChannelListPanel(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 第一列：预览图或台标（底部覆盖分组）
-                    Box(
-                        modifier = Modifier
-                            .size(72.dp, 40.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (hasThumb) {
-                            AsyncImage(
-                                model = rememberSizedImageRequest(thumbPath!!, 144, 80, thumbEpoch),
-                                contentDescription = channel.name,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop
-                            )
-                        } else if (channel.logo.isNotEmpty()) {
-                            AsyncImage(
-                                model = rememberSizedImageRequest(channel.logo, 144, 80),
-                                contentDescription = channel.name,
-                                modifier = Modifier.fillMaxSize().padding(4.dp),
-                                contentScale = ContentScale.Fit
-                            )
-                        } else {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = AptvAccent.copy(alpha = 0.4f), modifier = Modifier.size(20.dp))
-                        }
-                        // 底部覆盖分组标识
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(2.dp),
-                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    // 第一列：预览图或台标（底部覆盖分组）；「显示预览图」关闭后整块不占位
+                    if (showPreview) {
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp, 40.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = channel.group.ifEmpty { "未分组" },
-                                color = Color.White,
-                                fontSize = 7.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 2.dp, vertical = 0.dp)
-                            )
+                            if (hasThumb) {
+                                ChannelThumbnail(
+                                    url = channel.url,
+                                    path = thumbPath!!,
+                                    revision = thumbEpoch,
+                                    contentDescription = channel.name,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else if (channel.logo.isNotEmpty()) {
+                                AsyncImage(
+                                    model = rememberSizedImageRequest(channel.logo, 144, 80),
+                                    contentDescription = channel.name,
+                                    modifier = Modifier.fillMaxSize().padding(4.dp),
+                                    contentScale = ContentScale.Fit
+                                )
+                            } else {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = AptvAccent.copy(alpha = 0.4f), modifier = Modifier.size(20.dp))
+                            }
+                            // 底部覆盖分组标识
+                            if (showGroupBadge) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(2.dp),
+                                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = channel.group.ifEmpty { "未分组" },
+                                        color = Color.White,
+                                        fontSize = 7.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 0.dp)
+                                    )
+                                }
+                            }
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
                     // 第二列：频道名 / 节目名 / 媒体标识
                     Column(modifier = Modifier.weight(1f)) {
                         // 第1行：频道名称 + 延迟
@@ -1200,16 +1487,20 @@ private fun ChannelListPanel(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (latency != null && latency > 0) {
-                                val latColor = when { latency < 200 -> tvPalette.success; latency < 500 -> tvPalette.warning; else -> tvPalette.danger }
-                                Text("${latency}ms", color = latColor, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-                            }
+                            // 健康角标：失败态印「超时/连不上/无媒体」，正常态按「显示延迟」开关决定是否印毫秒
+                            ChannelHealthBadge(
+                                health = probeHealth[channel.url],
+                                latency = latency,
+                                showLatency = showLatency,
+                                fontSize = 10.sp
+                            )
                         }
-                        // 第2行：当前节目名称
+                        // 第2行：当前节目名称（单列表显性标红，便于直接看当前在播什么）
                         currentProgram?.let { prog ->
                             Text(
                                 text = if (prog.title.isNotEmpty()) prog.title else "精彩节目",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (prog.title.isNotEmpty()) 1f else 0.6f),
+                                color = if (prog.title.isNotEmpty()) tvPalette.danger
+                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1217,10 +1508,23 @@ private fun ChannelListPanel(
                         } ?: Text("精彩节目", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), fontSize = 11.sp, maxLines = 1)
                         // 第3行：媒体标识badge（圆角矩形；协议/容器格式无价值不显示；回看用文字徽章）
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            mediaInfoMap[channel.url]?.split(" ")?.forEach { badge ->
-                                if (badge.isNotEmpty() && badge !in badgeDisplayBlocklist) {
-                                    Surface(color = AptvAccent.copy(alpha = 0.15f), shape = RoundedCornerShape(4.dp)) {
-                                        Text(badge, color = tvPalette.accentText, fontSize = 9.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                            if (showResolution) {
+                                mediaInfoMap[channel.url]?.split(" ")?.forEach { badge ->
+                                    if (badge.isNotEmpty() && badge !in badgeDisplayBlocklist) {
+                                        Surface(color = AptvAccent.copy(alpha = 0.15f), shape = RoundedCornerShape(4.dp)) {
+                                            Text(badge, color = tvPalette.accentText, fontSize = 9.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                        }
+                                    }
+                                }
+                            } else {
+                                mediaInfoMap[channel.url]?.split(" ")?.forEach { badge ->
+                                    if (badge.isNotEmpty() &&
+                                        badge !in badgeDisplayBlocklist &&
+                                        !isResolutionOrFpsBadge(badge)
+                                    ) {
+                                        Surface(color = AptvAccent.copy(alpha = 0.15f), shape = RoundedCornerShape(4.dp)) {
+                                            Text(badge, color = tvPalette.accentText, fontSize = 9.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                        }
                                     }
                                 }
                             }
@@ -1237,6 +1541,11 @@ private fun ChannelListPanel(
                                 } ?: "回看"
                                 Surface(color = AptvAccent.copy(alpha = 0.15f), shape = RoundedCornerShape(4.dp)) {
                                     Text(catchupText, color = tvPalette.accentText, fontSize = 9.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                }
+                            } else if (!ProgressHelper.isLocalFile(channel.url)) {
+                                // 显性给出「直播」：与回看徽章互斥，扫一眼就知道这条是直播还是可回看
+                                Surface(color = tvPalette.success.copy(alpha = 0.15f), shape = RoundedCornerShape(4.dp)) {
+                                    Text("直播", color = tvPalette.success, fontSize = 9.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                                 }
                             }
                             if (isFav) {
@@ -1261,11 +1570,10 @@ private fun ChannelListPanel(
                     // 多选模式下显示勾选状态；普通模式保留单条删除按钮
                     if (selectionMode && idx >= 0) {
                         Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                            imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                            contentDescription = if (selected) "已选中" else "未选中",
-                            tint = if (selected) AptvAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp).clickable { onToggleSelect(idx) }
+                        ChannelSelectionDot(
+                            selected = selected,
+                            onToggle = { onToggleSelect(idx) },
+                            modifier = Modifier.size(22.dp)
                         )
                     } else if (showDelete && idx >= 0) {
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1321,7 +1629,8 @@ internal fun ChannelThumbnailPanel(
     selectionMode: Boolean = false,
     selectedIndices: Set<Int> = emptySet(),
     onToggleSelect: (Int) -> Unit = {},
-    onLongPressLocal: (Int) -> Unit = {},
+    /** 长按：统一打开上下文菜单（与列表模式同一份菜单） */
+    onLongPress: (Int) -> Unit = {},
     latencyMap: Map<String, Int> = emptyMap(),
     groupList: List<Pair<String, Int>> = emptyList(),
     mediaInfoMap: Map<String, String> = emptyMap(),
@@ -1349,6 +1658,13 @@ internal fun ChannelThumbnailPanel(
 
     // 缩略图写入版本：每次成功回填 +1，用来破掉 Coil 的旧图缓存
     val thumbEpoch by viewModel.thumbnailEpoch.collectAsState()
+    // 健康角标：直接消费探针结果（可播放/超时/连不上/无媒体）
+    val probeHealth by viewModel.probeHealth.collectAsState()
+    // 频道显示开关（设置 - 频道显示）：关掉后对应信息块整块不占位，列表密度随之变化
+    val showLatency by viewModel.channelShowLatency.collectAsState()
+    val showResolution by viewModel.channelShowResolution.collectAsState()
+    val showGroupBadge by viewModel.channelShowGroupBadge.collectAsState()
+    val showPreview by viewModel.channelShowThumbnail.collectAsState()
     val itemKeys = remember(displayChannels, channelIndexMap) {
         buildChannelItemKeys(displayChannels.map { it to (channelIndexMap[it] ?: -1) })
     }
@@ -1367,10 +1683,8 @@ internal fun ChannelThumbnailPanel(
             val isFav = favorites.contains(idx)
             val canCatchup = CatchupHelper.isCatchupEnabled(channel)
             val thumbPath = thumbnailPaths[channel.url]
-            // 文件存在性检查是磁盘 IO：只在路径变化时做一次，避免滚动重组反复 stat
-            val hasThumb = remember(thumbPath, thumbEpoch) {
-                thumbPath != null && File(thumbPath).exists()
-            }
+            // 同列表行：路径来自 index.tsv，不做逐卡 File.exists()
+            val hasThumb = thumbPath != null
             val latency = latencyMap[channel.url]
             val currentProgram = if (idx >= 0) {
                 remember(epgCacheVersion, idx) { viewModel.getCachedCurrentProgram(idx) }
@@ -1414,16 +1728,15 @@ internal fun ChannelThumbnailPanel(
                             }
                         },
                         onLongClick = {
-                            if (idx >= 0) {
-                                if (showDelete) onLongPressLocal(idx)
-                                else viewModel.toggleFavoriteByIndex(idx)
-                            }
+                            // 宫格卡同理：长按弹上下文菜单，不再直接切收藏
+                            if (idx >= 0) onLongPress(idx)
                         }
                     )
             ) {
                 // 内缩边距：四周露出玻璃边框，预览图圆角内嵌（iOS 卡片风格）
                 Column(modifier = Modifier.fillMaxWidth().padding(5.dp)) {
-                    // 预览图/台标区域（16:9）
+                    // 预览图/台标区域（16:9）；「显示预览图」关闭后整块不占位，卡片收敛为紧凑信息行
+                    if (showPreview) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1431,11 +1744,12 @@ internal fun ChannelThumbnailPanel(
                             .clip(RoundedCornerShape(9.dp))
                     ) {
                         if (hasThumb) {
-                            AsyncImage(
-                                model = rememberSizedImageRequest(thumbPath!!, 480, 270, thumbEpoch),
+                            ChannelThumbnail(
+                                url = channel.url,
+                                path = thumbPath!!,
+                                revision = thumbEpoch,
                                 contentDescription = channel.name,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop
+                                modifier = Modifier.fillMaxSize()
                             )
                         } else if (channel.logo.isNotEmpty()) {
                             AsyncImage(
@@ -1452,19 +1766,17 @@ internal fun ChannelThumbnailPanel(
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, tint = AptvAccent.copy(alpha = 0.3f), modifier = Modifier.size(28.dp))
                             }
                         }
-                        // 左下角延迟标识
-                        if (latency != null && latency > 0) {
-                            val latColor = when { latency < 200 -> tvPalette.success; latency < 500 -> tvPalette.warning; else -> tvPalette.danger }
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.6f),
-                                shape = RoundedCornerShape(4.dp),
-                                modifier = Modifier.align(Alignment.BottomStart).padding(4.dp)
-                            ) {
-                                Text("${latency}ms", color = latColor, fontSize = 8.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
-                            }
-                        }
+                        // 左下角健康角标（失败态印原因，正常态按「显示延迟」印毫秒或小绿点）
+                        ChannelHealthBadge(
+                            health = probeHealth[channel.url],
+                            latency = latency,
+                            showLatency = showLatency,
+                            fontSize = 8.sp,
+                            overlay = true,
+                            modifier = Modifier.align(Alignment.BottomStart).padding(4.dp)
+                        )
                         // 右下角分组悬浮标识（与延迟左下对称）
-                        if (channelGroup.isNotEmpty()) {
+                        if (showGroupBadge && channelGroup.isNotEmpty()) {
                             Surface(
                                 color = Color.Black.copy(alpha = 0.6f),
                                 shape = RoundedCornerShape(4.dp),
@@ -1492,16 +1804,11 @@ internal fun ChannelThumbnailPanel(
                         }
                         // 多选模式显示勾选；普通模式保留单条删除按钮
                         if (selectionMode && idx >= 0) {
-                            Box(
-                                modifier = Modifier.align(Alignment.TopStart).padding(4.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)).clickable { onToggleSelect(idx) }.padding(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                    contentDescription = if (selected) "已选中" else "未选中",
-                                    tint = if (selected) AptvAccent else Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
+                            ChannelSelectionDot(
+                                selected = selected,
+                                onToggle = { onToggleSelect(idx) },
+                                modifier = Modifier.align(Alignment.TopStart).padding(4.dp)
+                            )
                         } else if (showDelete && idx >= 0) {
                             Box(
                                 modifier = Modifier.align(Alignment.TopStart).padding(4.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)).clickable { onDelete(idx) }.padding(4.dp)
@@ -1510,21 +1817,34 @@ internal fun ChannelThumbnailPanel(
                             }
                         }
                     }
+                    }
                     // 下方紧凑信息区：左侧文字信息 + 右侧台标
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            // 第1行：频道名称
-                            Text(
-                                text = channelDisplayName(channel, duplicateNames),
-                                color = if (isCurrent) tvPalette.accentText else MaterialTheme.colorScheme.onSurface,
-                                fontSize = 12.sp,
-                                fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            // 第1行：频道名称（预览图关闭时，延迟与分组改在这里内联显示）
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = channelDisplayName(channel, duplicateNames),
+                                    color = if (isCurrent) tvPalette.accentText else MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                // 预览图关闭时角标改在名称行内联显示（失败态仍然保留，不受延迟开关影响）
+                                if (!showPreview) {
+                                    ChannelHealthBadge(
+                                        health = probeHealth[channel.url],
+                                        latency = latency,
+                                        showLatency = showLatency,
+                                        fontSize = 9.sp
+                                    )
+                                }
+                            }
                             // 第2行：当前节目名称
                             currentProgram?.let { prog ->
                                 Text(
@@ -1538,10 +1858,19 @@ internal fun ChannelThumbnailPanel(
                             // 第3行：媒体标识 + 回看 + 收藏（全部文字徽章；协议/容器格式无价值不显示）
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                 mediaInfoMap[channel.url]?.split(" ")?.forEach { badge ->
-                                    if (badge.isNotEmpty() && badge !in badgeDisplayBlocklist) {
+                                    if (badge.isNotEmpty() &&
+                                        badge !in badgeDisplayBlocklist &&
+                                        (showResolution || !isResolutionOrFpsBadge(badge))
+                                    ) {
                                         Surface(color = AptvAccent.copy(alpha = 0.15f), shape = RoundedCornerShape(3.dp)) {
                                             Text(badge, color = tvPalette.accentText, fontSize = 8.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
                                         }
+                                    }
+                                }
+                                // 预览图关闭时分组角标没有悬浮底板可贴，改在这一行内联
+                                if (!showPreview && showGroupBadge && channelGroup.isNotEmpty()) {
+                                    Surface(color = AptvAccent.copy(alpha = 0.12f), shape = RoundedCornerShape(3.dp)) {
+                                        Text(channelGroup, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
                                     }
                                 }
                                 if (channel.url in invalidLocalMedia) {
@@ -1564,6 +1893,25 @@ internal fun ChannelThumbnailPanel(
                                         Text("收藏", color = tvPalette.favorite, fontSize = 8.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
                                     }
                                 }
+                            }
+                        }
+                        // 预览图关闭后，勾选/删除入口从图上的浮层挪到信息行末尾
+                        if (!showPreview) {
+                            if (selectionMode && idx >= 0) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                ChannelSelectionDot(
+                                    selected = selected,
+                                    onToggle = { onToggleSelect(idx) },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            } else if (showDelete && idx >= 0) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "删除",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp).clickable { onDelete(idx) }
+                                )
                             }
                         }
                         // 右侧台标：占用信息区右侧空白，垂直居中（浅灰衬底防幽灵化）
@@ -1595,6 +1943,7 @@ internal fun ChannelThumbnailPanel(
  * 竖屏频道列表项
  * 台标 + 频道名(+回看标识) + 当前节目名 + 节目单按钮
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PortraitChannelListItem(
     channel: IptvChannel,
@@ -1609,7 +1958,8 @@ internal fun PortraitChannelListItem(
     canDelete: Boolean = false,
     onDelete: () -> Unit = {},
     onPlay: () -> Unit,
-    onEpg: () -> Unit
+    onEpg: () -> Unit,
+    onLongPress: () -> Unit = {}
 ) {
     // 同名多路流补分辨率后缀，与频道列表口径一致
     val sidebarChannels by viewModel.channels.collectAsState()
@@ -1624,7 +1974,7 @@ internal fun PortraitChannelListItem(
         }
     }
 
-    // APTV 风格：播放中用 AptvAccent 浅红底 + 红字 + 圆角，非播放透明
+    // APTV 风格：播放中用 AptvAccent 主色淡底 + 主色字 + 圆角，非播放透明
     // 遥控器焦点：tvFocusBorder 放在 clickable 之前（外层）才能收到焦点事件；
     // 平板分屏右栏「频道」页签里这张卡是最主要的可聚焦项，没有描边时焦点是隐形的。
     Row(
@@ -1645,7 +1995,7 @@ internal fun PortraitChannelListItem(
             )
             .tvFocusBorder(cornerRadius = 8)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .clickable(onClick = onPlay)
+            .combinedClickable(onClick = onPlay, onLongClick = onLongPress)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1748,11 +2098,10 @@ internal fun PortraitChannelListItem(
 
         if (selectionMode) {
             Spacer(modifier = Modifier.width(2.dp))
-            Icon(
-                imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                contentDescription = if (selected) "已选中" else "未选中",
-                tint = if (selected) AptvAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp).clickable { onToggleSelect() }
+            ChannelSelectionDot(
+                selected = selected,
+                onToggle = onToggleSelect,
+                modifier = Modifier.size(22.dp)
             )
         } else if (canDelete) {
             Spacer(modifier = Modifier.width(2.dp))
@@ -1765,6 +2114,303 @@ internal fun PortraitChannelListItem(
                     .tvFocusBorder(cornerRadius = 8)
                     .clickable { onDelete() }
             )
+        }
+    }
+}
+
+// =====================================================================
+// 首页视图模式：电视节目单 / 音乐播放
+// =====================================================================
+
+/** 分组图标：按名称关键词给一个 emoji，未命中返回 null（调用方回落到通用图标） */
+private val groupEmojiRules = listOf(
+    "新闻" to "📰", "体育" to "⚽", "电影" to "🎬", "影视" to "🎬", "剧场" to "🎭", "剧" to "🎭",
+    "少儿" to "🧸", "卡通" to "🧸", "动漫" to "🧸", "音乐" to "🎵", "纪录" to "🌍", "纪实" to "🌍",
+    "财经" to "📈", "军事" to "🎖", "科教" to "🔬", "戏曲" to "🎭", "综艺" to "🎤",
+    "港澳" to "🌐", "国际" to "🌐", "4k" to "🎞", "高清" to "🎞", "未分组" to "🗂"
+)
+
+internal fun groupEmoji(name: String): String? =
+    groupEmojiRules.firstOrNull { name.contains(it.first, ignoreCase = true) }?.second
+
+/**
+ * 电视节目单模式：每个频道一行，显示当前与下一档节目。
+ *
+ * 数据直接读 EPG 缓存（getCachedCurrentProgram / getCachedNextProgram），
+ * 与播放页节目单同一份缓存，不新增接口；缓存由频道列表预加载触发。
+ */
+@Composable
+internal fun ChannelEpgGuidePanel(
+    displayChannels: List<IptvChannel>,
+    channels: List<IptvChannel>,
+    currentIdx: Int,
+    fileLoaded: Boolean,
+    viewModel: AppViewModel,
+    epgCacheVersion: Int
+) {
+    val duplicateNames = remember(displayChannels) { duplicateChannelNames(displayChannels) }
+    val channelIndexMap = remember(channels) {
+        HashMap<IptvChannel, Int>(channels.size * 2).apply {
+            channels.forEachIndexed { index, ch -> if (!containsKey(ch)) put(ch, index) }
+        }
+    }
+    val itemKeys = remember(displayChannels, channelIndexMap) {
+        buildChannelItemKeys(displayChannels.map { it to (channelIndexMap[it] ?: -1) })
+    }
+    // 每 30 秒推进一次：节目切换后当前/下一档自动更新，不用手动刷新
+    var nowTick by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowTick++
+        }
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        // 底部避让悬浮 Tab 栏
+        contentPadding = PaddingValues(top = 4.dp, bottom = 130.dp)
+    ) {
+        itemsIndexed(displayChannels, key = { index, _ -> itemKeys[index] }) { _, channel ->
+            val idx = channelIndexMap[channel] ?: -1
+            val isCurrent = fileLoaded && idx == currentIdx
+            val currentProgram = if (idx >= 0) {
+                remember(epgCacheVersion, idx, nowTick) { viewModel.getCachedCurrentProgram(idx) }
+            } else null
+            val nextProgram = if (idx >= 0) {
+                remember(epgCacheVersion, idx, nowTick) { viewModel.getCachedNextProgram(idx) }
+            } else null
+            com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
+                enabled = LocalLiquidGlass.current && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
+                cornerRadius = 12.dp,
+                staticGlass = true,
+                fallbackColor = if (isCurrent) AptvAccent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .tvFocusBorder(cornerRadius = 12)
+                    .clickable { if (idx >= 0) viewModel.playChannel(idx) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // 台标（无台标时用首字占位）
+                    Box(
+                        modifier = Modifier
+                            .size(width = 44.dp, height = 26.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(tvPalette.glassFillSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (channel.logo.isNotEmpty()) {
+                            AsyncImage(
+                                model = rememberSizedImageRequest(channel.logo, 96, 60),
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize().padding(2.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                        } else {
+                            Text(
+                                text = channel.name.take(1),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = channelDisplayName(channel, duplicateNames),
+                                color = if (isCurrent) tvPalette.accentText else MaterialTheme.colorScheme.onSurface,
+                                fontSize = 14.sp,
+                                fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isCurrent) {
+                                // 正在播出的频道用主色小标，扫一眼就知道看到哪一台
+                                Surface(color = AptvAccent.copy(alpha = 0.15f), shape = RoundedCornerShape(3.dp)) {
+                                    Text(
+                                        "播放中",
+                                        color = tvPalette.accentText,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        // 当前节目（红色，与电视节目单的“正在播出”一致）
+                        if (currentProgram != null) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = portraitFormatTime(portraitProgramStartIso(currentProgram)),
+                                    color = tvPalette.danger,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier.width(34.dp)
+                                )
+                                Text(
+                                    text = currentProgram.title.ifEmpty { "精彩节目" },
+                                    color = tvPalette.danger,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "暂无节目信息",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(1.dp))
+                        // 下一档
+                        if (nextProgram != null) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = portraitFormatTime(portraitProgramStartIso(nextProgram)),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    fontSize = 10.sp,
+                                    modifier = Modifier.width(34.dp)
+                                )
+                                Text(
+                                    text = nextProgram.title.ifEmpty { "精彩节目" },
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 节目开始时间的 ISO 串（优先 start，回退 stop） */
+private fun portraitProgramStartIso(
+    program: com.iptv.scanner.editor.pro.data.IptvEpgProgram
+): String = program.start.ifEmpty { program.stop }
+
+/**
+ * 音乐播放模式：只列本地「本地音乐」分组，点条目直接进音乐播放页。
+ * 未选曲时点「全部播放」按队列顺序从头开始播。
+ */
+@Composable
+internal fun ChannelMusicPanel(
+    musicChannels: List<IptvChannel>,
+    channels: List<IptvChannel>,
+    currentIdx: Int,
+    fileLoaded: Boolean,
+    viewModel: AppViewModel,
+    onPlayAll: () -> Unit
+) {
+    if (musicChannels.isEmpty()) {
+        EmptyStateView(
+            title = "本地还没有音乐",
+            subtitle = "从工具页导入本地文件后，音频会归到「本地音乐」分组并出现在这里",
+            modifier = Modifier.fillMaxSize()
+        )
+        return
+    }
+    val channelIndexMap = remember(channels) {
+        HashMap<IptvChannel, Int>(channels.size * 2).apply {
+            channels.forEachIndexed { index, ch -> if (!containsKey(ch)) put(ch, index) }
+        }
+    }
+    val itemKeys = remember(musicChannels, channelIndexMap) {
+        buildChannelItemKeys(musicChannels.map { it to (channelIndexMap[it] ?: -1) })
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 130.dp)
+    ) {
+        item {
+            // 队列顺序播放入口：未选曲时从第一首开始
+            Surface(
+                color = Color.Transparent,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .tvFocusBorder(cornerRadius = 10)
+                    .clickable(onClick = onPlayAll)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = AptvAccent, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "全部播放",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = "${musicChannels.size} 首",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+        itemsIndexed(musicChannels, key = { index, _ -> itemKeys[index] }) { index, channel ->
+            val idx = channelIndexMap[channel] ?: -1
+            val isCurrent = fileLoaded && idx == currentIdx
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .then(
+                        if (isCurrent) Modifier.background(AptvAccent.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+                        else Modifier
+                    )
+                    .tvFocusBorder(cornerRadius = 10)
+                    .clickable { if (idx >= 0) viewModel.playChannel(idx) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${index + 1}",
+                    color = if (isCurrent) tvPalette.accentText else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    modifier = Modifier.width(24.dp)
+                )
+                Icon(
+                    imageVector = if (isCurrent) Icons.Default.PlayCircle else Icons.Default.MusicNote,
+                    contentDescription = null,
+                    tint = if (isCurrent) AptvAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = channel.name,
+                    color = if (isCurrent) tvPalette.accentText else MaterialTheme.colorScheme.onSurface,
+                    fontSize = 14.sp,
+                    fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "音乐",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp
+                )
+            }
         }
     }
 }
@@ -1813,23 +2459,23 @@ internal fun ChannelEmptyState(
     val keyword = searchQuery.trim()
 
     val primary = when {
-        loading -> "正在加载订阅源..."
-        searchQuery.isNotBlank() -> "无匹配频道"
-        failed -> "网络异常，当前显示缓存频道"
-        tab == ChannelTab.LOCAL -> "暂无本地频道"
-        tab == ChannelTab.FAV -> "暂无收藏"
-        tab == ChannelTab.HIST -> "暂无历史"
-        groupName.isNotBlank() -> "该分组暂无频道"
-        else -> "暂无频道"
+        loading -> "正在加载订阅源"
+        searchQuery.isNotBlank() -> "没有找到相关频道"
+        failed -> "订阅源刷新失败，当前显示缓存频道"
+        tab == ChannelTab.LOCAL -> "本地还没有文件"
+        tab == ChannelTab.FAV -> "还没有收藏频道"
+        tab == ChannelTab.HIST -> "还没有播放记录"
+        groupName.isNotBlank() -> "该分组没有频道"
+        else -> "还没有频道"
     }
     val secondary = when {
         loading -> "首次加载可能需要几十秒，请稍候"
         searchQuery.isNotBlank() -> "未找到包含「$keyword」的频道，换个关键词再试试"
-        failed -> "订阅源刷新失败，可点击下方按钮重试"
-        tab == ChannelTab.LOCAL -> "可通过文件浏览导入本地视频或播放列表"
-        tab == ChannelTab.FAV -> "在频道列表按星标收藏常看频道"
+        failed -> "检查网络或订阅源地址后点「重试」"
+        tab == ChannelTab.LOCAL -> "可从工具页导入本地视频、音乐或播放列表"
+        tab == ChannelTab.FAV -> "在频道列表长按频道即可收藏"
         tab == ChannelTab.HIST -> "播放过的频道会自动记录在这里"
-        groupName.isNotBlank() -> "切换到其他分组或选择「全部」"
+        groupName.isNotBlank() -> "切换到其他分组，或选择「全部」"
         else -> "添加订阅源后会自动同步频道列表"
     }
 
@@ -1845,65 +2491,15 @@ internal fun ChannelEmptyState(
         else -> refresh?.let { "刷新" to it }
     }
 
-    Column(
-        modifier = modifier.fillMaxSize().padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(28.dp),
-                color = MaterialTheme.colorScheme.primary,
-                strokeWidth = 2.5.dp
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-        }
-        Text(
-            text = primary,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = secondary,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 12.sp,
-            lineHeight = 18.sp,
-            textAlign = TextAlign.Center,
-            // 关键词可能很长，限制行数避免撑破空态布局
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis
-        )
-        if (primaryAction != null || secondaryAction != null) {
-            Spacer(modifier = Modifier.height(18.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                primaryAction?.let { (label, action) ->
-                    Button(
-                        onClick = action,
-                        modifier = Modifier
-                            .then(
-                                if (firstActionFocusRequester != null)
-                                    Modifier.focusRequester(firstActionFocusRequester)
-                                else Modifier
-                            )
-                            .tvFocusBorder()
-                    ) {
-                        Text(label, fontSize = 13.sp)
-                    }
-                }
-                secondaryAction?.let { (label, action) ->
-                    OutlinedButton(onClick = action, modifier = Modifier.tvFocusBorder()) {
-                        Text(label, fontSize = 13.sp)
-                    }
-                }
-            }
-        }
-    }
+    EmptyStateView(
+        title = primary,
+        subtitle = secondary,
+        loading = loading,
+        primaryAction = primaryAction,
+        secondaryAction = secondaryAction,
+        primaryActionFocusRequester = firstActionFocusRequester,
+        modifier = modifier
+    )
 }
 
 /**

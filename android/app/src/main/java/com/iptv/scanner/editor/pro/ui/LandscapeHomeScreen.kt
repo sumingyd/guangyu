@@ -85,7 +85,7 @@ import java.io.File
  * - 顶部：迷你播放条（有播放时）——玻璃底座
  * - 内容区（频道 tab）：左 1/3 宫格频道卡片（复用竖屏 ChannelThumbnailPanel）
  *   + 右 2/3 EPG 时间轴（复用 EpgTimelinePanel）
- * - 收藏/工具/设置 tab：复用竖屏对应页面（画布模式自适应）
+ * - 收藏/配置/工具/设置 tab：复用竖屏对应页面（画布模式自适应）
  * - 底部：竖屏同款玻璃悬浮 TAB 栏（PortraitBottomTabBar，复用 portraitTab 状态）
  *
  * 画布模式：整页统一渐变+光斑背景，玻璃卡片只做磨砂透出（与竖屏首页一致）。
@@ -226,7 +226,7 @@ internal fun LandscapeHomeScreen(
                             ) { tab ->
                                 when (tab) {
                                     PortraitTab.CHANNELS -> LandscapeChannelSplitContent(viewModel = viewModel)
-                                    // 其余 3 个 tab 统一左右分屏：左 1/3 原页面内容 + 右 2/3 详情面板
+                                    // 其余 4 个 tab 统一左右分屏：左 1/3 原页面内容 + 右 2/3 详情面板
                                     PortraitTab.FAVORITES -> LandscapeSplitScaffold(
                                         right = { EpgTimelinePanel(viewModel = viewModel, glassContainer = true) }
                                     ) {
@@ -236,12 +236,20 @@ internal fun LandscapeHomeScreen(
                                             videoLauncher = videoLauncher
                                         )
                                     }
+                                    // 配置：本地 / 订阅源 / EPG 源（源管理独立成一级）
+                                    PortraitTab.CONFIG -> LandscapeSplitScaffold(
+                                        right = { SplitDetailHost(viewModel = viewModel) }
+                                    ) {
+                                        PortraitConfigScreen(
+                                            viewModel = viewModel,
+                                            playlistLauncher = playlistLauncher
+                                        )
+                                    }
                                     PortraitTab.TOOLS -> LandscapeSplitScaffold(
                                         right = { SplitDetailHost(viewModel = viewModel) }
                                     ) {
                                         PortraitToolsScreen(
                                             viewModel = viewModel,
-                                            playlistLauncher = playlistLauncher,
                                             videoLauncher = videoLauncher
                                         )
                                     }
@@ -311,8 +319,8 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
     val liveLatencyMap by viewModel.liveLatencyMap.collectAsState()
     val thumbnailEnabled by viewModel.thumbnailEnabled.collectAsState()
     val mediaInfoMap by viewModel.mediaInfoMap.collectAsState()
-    val localSelectionMode by viewModel.localSelectionMode.collectAsState()
-    val selectedLocalIndices by viewModel.selectedLocalIndices.collectAsState()
+    val selectionMode by viewModel.selectionMode.collectAsState()
+    val selectedChannelIndices by viewModel.selectedChannelIndices.collectAsState()
     var showClearLocalConfirm by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var pendingDeleteIdx by remember { mutableStateOf<Int?>(null) }
@@ -440,6 +448,19 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
             // 头部：分组入口 + 源切换 + 刷新（玻璃胶囊，图1左上角样式）
             var showGroupSheet by remember { mutableStateOf(false) }
             var showSourceSheet by remember { mutableStateOf(false) }
+            // 批量选择时顶栏整条换成「退出 / 当前列表名 / 操作 N 项 / 全选」
+            if (selectionMode) {
+                ChannelSelectionTopBar(
+                    listName = if (listSourceTab == ListSourceTab.LOCAL) "本地频道" else "全部频道",
+                    selectedCount = selectedChannelIndices.size,
+                    totalCount = searchedChannels.size,
+                    onExit = { viewModel.exitSelection() },
+                    onSelectAll = {
+                        viewModel.selectAllChannels(searchedChannels.mapNotNull { channelIndexMap[it] })
+                    },
+                    compact = true
+                )
+            } else {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -478,14 +499,14 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                     AptvGlassChip(cornerRadius = 20.dp, modifier = Modifier.size(36.dp).tvFocusBorder(cornerRadius = 20, focusedScale = 1.18f)) {
                         IconButton(
                             onClick = {
-                                if (localSelectionMode) viewModel.exitLocalSelection()
-                                else viewModel.enterLocalSelection()
+                                if (selectionMode) viewModel.exitSelection()
+                                else viewModel.enterSelection()
                             },
                             modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
                                 Icons.Default.CheckCircle,
-                                if (localSelectionMode) "退出多选" else "多选删除",
+                                if (selectionMode) "退出多选" else "多选删除",
                                 tint = tvPalette.accentGraphic,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -555,6 +576,7 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                     )
                 }
             }
+            }
 
             // 宫格频道卡（复用竖屏缩略图宫格：2列玻璃卡）
             if (searchedChannels.isEmpty()) {
@@ -573,7 +595,8 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                 )
             } else {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    val localSelection = listSourceTab == ListSourceTab.LOCAL && localSelectionMode
+                    // 批量选择在任意页签可用；删除只对本地条目开放
+                    val selecting = selectionMode
                     ChannelThumbnailPanel(
                         displayChannels = searchedChannels,
                         channels = channels,
@@ -585,29 +608,32 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                         viewModel = viewModel,
                         showDelete = listSourceTab == ListSourceTab.LOCAL,
                         onDelete = { idx -> pendingDeleteIdx = idx },
-                        selectionMode = localSelection,
-                        selectedIndices = selectedLocalIndices,
-                        onToggleSelect = { idx -> viewModel.toggleLocalSelection(idx) },
-                        onLongPressLocal = { idx -> viewModel.enterLocalSelection(idx) },
+                        selectionMode = selecting,
+                        selectedIndices = selectedChannelIndices,
+                        onToggleSelect = { idx -> viewModel.toggleSelection(idx) },
+                        onLongPress = { idx -> viewModel.openChannelMenu(idx) },
                         latencyMap = latencyMap,
                         groupList = groupList,
                         mediaInfoMap = mediaInfoMap,
                         // 横屏 TAB 悬浮于内容之上，底部预留让最后一张卡可滚出遮挡区
-                        bottomContentPadding = if (localSelection) 120.dp else 64.dp,
+                        bottomContentPadding = if (selecting) 120.dp else 64.dp,
                         // TV 遥控器：首页组合后把初始焦点请求到宫格第一张卡，
                         // 方向键即可直接在卡片间导航（否则首焦点会落到顶栏按钮上）
                         firstCardFocusRequester = firstCardFocus
                     )
-                    if (localSelection) {
-                        LocalSelectionBar(
-                            selectedCount = selectedLocalIndices.size,
-                            totalCount = searchedChannels.size,
-                            onSelectAll = {
-                                viewModel.selectAllLocal(searchedChannels.mapNotNull { channelIndexMap[it] })
+                    if (selecting) {
+                        ChannelSelectionActionBar(
+                            selectedCount = selectedChannelIndices.size,
+                            canDelete = listSourceTab == ListSourceTab.LOCAL,
+                            onFavorite = { viewModel.setFavoriteBulk(selectedChannelIndices, true) },
+                            onUnfavorite = { viewModel.setFavoriteBulk(selectedChannelIndices, false) },
+                            onRefreshThumbnails = {
+                                viewModel.refreshChannelThumbnails(
+                                    selectedChannelIndices.mapNotNull { channels.getOrNull(it) }
+                                )
                             },
-                            onCancel = { viewModel.exitLocalSelection() },
                             onDelete = {
-                                if (selectedLocalIndices.isNotEmpty()) showBatchDeleteConfirm = true
+                                if (selectedChannelIndices.isNotEmpty()) showBatchDeleteConfirm = true
                             },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -636,10 +662,10 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                 )
             }
             if (showBatchDeleteConfirm) {
-                val fileCount = countLocalFiles(channels, selectedLocalIndices)
+                val fileCount = countLocalFiles(channels, selectedChannelIndices)
                 DestructiveConfirmDialog(
                     title = "删除选中频道",
-                    text = "将删除 ${selectedLocalIndices.size} 个列表条目，此操作不可恢复。" +
+                    text = "将删除 ${selectedChannelIndices.size} 个列表条目，此操作不可恢复。" +
                         "勾选「同时删除本地文件」会一并删除最多 $fileCount 个属于应用管理目录的文件。",
                     confirmText = "删除",
                     onDismiss = { showBatchDeleteConfirm = false },
@@ -648,7 +674,7 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                     checkedHint = "仅删除应用管理目录内的文件；超出范围的文件会跳过。",
                     onConfirmChecked = { checked ->
                         showBatchDeleteConfirm = false
-                        viewModel.deleteSelectedLocalChannels(checked)
+                        viewModel.deleteSelectedChannels(checked)
                     }
                 )
             }
@@ -850,7 +876,7 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
 }
 
 /**
- * 收藏/工具/设置 tab 的统一左右分屏骨架：
+ * 收藏/配置/工具/设置 tab 的统一左右分屏骨架：
  * 左 1/3 放原竖屏页面内容（窄列自适应），右 2/3 放信息面板。
  * 右列底部预留悬浮 TAB 高度，避免最后一行被遮挡。
  */

@@ -167,9 +167,12 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -476,6 +479,131 @@ internal fun PortraitInfoBarV2(viewModel: AppViewModel) {
         }
     }
 }
+/**
+ * 播放页视频层固定位快捷动作（对齐 APTV）：
+ * 右上画中画、右中截屏、左下全屏、右下操作菜单。
+ *
+ * - 只给手机/平板这类触控设备用：TV 遥控器的入口仍在底栏与播放工具面板，
+ *   再加上不可聚焦的覆盖按钮只会挡画面。
+ * - 设备没有 PiP 能力时直接不渲染画中画按钮，不做「点了没反应」的假入口。
+ * - 竖屏常驻：控制栏收起后依然可以点，和单击呼出控制层的手势互不影响
+ *   （按钮自己消费点击，落在别处的点击仍走原来的手势层）。
+ * - 横屏（compact）只保留右侧竖排两个动作，避开右上角时钟组与底部控制条。
+ */
+@Composable
+internal fun VideoQuickActions(
+    viewModel: AppViewModel,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    onAction: () -> Unit = {}
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val pipSupported = remember(context) {
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            context.packageManager.hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE
+            )
+    }
+    val fileLoaded by viewModel.mpv.fileLoaded.collectAsState()
+
+    Box(modifier = modifier.fillMaxSize()) {
+        if (compact) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (pipSupported && fileLoaded) {
+                    QuickActionButton(Icons.Default.PictureInPicture, "画中画") {
+                        viewModel.enterPip()
+                        onAction()
+                    }
+                }
+                if (fileLoaded) {
+                    QuickActionButton(Icons.Default.PhotoCamera, "截屏") {
+                        viewModel.takeScreenshot()
+                        onAction()
+                    }
+                }
+            }
+        } else {
+            if (pipSupported && fileLoaded) {
+                QuickActionButton(
+                    icon = Icons.Default.PictureInPicture,
+                    description = "画中画",
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 10.dp, end = 12.dp)
+                ) {
+                    viewModel.enterPip()
+                    onAction()
+                }
+            }
+            if (fileLoaded) {
+                QuickActionButton(
+                    icon = Icons.Default.PhotoCamera,
+                    description = "截屏",
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 12.dp)
+                ) {
+                    viewModel.takeScreenshot()
+                    onAction()
+                }
+            }
+            QuickActionButton(
+                icon = Icons.Default.Fullscreen,
+                description = "全屏",
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(12.dp)
+            ) {
+                viewModel.toggleFullscreen()
+                onAction()
+            }
+            QuickActionButton(
+                icon = Icons.Default.MoreVert,
+                description = "操作菜单",
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(12.dp)
+            ) {
+                viewModel.toggleMenuPanel()
+                onAction()
+            }
+        }
+    }
+}
+
+/** 视频层快捷动作按钮：半透明深底 + 白描边，亮/暗主题下都压在画面上可读 */
+@Composable
+private fun QuickActionButton(
+    icon: ImageVector,
+    description: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = Color.Black.copy(alpha = 0.42f),
+        shape = CircleShape,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.30f)),
+        modifier = modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = description,
+                tint = Color.White,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
 /**
  * 第三排：播放控制栏
  * 播放/停止按钮 + 圆点进度条

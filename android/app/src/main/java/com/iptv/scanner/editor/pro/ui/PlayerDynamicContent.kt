@@ -191,10 +191,17 @@ internal fun PortraitPlayerDynamicContent(viewModel: AppViewModel) {
     val isLocalFile = currentChannel == null || currentIdx < 0
 
     // Tab 状态：订阅频道 = [分类, 频道, 节目, 信息]，本地文件 = [信息, 最近文件]
-    // 必须在下方占位提前 return 之前 remember：切台时 mpv 会短暂置
-    // fileLoaded=false，若放在 return 之后，状态槽随组合销毁，新频道加载完成后
-    // selectedTab 会被重置回「分类」，无法停留在「频道」列表连续选台
-    var selectedTab by remember { mutableStateOf(0) }
+    // 订阅频道页签放在 ViewModel（与分屏右栏共用同一份）：从外部选中频道进入播放页
+    // 时统一回到「频道」，之后手动切换的选择不会被换台或重组拉回。
+    // 本地文件页签语义不同（信息/最近文件），仍在组合内单独持有。
+    // 两者都必须在下方占位提前 return 之前声明：切台时 mpv 会短暂置
+    // fileLoaded=false，若放在 return 之后，状态槽随组合销毁，重建后页签会被重置。
+    val channelPanelTab by viewModel.playerPanelTab.collectAsState()
+    var localFileTab by remember { mutableStateOf(0) }
+    val selectedTab = if (isLocalFile) localFileTab else channelPanelTab
+    val selectTab: (Int) -> Unit = { index ->
+        if (isLocalFile) localFileTab = index else viewModel.setPlayerPanelTab(index)
+    }
 
     // 占位条件：只有「首次进入且从未起播」才显示「未在播放」。
     // 换台时 mpv 会短暂置 fileLoaded=false，若此时用占位整块替换，tab 栏与列表子树
@@ -222,11 +229,6 @@ internal fun PortraitPlayerDynamicContent(viewModel: AppViewModel) {
         listOf(stringResource(R.string.tab_info), stringResource(R.string.tab_recent_files))
     } else {
         listOf(stringResource(R.string.tab_category), stringResource(R.string.tab_channel), stringResource(R.string.tab_program), stringResource(R.string.tab_info))
-    }
-
-    // 如果 selectedTab 超出范围（切换模式时），重置为 0
-    LaunchedEffect(tabs.size) {
-        if (selectedTab >= tabs.size) selectedTab = 0
     }
 
     androidx.compose.runtime.CompositionLocalProvider(LocalLiquidGlass provides liquidGlass) {
@@ -261,7 +263,7 @@ internal fun PortraitPlayerDynamicContent(viewModel: AppViewModel) {
                                 else Modifier
                             )
                             .tvFocusBorder(cornerRadius = 8)
-                            .clickable { selectedTab = index }
+                            .clickable { selectTab(index) }
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -310,7 +312,7 @@ internal fun PortraitPlayerDynamicContent(viewModel: AppViewModel) {
                     label = "channelTab"
                 ) { tab ->
                     when (tab) {
-                        0 -> PortraitCategoryContent(viewModel = viewModel, onGroupSelected = { selectedTab = 1 })
+                        0 -> PortraitCategoryContent(viewModel = viewModel, onGroupSelected = { selectTab(1) })
                         1 -> PortraitChannelOnlyList(viewModel = viewModel)
                         2 -> PortraitEpgContent(viewModel = viewModel)
                         3 -> {
@@ -600,7 +602,7 @@ internal fun PortraitCategoryContent(
     }
     val totalCount = channels.size
 
-    // APTV 风格：圆角分组卡 + AptvAccent 选中高亮（浅红底 + 红字）
+    // APTV 风格：圆角分组卡 + AptvAccent 选中高亮（主色淡底 + 主色字）
     AptvGroupCard(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -674,20 +676,12 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
     val selectedGroup by viewModel.selectedGroup.collectAsState()
     val channelsTab by viewModel.channelsTab.collectAsState()
     val epgCacheVersion by viewModel.epgCacheVersion.collectAsState()
-    val localSelectionMode by viewModel.localSelectionMode.collectAsState()
-    val selectedLocalIndices by viewModel.selectedLocalIndices.collectAsState()
+    val selectionMode by viewModel.selectionMode.collectAsState()
+    val selectedChannelIndices by viewModel.selectedChannelIndices.collectAsState()
     var showClearLocalConfirm by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var pendingDeleteIdx by remember { mutableStateOf<Int?>(null) }
-    val localAllIndices = remember(channels, selectedGroup) {
-        channels.mapIndexedNotNull { index, c ->
-            val isLocal = c.source.isEmpty() || ProgressHelper.isLocalFile(c.url)
-            if (isLocal && (selectedGroup.isEmpty() || c.group == selectedGroup)) index else null
-        }
-    }
-    LaunchedEffect(channelsTab) {
-        if (channelsTab != ChannelTab.LOCAL) viewModel.exitLocalSelection()
-    }
+    // 批量选择任意页签可用，切页签不再强制退出（顶栏有「退出」，返回键也先退批量）
 
     // 订阅源加载态：服务端状态 + 本地重载标志，任一为真即视为加载中
     val iptvStatus by viewModel.iptvStatus.collectAsState()
@@ -727,26 +721,42 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
             }
         }
         val localTab = channelsTab == ChannelTab.LOCAL
+        val tabTitle = when (channelsTab) {
+            ChannelTab.LOCAL -> "本地频道"
+            ChannelTab.FAV -> "收藏"
+            ChannelTab.HIST -> "历史"
+            else -> "订阅频道"
+        }
         Column(modifier = Modifier.fillMaxSize()) {
-            if (localTab && filteredChannels.isNotEmpty()) {
+            // 批量选择顶栏：退出 / 当前列表名 / 操作 N 项 / 全选
+            if (selectionMode) {
+                ChannelSelectionTopBar(
+                    listName = tabTitle,
+                    selectedCount = selectedChannelIndices.size,
+                    totalCount = filteredChannels.size,
+                    onExit = { viewModel.exitSelection() },
+                    onSelectAll = { viewModel.selectAllChannels(filteredChannels.map { it.second }) },
+                    compact = true
+                )
+            } else if (filteredChannels.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "本地频道",
+                        text = tabTitle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 11.sp
                     )
                     Spacer(modifier = Modifier.weight(1f))
-                    if (!localSelectionMode) {
-                        TextButton(
-                            onClick = { viewModel.enterLocalSelection() },
-                            contentPadding = PaddingValues(horizontal = 6.dp),
-                            modifier = Modifier.tvFocusBorder(cornerRadius = 8)
-                        ) {
-                            Text("多选", fontSize = 11.sp)
-                        }
+                    TextButton(
+                        onClick = { viewModel.enterSelection() },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                        modifier = Modifier.tvFocusBorder(cornerRadius = 8)
+                    ) {
+                        Text("批量选择", fontSize = 11.sp)
+                    }
+                    if (localTab) {
                         TextButton(
                             onClick = { showClearLocalConfirm = true },
                             contentPadding = PaddingValues(horizontal = 6.dp),
@@ -776,26 +786,33 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
                             epgCacheVersion = epgCacheVersion,
                             // 平板遥控器：从页签 DOWN 进来时直接落在第一条频道
                             focusRequester = if (index == 0) firstItemFocus else null,
-                            selectionMode = localTab && localSelectionMode,
-                            selected = selectedLocalIndices.contains(idx),
-                            onToggleSelect = { viewModel.toggleLocalSelection(idx) },
+                            selectionMode = selectionMode,
+                            selected = selectedChannelIndices.contains(idx),
+                            onToggleSelect = { viewModel.toggleSelection(idx) },
                             canDelete = localTab,
                             onDelete = { pendingDeleteIdx = idx },
                             onPlay = {
-                                if (localTab && localSelectionMode) viewModel.toggleLocalSelection(idx)
+                                if (selectionMode) viewModel.toggleSelection(idx)
                                 else viewModel.playChannel(idx)
                             },
-                            onEpg = { viewModel.playChannelAndShowEpg(idx) }
+                            onEpg = { viewModel.playChannelAndShowEpg(idx) },
+                            onLongPress = { viewModel.openChannelMenu(idx) }
                         )
                     }
                 }
             }
-            if (localTab && localSelectionMode) {
-                LocalSelectionBar(
-                    selectedCount = selectedLocalIndices.size,
-                    totalCount = filteredChannels.size,
-                    onSelectAll = { viewModel.selectAllLocal(localAllIndices) },
-                    onCancel = { viewModel.exitLocalSelection() },
+            if (selectionMode) {
+                // 收藏/取消收藏/刷新预览图任意页签可用，删除只对本地条目开放
+                ChannelSelectionActionBar(
+                    selectedCount = selectedChannelIndices.size,
+                    canDelete = localTab,
+                    onFavorite = { viewModel.setFavoriteBulk(selectedChannelIndices, true) },
+                    onUnfavorite = { viewModel.setFavoriteBulk(selectedChannelIndices, false) },
+                    onRefreshThumbnails = {
+                        viewModel.refreshChannelThumbnails(
+                            selectedChannelIndices.mapNotNull { channels.getOrNull(it) }
+                        )
+                    },
                     onDelete = { showBatchDeleteConfirm = true },
                     compact = true,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)
@@ -823,10 +840,10 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
         )
     }
     if (showBatchDeleteConfirm) {
-        val fileCount = countLocalFiles(channels, selectedLocalIndices)
+        val fileCount = countLocalFiles(channels, selectedChannelIndices)
         DestructiveConfirmDialog(
             title = "删除选中频道",
-            text = "将删除 ${selectedLocalIndices.size} 个列表条目，此操作不可恢复。" +
+            text = "将删除 ${selectedChannelIndices.size} 个列表条目，此操作不可恢复。" +
                 "勾选「同时删除本地文件」会一并删除最多 $fileCount 个属于应用管理目录的文件。",
             confirmText = "删除",
             onDismiss = { showBatchDeleteConfirm = false },
@@ -835,7 +852,7 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
             checkedHint = "仅删除应用管理目录内的文件；超出范围的文件会跳过。",
             onConfirmChecked = { checked ->
                 showBatchDeleteConfirm = false
-                viewModel.deleteSelectedLocalChannels(checked)
+                viewModel.deleteSelectedChannels(checked)
             }
         )
     }
@@ -946,7 +963,7 @@ internal fun PortraitEpgContent(viewModel: AppViewModel, firstItemFocus: FocusRe
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // APTV 节目单头部：标题 + 正在播放（红色高亮节目与时段）
+        // APTV 节目单头部：标题 + 正在播放（主色高亮节目与时段）
         val nowPlayingProgram = if (catchupProgram != null) catchupProgram
             else epg.firstOrNull { portraitIsCurrentProgram(it, now) }
         if (nowPlayingProgram != null) {

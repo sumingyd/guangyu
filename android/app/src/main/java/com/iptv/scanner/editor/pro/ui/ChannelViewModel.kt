@@ -1457,6 +1457,9 @@ internal fun AppViewModel.resetAllPanelStates() {
         // anyPanelOpen 含 channelInfo，若遗漏这里会永久卡住 anyPanelOpen=true，
         // 表现为 BACK 每按一次都被“关闭面板”吞掉、方向键/OK 全部无响应
         _channelInfoOpen.value = false
+        // 详情弹窗的指定频道与长按菜单也随面板一起复位，避免下次打开串台
+        _channelInfoIdx.value = -1
+        _channelMenuIdx.value = -1
     }
     if (wasPlayerSettingsOpen) {
         Log.w(AppViewModel.TAG, "resetAllPanelStates: closed playerSettings panel!")
@@ -1497,16 +1500,10 @@ internal fun AppViewModel.closeAnyPanel(): Boolean {
 
 internal fun AppViewModel.generateMissingThumbnails(channelsToGen: List<IptvChannel>) {
     val existingPaths = _thumbnailPaths.value
-    // 逐频道 File.exists() 是磁盘 stat：频道多时是数千次主线程 I/O（点“生成缩略图”
-    // 会直接卡住），放到 IO 线程筛完再进入生成流程。
-    viewModelScope.launch {
-        val missing = withContext(Dispatchers.IO) {
-            channelsToGen.filter { ch ->
-                ch.url.isNotEmpty() && existingPaths[ch.url]?.let { !java.io.File(it).exists() } ?: true
-            }
-        }
-        startThumbnailGeneration(channelsToGen, missing)
-    }
+    // 路径表来自 index.tsv（启动只读一份索引），这里不再逐个 File.exists() 做磁盘 stat：
+    // 几千个频道逐条 stat 会直接在打开列表时卡住主线程 I/O。
+    val missing = channelsToGen.filter { ch -> ch.url.isNotEmpty() && existingPaths[ch.url] == null }
+    startThumbnailGeneration(channelsToGen, missing)
 }
 
 private fun AppViewModel.startThumbnailGeneration(
@@ -1962,14 +1959,15 @@ internal fun AppViewModel.playChannelAndShowEpg(idx: Int) {
 
 internal fun AppViewModel.clearAllThumbnails() {
     viewModelScope.launch {
-        // 删除缩略图目录是磁盘 I/O，放到 IO 线程
+        // 删除缩略图目录（含 index.tsv）是磁盘 I/O，放到 IO 线程
         withContext(Dispatchers.IO) {
             val app = getApplication<Application>()
-            val thumbDir = java.io.File(app.cacheDir, "thumbnails")
+            val thumbDir = ThumbnailStore.dir(app)
             if (thumbDir.exists()) {
                 thumbDir.listFiles()?.forEach { it.delete() }
             }
         }
+        ThumbnailMemoryCache.clear()
         _thumbnailPaths.value = emptyMap()
         _thumbnailEnabled.value = false
     }
@@ -2081,5 +2079,25 @@ internal fun AppViewModel.setFavoriteBulk(indices: Collection<Int>, favorite: Bo
 
 internal fun AppViewModel.setListViewMode(mode: ListViewMode) {
     _listViewMode.value = mode
+}
+
+internal fun AppViewModel.setChannelShowLatency(enabled: Boolean) {
+    _channelShowLatency.value = enabled
+    userPrefs.setChannelShowLatency(enabled)
+}
+
+internal fun AppViewModel.setChannelShowResolution(enabled: Boolean) {
+    _channelShowResolution.value = enabled
+    userPrefs.setChannelShowResolution(enabled)
+}
+
+internal fun AppViewModel.setChannelShowGroupBadge(enabled: Boolean) {
+    _channelShowGroupBadge.value = enabled
+    userPrefs.setChannelShowGroupBadge(enabled)
+}
+
+internal fun AppViewModel.setChannelShowThumbnail(enabled: Boolean) {
+    _channelShowThumbnail.value = enabled
+    userPrefs.setChannelShowThumbnail(enabled)
 }
 

@@ -671,14 +671,20 @@ private fun PlayerSettingsRightColumn(viewModel: AppViewModel) {
 
     SectionTitle("RTSP 传输协议")
     Spacer(modifier = Modifier.height(4.dp))
-    SectionDesc("RTSP 流的传输方式。TCP 更稳定（防火墙穿透），UDP 延迟更低但可能丢包")
+    SectionDesc("RTSP 流的传输方式。自动会先按 TCP 起播，取不到画面时自动换 UDP 再试一次")
     Spacer(modifier = Modifier.height(8.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = currentRtspTransport == "tcp", onClick = { viewModel.setRtspTransport("tcp") }, label = { Text("TCP（推荐）") }, modifier = Modifier.rowStartFocus().tvFocusBorder())
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        FilterChip(selected = currentRtspTransport == "auto", onClick = { viewModel.setRtspTransport("auto") }, label = { Text("自动（推荐）") }, modifier = Modifier.rowStartFocus().tvFocusBorder())
+        FilterChip(selected = currentRtspTransport == "tcp", onClick = { viewModel.setRtspTransport("tcp") }, label = { Text("TCP") }, modifier = Modifier.tvFocusBorder())
         FilterChip(selected = currentRtspTransport == "udp", onClick = { viewModel.setRtspTransport("udp") }, label = { Text("UDP（低延迟）") }, modifier = Modifier.rowEndFocus().tvFocusBorder())
     }
     Spacer(modifier = Modifier.height(6.dp))
     val rtspDesc = when (currentRtspTransport) {
+        "auto" -> "自动传输：先按 TCP 起播（穿透性好），取不到画面时自动换 UDP 再试一次，失败也不会把硬解组合拉黑。记住同一台服务器可用的方式用于下一个频道"
         "tcp" -> "TCP 传输：RTSP over TCP，数据通过 TCP 通道传输。更稳定，防火墙穿透好，适合网络不稳定的环境。延迟略高"
         "udp" -> "UDP 传输：RTSP over UDP，数据通过 UDP 通道传输。延迟更低，但网络不稳定时可能丢包导致花屏。需要良好的网络环境"
         else -> "未知传输协议: $currentRtspTransport"
@@ -1154,12 +1160,17 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel) {
             SettingsGroup("RTSP 传输协议") {
                 SelectionGroup(
                     title = "协议",
-                    options = listOf("tcp" to "TCP（推荐）", "udp" to "UDP（低延迟）"),
+                    options = listOf(
+                        "auto" to "自动（推荐）",
+                        "tcp" to "TCP",
+                        "udp" to "UDP（低延迟）"
+                    ),
                     selectedKey = currentRtspTransport,
                     onSelect = { viewModel.setRtspTransport(it) }
                 )
                 AptvRowDivider()
                 val rtspDesc = when (currentRtspTransport) {
+                    "auto" -> "自动传输：先按 TCP 起播（穿透性好），取不到画面时自动换 UDP 再试一次，失败也不会把硬解组合拉黑。记住同一台服务器可用的方式用于下一个频道"
                     "tcp" -> "TCP 传输：RTSP over TCP，数据通过 TCP 通道传输。更稳定，防火墙穿透好，适合网络不稳定的环境。延迟略高"
                     "udp" -> "UDP 传输：RTSP over UDP，数据通过 UDP 通道传输。延迟更低，但网络不稳定时可能丢包导致花屏。需要良好的网络环境"
                     else -> "未知传输协议: $currentRtspTransport"

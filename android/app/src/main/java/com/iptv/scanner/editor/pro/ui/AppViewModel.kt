@@ -130,6 +130,9 @@ enum class FileBrowserMode { PLAYLIST, MEDIA }
 
 enum class SourceTab { PLAYLIST, EPG }
 
+/** 播放页下半部分页签索引（订阅频道模式）：0=分类 1=频道 2=节目 3=信息 */
+internal const val PLAYER_PANEL_TAB_CHANNEL = 1
+
 sealed class UpdateState {
     object Idle : UpdateState()
     object Checking : UpdateState()
@@ -456,11 +459,16 @@ it.onStalledAudio = {
     internal val _channels = MutableStateFlow<List<IptvChannel>>(emptyList())
     val channels: StateFlow<List<IptvChannel>> = _channels.asStateFlow()
 
-    // 本地频道多选删除：只在 LOCAL 页签生效，进入/退出由列表长按或视图菜单控制
-    internal val _localSelectionMode = MutableStateFlow(false)
-    val localSelectionMode: StateFlow<Boolean> = _localSelectionMode.asStateFlow()
-    internal val _selectedLocalIndices = MutableStateFlow<Set<Int>>(emptySet())
-    val selectedLocalIndices: StateFlow<Set<Int>> = _selectedLocalIndices.asStateFlow()
+    // 频道批量选择：任意页签可用，进入/退出由长按菜单、页签操作条或返回键控制。
+    // 选择状态只在退出时清空，切换页签不保留（各入口自己负责退出）。
+    internal val _selectionMode = MutableStateFlow(false)
+    val selectionMode: StateFlow<Boolean> = _selectionMode.asStateFlow()
+    internal val _selectedChannelIndices = MutableStateFlow<Set<Int>>(emptySet())
+    val selectedChannelIndices: StateFlow<Set<Int>> = _selectedChannelIndices.asStateFlow()
+
+    // 频道卡片长按上下文菜单的目标下标：-1=未打开
+    internal val _channelMenuIdx = MutableStateFlow(-1)
+    val channelMenuIdx: StateFlow<Int> = _channelMenuIdx.asStateFlow()
 
     internal val _groups = MutableStateFlow<List<String>>(emptyList())
     val groups: StateFlow<List<String>> = _groups.asStateFlow()
@@ -507,6 +515,31 @@ val portraitTab: StateFlow<PortraitTab> = _portraitTab.asStateFlow()
 internal val _listViewMode = MutableStateFlow(ListViewMode.THUMBNAIL)
 val listViewMode: StateFlow<ListViewMode> = _listViewMode.asStateFlow()
 
+/** 首页频道视图模式（频道列表 / 电视节目单 / 音乐播放），持久化 */
+internal val _homeChannelView = MutableStateFlow(
+    HomeChannelView.fromKey(userPrefs.getHomeChannelViewMode())
+)
+val homeChannelView: StateFlow<HomeChannelView> = _homeChannelView.asStateFlow()
+
+/** 频道卡片信息开关（设置 - 频道显示），默认全开 */
+internal val _channelShowLatency = MutableStateFlow(userPrefs.isChannelShowLatency())
+val channelShowLatency: StateFlow<Boolean> = _channelShowLatency.asStateFlow()
+
+internal val _channelShowResolution = MutableStateFlow(userPrefs.isChannelShowResolution())
+val channelShowResolution: StateFlow<Boolean> = _channelShowResolution.asStateFlow()
+
+internal val _channelShowGroupBadge = MutableStateFlow(userPrefs.isChannelShowGroupBadge())
+val channelShowGroupBadge: StateFlow<Boolean> = _channelShowGroupBadge.asStateFlow()
+
+internal val _channelShowThumbnail = MutableStateFlow(userPrefs.isChannelShowThumbnail())
+val channelShowThumbnail: StateFlow<Boolean> = _channelShowThumbnail.asStateFlow()
+
+/** 首页频道视图模式切换（持久化，重启后保留） */
+internal fun setHomeChannelView(view: HomeChannelView) {
+    _homeChannelView.value = view
+    userPrefs.setHomeChannelViewMode(view.key)
+}
+
 /** 列表页数据源：订阅 / 本地 */
 internal val _listSourceTab = MutableStateFlow(ListSourceTab.SUBSCRIPTION)
 val listSourceTab: StateFlow<ListSourceTab> = _listSourceTab.asStateFlow()
@@ -518,6 +551,23 @@ internal var listSourceTabCounts: Pair<Int, Int>? = null
  * 初始始终为 true：竖屏先显示首页，横屏/TV 分支不检查 showHome 不受影响 */
 internal val _showHome = MutableStateFlow(true)
 val showHome: StateFlow<Boolean> = _showHome.asStateFlow()
+
+/** 播放页下半部分页签（竖屏）与分屏右栏共用同一份状态：0=分类 1=频道 2=节目 3=信息。
+ *  放在 ViewModel 而不是组合内 remember：从外部选中频道进入播放页时统一回到「频道」，
+ *  之后手动切换的选择不会被换台、重组或全屏/分屏切换重置。
+ *  本地文件模式的页签（信息/最近文件）语义不同，仍在各自组合内单独持有。 */
+internal val _playerPanelTab = MutableStateFlow(PLAYER_PANEL_TAB_CHANNEL)
+val playerPanelTab: StateFlow<Int> = _playerPanelTab.asStateFlow()
+
+/** 手动切换播放页页签（订阅频道模式，索引 0..3） */
+internal fun setPlayerPanelTab(tab: Int) {
+    if (_playerPanelTab.value != tab) _playerPanelTab.value = tab
+}
+
+/** 从外部（频道列表/收藏/搜索/菜单）选中频道进入播放页：页签回到「频道」 */
+internal fun resetPlayerPanelTabForEntry() {
+    _playerPanelTab.value = PLAYER_PANEL_TAB_CHANNEL
+}
 
 /** 切换到播放器界面（选择频道/打开文件后调用） */
 
@@ -541,6 +591,20 @@ val mediaInfoMap: StateFlow<Map<String, String>> = _mediaInfoMap.asStateFlow()
 internal val _liveLatencyMap = MutableStateFlow<Map<String, Int>>(emptyMap())
 val liveLatencyMap: StateFlow<Map<String, Int>> = _liveLatencyMap.asStateFlow()
 
+/** 探针健康结论：url -> 可播放/超时/连不上/无媒体（只消费探针已有结果，不改判定口径） */
+internal val _probeHealth = MutableStateFlow<Map<String, ChannelHealth>>(emptyMap())
+internal val probeHealth: StateFlow<Map<String, ChannelHealth>> = _probeHealth.asStateFlow()
+
+/** 底部进度条：同一时刻只承载一个耗时任务（订阅源刷新 / EPG 拉取 / 预览图批量生成） */
+internal val _taskProgress = MutableStateFlow<TaskProgress?>(null)
+internal val taskProgress: StateFlow<TaskProgress?> = _taskProgress.asStateFlow()
+
+/** 当前占用进度条的任务标识，见 [publishTaskProgress] */
+internal var taskProgressOwner: Any? = null
+
+/** 预览图批量任务的进度条 owner（关闭预览图/取消时用它收掉底部条） */
+internal var thumbnailTaskOwner: Any? = null
+
 /** 刷新所有预览图：清除旧的并强制重新获取 */
 
 /** 清除所有预览图，回退到台标 */
@@ -554,6 +618,10 @@ val liveLatencyMap: StateFlow<Map<String, Int>> = _liveLatencyMap.asStateFlow()
     /** 频道信息详情面板 */
     internal val _channelInfoOpen = MutableStateFlow(false)
     val channelInfoOpen: StateFlow<Boolean> = _channelInfoOpen.asStateFlow()
+
+    /** 详情弹窗要展示的频道下标：-1=跟随当前播放频道（长按菜单可指定任意频道） */
+    internal val _channelInfoIdx = MutableStateFlow(-1)
+    val channelInfoIdx: StateFlow<Int> = _channelInfoIdx.asStateFlow()
 
     /** 判断指定频道是否已收藏 */
 

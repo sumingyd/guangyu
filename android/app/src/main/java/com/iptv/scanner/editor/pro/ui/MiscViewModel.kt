@@ -445,23 +445,38 @@ internal fun AppViewModel.reloadSources(auto: Boolean = false) {
     }
     sourceReloadJob = viewModelScope.launch {
         _sourceLoading.value = true
+        // 底部进度条：订阅源重载要等 Python 侧下载+解析，OSD 在竖屏不渲染
+        val progressOwner = Any()
+        publishTaskProgress(progressOwner, "正在重载订阅源")
         if (!auto) showOsd("正在重载订阅源...")
         val result = withContext(Dispatchers.IO) { repository.reloadSources() }
         result.onSuccess { started ->
             if (started) {
                 // 自动（非用户触发）重载只记日志，不打扰用户
                 if (!auto) showOsd("订阅源重载已启动", "请稍候...")
-                pollSourceStatus(auto = auto)
+                pollSourceStatus(auto = auto, progressOwner = progressOwner)
             } else {
                 _sourceLoading.value = false
                 // 桥端返回"未启动"没有任何错误信息：必须记录，否则只剩一句 OSD
                 TraceLog.error("subscription", "订阅源重载未启动（auto=$auto，Python 返回 false）")
                 if (!auto) showOsd("订阅源重载失败")
+                publishTaskProgress(
+                    progressOwner,
+                    "订阅源重载失败",
+                    failed = true,
+                    retry = TaskRetry.SOURCE_RELOAD,
+                )
             }
         }.onFailure {
             _sourceLoading.value = false
             TraceLog.error("subscription", "订阅源重载请求失败: ${it.javaClass.simpleName}: ${it.message?.take(300)}")
             if (!auto) showOsd("重载失败", it.message ?: "")
+            publishTaskProgress(
+                progressOwner,
+                "订阅源重载失败",
+                failed = true,
+                retry = TaskRetry.SOURCE_RELOAD,
+            )
         }
     }
 }
@@ -474,6 +489,9 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
         return
     }
     epgReloadJob = viewModelScope.launch {
+        // 底部进度条：EPG 下载+解析经常几十秒，OSD 在竖屏不渲染，只能在底部条展示
+        val progressOwner = Any()
+        if (notify) publishTaskProgress(progressOwner, "正在重载节目单")
         if (notify) showOsd("正在重载 EPG...")
         epgCache.clear()
         epgMetaCache.clear()
@@ -484,6 +502,7 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
         val result = withContext(Dispatchers.IO) { repository.reloadEpg() }
         result.onSuccess {
             if (notify) showOsd("EPG 重载已启动")
+            publishTaskProgress(progressOwner, "正在解析节目单")
             // 大体积 EPG 解析可能远超 10s，固定延时容易错过刷新 —— 轮询直到 lastUpdate 落盘
             val startTime = System.currentTimeMillis()
             while (isActive) {
@@ -491,6 +510,12 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
                     TraceLog.warn("epg", "EPG 重载超时(120s)，lastUpdate 未落盘")
                     if (notify) showOsd("EPG 解析超时", "请检查 EPG 源地址是否可达")
                     loadEpgSources()
+                    publishTaskProgress(
+                        progressOwner,
+                        "节目单解析超时",
+                        failed = true,
+                        retry = TaskRetry.EPG_RELOAD,
+                    )
                     return@launch
                 }
                 delay(5000L)
@@ -502,10 +527,17 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
             }
             rebuildEpgState()
             loadEpgSources()
+            finishTaskProgress(progressOwner)
         }
             .onFailure {
                 TraceLog.error("epg", "EPG 重载失败: ${it.javaClass.simpleName}: ${it.message?.take(300)}")
                 if (notify) showOsd("EPG 重载失败", it.message ?: "")
+                publishTaskProgress(
+                    progressOwner,
+                    "节目单重载失败",
+                    failed = true,
+                    retry = TaskRetry.EPG_RELOAD,
+                )
             }
     }
 }
@@ -559,13 +591,16 @@ internal fun AppViewModel.rebuildEpgState() {
     if (_epgTimelineRows.value.isNotEmpty()) loadEpgTimeline()
 }
 
-internal fun AppViewModel.pollSourceStatus(auto: Boolean = false) {
+internal fun AppViewModel.pollSourceStatus(auto: Boolean = false, progressOwner: Any? = null) {
     viewModelScope.launch {
         val startTime = System.currentTimeMillis()
         while (isActive) {
             if (System.currentTimeMillis() - startTime > 60_000L) {
                 _sourceLoading.value = false
                 if (!auto) showOsd("订阅源加载超时")
+                progressOwner?.let {
+                    publishTaskProgress(it, "订阅源加载超时", failed = true, retry = TaskRetry.SOURCE_RELOAD)
+                }
                 return@launch
             }
             val result = withContext(Dispatchers.IO) { repository.getSourceStatus() }
@@ -580,6 +615,7 @@ internal fun AppViewModel.pollSourceStatus(auto: Boolean = false) {
                     // 订阅源可能包含 M3U 内嵌的 x-tvg-url EPG 源：只有 EPG 源列表
                     // 真的变化时才重载 EPG，否则每次订阅源加载完成都会重下 8MB EPG
                     refreshEpgSourcesAndReloadIfChanged()
+                    progressOwner?.let { finishTaskProgress(it) }
                     return@launch
                 }
             }

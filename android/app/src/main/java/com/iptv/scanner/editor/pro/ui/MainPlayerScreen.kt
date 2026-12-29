@@ -442,6 +442,7 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     val lyricsOpen by viewModel.lyricsOpen.collectAsState()
     val exitConfirmOpen by viewModel.exitConfirmOpen.collectAsState()
     val channelInfoOpen by viewModel.channelInfoOpen.collectAsState()
+    val selectionMode by viewModel.selectionMode.collectAsState()
     val openUrlDialogOpen by viewModel.openUrlDialogOpen.collectAsState()
     val updateDialogOpen by viewModel.updateDialogOpen.collectAsState()
     val triggeredReminder by viewModel.triggeredReminder.collectAsState()
@@ -480,6 +481,10 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     // 系统返回键处理：右侧详情面板→侧边栏→退出伪全屏→退出多画面→返回首页→退出确认
     BackHandler(enabled = true) {
         when {
+            // 批量选择态优先退出：返回键先退出批量，再关面板/返回，退出后不残留选中
+            selectionMode -> {
+                viewModel.exitSelection()
+            }
             LandscapeSplitDetail.stack.isNotEmpty() -> {
                 // 横屏首页右侧详情面板（设置/工具 master-detail）：BACK 逐级返回（三列→两列→概览）
                 LandscapeSplitDetail.pop()
@@ -1209,9 +1214,12 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
                                                         playlistLauncher = playlistLauncher,
                                                         videoLauncher = videoLauncher
                                                     )
+                                                    PortraitTab.CONFIG -> PortraitConfigScreen(
+                                                        viewModel = viewModel,
+                                                        playlistLauncher = playlistLauncher
+                                                    )
                                                     PortraitTab.TOOLS -> PortraitToolsScreen(
                                                         viewModel = viewModel,
-                                                        playlistLauncher = playlistLauncher,
                                                         videoLauncher = videoLauncher
                                                     )
                                                     PortraitTab.SETTINGS -> PortraitSettingsContent(viewModel = viewModel)
@@ -1363,6 +1371,9 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
             ChannelsPanel(viewModel = viewModel)
         }
 
+        // 频道卡片长按菜单：全局只挂一份，竖屏/平板/TV 各列表共用同一份菜单状态
+        ChannelContextMenuHost(viewModel = viewModel)
+
         // 节目单面板：竖屏用底部弹层玻璃样式，横屏/TV 保持左侧抽屉
         if (epgPanelOpen) {
             if (isLandscape) {
@@ -1380,16 +1391,18 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
         // 文件夹扫描完成后的「播放全部 / 添加到列表」确认弹窗
         LocalFolderActionDialog(viewModel = viewModel)
 
-        // 横屏（真实横屏）首页：设置/工具子面板渲染到右侧详情区（LandscapeSplitDetail），
-        // 不再弹中央 Dialog；竖屏/伪横屏/播放页保持弹窗行为
-        if (!(isLandscape && showHome)) {
-        // 订阅源管理
+        // 订阅源管理：横屏首页（平板/手机横屏）没有 master-detail 路由承接这个面板，
+        // 必须放在下面的「横屏首页走右侧详情区」守卫之外，否则首页空态的「添加订阅源」
+        // 与菜单里的「订阅源管理」只切了状态、界面上什么都不出现（表现为点击没反应）。
         if (sourceManagerOpen) {
             PortraitPanelDialog(onDismiss = { viewModel.toggleSourceManager() }) {
                 SourceManagerPanel(viewModel = viewModel, focusUrlInput = sourceManagerFocusUrl)
             }
         }
 
+        // 横屏（真实横屏）首页：设置/工具子面板渲染到右侧详情区（LandscapeSplitDetail），
+        // 不再弹中央 Dialog；竖屏/伪横屏/播放页保持弹窗行为
+        if (!(isLandscape && showHome)) {
         // 播放器设置
         if (playerSettingsOpen) {
             PortraitPanelDialog(onDismiss = { viewModel.togglePlayerSettings() }) {
@@ -1614,7 +1627,16 @@ if (lyricsOpen) {
         }
 
         // -----------------------------------------------------------------
-        // 5. OSD 浮层（顶部居中，最顶层）— 竖屏模式下不显示
+        // 5. 底部进度条：订阅源刷新 / 节目单拉取 / 预览图批量生成
+        // OSD 在竖屏不渲染，这类耗时操作的进度只能由底部条承担；完成后自动收起
+        // -----------------------------------------------------------------
+        AppTaskProgressBar(
+            viewModel = viewModel,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)
+        )
+
+        // -----------------------------------------------------------------
+        // 6. OSD 浮层（顶部居中，最顶层）— 竖屏模式下不显示
         // -----------------------------------------------------------------
         if (!portraitSplit) {
         AnimatedVisibility(

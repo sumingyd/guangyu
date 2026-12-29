@@ -69,7 +69,7 @@ internal fun PortraitFavoritesScreen(
             .fillMaxSize()
         // 不铺不透明底：透出内容区的环境画布
     ) {
-        // APTV 头部：红色源名 + 刷新
+        // APTV 头部：主色源名 + 刷新
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -147,28 +147,19 @@ internal fun PortraitFavoritesScreen(
 
         if (favChannels.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        "暂无收藏频道\n在频道列表长按频道可添加收藏",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-                }
+                EmptyStateView(
+                    title = "还没有收藏频道",
+                    subtitle = "在频道列表长按频道即可收藏"
+                )
             }
             return@Column
         }
         if (displayChannels.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("无匹配频道", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                EmptyStateView(
+                    title = "没有找到相关频道",
+                    subtitle = "换个关键词再试试"
+                )
             }
             return@Column
         }
@@ -215,7 +206,8 @@ internal fun PortraitAptvChannelCard(
     latency: Int?
 ) {
     val thumbPath = thumbnailPaths[channel.url]
-    val hasThumb = thumbPath != null && java.io.File(thumbPath).exists()
+    // 路径来自 index.tsv，不再逐卡 File.exists()（列表滚动时是主线程磁盘 stat）
+    val hasThumb = thumbPath != null
     val cardBorder = if (isCurrent) AptvAccent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
 
     androidx.compose.material3.Surface(
@@ -240,11 +232,12 @@ internal fun PortraitAptvChannelCard(
                     .aspectRatio(16f / 9f)
             ) {
                 when {
-                    hasThumb -> coil.compose.AsyncImage(
-                        model = thumbPath,
+                    hasThumb -> ChannelThumbnail(
+                        url = channel.url,
+                        path = thumbPath!!,
+                        revision = 0L,
                         contentDescription = channel.name,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                        modifier = Modifier.fillMaxSize()
                     )
                     channel.logo.isNotEmpty() -> coil.compose.AsyncImage(
                         model = channel.logo,
@@ -264,27 +257,17 @@ internal fun PortraitAptvChannelCard(
                         )
                     }
                 }
-                // 右上角延迟标签（APTV 招牌元素：绿=快/黄=中/红=慢）
-                if (latency != null && latency > 0) {
-                    val latColor = when {
-                        latency < 200 -> tvPalette.success
-                        latency < 500 -> tvPalette.warning
-                        else -> tvPalette.danger
-                    }
-                    androidx.compose.material3.Surface(
-                        color = Color.Black.copy(alpha = 0.65f),
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp),
-                        modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
-                    ) {
-                        Text(
-                            "${latency} ms",
-                            color = latColor,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                        )
-                    }
-                }
+                // 右上角：探针健康角标（可播放显示延迟，超时/连不上/无媒体直接印原因）
+                val probeHealth by viewModel.probeHealth.collectAsState()
+                val showLatency by viewModel.channelShowLatency.collectAsState()
+                ChannelHealthBadge(
+                    health = probeHealth[channel.url],
+                    latency = latency,
+                    showLatency = showLatency,
+                    fontSize = 9.sp,
+                    overlay = true,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
+                )
                 // 播放中标记
                 if (isCurrent) {
                     androidx.compose.material3.Surface(

@@ -268,29 +268,19 @@ maxLines = 1
             // -----------------------------------------------------------------
             when {
                 loading && rows.isEmpty() -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("加载 EPG 数据...", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                        }
-                    }
+                    EmptyStateView(
+                        title = "正在加载节目单",
+                        subtitle = "节目滚动加载中，请稍候",
+                        loading = true,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
                 rows.isEmpty() -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = status.ifEmpty { "暂无 EPG 数据\n请在主菜单 > 文件 > EPG 订阅源 添加" },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp,
-                            lineHeight = 20.sp
-                        )
-                    }
+                    EmptyStateView(
+                        title = status.ifBlank { "还没有节目单数据" },
+                        subtitle = if (status.isBlank()) "在「文件 > EPG 订阅源」添加订阅源后会自动匹配" else "",
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
                 else -> {
                     // 显式占满标题/筛选后的剩余高度：分屏/内嵌场景下父 Column 的非 weight 子项
@@ -484,29 +474,19 @@ private fun EpgTimelinePanelAptvInner(viewModel: AppViewModel, glassContainer: B
             // -----------------------------------------------------------------
             when {
                 loading && rows.isEmpty() -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("加载 EPG 数据...", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                        }
-                    }
+                    EmptyStateView(
+                        title = "正在加载节目单",
+                        subtitle = "节目滚动加载中，请稍候",
+                        loading = true,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
                 rows.isEmpty() -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = status.ifEmpty { "暂无 EPG 数据\n请在主菜单 > 文件 > EPG 订阅源 添加" },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp,
-                            lineHeight = 20.sp
-                        )
-                    }
+                    EmptyStateView(
+                        title = status.ifBlank { "还没有节目单数据" },
+                        subtitle = if (status.isBlank()) "在「文件 > EPG 订阅源」添加订阅源后会自动匹配" else "",
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
                 else -> {
                     // 显式占满标题/筛选后的剩余高度：分屏/内嵌场景下父 Column 的非 weight 子项
@@ -629,7 +609,7 @@ private fun TimelineGrid(
     val secondaryColor = MaterialTheme.colorScheme.secondary
     val surfaceVariantArgb = MaterialTheme.colorScheme.surfaceVariant.toArgb()
     val errorColor = MaterialTheme.colorScheme.error
-    // 强调色当文字 / 当底承白字：不能直接复用 primary（#E8455F 在浅底只有 2.8~3.5:1）
+    // 强调色当文字 / 当底承白字：不能直接复用 primary（accentBase #4A7EFF 在深色面板上只有 3.9:1）
     val accentTextColor = tvPalette.accentText
     val accentFillColor = tvPalette.accentFill
     // 选中块用深琥珀底承白字（原 tertiary #FF9800 上白字仅 2.2:1）
@@ -652,8 +632,8 @@ private fun TimelineGrid(
             isAntiAlias = true
         }
     }
-    // 当前/选中节目块为橙红底（primary/tertiary），浅色主题下 onSurface 深字对比不足，
-    // 固定使用白字（深浅主题下橙红底均适配白字）
+    // 当前/选中节目块为主色底（primary/tertiary），浅色主题下 onSurface 深字对比不足，
+    // 固定使用白字（深浅主题下主色底均适配白字）
     val programTextPaintCurrent = remember(density) {
         android.graphics.Paint().apply {
             color = android.graphics.Color.WHITE
@@ -948,8 +928,8 @@ private fun TimelineChannelColumn(
     onVisibleRows: (Int, Int) -> Unit
 ) {
     val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
-    // 当前行台号/频道名用「强调色当文字」token：浅色 #A81C34 在 #F3DCE4 上 5.6:1，
-    // 深色 #FF8A9B 在 #3A2A30 上 >4.5:1；直接用 primary(#E8455F) 只有 2.9:1
+    // 当前行台号/频道名用「强调色当文字」token：浅色 #1746D0 / 深色 #8FB4FF，
+    // 在主色淡底上均 >4.5:1；直接用 accentBase 不达正文对比度
     val accentTextColor = tvPalette.accentText
     val density = LocalDensity.current
     val rowHeightPx = with(density) { rowHeightDp.toPx() }
@@ -1228,7 +1208,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTimelineProgram
                 }
 
                 // 节目标题（宽度 > 40px 才绘制）：多行断行显示（横屏 80dp 行高可容 2-3 行，
-                // 竖屏 30dp 自动退化为单行），选中/当前块白字（橙红底），其余随主题
+                // 竖屏 30dp 自动退化为单行），选中/当前块白字（主色底），其余随主题
                 if (blockWidth > 40f) {
                     val textPaint = when {
                         isSelected -> programTextPaintSelected

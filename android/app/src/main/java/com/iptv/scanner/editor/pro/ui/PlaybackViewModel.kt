@@ -102,8 +102,31 @@ internal fun AppViewModel.getCachedCurrentProgram(idx: Int): IptvEpgProgram? {
     return ProgressHelper.findCurrentProgram(programs, System.currentTimeMillis())
 }
 
-internal fun AppViewModel.toggleChannelInfo() {
+/**
+ * 当前节目的下一档（节目单模式每行「当前 + 下一档」用）。
+ * 取当前节目结束之后的第一个节目；没有当前节目时取最近一个尚未结束的节目。
+ */
+internal fun AppViewModel.getCachedNextProgram(idx: Int): IptvEpgProgram? {
+    val programs = epgCache[idx] ?: return null
+    val nowMs = System.currentTimeMillis()
+    val current = ProgressHelper.findCurrentProgram(programs, nowMs)
+    if (current != null) {
+        val currentEnd = parseEpgTimeMs(current.end.ifEmpty { current.stop }, current.stopTs)
+        return programs.firstOrNull { p ->
+            p !== current && parseEpgTimeMs(p.start, p.startTs) >= currentEnd
+        }
+    }
+    return programs.firstOrNull { p ->
+        parseEpgTimeMs(p.end.ifEmpty { p.stop }, p.stopTs) > nowMs
+    }
+}
+
+internal fun AppViewModel.toggleChannelInfo(idx: Int = -1) {
+    // 指定频道时（长按菜单的「查看频道详情」）先记下目标下标，弹窗按它渲染；
+    // 关闭时不带参数地再次调用，复位为「跟随当前播放频道」。
+    if (!_channelInfoOpen.value && idx >= 0) _channelInfoIdx.value = idx
     _channelInfoOpen.value = !_channelInfoOpen.value
+    if (!_channelInfoOpen.value) _channelInfoIdx.value = -1
 }
 
 internal fun AppViewModel.isChannelFavorite(idx: Int): Boolean = _favorites.value.contains(idx)
@@ -302,6 +325,15 @@ internal fun AppViewModel.startBackgroundStatusRefresh() {
                             withContext(Dispatchers.IO) { repository.reloadEpg() }
                         }
                     }
+                    // 订阅源刷新策略（配置页订阅源表单）：开启后按设置间隔自动重载，默认关闭
+                    if (shouldAutoRefreshSources()) {
+                        lastSourceAutoRefreshAt = System.currentTimeMillis()
+                        Log.i(
+                            AppViewModel.TAG,
+                            "subscription sources stale (interval=${getSourceRefreshIntervalMinutes()}min), request reload"
+                        )
+                        reloadSources(auto = true)
+                    }
                 },
                 onFailure = { /* 静默忽略 */ }
             )
@@ -328,6 +360,40 @@ private fun AppViewModel.shouldAutoRefreshEpg(status: IptvStatus): Boolean {
     if (now - lastAutoEpgReloadAt < 30 * 60_000L) return false
     if (!status.epgHasData) return true
     return status.epgAgeSeconds >= intervalHours * 3600L
+}
+
+/**
+ * 订阅源是否到了「刷新策略」设定的自动刷新时间。
+ *
+ * - 开关默认关闭，关闭时永远不介入（保持手动重载的旧行为）；
+ * - 只按已启用、且能解析出上次更新时间的源判断，取最旧的一个；
+ * - 启动 10 分钟内不介入，避开 Python 启动首刷；触发后冷却 10 分钟，
+ *   避免下载期间每 3 秒重复发起；
+ * - 所有源都没有上次更新时间（从未成功刷新）时刷新一次。
+ */
+private fun AppViewModel.shouldAutoRefreshSources(): Boolean {
+    if (!isSourceAutoRefresh()) return false
+    val intervalMinutes = getSourceRefreshIntervalMinutes()
+    if (intervalMinutes <= 0) return false
+    val enabledSources = _sources.value.filter { it.enabled && it.url.isNotBlank() }
+    if (enabledSources.isEmpty()) return false
+    val now = System.currentTimeMillis()
+    if (now - processStartedAt < 10 * 60_000L) return false
+    if (now - lastSourceAutoRefreshAt < 10 * 60_000L) return false
+    val stamps = enabledSources.map { parseSourceUpdateTime(it.lastUpdate) }.filter { it > 0L }
+    if (stamps.isEmpty()) return true
+    return now - stamps.min() >= intervalMinutes * 60_000L
+}
+
+/** 解析订阅源 last_update（Python 侧 datetime.isoformat()，无时区），失败返回 0 表示未知 */
+private fun parseSourceUpdateTime(value: String?): Long {
+    if (value.isNullOrBlank()) return 0L
+    return runCatching {
+        java.time.LocalDateTime.parse(value)
+            .atZone(java.time.ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+    }.getOrDefault(0L)
 }
 
 internal fun AppViewModel.loadChannels() {
@@ -516,7 +582,7 @@ internal fun AppViewModel.deleteChannel(idx: Int, deleteFiles: Boolean = false) 
         result.fold(
             onSuccess = { r ->
                 reanchorRemindersAfterChannelDelete(snapshot, listOf(idx))
-                exitLocalSelection()
+                exitSelection()
                 showOsd("已删除频道", localDeleteFileHint(r.filesDeleted, r.filesSkipped, deleteFiles))
                 loadChannels()
             },
@@ -536,7 +602,7 @@ internal fun AppViewModel.clearLocalChannels(deleteFiles: Boolean = false) {
         result.fold(
             onSuccess = { r ->
                 reanchorRemindersAfterChannelDelete(snapshot, localIndices)
-                exitLocalSelection()
+                exitSelection()
                 val hint = localDeleteFileHint(r.filesDeleted, r.filesSkipped, deleteFiles)
                 showOsd("已清空", listOf("删除 ${r.cleared} 个本地频道", hint).filter { it.isNotBlank() }
                     .joinToString("，"))
@@ -562,29 +628,39 @@ private fun localDeleteFileHint(deleted: Int, skipped: Int, requested: Boolean):
     }
 }
 
-internal fun AppViewModel.enterLocalSelection(idx: Int = -1) {
-    _localSelectionMode.value = true
-    if (idx >= 0) _selectedLocalIndices.value = setOf(idx)
+internal fun AppViewModel.enterSelection(idx: Int = -1) {
+    _selectionMode.value = true
+    if (idx >= 0) _selectedChannelIndices.value = setOf(idx)
 }
 
-internal fun AppViewModel.toggleLocalSelection(idx: Int) {
+internal fun AppViewModel.toggleSelection(idx: Int) {
     if (idx < 0) return
-    val current = _selectedLocalIndices.value
-    _selectedLocalIndices.value = if (idx in current) current - idx else current + idx
+    val current = _selectedChannelIndices.value
+    _selectedChannelIndices.value = if (idx in current) current - idx else current + idx
 }
 
-internal fun AppViewModel.selectAllLocal(indices: List<Int>) {
-    _localSelectionMode.value = true
-    _selectedLocalIndices.value = indices.toSet()
+internal fun AppViewModel.selectAllChannels(indices: List<Int>) {
+    _selectionMode.value = true
+    _selectedChannelIndices.value = indices.toSet()
 }
 
-internal fun AppViewModel.exitLocalSelection() {
-    _localSelectionMode.value = false
-    _selectedLocalIndices.value = emptySet()
+internal fun AppViewModel.exitSelection() {
+    _selectionMode.value = false
+    _selectedChannelIndices.value = emptySet()
 }
 
-internal fun AppViewModel.deleteSelectedLocalChannels(deleteFiles: Boolean = false) {
-    val indices = _selectedLocalIndices.value.sorted()
+/** 打开频道长按上下文菜单；批量模式下不弹菜单（点击即勾选） */
+internal fun AppViewModel.openChannelMenu(idx: Int) {
+    if (idx < 0) return
+    _channelMenuIdx.value = idx
+}
+
+internal fun AppViewModel.closeChannelMenu() {
+    _channelMenuIdx.value = -1
+}
+
+internal fun AppViewModel.deleteSelectedChannels(deleteFiles: Boolean = false) {
+    val indices = _selectedChannelIndices.value.sorted()
     if (indices.isEmpty()) return
     // 删除前留列表快照：旧下标用于重排提醒
     val snapshot = _channels.value
@@ -593,7 +669,7 @@ internal fun AppViewModel.deleteSelectedLocalChannels(deleteFiles: Boolean = fal
         result.fold(
             onSuccess = { r ->
                 reanchorRemindersAfterChannelDelete(snapshot, indices)
-                exitLocalSelection()
+                exitSelection()
                 val hint = localDeleteFileHint(r.filesDeleted, r.filesSkipped, deleteFiles)
                 showOsd("已删除", listOf("删除 ${r.deleted} 个本地频道", hint).filter { it.isNotBlank() }
                     .joinToString("，"))
@@ -788,6 +864,9 @@ internal fun AppViewModel.playChannel(
         // （此前直接 return 导致横屏首页点击正在播的频道时只停留在 Mini 播放条，
         //   与「点击频道应进入分屏播放页」的预期不符）
         Log.i(AppViewModel.TAG, "playChannel: same URL already playing, leave home only")
+        // 从外部（首页列表/收藏/搜索）点频道进入播放页：下半部分页签回到「频道」。
+        // 播放页内换台时 showHome 已是 false，不会走到这里，手动切到节目后换台不被拉回。
+        if (_showHome.value) resetPlayerPanelTabForEntry()
         _showHome.value = false
         return
     }
@@ -834,6 +913,9 @@ internal fun AppViewModel.playChannel(
     )
     _currentIdx.value = idx
     _playbackState.value = PlaybackState(mode = PlayMode.LIVE)
+    // 从外部（首页列表/收藏/搜索/TV 菜单）点频道进入播放页：下半部分页签回到「频道」；
+    // 播放页内换台时 showHome 已是 false，页签保持用户手动选择的那一个。
+    if (_showHome.value) resetPlayerPanelTabForEntry()
     _showHome.value = false
     updateCurrentPlaybackUrl(channel.url)
     // content:// 本地音频常常没有扩展名：按分组名兜底保持音频路由，

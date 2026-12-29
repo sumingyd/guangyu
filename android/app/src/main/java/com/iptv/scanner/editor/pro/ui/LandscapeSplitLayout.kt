@@ -103,13 +103,52 @@ import kotlinx.coroutines.delay
  *
  * 视觉规范（与项目硬约束对齐）：
  * - 右列面板使用 GlassPanel(overlayDark=true)：暗玻璃霜层 + DarkOverlayTheme 白系文字
- * - 主色 AptvAccent 橙红；分段控件选中态白亮玻璃凸起
- * - 视频窗口圆角黑底（与竖屏画布视频窗口一致）；SurfaceView 由 movableContent 移动，不重建
+ * - 主色 AptvAccent 蓝；分段控件选中态白亮玻璃凸起
+ * - 视频窗口圆角黑底（与竖屏画布视频窗口一致）；视频本体由播放页根层的唯一宿主渲染，
+ *   这里只声明占位（[VideoSlot]），旋转时 Surface 不重建
  */
+@Composable
+internal fun TvSplitScreen(
+    viewModel: AppViewModel,
+    videoSlotState: VideoSlotState
+) {
+    // ---- 分屏布局：系统栏保持可见（状态栏时间/电量可读） ----
+    val context = LocalContext.current
+    DisposableEffect(Unit) {
+        val activity = context as? android.app.Activity
+        val controller = activity?.window?.let {
+            androidx.core.view.WindowCompat.getInsetsController(it, it.decorView)
+        }
+        controller?.systemBarsBehavior =
+            androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        onDispose { }
+    }
+    // DPI 自适应缩放（第 21 条）：基准改为左侧播放视口（约 58% 宽、整高），
+    // 而不是整屏高度；分屏/窄屏下随视口收一档，上限 1.0 保持现有观感
+    val splitOrigDensity = androidx.compose.ui.platform.LocalDensity.current
+    val splitConfig = androidx.compose.ui.platform.LocalConfiguration.current
+    val splitDpiScale = playbackViewportScale(
+        splitConfig.screenWidthDp * 0.58f,
+        splitConfig.screenHeightDp.toFloat()
+    ).coerceAtMost(1f)
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(
+            splitOrigDensity.density * splitDpiScale,
+            splitOrigDensity.fontScale
+        )
+    ) {
+        // 主色作用域：分屏页 accent（播放按钮等）与首页/竖屏 APTV 风格统一
+        androidx.compose.runtime.CompositionLocalProvider(LocalAptvStyle provides true) {
+            TvSplitLayout(viewModel = viewModel, videoSlotState = videoSlotState)
+        }
+    }
+}
+
 @Composable
 internal fun TvSplitLayout(
     viewModel: AppViewModel,
-    primaryPlayer: @Composable () -> Unit
+    videoSlotState: VideoSlotState
 ) {
     val oc = rememberPlayerOverlayColors()
     val liquidGlass by viewModel.liquidGlass.collectAsState()
@@ -189,9 +228,8 @@ internal fun TvSplitLayout(
         val allowFocus = !splitShowHome
         Modifier.focusProperties { canFocus = allowFocus }
     }
-    // 统一画布背景（与横屏首页一致）：深/浅主题渐变底 + 三色光斑。
-    // 修复分屏左列无背景透出窗口白底、深色主题下顶栏浅色文字不可见的问题
-    val canvasDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    // 画布背景（渐变底 + 三色光斑）搬到播放页的背景层（LandscapeCanvasBackdrop）：
+    // 它必须画在视频宿主下面，不能留在 chrome 树里盖住视频。
     Row(
         modifier = Modifier
             .fillMaxSize()
@@ -199,36 +237,6 @@ internal fun TvSplitLayout(
             // 同步维护"焦点树是否持有焦点"标记，供 Activity DPAD 兜底区分
             // "真无焦点→归零恢复"与"边缘搜索失败→原地保持"两种情况
             .onFocusChanged { viewModel.splitTreeHasFocus = it.hasFocus }
-            .background(MaterialTheme.colorScheme.background)
-            .drawBehind {
-                drawRect(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        listOf(tvPalette.canvasStart, tvPalette.canvasEnd)
-                    )
-                )
-                val g = if (canvasDark) 0.32f else 0.24f
-                drawCircle(
-                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
-                        listOf(tvPalette.spotBlue.copy(alpha = g), androidx.compose.ui.graphics.Color.Transparent)
-                    ),
-                    radius = size.width * 0.85f,
-                    center = androidx.compose.ui.geometry.Offset(size.width * 0.15f, size.height * 0.12f)
-                )
-                drawCircle(
-                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
-                        listOf(tvPalette.spotPurple.copy(alpha = g * 0.85f), androidx.compose.ui.graphics.Color.Transparent)
-                    ),
-                    radius = size.width * 0.75f,
-                    center = androidx.compose.ui.geometry.Offset(size.width * 0.95f, size.height * 0.52f)
-                )
-                drawCircle(
-                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
-                        listOf(tvPalette.spotGreen.copy(alpha = g * 0.7f), androidx.compose.ui.graphics.Color.Transparent)
-                    ),
-                    radius = size.width * 0.7f,
-                    center = androidx.compose.ui.geometry.Offset(size.width * 0.2f, size.height * 0.95f)
-                )
-            }
             .systemBarsPadding()
             .padding(6.dp)
     ) {
@@ -355,13 +363,13 @@ internal fun TvSplitLayout(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .aspectRatio(videoAspectRatio)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.Black)
+                // 视频占位：视频本体由播放页根层唯一宿主渲染，这里只上报位置/尺寸/圆角。
+                // 不再带黑色底 —— 占位在 chrome 层，画了会盖住下面的视频。
+                VideoSlot(
+                    state = videoSlotState,
+                    modifier = Modifier.aspectRatio(videoAspectRatio),
+                    cornerRadius = 12.dp
                 ) {
-                    primaryPlayer()
                     // 视频触控层：单击暂停/恢复 + 双击全屏 + 上下滑切台（与竖屏一致）
                     // 门控放宽：只有「从未起播」才不挂手势层；换台加载中仍允许上下滑切台，
                     // 单击暂停在未起播时忽略。
@@ -572,14 +580,19 @@ private fun SplitSidePanel(
     // 本地文件 vs 订阅频道（与竖屏 PortraitPlayerDynamicContent 一致）
     val isLocalFile = currentChannel == null || currentIdx < 0
 
-    var selectedTab by remember { mutableStateOf(0) }
+    // 页签与竖屏播放页共用 ViewModel 里那一份状态：从外部选中频道进入播放页时回到
+    // 「频道」，手动切换后的选择不会被换台、全屏↔分屏切换或重组重置。
+    // 本地文件页签（信息/最近文件）语义不同，单独持有。
+    val channelPanelTab by viewModel.playerPanelTab.collectAsState()
+    var localFileTab by remember { mutableStateOf(0) }
+    val selectedTab = if (isLocalFile) localFileTab else channelPanelTab
+    val selectTab: (Int) -> Unit = { index ->
+        if (isLocalFile) localFileTab = index else viewModel.setPlayerPanelTab(index)
+    }
     val tabs = if (isLocalFile) {
         listOf("信息", "最近文件")
     } else {
         listOf("分类", "频道", "节目", "信息")
-    }
-    androidx.compose.runtime.LaunchedEffect(tabs.size) {
-        if (selectedTab >= tabs.size) selectedTab = 0
     }
     // 页签焦点入口：第 1 个页签接管「视频区 RIGHT」的落点，其余页签按索引从左往右排布；
     // 页签 LEFT 回视频区（避免遥控器在左侧控制栏与页签之间乱跳）。
@@ -677,12 +690,12 @@ private fun SplitSidePanel(
                             // DOWN：先切到该页签，再把焦点送进列表首项
                             .onPreviewKeyEvent { e ->
                                 if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) {
-                                    selectedTab = index
+                                    selectTab(index)
                                     pendingContentFocus = index
                                     true
                                 } else false
                             }
-                            .clickable { selectedTab = index }
+                            .clickable { selectTab(index) }
                             .padding(vertical = 7.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -736,7 +749,7 @@ private fun SplitSidePanel(
                         when (tab) {
                             0 -> PortraitCategoryContent(
                                 viewModel = viewModel,
-                                onGroupSelected = { selectedTab = 1 },
+                                onGroupSelected = { selectTab(1) },
                                 firstItemFocus = contentFocusRequesters.getOrNull(0)
                             )
                             1 -> PortraitChannelOnlyList(

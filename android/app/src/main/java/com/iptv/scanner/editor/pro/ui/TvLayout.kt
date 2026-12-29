@@ -139,71 +139,15 @@ private val TV_ROW_DIVIDER: Color @Composable get() = tvPalette.borderSubtle
 @Composable
 fun TvPlayerLayout(
     viewModel: AppViewModel,
-    primaryPlayer: @Composable () -> Unit,
-    videoAspectRatio: Float,
+    videoSlot: @Composable () -> Unit,
     homeOverlay: Boolean = false
 ) {
     val oc = rememberPlayerOverlayColors()
-    // 横屏分屏模式（默认开启）：左视频+控制条 / 右常驻面板。
-    // 多画面模式保持全屏（MultiViewOverlay 需要整个屏幕网格）。
-    // 竖屏点全屏进入的横屏必须是全屏视频页，即使横屏默认分屏也不进分屏。
-    val splitModePref by viewModel.landscapeSplitMode.collectAsState()
-    val multiActive by viewModel.multiViewState.collectAsState()
-    val portraitFullscreen by viewModel.portraitFullscreen.collectAsState()
-    val useSplitTarget = splitModePref && !multiActive.active && !portraitFullscreen
 
-    // movableContent 视频节点（AndroidView）跨布局迁移必须两帧完成：
-    // 同帧「移除旧布局树 + 插入新布局树 + 搬迁节点」会触发 Compose
-    // CopyNodesToNewAnchorLocation → insertAt「already has a parent」崩溃
-    // （ACRA 实测 IllegalStateException at LayoutNode.insertAt）。
-    // 切换时第一帧先摘下视频节点渲染空布局，下一帧再放入新布局；
-    // movable 完全离开组合后状态释放，重新放入即全新节点，不会再撞旧父节点。
-    val useSplitState = remember { androidx.compose.runtime.mutableStateOf(useSplitTarget) }
-    val playerPlacedState = remember { androidx.compose.runtime.mutableStateOf(true) }
-    androidx.compose.runtime.LaunchedEffect(useSplitTarget) {
-        if (useSplitState.value != useSplitTarget) {
-            playerPlacedState.value = false
-            useSplitState.value = useSplitTarget
-            androidx.compose.runtime.withFrameNanos { }
-        }
-        playerPlacedState.value = true
-    }
-    val useSplit = useSplitState.value
-
-    if (useSplit) {
-        // ---- 分屏布局：系统栏保持可见（状态栏时间/电量可读） ----
-        val context = LocalContext.current
-        DisposableEffect(Unit) {
-            val activity = context as? Activity
-            val controller = activity?.window?.let {
-                androidx.core.view.WindowCompat.getInsetsController(it, it.decorView)
-            }
-            controller?.systemBarsBehavior =
-                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            onDispose { }
-        }
-        // DPI 自适应缩放（第 21 条）：基准改为左侧播放视口（约 58% 宽、整高），
-        // 而不是整屏高度；分屏/窄屏下随视口收一档，上限 1.0 保持现有观感
-        val splitOrigDensity = LocalDensity.current
-        val splitConfig = LocalConfiguration.current
-        val splitDpiScale = playbackViewportScale(
-            splitConfig.screenWidthDp * 0.58f,
-            splitConfig.screenHeightDp.toFloat()
-        ).coerceAtMost(1f)
-        androidx.compose.runtime.CompositionLocalProvider(
-            LocalDensity provides Density(splitOrigDensity.density * splitDpiScale, splitOrigDensity.fontScale)
-        ) {
-            // 橙红主色作用域：分屏页 accent（播放按钮等）与首页/竖屏 APTV 风格统一
-            androidx.compose.runtime.CompositionLocalProvider(LocalAptvStyle provides true) {
-                TvSplitLayout(
-                    viewModel = viewModel,
-                    primaryPlayer = { if (playerPlacedState.value) primaryPlayer() }
-                )
-            }
-        }
-        return
-    }
+    // 横屏分屏（TvSplitScreen）由播放页按方向/模式选择，这里只负责全屏 chrome。
+    // 视频本体由播放页根层的唯一宿主渲染：普通全屏传一个铺满整屏的 VideoSlot，
+    // 多画面模式传 MultiViewOverlay（主画面占位 + 副画面网格）。
+    // 原来那套「movableContent 跨布局两帧迁移 + playerPlacedState」已随旧结构删除。
 
     // ---- 以下为传统全屏布局（保持不变） ----
     val sidebarVisible by viewModel.landscapeSidebarVisible.collectAsState()
@@ -286,10 +230,10 @@ fun TvPlayerLayout(
     val scaledDensity = Density(origDensity.density * dpiScale, origDensity.fontScale)
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 播放器固定是第一个子节点（画在最底层）：待机态（控制层不可见）时，
-        // 它上方不允许再组合任何常驻覆盖，否则 SurfaceView 会掉出 hardware overlay /
-        // direct scan-out，4K 在 GPU 合成下掉到个位数帧率。
-        if (playerPlacedState.value) primaryPlayer()
+        // 视频占位：真正固定在根层、贯穿旋转的 SurfaceView 在 MainPlayerScreen 里，
+        // 这里只标出「视频铺满整屏」。占位是纯布局节点，待机态不会在视频上方留下覆盖层，
+        // 不会把 SurfaceView 挤出 hardware overlay / direct scan-out。
+        videoSlot()
 
         // 触控分区由 Activity dispatchTouchEvent 处理（Compose 无法拦截 AndroidView 触控）
         // 多画面模式下 dispatchTouchEvent 跳过分区toggle，触控直接传递给 MultiViewOverlay

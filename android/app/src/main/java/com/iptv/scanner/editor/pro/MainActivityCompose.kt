@@ -895,6 +895,17 @@ class MainActivityCompose : ComponentActivity() {
                     viewModel.exitAppNow(this)
                     return true
                 }
+                // 频道上下文菜单 / 批量选择态只盖在列表上：BACK 先退出它们，
+                // 不能顺带把侧边栏或面板一起关掉（电视上 BACK 不走 Compose BackHandler，
+                // 这里必须显式处理，否则会落到下面的 onKeyDown 直接关面板）。
+                if (viewModel.channelMenuIdx.value >= 0) {
+                    viewModel.closeChannelMenu()
+                    return true
+                }
+                if (viewModel.selectionMode.value) {
+                    viewModel.exitSelection()
+                    return true
+                }
                 if (onBackPressedDispatcher.hasEnabledCallbacks()) {
                     onBackPressedDispatcher.onBackPressed()
                     return true
@@ -977,6 +988,16 @@ class MainActivityCompose : ComponentActivity() {
                 // 未确定即关闭：清预览，底栏恢复已确定样式并回到常规自动隐藏
                 viewModel.setStylePreview(null)
                 viewModel.showControlsAutoHide()
+                return true
+            }
+            // 频道长按菜单 / 批量选择态只盖在列表上：BACK 先退它们，
+            // 不能顺带把侧边栏或面板一起关掉，退出后不残留选中
+            if (viewModel.channelMenuIdx.value >= 0) {
+                viewModel.closeChannelMenu()
+                return true
+            }
+            if (viewModel.selectionMode.value) {
+                viewModel.exitSelection()
                 return true
             }
             if (viewModel.closeAnyPanel()) {

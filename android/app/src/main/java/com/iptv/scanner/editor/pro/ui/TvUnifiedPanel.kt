@@ -5,6 +5,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,6 +82,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,7 +104,7 @@ import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
 import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
 import java.util.Locale
 
-// 侧边栏风格配色（主色统一为竖屏 APTV 橙红 AptvAccent）
+// 侧边栏风格配色（主色统一为竖屏 APTV 蓝 AptvAccent）
 // 注意：顶层 val 会在类初始化时求值一次，若捕获 tvPalette 会永久停留在当时的主题配色，
 // 导致浅色主题下仍是深色 token，因此改为随重组求值的 Composable getter。
 private val ACCENT_CYAN: Color @Composable get() = tvPalette.info
@@ -153,6 +160,8 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
     val osdHideChannelNum by viewModel.osdHideChannelNum.collectAsState()
     val osdDisableFavorite by viewModel.osdDisableFavorite.collectAsState()
     val osdDisableEpg by viewModel.osdDisableEpg.collectAsState()
+    // 频道行的健康角标：直接消费探针结果
+    val probeHealth by viewModel.probeHealth.collectAsState()
 
     // 主题 / 界面模式：侧边栏补齐这两个入口后需要在本层弹单选窗
     // （纯 UI 状态，不能放进 ViewModel）
@@ -190,18 +199,12 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
     }
     val selectedGroup by viewModel.selectedGroup.collectAsState()
 
-    // 本地频道多选删除：TV 侧边栏复用竖屏/平板同一套选择状态与确认弹窗
-    val localSelectionMode by viewModel.localSelectionMode.collectAsState()
-    val selectedLocalIndices by viewModel.selectedLocalIndices.collectAsState()
+    // 频道批量选择：TV 侧边栏复用竖屏/平板同一套选择状态与确认弹窗（任意页签可用）
+    val selectionMode by viewModel.selectionMode.collectAsState()
+    val selectedChannelIndices by viewModel.selectedChannelIndices.collectAsState()
     var showClearLocalConfirm by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var pendingDeleteIdx by remember { mutableStateOf<Int?>(null) }
-    val localAllIndices = remember(channels, selectedGroup) {
-        channels.mapIndexedNotNull { index, c ->
-            val isLocal = c.source.isEmpty() || ProgressHelper.isLocalFile(c.url)
-            if (isLocal && (selectedGroup.isEmpty() || c.group == selectedGroup)) index else null
-        }
-    }
 
     // 订阅源列表（多源时显示切换列）
     val sources by viewModel.sources.collectAsState()
@@ -225,12 +228,10 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
     // 焦点管理：初始焦点在第三列（频道列表）
     val sidebarVisible by viewModel.landscapeSidebarVisible.collectAsState()
 
-    // 面板关闭或切走 LOCAL 页签时退出多选，避免选择状态残留到下一次打开
+    // 面板关闭时退出多选，避免选择状态残留到下一次打开。
+    // 批量选择现在任意页签可用，切页签不再强制退出（顶栏有「退出」按钮，返回键也先退批量）。
     LaunchedEffect(sidebarVisible) {
-        if (!sidebarVisible) viewModel.exitLocalSelection()
-    }
-    LaunchedEffect(channelsTab) {
-        if (channelsTab != ChannelTab.LOCAL) viewModel.exitLocalSelection()
+        if (!sidebarVisible) viewModel.exitSelection()
     }
 
     // EPG 列延迟加载：侧边栏打开 300ms 后才显示 EPG 列和描述列，减少首次渲染开销
@@ -400,6 +401,7 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                                 hideChannelNum = osdHideChannelNum,
                                 disableFavorite = osdDisableFavorite,
                                 disableEpg = osdDisableEpg,
+                                probeHealth = probeHealth,
                                 onChannelClick = { idx ->
                                     // 触屏点击不走焦点系统（clickable 不触发焦点回调），
                                     // 必须手动同步 EPG 跟随频道，否则 EPG 列停留在旧频道节目单
@@ -416,15 +418,23 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                                 onAddSource = { viewModel.toggleSourceManager() },
                                 onRefresh = { viewModel.reloadSources() },
                                 focusedChannelIdx = focusedChannelIdx,
-                                selectionMode = channelsTab == ChannelTab.LOCAL && localSelectionMode,
-                                selectedIndices = selectedLocalIndices,
-                                onToggleSelect = { viewModel.toggleLocalSelection(it) },
-                                onEnterSelection = { viewModel.enterLocalSelection() },
-                                onExitSelection = { viewModel.exitLocalSelection() },
-                                onSelectAll = { viewModel.selectAllLocal(localAllIndices) },
+                                selectionMode = selectionMode,
+                                selectedIndices = selectedChannelIndices,
+                                onToggleSelect = { viewModel.toggleSelection(it) },
+                                onEnterSelection = { viewModel.enterSelection() },
+                                onExitSelection = { viewModel.exitSelection() },
+                                onSelectAll = { indices -> viewModel.selectAllChannels(indices) },
                                 onDeleteSelected = { showBatchDeleteConfirm = true },
                                 onClearAll = { showClearLocalConfirm = true },
                                 onDeleteChannel = { pendingDeleteIdx = it },
+                                onFavoriteSelected = { viewModel.setFavoriteBulk(selectedChannelIndices, true) },
+                                onUnfavoriteSelected = { viewModel.setFavoriteBulk(selectedChannelIndices, false) },
+                                onRefreshSelectedThumbnails = {
+                                    viewModel.refreshChannelThumbnails(
+                                        selectedChannelIndices.mapNotNull { channels.getOrNull(it) }
+                                    )
+                                },
+                                onLongPressChannel = { viewModel.openChannelMenu(it) },
                                 modifier = Modifier.width(260.dp).focusRequester(channelListFocus)
                             )
 
@@ -585,10 +595,10 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
         )
     }
     if (showBatchDeleteConfirm) {
-        val fileCount = countLocalFiles(channels, selectedLocalIndices)
+        val fileCount = countLocalFiles(channels, selectedChannelIndices)
         DestructiveConfirmDialog(
             title = "删除选中频道",
-            text = "将删除 ${selectedLocalIndices.size} 个列表条目，此操作不可恢复。" +
+            text = "将删除 ${selectedChannelIndices.size} 个列表条目，此操作不可恢复。" +
                 "勾选「同时删除本地文件」会一并删除最多 $fileCount 个属于应用管理目录的文件。",
             confirmText = "删除",
             onDismiss = { showBatchDeleteConfirm = false },
@@ -597,7 +607,7 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
             checkedHint = "仅删除应用管理目录内的文件；超出范围的文件会跳过。",
             onConfirmChecked = { checked ->
                 showBatchDeleteConfirm = false
-                viewModel.deleteSelectedLocalChannels(checked)
+                viewModel.deleteSelectedChannels(checked)
             }
         )
     }
@@ -852,7 +862,7 @@ private fun GroupItemRow(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 选中指示点（主色橙红）
+        // 选中指示点（主色蓝）
         Box(
             modifier = Modifier
                 .size(6.dp)
@@ -887,6 +897,8 @@ private fun ChannelsColumn(
     hideChannelNum: Boolean,
     disableFavorite: Boolean,
     disableEpg: Boolean,
+    /** 探针健康结论：url -> 可播放/超时/连不上/无媒体 */
+    probeHealth: Map<String, ChannelHealth> = emptyMap(),
     onChannelClick: (Int) -> Unit,
     onFocusedChannelChange: (Int) -> Unit,
     sourceLoading: Boolean,
@@ -899,10 +911,14 @@ private fun ChannelsColumn(
     onToggleSelect: (Int) -> Unit = {},
     onEnterSelection: () -> Unit = {},
     onExitSelection: () -> Unit = {},
-    onSelectAll: () -> Unit = {},
+    onSelectAll: (List<Int>) -> Unit = {},
     onDeleteSelected: () -> Unit = {},
     onClearAll: () -> Unit = {},
     onDeleteChannel: (Int) -> Unit = {},
+    onFavoriteSelected: () -> Unit = {},
+    onUnfavoriteSelected: () -> Unit = {},
+    onRefreshSelectedThumbnails: () -> Unit = {},
+    onLongPressChannel: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val localTab = channelsTab == ChannelTab.LOCAL
@@ -961,7 +977,19 @@ private fun ChannelsColumn(
         Column(modifier = Modifier.fillMaxSize()) {
 
             // 本地频道操作条：多选/清空（与竖屏、平板保持同一套操作语义）
-            if (localTab && filteredChannels.isNotEmpty()) {
+            // 批量选择顶栏：「退出 / 当前列表名 / 操作 N 项 / 全选」；
+            // 非批量时保留本地页签的删除/多选/清空操作条
+            if (selectionMode) {
+                ChannelSelectionTopBar(
+                    listName = if (localTab) "本地频道" else "全部频道",
+                    selectedCount = selectedIndices.size,
+                    totalCount = filteredChannels.size,
+                    onExit = onExitSelection,
+                    onSelectAll = { onSelectAll(filteredChannels.map { it.second }) },
+                    compact = true
+                )
+                Divider(color = tvPalette.borderSubtle)
+            } else if (localTab && filteredChannels.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -972,32 +1000,30 @@ private fun ChannelsColumn(
                         fontSize = 12.sp
                     )
                     Spacer(modifier = Modifier.weight(1f))
-                    if (!selectionMode) {
-                        // 遥控器只能把焦点停在行节点上，行内 X 无法进入；
-                        // TV 端用“删除当前”按钮处理单条删除，按钮本身可聚焦。
-                        if (focusedChannelIdx >= 0) {
-                            TextButton(
-                                onClick = { onDeleteChannel(focusedChannelIdx) },
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
-                                modifier = Modifier.tvFocusBorder(cornerRadius = 8)
-                            ) {
-                                Text("删除", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
-                            }
-                        }
+                    // 遥控器只能把焦点停在行节点上，行内 X 无法进入；
+                    // TV 端用“删除当前”按钮处理单条删除，按钮本身可聚焦。
+                    if (focusedChannelIdx >= 0) {
                         TextButton(
-                            onClick = onEnterSelection,
+                            onClick = { onDeleteChannel(focusedChannelIdx) },
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
                             modifier = Modifier.tvFocusBorder(cornerRadius = 8)
                         ) {
-                            Text("多选", fontSize = 12.sp)
+                            Text("删除", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                         }
-                        TextButton(
-                            onClick = onClearAll,
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
-                            modifier = Modifier.tvFocusBorder(cornerRadius = 8)
-                        ) {
-                            Text("清空", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
-                        }
+                    }
+                    TextButton(
+                        onClick = onEnterSelection,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+                        modifier = Modifier.tvFocusBorder(cornerRadius = 8)
+                    ) {
+                        Text("批量选择", fontSize = 12.sp)
+                    }
+                    TextButton(
+                        onClick = onClearAll,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+                        modifier = Modifier.tvFocusBorder(cornerRadius = 8)
+                    ) {
+                        Text("清空", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -1034,6 +1060,7 @@ private fun ChannelsColumn(
                             isFavorite = !disableFavorite && favorites.contains(idx),
                             currentEpgTitle = currentEpgTitle,
                             hideChannelNum = hideChannelNum,
+                            health = probeHealth[channel.url],
                             focusRequester = if (idx == currentIdx) currentChannelFocus else null,
                             selectionMode = selectionMode,
                             selected = selectedIndices.contains(idx),
@@ -1042,6 +1069,7 @@ private fun ChannelsColumn(
                             canDelete = false,
                             onDelete = { onDeleteChannel(idx) },
                             onClick = { onChannelClick(idx) },
+                            onLongPress = { onLongPressChannel(idx) },
                             onFocusChange = { isFocused ->
                                 if (isFocused) onFocusedChannelChange(idx)
                             }
@@ -1050,13 +1078,14 @@ private fun ChannelsColumn(
                 }
             }
 
-            // 多选操作条：复用竖屏/平板的 LocalSelectionBar（紧凑排版适配 260dp 侧栏）
-            if (localTab && selectionMode) {
-                LocalSelectionBar(
+            // 批量操作条：收藏 / 取消收藏 / 刷新预览图 / 删除（仅本地页签）
+            if (selectionMode) {
+                ChannelSelectionActionBar(
                     selectedCount = selectedIndices.size,
-                    totalCount = filteredChannels.size,
-                    onSelectAll = onSelectAll,
-                    onCancel = onExitSelection,
+                    canDelete = localTab,
+                    onFavorite = onFavoriteSelected,
+                    onUnfavorite = onUnfavoriteSelected,
+                    onRefreshThumbnails = onRefreshSelectedThumbnails,
                     onDelete = onDeleteSelected,
                     compact = true,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)
@@ -1130,6 +1159,7 @@ private fun TvGroupChip(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TvChannelItem(
     channel: IptvChannel,
@@ -1139,15 +1169,25 @@ private fun TvChannelItem(
     isFavorite: Boolean,
     currentEpgTitle: String = "",
     hideChannelNum: Boolean = false,
+    /** 探针健康结论：只印失败态（超时/连不上/无媒体） */
+    health: ChannelHealth? = null,
     selectionMode: Boolean = false,
     selected: Boolean = false,
     onToggleSelect: () -> Unit = {},
     canDelete: Boolean = false,
     onDelete: () -> Unit = {},
     onClick: () -> Unit,
+    /** 长按 / 菜单键：打开频道上下文菜单（触屏长按与遥控器长按 OK 都走这里） */
+    onLongPress: () -> Unit = {},
     onFocusChange: (Boolean) -> Unit = {},
     focusRequester: FocusRequester? = null
 ) {
+    // 遥控器长按 OK 已弹菜单时，要吃掉松手的那次 KeyUp，
+    // 否则菜单弹出的同时又触发一次点击把频道播出去
+    var longPressFired by remember { mutableStateOf(false) }
+    // Compose 1.7 起 KeyEvent 不再暴露 nativeKeyEvent.repeatCount，
+    // 用「确认键是否仍处于按下状态」判定长按重复派发
+    var confirmKeyHeld by remember { mutableStateOf(false) }
     // 删除按钮必须是行节点的“兄弟”而不是子节点：父 Row 的 clickable 会合并语义，
     // 放在行内部时遥控器 RIGHT 无法把焦点移进去。
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -1157,7 +1197,7 @@ private fun TvChannelItem(
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .onFocusChanged { onFocusChange(it.isFocused) }
                 .tvFocusBorder()
-                // 选中项优先高亮；当前播放频道仍用主色橙红（竖屏同款 12~16% 底）
+                // 选中项优先高亮；当前播放频道仍用主色蓝（竖屏同款 12~16% 底）
                 .then(
                     when {
                         selected -> Modifier.background(
@@ -1171,9 +1211,40 @@ private fun TvChannelItem(
                         else -> Modifier
                     }
                 )
-                .clickable {
-                    if (selectionMode) onToggleSelect() else onClick()
+                .onPreviewKeyEvent { event ->
+                    val confirmKey = event.key == Key.DirectionCenter || event.key == Key.Enter
+                    when {
+                        // 遥控器菜单键：直接给当前聚焦频道弹上下文菜单
+                        event.type == KeyEventType.KeyDown && event.key == Key.Menu -> {
+                            onLongPress()
+                            true
+                        }
+                        // 长按 OK：按住确认键时系统会重复派发 KeyDown，第二次 KeyDown 即视为长按
+                        event.type == KeyEventType.KeyDown && confirmKey && confirmKeyHeld -> {
+                            longPressFired = true
+                            onLongPress()
+                            true
+                        }
+                        event.type == KeyEventType.KeyDown && confirmKey -> {
+                            confirmKeyHeld = true
+                            false
+                        }
+                        event.type == KeyEventType.KeyUp && confirmKey && longPressFired -> {
+                            confirmKeyHeld = false
+                            longPressFired = false
+                            true
+                        }
+                        event.type == KeyEventType.KeyUp && confirmKey -> {
+                            confirmKeyHeld = false
+                            false
+                        }
+                        else -> false
+                    }
                 }
+                .combinedClickable(
+                    onClick = { if (selectionMode) onToggleSelect() else onClick() },
+                    onLongClick = onLongPress
+                )
                 .padding(
                     start = 12.dp,
                     top = 10.dp,
@@ -1239,6 +1310,17 @@ private fun TvChannelItem(
                 overflow = TextOverflow.Ellipsis
             )
         }
+        // 健康角标：超时 / 连不上 / 无媒体（可播放不占位，保持列表行距干净）
+        val healthValue = health
+        if (healthValue != null && healthValue.isFailure) {
+            Spacer(modifier = Modifier.width(8.dp))
+            ChannelHealthBadge(
+                health = healthValue,
+                latency = null,
+                showLatency = false,
+                fontSize = 11.sp
+            )
+        }
         // 收藏星标
         if (isFavorite) {
             Icon(
@@ -1250,7 +1332,7 @@ private fun TvChannelItem(
         }
         }
 
-        // 多选勾选态；普通本地列表提供单条删除按钮（作为行兄弟节点，遥控器 RIGHT 可达）
+        // 多选勾选态；作为行兄弟节点，遥控器 RIGHT 可以把焦点走到选择钮上并直接切换
         if (selectionMode) {
             Icon(
                 imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
@@ -1258,8 +1340,10 @@ private fun TvChannelItem(
                 tint = if (selected) AptvAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = 14.dp)
-                    .size(18.dp)
+                    .padding(end = 10.dp)
+                    .size(22.dp)
+                    .tvFocusBorder(cornerRadius = 11)
+                    .clickable { onToggleSelect() }
             )
         } else if (canDelete) {
             Icon(
@@ -1516,23 +1600,27 @@ private fun EpgListColumn(
 
             when {
                 loading -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("加载节目单...", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    }
+                    EmptyStateView(
+                        title = "正在加载节目单",
+                        subtitle = "节目数据来自 EPG 订阅源",
+                        loading = true,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
                 epg.isEmpty() -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        // 还在下载/解析时不能说成「暂无节目单」，否则用户会以为源没配好
-                        Text(
-                            if (epgDataLoading) "节目单加载中…" else "暂无节目单数据",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp
+                    // 还在下载/解析时不能说成「暂无节目单」，否则用户会以为源没配好
+                    if (epgDataLoading) {
+                        EmptyStateView(
+                            title = "节目单还在加载",
+                            subtitle = "节目数据正在从订阅源同步",
+                            loading = true,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        EmptyStateView(
+                            title = "还没有节目单数据",
+                            subtitle = "在「文件 > EPG 订阅源」添加订阅源后会自动匹配",
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
@@ -1576,7 +1664,7 @@ private fun TvEpgItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            // 当前直播节目：主色橙红高亮底
+            // 当前直播节目：主色蓝高亮底
             .then(
                 if (isCurrent) Modifier.background(
                     AptvAccent.copy(alpha = 0.14f),

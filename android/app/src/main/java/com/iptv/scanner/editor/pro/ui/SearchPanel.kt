@@ -206,28 +206,18 @@ fun SearchPanel(viewModel: AppViewModel) {
             // -----------------------------------------------------------------
             when {
                 query.isBlank() -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "输入关键词搜索频道和节目",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp
-                        )
-                    }
+                    EmptyStateView(
+                        title = "输入关键词搜索频道和节目",
+                        subtitle = "支持频道名、分组、地址与节目标题",
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
                 !loading && results.isEmpty() -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "无搜索结果",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp
-                        )
-                    }
+                    EmptyStateView(
+                        title = "没有找到相关内容",
+                        subtitle = "换个关键词，或切换搜索范围再试",
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
                 else -> {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
@@ -356,28 +346,18 @@ private fun SearchPanelAptv(viewModel: AppViewModel) {
             // 结果列表
             when {
                 query.isBlank() -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "输入关键词搜索频道和节目",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp
-                        )
-                    }
+                    EmptyStateView(
+                        title = "输入关键词搜索频道和节目",
+                        subtitle = "支持频道名、分组、地址与节目标题",
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
                 !loading && results.isEmpty() -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "无搜索结果",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp
-                        )
-                    }
+                    EmptyStateView(
+                        title = "没有找到相关内容",
+                        subtitle = "换个关键词，或切换搜索范围再试",
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
                 else -> {
                     LazyColumn(

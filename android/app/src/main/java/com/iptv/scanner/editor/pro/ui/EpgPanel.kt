@@ -195,26 +195,36 @@ private fun EpgPanelBody(viewModel: AppViewModel) {
             // -----------------------------------------------------------------
             when {
                 currentIdx < 0 -> {
-                    EmptyState("请先选择频道")
+                    EmptyStateView(
+                        title = "还没有选择频道",
+                        subtitle = "在频道列表选中一个频道后，这里显示它的节目单",
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
                 loading -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("加载节目单...", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                        }
-                    }
+                    EmptyStateView(
+                        title = "正在加载节目单",
+                        subtitle = "节目数据来自 EPG 订阅源，请稍候",
+                        loading = true,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
                 epg.isEmpty() -> {
                     // 多源 EPG 还在逐个源发布时，空列表不代表「没有节目单」
-                    EmptyState(
-                        if (epgDataLoading) "节目单加载中，请稍候…"
-                        else "暂无节目单数据\n请在主菜单 > 文件 > EPG 订阅源 添加"
-                    )
+                    if (epgDataLoading) {
+                        EmptyStateView(
+                            title = "节目单还在加载",
+                            subtitle = "节目数据正在从订阅源同步，完成后自动显示",
+                            loading = true,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        EmptyStateView(
+                            title = "还没有节目单数据",
+                            subtitle = "在「文件 > EPG 订阅源」添加订阅源后会自动匹配",
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
                 else -> {
                     // 按日期过滤节目（±7 天范围）
@@ -251,7 +261,11 @@ private fun EpgPanelBody(viewModel: AppViewModel) {
                     }
 
                     if (dateFiltered.isEmpty()) {
-                        EmptyState("该日期无节目数据")
+                        EmptyStateView(
+                            title = "该日期没有节目",
+                            subtitle = "换一天看看，或先在「文件 > EPG 订阅源」确认订阅源已加载",
+                            modifier = Modifier.fillMaxSize()
+                        )
                     } else {
                         EpgList(
                             programs = dateFiltered,
@@ -645,29 +659,6 @@ private fun CatchupBadge(isCurrent: Boolean) {
         )
     }
 }
-
-/**
- * 空状态占位。
- */
-@Composable
-private fun EmptyState(text: String) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 13.sp,
-            lineHeight = 20.sp,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-        )
-    }
-}
-
-// -----------------------------------------------------------------
-// 节目点击处理（与 PC 端 on_epg_clicked 对齐）
-// -----------------------------------------------------------------
 
 /**
  * 节目点击处理：

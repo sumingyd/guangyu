@@ -2937,8 +2937,8 @@ internal fun AppViewModel.setPortraitTab(tab: PortraitTab) {
 internal fun AppViewModel.setListSourceTab(tab: ListSourceTab) {
     _listSourceTab.value = tab
     if (tab != ListSourceTab.LOCAL) {
-        _localSelectionMode.value = false
-        _selectedLocalIndices.value = emptySet()
+        _selectionMode.value = false
+        _selectedChannelIndices.value = emptySet()
     }
 }
 

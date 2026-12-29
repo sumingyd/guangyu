@@ -36,20 +36,20 @@ import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
  * - QUAD：2x2 网格（主画面左上，副画面右上/左下/右下）
  * - NINE：3x3 网格（主画面左上，副画面 1-8 填充其余位置）
  *
- * 主画面（index=0）由 [primaryContent] Composable 渲染（MPV SurfaceView）。
+ * 主画面（index=0）由播放页根层的唯一视频宿主渲染，这里只声明占位（[VideoSlot]）。
  * 副画面（index=1+）由 ExoPlayer [SubPlayer] 渲染（PlayerView）。
  *
  * @param state 多画面状态
- * @param primaryContent 主画面内容 Composable
+ * @param videoSlotState 主画面占位状态（位置/尺寸/圆角上报给根层视频宿主）
  * @param getSubPlayer 获取副画面 SubPlayer 实例（按 index）
  * @param onViewportClick 视口点击回调（TV 端焦点切换 / 手机端点击添加频道）
  * @param onViewportClose 视口关闭回调（副画面关闭按钮）
  * @param modifier Modifier
  */
 @Composable
-fun MultiViewOverlay(
+internal fun MultiViewOverlay(
     state: MultiViewState,
-    primaryContent: @Composable BoxScope.() -> Unit,
+    videoSlotState: VideoSlotState,
     getSubPlayer: (Int) -> SubPlayer?,
     onViewportClick: (Int) -> Unit,
     onViewportClose: (Int) -> Unit,
@@ -63,7 +63,18 @@ fun MultiViewOverlay(
     val focusedColor = MaterialTheme.colorScheme.primary
     val unfocusedColor = Color.White.copy(alpha = 0.2f)
 
-    Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
+    // 视频占位：主画面单元格只上报位置，视频本体在播放页根层（不随布局搬动）
+    val primarySlot: @Composable BoxScope.() -> Unit = {
+        VideoSlot(
+            state = videoSlotState,
+            modifier = Modifier.fillMaxSize(),
+            cornerRadius = 4.dp
+        )
+    }
+
+    // 不再铺整屏黑色底：主画面单元格现在是透明的占位，黑色底会盖住下面的视频。
+    // 网格缝隙露出的是窗口底色（黑），观感不变。
+    Box(modifier = modifier.fillMaxSize()) {
         when (state.layout) {
             MultiViewLayout.DUAL -> Row(
                 modifier = Modifier.fillMaxSize(),
@@ -78,9 +89,10 @@ fun MultiViewOverlay(
                     onClick = { onViewportClick(0) },
                     onClose = null,  // 主画面不能关闭
                     onToggleMute = { onToggleMute(0) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    paintBackground = false
                 ) {
-                    primaryContent()
+                    primarySlot()
                 }
                 // 副画面（右）
                 ViewportCell(
@@ -118,9 +130,10 @@ fun MultiViewOverlay(
                         onClick = { onViewportClick(0) },
                         onClose = null,
                         onToggleMute = { onToggleMute(0) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        paintBackground = false
                     ) {
-                        primaryContent()
+                        primarySlot()
                     }
                     // 副画面（右上）
                     ViewportCell(
@@ -204,10 +217,11 @@ fun MultiViewOverlay(
                                 onClick = { onViewportClick(idx) },
                                 onClose = if (idx == 0) null else { { onViewportClose(idx) } },
                                 onToggleMute = { onToggleMute(idx) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f),
+                                paintBackground = idx != 0
                             ) {
                                 if (idx == 0) {
-                                    primaryContent()
+                                    primarySlot()
                                 } else {
                                     SubViewportContent(
                                         viewportIndex = idx,
@@ -222,7 +236,7 @@ fun MultiViewOverlay(
             }
             MultiViewLayout.SINGLE -> {
                 // SINGLE 模式不应该进入多画面，这里兜底
-                primaryContent()
+                primarySlot()
             }
         }
 
@@ -269,6 +283,8 @@ private fun ViewportCell(
     onClose: (() -> Unit)?,
     onToggleMute: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    // 主画面单元格里是透明的视频占位，不能铺黑底（会盖住根层的视频宿主）
+    paintBackground: Boolean = true,
     content: @Composable BoxScope.() -> Unit
 ) {
     val borderColor = if (isFocused) focusedColor else unfocusedColor
@@ -279,7 +295,7 @@ private fun ViewportCell(
             .fillMaxSize()
             .clip(RoundedCornerShape(4.dp))
             .border(borderWidth, borderColor, RoundedCornerShape(4.dp))
-            .background(Color.Black)
+            .then(if (paintBackground) Modifier.background(Color.Black) else Modifier)
             .clickable { onClick() }
     ) {
         // 内容
