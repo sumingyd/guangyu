@@ -145,6 +145,7 @@ data class IptvGroup(
 
 @Serializable
 data class IptvSource(
+    @SerialName("source_id") val sourceId: String = "",
     @SerialName("url") val url: String = "",
     @SerialName("name") val name: String = "",
     @SerialName("enabled") val enabled: Boolean = true,

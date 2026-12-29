@@ -219,7 +219,7 @@ val aptvStyle = LocalAptvStyle.current
                     .padding(16.dp)
             ) {
             if (aptvStyle) {
-                // 竖屏 APTV 样式标题栏：大标题 + 红色副标题 + 关闭图标
+                // 竖屏 APTV 样式标题栏：大标题 + 主色副标题 + 关闭图标
                 AptvPanelHeader(
                     title = title,
                     subtitle = subtitle,

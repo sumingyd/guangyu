@@ -64,9 +64,9 @@
         "hover": "#3a6eff",
         "pressed": "#2a5eff",
         "on": "#ffffff",
-        "text": "#ff8a9b",
-        "graphic": "#ff8a9b",
-        "fill": "#c42a3f"
+        "text": "#8fb4ff",
+        "graphic": "#6a9eff",
+        "fill": "#2a5eff"
       },
       "focus": {
         "indicator": "#6a9eff",
@@ -191,9 +191,9 @@
         "hover": "#1a5eff",
         "pressed": "#0a4eff",
         "on": "#ffffff",
-        "text": "#a81c34",
-        "graphic": "#c42a3f",
-        "fill": "#c42a3f"
+        "text": "#1746d0",
+        "graphic": "#1b4fd8",
+        "fill": "#1746d0"
       },
       "focus": {
         "indicator": "#2a6eff",

@@ -932,6 +932,95 @@ class ServerContext:
         logger.info(f"删除本地列表 {local_source_id}，移除 {removed} 个频道")
         return removed
 
+    def rename_local_source(self, local_source_id: str, name: str) -> bool:
+        """重命名一条本地源（只改展示名，不动频道与本地文件）。"""
+        name = str(name or '').strip()
+        if not name:
+            return False
+        with self._local_sources_lock:
+            matched = False
+            for source in self._local_sources:
+                if source.get('local_source_id') == local_source_id:
+                    source['name'] = name
+                    matched = True
+                    break
+            if not matched:
+                return False
+            self._persist_local_sources()
+        logger.info(f"重命名本地列表 {local_source_id} -> 「{name}」")
+        return True
+
+    def reorder_local_sources(self, ordered_ids: List[str]) -> bool:
+        """按给定 id 顺序重排本地源，顺序即展示优先级；未列出的条目保持原相对顺序附在末尾。"""
+        order = [str(i) for i in (ordered_ids or []) if i]
+        if not order:
+            return False
+        rank = {source_id: i for i, source_id in enumerate(order)}
+        with self._local_sources_lock:
+            before = [s.get('local_source_id') for s in self._local_sources]
+            self._local_sources.sort(
+                key=lambda s: (rank.get(s.get('local_source_id'), len(rank)),))
+            after = [s.get('local_source_id') for s in self._local_sources]
+            if after == before:
+                return True
+            self._persist_local_sources()
+        logger.info(f"本地列表顺序已更新: {after}")
+        # 本地频道的展示顺序跟随源顺序，播放/列表优先级即时生效
+        self._reorder_local_channels(rank)
+        return True
+
+    def _reorder_local_channels(self, rank: Dict[str, int]):
+        """按本地源新顺序稳定重排本地频道，订阅频道的相对位置保持不变。"""
+        default_rank = len(rank)
+
+        def sort_key(channel: Dict) -> int:
+            return rank.get(channel.get('local_source', ''), default_rank)
+
+        with self._channels_lock:
+            local_channels = [c for c in self._channels if not c.get('source', '')]
+            if local_channels:
+                local_channels.sort(key=sort_key)
+                iterator = iter(local_channels)
+                self._channels = [
+                    next(iterator) if not c.get('source', '') else c
+                    for c in self._channels
+                ]
+            self._parked_local_channels.sort(key=sort_key)
+        self._save_channels_to_cache()
+
+    def reorder_subscription_channels(self, ordered_urls: List[str]):
+        """按订阅源新顺序稳定重排已加载的订阅频道，本地频道位置保持不变。"""
+        order = [str(u) for u in (ordered_urls or []) if u]
+        if not order:
+            return
+        rank = {url: i for i, url in enumerate(order)}
+        default_rank = len(rank)
+
+        def sort_key(channel: Dict) -> int:
+            return rank.get(channel.get('source', ''), default_rank)
+
+        with self._channels_lock:
+            sub_channels = [c for c in self._channels if c.get('source', '')]
+            if not sub_channels:
+                return
+            sub_channels.sort(key=sort_key)
+            iterator = iter(sub_channels)
+            self._channels = [
+                next(iterator) if c.get('source', '') else c for c in self._channels
+            ]
+        self._save_channels_to_cache()
+
+    def get_channels_for_local_sources(self, local_source_ids: List[str]) -> List[Dict]:
+        """按本地源 id 取频道（含停用条目暂存的频道），用于批量导出。"""
+        ids = {str(i) for i in (local_source_ids or []) if i}
+        if not ids:
+            return []
+        with self._channels_lock:
+            return [
+                dict(c) for c in (self._channels + self._parked_local_channels)
+                if c.get('local_source', '') in ids
+            ]
+
     def remove_all_local_channels(self) -> List[Dict]:
         """清空全部本地频道（含停用条目暂存的），并移除本地源定义。
 

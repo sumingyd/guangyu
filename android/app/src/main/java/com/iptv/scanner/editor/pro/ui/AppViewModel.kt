@@ -104,9 +104,21 @@ sealed class InitState {
 
 enum class ChannelTab { SUB, LOCAL, FAV, HIST }
 
-enum class PortraitTab { CHANNELS, FAVORITES, TOOLS, SETTINGS }
+// 顺序即底栏顺序：频道 / 收藏 / 配置 / 工具 / 设置（配置承载本地/订阅源/EPG 源）
+enum class PortraitTab { CHANNELS, FAVORITES, CONFIG, TOOLS, SETTINGS }
 
 enum class ListViewMode { LIST, THUMBNAIL }
+
+/** 首页频道视图模式：频道列表 / 电视节目单 / 音乐播放 */
+enum class HomeChannelView(val key: String, val label: String) {
+    CHANNELS("channels", "频道列表"),
+    EPG("epg", "电视节目单"),
+    MUSIC("music", "音乐播放");
+
+    companion object {
+        fun fromKey(key: String): HomeChannelView = entries.firstOrNull { it.key == key } ?: CHANNELS
+    }
+}
 
 enum class ListSourceTab { SUBSCRIPTION, LOCAL }
 
@@ -430,6 +442,9 @@ it.onStalledAudio = {
 
     /** 本次进程内自动重载已执行次数：上限 1 次，防止「残留→重载→仍残留」死循环 */
     internal var autoSourceReloadCount = 0
+
+    /** 最近一次按刷新策略触发的订阅源自动刷新时间戳（毫秒）：冷却用 */
+    internal var lastSourceAutoRefreshAt = 0L
 
     /** EPG 重载单飞 Job：同一时刻只允许一个 reloadEpg 在跑，期间请求合并 */
     internal var epgReloadJob: Job? = null

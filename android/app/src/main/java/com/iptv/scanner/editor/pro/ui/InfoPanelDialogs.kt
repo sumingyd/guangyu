@@ -897,7 +897,7 @@ fun PortraitPanelDialog(
             content()
         }
     }
-    // TV/横屏弹窗统一覆盖：暗玻璃（彩条视频背景上白霜太透）+ 主色橙红（AptvAccent），
+    // TV/横屏弹窗统一覆盖：暗玻璃（彩条视频背景上白霜太透）+ 主色（AptvAccent），
     // 内部 Switch/按钮/FilterChip/输入框焦点色自动跟随，不再出现 Material 默认蓝
     val accentScheme = MaterialTheme.colorScheme.copy(
         // 文字类用途（TextButton/Switch 标签）用 accentText；

@@ -463,13 +463,15 @@ class ConfigManager(Singleton):
             self.set_value('PlaylistSources', f'name_{i}', source.get('name', f'Source {i+1}'))
             self.set_value('PlaylistSources', f'enabled_{i}', str(source.get('enabled', True)))
             self.set_value('PlaylistSources', f'last_update_{i}', source.get('last_update', '') or '')
+            # 顺序字段：拖动排序后按此恢复展示/加载优先级；旧配置缺省时按文件下标
+            self.set_value('PlaylistSources', f'order_{i}', str(i))
         self._cleanup_stale_indexed_keys('PlaylistSources', len(sources))
         self._cleanup_legacy_playlist_keys()
         return self.save_config()
 
     def _cleanup_stale_indexed_keys(
             self, section: str, count: int,
-            suffixes=('url', 'name', 'enabled', 'last_update', 'source_id')):
+            suffixes=('url', 'name', 'enabled', 'last_update', 'source_id', 'order')):
         """删除序号 >= count 的残留键，避免配置文件随着增删条目无限膨胀"""
         with self._lock:
             if not self.config.has_section(section):
@@ -511,19 +513,24 @@ class ConfigManager(Singleton):
             直播源列表
         """
         with self._lock:
-            sources = []
+            entries = []
             count = self._parse_int(self.get_value('PlaylistSources', 'count', '0') or '0')
             for i in range(count):
                 url = self.get_value('PlaylistSources', f'url_{i}')
                 if url:
-                    sources.append({
+                    order = self._parse_int(
+                        self.get_value('PlaylistSources', f'order_{i}', str(i)) or str(i), i)
+                    entries.append((order, i, {
                         'source_id': self.get_value('PlaylistSources', f'source_id_{i}', '') or '',
                         'url': url,
                         'name': self.get_value('PlaylistSources', f'name_{i}', f'Source {i+1}'),
                         'enabled': self._parse_bool(
                             self.get_value('PlaylistSources', f'enabled_{i}', 'True'), True),
                         'last_update': self.get_value('PlaylistSources', f'last_update_{i}', '') or None
-                    })
+                    }))
+            # 有顺序字段时按它排序；旧配置没有 order_i 时默认用文件下标，保持原顺序
+            entries.sort(key=lambda item: (item[0], item[1]))
+            sources = [item[2] for item in entries]
 
             # 老配置没有 source_id：一次性补齐并回写，之后增删/重排都不会改变已有源的标识
             if sources and self._assign_source_ids(sources):
@@ -600,21 +607,25 @@ class ConfigManager(Singleton):
         """
         with self._lock:
             section = 'LocalSources'
-            sources = []
+            entries = []
             count = self._parse_int(self.get_value(section, 'count', '0') or '0')
             for i in range(count):
                 local_source_id = self.get_value(section, f'id_{i}', '') or ''
                 if not local_source_id:
                     continue
-                sources.append({
+                order = self._parse_int(
+                    self.get_value(section, f'order_{i}', str(i)) or str(i), i)
+                entries.append((order, i, {
                     'local_source_id': local_source_id,
                     'name': self.get_value(section, f'name_{i}', '') or '',
                     'enabled': self._parse_bool(
                         self.get_value(section, f'enabled_{i}', 'True'), True),
                     'kind': self.get_value(section, f'kind_{i}', '') or '',
                     'created_at': self.get_value(section, f'created_at_{i}', '') or '',
-                })
-            return sources
+                }))
+            # 顺序字段决定本地列表的展示优先级；旧配置缺省时按文件下标保持原顺序
+            entries.sort(key=lambda item: (item[0], item[1]))
+            return [item[2] for item in entries]
 
     def save_local_sources(self, sources: list):
         """保存本地列表（多条本地源）定义
@@ -635,9 +646,10 @@ class ConfigManager(Singleton):
             self.set_value(section, f'enabled_{i}', str(bool(source.get('enabled', True))))
             self.set_value(section, f'kind_{i}', str(source.get('kind', '') or ''))
             self.set_value(section, f'created_at_{i}', str(source.get('created_at', '') or ''))
+            self.set_value(section, f'order_{i}', str(i))
         self._cleanup_stale_indexed_keys(
             section, len(entries),
-            suffixes=('id', 'name', 'enabled', 'kind', 'created_at'))
+            suffixes=('id', 'name', 'enabled', 'kind', 'created_at', 'order'))
         return self.save_config()
 
     def save_epg_sources(self, sources: list):

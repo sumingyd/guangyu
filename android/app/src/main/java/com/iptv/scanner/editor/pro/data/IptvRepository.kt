@@ -280,6 +280,31 @@ class IptvRepository private constructor() {
     suspend fun deleteLocalSource(localSourceId: String): Result<DeletedResponse> =
         callPyTyped<DeletedResponse>("delete_local_source", localSourceId)
 
+    /** 重命名一条本地列表（只改展示名，不动频道与本地文件） */
+    suspend fun renameLocalSource(localSourceId: String, name: String): Result<Unit> =
+        callPyTyped<OkResponse>("rename_local_source", localSourceId, name).map { Unit }
+
+    /** 持久化本地列表顺序（顺序即展示优先级） */
+    suspend fun reorderLocalSources(orderedIds: List<String>): Result<Unit> {
+        val payload = json.encodeToString(ListSerializer(String.serializer()), orderedIds)
+        return callPyTyped<OkResponse>("reorder_local_sources", payload).map { Unit }
+    }
+
+    /**
+     * 按本地源 id / 订阅源 URL 取频道（含停用本地列表的频道），用于批量导出 M3U。
+     * 返回顺序与传入的 id/url 顺序一致。
+     */
+    suspend fun getChannelsForSources(
+        localIds: List<String>,
+        sourceUrls: List<String>,
+    ): Result<List<IptvChannel>> {
+        val localJson = json.encodeToString(ListSerializer(String.serializer()), localIds)
+        val urlJson = json.encodeToString(ListSerializer(String.serializer()), sourceUrls)
+        return callPyTyped<IptvChannelsPage>(
+            "get_channels_for_sources_json", localJson, urlJson
+        ).map { it.channels }
+    }
+
     /** 从 M3U 内容导入频道，返回导入数量和可选的 EPG URL（从 M3U 头部 x-tvg-url 提取） */
     suspend fun importChannels(content: String, name: String = ""): Result<Pair<Int, String>> {
         val result = callPyTyped<ImportedResponse>("import_channels", content, name)
@@ -391,6 +416,12 @@ class IptvRepository private constructor() {
     suspend fun updateSource(idx: Int, fields: Map<String, String>): Result<Unit> {
         val jsonStr = toJsonObject(fields).toString()
         return callPyTyped<OkResponse>("update_source", idx, jsonStr).map { Unit }
+    }
+
+    /** 持久化订阅源顺序（sourceId 优先，旧配置无 id 时按 URL 匹配） */
+    suspend fun reorderPlaylistSources(orderedKeys: List<String>): Result<Int> {
+        val payload = json.encodeToString(ListSerializer(String.serializer()), orderedKeys)
+        return callPyTyped<CountResponse>("reorder_playlist_sources", payload).map { it.count }
     }
 
     /** 触发订阅源重载（异步）。url 为空则加载所有已配置源。返回是否成功启动 */

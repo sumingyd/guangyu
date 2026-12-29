@@ -1141,7 +1141,7 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
                                         .liquidGlassSource(hazeState)
                                 ) {
                                     // 环境背景画布：深/浅主题渐变底 + 三色环境光斑。
-                                    // 4 个 tab 页面的玻璃卡在此画布上只做磨砂透出，不再各自带底色
+                                    // 5 个 tab 页面的玻璃卡在此画布上只做磨砂透出，不再各自带底色
                                     val canvasDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                                     Box(
                                         modifier = Modifier
@@ -1179,7 +1179,7 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
                                     ) {}
                                     androidx.compose.runtime.CompositionLocalProvider(
                                         LocalAptvStyle provides true,
-                                        // 覆盖全部 4 个竖屏 tab 内容：玻璃卡片/按钮组件统一读取开关
+                                        // 覆盖全部 5 个竖屏 tab 内容：玻璃卡片/按钮组件统一读取开关
                                         LocalLiquidGlass provides liquidGlass,
                                         // 画布模式：玻璃卡磨砂减淡，只透上面的环境画布
                                         com.iptv.scanner.editor.pro.ui.theme.LocalGlassOnCanvas provides true

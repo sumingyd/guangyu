@@ -598,6 +598,61 @@ class UserPrefs private constructor() {
     fun setOsdShowBottomIcon(enabled: Boolean) { prefs.edit().putBoolean(KEY_OSD_SHOW_BOTTOM_ICON, enabled).apply() }
 
     // -----------------------------------------------------------------
+    // 频道显示（首页频道卡片的信息开关，默认全开与旧版展示一致）
+    // -----------------------------------------------------------------
+
+    fun isChannelShowLatency(): Boolean = prefs.getBoolean(KEY_CHANNEL_SHOW_LATENCY, true)
+    fun setChannelShowLatency(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CHANNEL_SHOW_LATENCY, enabled).apply()
+    }
+
+    fun isChannelShowResolution(): Boolean = prefs.getBoolean(KEY_CHANNEL_SHOW_RESOLUTION, true)
+    fun setChannelShowResolution(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CHANNEL_SHOW_RESOLUTION, enabled).apply()
+    }
+
+    fun isChannelShowGroupBadge(): Boolean = prefs.getBoolean(KEY_CHANNEL_SHOW_GROUP, true)
+    fun setChannelShowGroupBadge(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CHANNEL_SHOW_GROUP, enabled).apply()
+    }
+
+    fun isChannelShowThumbnail(): Boolean = prefs.getBoolean(KEY_CHANNEL_SHOW_THUMBNAIL, true)
+    fun setChannelShowThumbnail(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CHANNEL_SHOW_THUMBNAIL, enabled).apply()
+    }
+
+    // -----------------------------------------------------------------
+    // 订阅源刷新策略（配置页订阅源表单）
+    // 自动刷新默认关闭：与此前「只由用户手动重载」的行为保持一致
+    // -----------------------------------------------------------------
+
+    fun isSourceAutoRefresh(): Boolean = prefs.getBoolean(KEY_SOURCE_AUTO_REFRESH, false)
+    fun setSourceAutoRefresh(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SOURCE_AUTO_REFRESH, enabled).apply()
+    }
+
+    /** 刷新间隔（分钟）：与 PC 端 update_interval 同语义，不足一天也折算成分钟 */
+    fun getSourceRefreshIntervalMinutes(): Int =
+        prefs.getInt(KEY_SOURCE_REFRESH_INTERVAL_MINUTES, DEFAULT_SOURCE_REFRESH_INTERVAL_MINUTES)
+
+    fun setSourceRefreshIntervalMinutes(minutes: Int) {
+        prefs.edit()
+            .putInt(KEY_SOURCE_REFRESH_INTERVAL_MINUTES, minutes.coerceIn(1, 30 * 24 * 60))
+            .apply()
+    }
+
+    // -----------------------------------------------------------------
+    // 首页频道视图模式（channels=频道列表 epg=电视节目单 music=音乐播放）
+    // -----------------------------------------------------------------
+
+    fun getHomeChannelViewMode(): String =
+        prefs.getString(KEY_HOME_CHANNEL_VIEW_MODE, KEY_HOME_CHANNEL_VIEW_CHANNELS) ?: KEY_HOME_CHANNEL_VIEW_CHANNELS
+
+    fun setHomeChannelViewMode(value: String) {
+        prefs.edit().putString(KEY_HOME_CHANNEL_VIEW_MODE, value).apply()
+    }
+
+    // -----------------------------------------------------------------
     // 界面模式（自动 / 手机 / 平板 / TV）
     // -----------------------------------------------------------------
 
@@ -663,6 +718,19 @@ class UserPrefs private constructor() {
 
         private const val KEY_PORTRAIT_FULLSCREEN = "portrait_fullscreen"
         private const val DEFAULT_PORTRAIT_FULLSCREEN = false
+
+        private const val KEY_CHANNEL_SHOW_LATENCY = "channel_show_latency"
+        private const val KEY_CHANNEL_SHOW_RESOLUTION = "channel_show_resolution"
+        private const val KEY_CHANNEL_SHOW_GROUP = "channel_show_group"
+        private const val KEY_CHANNEL_SHOW_THUMBNAIL = "channel_show_thumbnail"
+
+        /** 订阅源自动刷新开关与间隔（分钟），与 PC 端 update_interval 同语义 */
+        private const val KEY_SOURCE_AUTO_REFRESH = "source_auto_refresh"
+        private const val KEY_SOURCE_REFRESH_INTERVAL_MINUTES = "source_update_interval_minutes"
+        private const val DEFAULT_SOURCE_REFRESH_INTERVAL_MINUTES = 60
+
+        private const val KEY_HOME_CHANNEL_VIEW_MODE = "home_channel_view_mode"
+        private const val KEY_HOME_CHANNEL_VIEW_CHANNELS = "channels"
 
         private const val KEY_UI_MODE_OVERRIDE = "ui_mode_override"
         private const val DEFAULT_UI_MODE_OVERRIDE = "auto"

@@ -320,7 +320,7 @@ internal fun MiniBadge(label: String) {
     ) {
         Text(
             text = label,
-            // 15% 底上用深/亮强调文字色，而不是直接拿 #E8455F（浅底只有 2.8:1）
+            // 15% 底上用深/亮强调文字色，而不是直接拿 accentBase（浅底只有 4.2:1）
             color = if (aptvStyle) tvPalette.accentText else badgeColor,
             fontSize = 9.sp,
             fontWeight = FontWeight.Medium,

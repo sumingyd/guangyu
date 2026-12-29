@@ -72,7 +72,7 @@ import kotlin.math.roundToInt
 val LocalHazeState = compositionLocalOf<HazeState?> { null }
 
 /**
- * 「画布模式」：玻璃卡直接浮在带环境光斑的页面画布上（竖屏 4 个 tab 内容区）。
+ * 「画布模式」：玻璃卡直接浮在带环境光斑的页面画布上（竖屏 5 个 tab 内容区）。
  * true 时玻璃染色略轻，让画布光斑透出更多。
  */
 val LocalGlassOnCanvas = compositionLocalOf { false }

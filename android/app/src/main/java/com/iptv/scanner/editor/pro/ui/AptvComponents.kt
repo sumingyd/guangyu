@@ -55,7 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * APTV 风格竖屏强调色（红粉），仅用于竖屏页面对齐 APTV 视觉，不影响横屏/TV 主题。
+ * 主色（启动转圈蓝）强调色，仅用于竖屏页面对齐 APTV 视觉，不影响横屏/TV 主题。
  */
 internal val AptvAccent: Color get() = tvPalette.accentGraphic
 internal val AptvAccentText: Color get() = tvPalette.accentText
@@ -302,7 +302,7 @@ internal fun AptvGroupCard(
     }
 }
 
-/** APTV 设置行：红底圆角图标 + 标题 + 右侧值 + 箭头 */
+/** APTV 设置行：主色圆角图标 + 标题 + 右侧值 + 箭头 */
 @Composable
 internal fun AptvRow(
     icon: ImageVector,
@@ -623,7 +623,7 @@ internal fun SwitchRow(
     }
 }
 
-/** APTV 风格面板标题栏：大标题 + 红色副标题 + 关闭按钮（竖屏 push 页头部） */
+/** APTV 风格面板标题栏：大标题 + 主色副标题 + 关闭按钮（竖屏 push 页头部） */
 @Composable
 internal fun AptvPanelHeader(
     title: String,

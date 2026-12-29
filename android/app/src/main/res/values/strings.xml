@@ -142,6 +142,7 @@
     <!-- Portrait Bottom Tab Bar -->
     <string name="tab_home">Channels</string>
     <string name="tab_list">Favorites</string>
+    <string name="tab_config">Config</string>
     <string name="tab_tools">Tools</string>
     <string name="tab_settings">Settings</string>
 
@@ -167,17 +168,22 @@
     <string name="aptv_delete_local_title">Delete local list</string>
     <string name="aptv_delete_local_confirm">Delete all channels in the local list? This cannot be undone, and program reminders set for these channels are cancelled as well.</string>
     <string name="aptv_no_local_sources">No local lists yet, tap "Import Local List" below to import</string>
-    <string name="aptv_delete_local_source_confirm">Delete \"%1$s\"? Its %2$d channels will be removed and cannot be recovered, and program reminders for them are cancelled as well. The local files are kept.</string>
+    <string name="aptv_delete_local_source_confirm">This cannot be undone. Delete \"%1$s\"? Its %2$d channels will be removed and program reminders for them cancelled. The local files are kept.</string>
+    <string name="aptv_batch_delete_local_confirm">This cannot be undone. Delete the %1$d selected local lists? Their channels will be removed and program reminders for them cancelled. The local files are kept.</string>
+    <string name="aptv_batch_delete_source_confirm">This cannot be undone. Delete the %1$d selected subscription sources? Their channels will be removed from the list.</string>
+    <string name="aptv_select_all">Select all</string>
+    <string name="aptv_unselect_all">Deselect all</string>
+    <string name="aptv_selected_count">%1$d selected</string>
     <string name="aptv_action_add">Add</string>
     <string name="aptv_action_delete">Delete</string>
     <string name="aptv_action_cancel">Cancel</string>
     <string name="aptv_delete_source_title">Delete source</string>
-    <string name="aptv_delete_source_confirm">Delete this subscription source? Its channels will be removed from the list.</string>
+    <string name="aptv_delete_source_confirm">This cannot be undone. Delete \"%1$s\"? Its channels will be removed from the list.</string>
     <string name="aptv_group_player_tools">Player Tools</string>
     <string name="aptv_player_tools">Player Tools Panel</string>
     <string name="aptv_player_tools_desc">Screenshot, clips, EPG timeline, search and more</string>
     <string name="aptv_delete_epg_title">Delete EPG source</string>
-    <string name="aptv_delete_epg_confirm">Delete this EPG source? Its program guide will be removed.</string>
+    <string name="aptv_delete_epg_confirm">This cannot be undone. Delete \"%1$s\"? Its program guide will be removed as well.</string>
     <string name="aptv_group_epg">EPG Sources</string>
     <string name="aptv_no_epg_sources">No EPG sources yet</string>
     <string name="aptv_epg_not_updated">Not updated</string>

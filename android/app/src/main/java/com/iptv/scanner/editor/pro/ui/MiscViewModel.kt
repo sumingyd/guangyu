@@ -291,7 +291,7 @@ internal fun AppViewModel.deleteLocalSource(localSourceId: String) {
         val result = withContext(Dispatchers.IO) { repository.deleteLocalSource(localSourceId) }
         result.onSuccess { r ->
             reanchorRemindersAfterChannelDelete(snapshot, removedIndices)
-            exitLocalSelection()
+            exitSelection()
             showOsd("已删除", "移除 ${r.deleted} 个频道")
             loadLocalSources()
             loadChannels()
@@ -299,13 +299,143 @@ internal fun AppViewModel.deleteLocalSource(localSourceId: String) {
     }
 }
 
-/** 为一次本地导入（文件夹/单个文件）新建条目，返回条目 id（失败返回 null）。 */
-internal suspend fun AppViewModel.createLocalSourceEntry(
-    name: String,
-    kind: String,
-): String? = withContext(Dispatchers.IO) {
-    repository.addLocalSource(name, kind).getOrNull()?.localSourceId
+/** 批量删除本地列表：一次重建提醒锚点，全部删完只刷新一次列表。 */
+internal fun AppViewModel.deleteLocalSources(localSourceIds: List<String>) {
+    val targets = localSourceIds.filter { it.isNotBlank() }.distinct()
+    if (targets.isEmpty()) return
+    viewModelScope.launch {
+        val snapshot = _channels.value
+        val removedIndices = snapshot.indices.filter { snapshot[it].localSource in targets }
+        var deleted = 0
+        var failed = false
+        for (id in targets) {
+            val result = withContext(Dispatchers.IO) { repository.deleteLocalSource(id) }
+            result.onSuccess { deleted += it.deleted }.onFailure { failed = true }
+        }
+        if (removedIndices.isNotEmpty()) {
+            reanchorRemindersAfterChannelDelete(snapshot, removedIndices)
+        }
+        exitSelection()
+        loadLocalSources()
+        loadChannels()
+        showOsd(
+            if (failed) "部分删除失败" else "已删除",
+            "移除 $deleted 个频道"
+        )
+    }
 }
+
+/** 批量删除订阅源：按下标从大到小删，避免删除后下标漂移。 */
+internal fun AppViewModel.deleteSourcesByKeys(sourceKeys: Set<String>) {
+    if (sourceKeys.isEmpty()) return
+    viewModelScope.launch {
+        val current = sources.value
+        val targets = current.indices
+            .filter { subSourceKey(current[it]) in sourceKeys }
+            .sortedDescending()
+        if (targets.isEmpty()) return@launch
+        val deletedUrls = targets.map { current[it].url }.toSet()
+        var failed = false
+        for (idx in targets) {
+            val result = withContext(Dispatchers.IO) { repository.deleteSource(idx) }
+            result.onFailure { failed = true }
+        }
+        // 当前选中源被删时重置选中态（与单条删除一致）
+        if (_selectedSource.value in deletedUrls) setSelectedSource("")
+        showOsd(if (failed) "部分删除失败" else "订阅源已删除")
+        loadSources()
+        reloadSources()
+    }
+}
+
+/** 订阅源稳定键：优先 source_id，旧配置没有 id 时退回 URL。 */
+internal fun subSourceKey(source: IptvSource): String =
+    source.sourceId.ifEmpty { source.url }
+
+/** 订阅源拖拽/菜单排序：先本地重排立即可见，再落盘。 */
+internal fun AppViewModel.reorderSources(orderedKeys: List<String>) {
+    val current = sources.value
+    val byKey = current.associateBy { subSourceKey(it) }
+    val ordered = orderedKeys.mapNotNull { byKey[it] }
+    if (ordered.size != current.size) return
+    _sources.value = ordered
+    viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) { repository.reorderPlaylistSources(orderedKeys) }
+        result.onSuccess {
+            // 订阅频道顺序跟随订阅源顺序，重排后重新拉一次频道
+            loadChannels()
+        }.onFailure {
+            showOsd("排序保存失败", it.message ?: "")
+            loadSources()
+        }
+    }
+}
+
+internal fun AppViewModel.moveSource(from: Int, to: Int) {
+    val keys = sources.value.map { subSourceKey(it) }.toMutableList()
+    if (from !in keys.indices || to !in keys.indices || from == to) return
+    keys.add(to, keys.removeAt(from))
+    reorderSources(keys)
+}
+
+/** 本地列表拖拽/菜单排序：先本地重排立即可见，再落盘。 */
+internal fun AppViewModel.reorderLocalSources(orderedIds: List<String>) {
+    val current = _localSources.value
+    val byId = current.associateBy { it.localSourceId }
+    val ordered = orderedIds.mapNotNull { byId[it] }
+    if (ordered.size != current.size) return
+    _localSources.value = ordered
+    viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) { repository.reorderLocalSources(orderedIds) }
+        result.onSuccess {
+            // 本地频道展示顺序跟随源顺序，重排后重新拉一次频道
+            loadChannels()
+        }.onFailure {
+            showOsd("排序保存失败", it.message ?: "")
+            loadLocalSources()
+        }
+    }
+}
+
+internal fun AppViewModel.moveLocalSource(from: Int, to: Int) {
+    val ids = localSources.value.map { it.localSourceId }.toMutableList()
+    if (from !in ids.indices || to !in ids.indices || from == to) return
+    ids.add(to, ids.removeAt(from))
+    reorderLocalSources(ids)
+}
+
+internal fun AppViewModel.renameLocalSource(localSourceId: String, name: String) {
+    if (localSourceId.isBlank() || name.isBlank()) return
+    viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            repository.renameLocalSource(localSourceId, name)
+        }
+        result.onSuccess {
+            showOsd("已重命名")
+            loadLocalSources()
+        }.onFailure { showOsd("重命名失败", it.message ?: "") }
+    }
+}
+
+/** 按选中的本地源 / 订阅源生成 M3U 文本（含停用本地列表的频道），供另存为使用。 */
+internal suspend fun AppViewModel.buildSourcesM3uText(
+    localSourceIds: List<String>,
+    sourceUrls: List<String>,
+): String {
+    val result = withContext(Dispatchers.IO) {
+        repository.getChannelsForSources(localSourceIds, sourceUrls)
+    }
+    return result.getOrElse {
+        showOsd("导出失败", it.message ?: "")
+        emptyList()
+    }.let { buildM3uContent(it) }
+}
+
+/** 为一次本地导入（文件夹/单个文件）新建条目，返回条目 id（失败返回 null）。 */
+internal suspend fun AppViewModel.createLocalSourceEntry(name: String, kind: String): String? =
+    withContext(Dispatchers.IO) {
+        repository.addLocalSource(name, kind).getOrNull()?.localSourceId
+    }
 
 internal fun AppViewModel.reloadSources(auto: Boolean = false) {
     // 单飞：已有重载在跑时直接合并本次请求，避免并发触发多轮重载（每次都会重下 EPG）
@@ -1231,4 +1361,24 @@ internal fun AppViewModel.copyBuiltinShaders(app: Application) {
         TraceLog.warn("dependency", "内置着色器复制失败（自定义渲染滤镜不可用）: ${e.javaClass.simpleName}: ${e.message}")
     }
 }
+
+// -------------------------------------------------------------------
+// 订阅源刷新策略（配置页订阅源表单）：自动刷新开关 + 间隔（分钟）
+// -------------------------------------------------------------------
+
+/** 是否按间隔自动刷新订阅源（默认关闭，保持「只在用户手动重载时更新」的旧行为） */
+internal fun AppViewModel.isSourceAutoRefresh(): Boolean = userPrefs.isSourceAutoRefresh()
+
+internal fun AppViewModel.setSourceAutoRefresh(enabled: Boolean) {
+    userPrefs.setSourceAutoRefresh(enabled)
+}
+
+/** 刷新间隔（分钟），与 PC 端 update_interval 同语义：不足一天也折算成分钟保存 */
+internal fun AppViewModel.getSourceRefreshIntervalMinutes(): Int =
+    userPrefs.getSourceRefreshIntervalMinutes()
+
+internal fun AppViewModel.setSourceRefreshIntervalMinutes(minutes: Int) {
+    userPrefs.setSourceRefreshIntervalMinutes(minutes)
+}
+
 

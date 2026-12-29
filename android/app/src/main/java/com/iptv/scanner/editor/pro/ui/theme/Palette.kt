@@ -166,10 +166,11 @@ internal val DEFAULT_DARK = PaletteTokens(
     accentHover = Color(0xFF3A6EFF),
     accentPressed = Color(0xFF2A5EFF),
     accentOn = Color(0xFFFFFFFF),
-    // 三用途强调色（深色主题）：文字/图形用亮粉，承白字的底用深红
-    accentText = Color(0xFFFF8A9B),
-    accentGraphic = Color(0xFFFF8A9B),
-    accentFill = Color(0xFFC42A3F),
+    // 三用途强调色（深色主题）：基准 = 启动初始化转圈蓝（accentBase #4A7EFF），
+    // 文字用提亮档，图形用中间档，承白字的底用压暗档
+    accentText = Color(0xFF8FB4FF),
+    accentGraphic = Color(0xFF6A9EFF),
+    accentFill = Color(0xFF2A5EFF),
     warningText = Color(0xFFFFB74D),
     focusIndicator = Color(0xFF6A9EFF),
     focusRing = Color(0x4DFFFFFF),
@@ -262,10 +263,11 @@ internal val DEFAULT_LIGHT = PaletteTokens(
     accentHover = Color(0xFF1A5EFF),
     accentPressed = Color(0xFF0A4EFF),
     accentOn = Color(0xFFFFFFFF),
-    // 三用途强调色（浅色主题）：文字/图形加深到在浅底上达标，承白字的底用深红
-    accentText = Color(0xFFA81C34),
-    accentGraphic = Color(0xFFC42A3F),
-    accentFill = Color(0xFFC42A3F),
+    // 三用途强调色（浅色主题）：基准同样是启动转圈蓝（浅色下 accentBase #2A6EFF），
+    // 文字/图形/承白字的底都加深，保证浅底上的对比度
+    accentText = Color(0xFF1746D0),
+    accentGraphic = Color(0xFF1B4FD8),
+    accentFill = Color(0xFF1746D0),
     warningText = Color(0xFF8A5200),
     focusIndicator = Color(0xFF2A6EFF),
     focusRing = Color(0x33000000),

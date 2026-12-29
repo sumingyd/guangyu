@@ -123,6 +123,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -217,15 +218,17 @@ internal fun PortraitBottomTabBar(
     // 直接读开关：MainPlayerScreen 的 LocalLiquidGlass provider 不覆盖 tab 栏子树
     val liquidGlass by viewModel.liquidGlass.collectAsState()
     val bgColor = MaterialTheme.colorScheme.surface
-    // APTV 风格竖屏强调色（红粉），不影响横屏/TV 主题
-    // 选中 Tab 的文字与图标共用：用 accentText（浅色 #A81C34 / 深色 #FF8A9B），
-    // 直接拿 #E8455F 在深色选中胶囊 #404040 上只有 2.69:1
+    // 主色（启动转圈蓝）强调色，不影响横屏/TV 主题
+    // 选中 Tab 的文字与图标共用：用 accentText（浅色 #1746D0 / 深色 #8FB4FF），
+    // 直接拿 accentBase(#4A7EFF) 在深色选中胶囊 #404040 上只有 2.8:1
     val accentColor = tvPalette.accentText
     val isAndroid12Plus = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
 
     val tabItems = listOf(
         Triple(Icons.Default.Language, stringResource(R.string.tab_home), PortraitTab.CHANNELS),
         Triple(Icons.Default.Favorite, stringResource(R.string.tab_list), PortraitTab.FAVORITES),
+        // 配置独立成一级：本地列表 / 订阅源 / EPG 源（原埋在工具页首屏以下）
+        Triple(Icons.Default.Dns, stringResource(R.string.tab_config), PortraitTab.CONFIG),
         Triple(Icons.Default.Build, stringResource(R.string.tab_tools), PortraitTab.TOOLS),
         Triple(Icons.Default.Settings, stringResource(R.string.tab_settings), PortraitTab.SETTINGS)
     )
@@ -287,7 +290,8 @@ internal fun PortraitBottomTabBar(
                     .clickable {
                         viewModel.setPortraitTab(tab)
                     }
-                    .padding(horizontal = 18.dp, vertical = 3.dp)
+                    // 5 个 TAB 时水平内边距收到 10dp：窄屏 + 英文标签也能一行放下
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
             ) {
                 Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
                 Spacer(modifier = Modifier.height(3.dp))
@@ -303,7 +307,7 @@ internal fun PortraitBottomTabBar(
     }
 
     val useGlass = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()
-    // centered=true：TV/横屏首页用——底部居中悬浮胶囊，只包住 4 个按钮，不占整行；
+    // centered=true：TV/横屏首页用——底部居中悬浮胶囊，只包住 5 个按钮，不占整行；
     // false（默认）：竖屏全宽底栏，含导航栏避让
     val barModifier = if (centered) {
         // 居中胶囊模式：外层 modifier（含父级 align）由包裹 Box 消费，此处从 Modifier 起步避免重复消费

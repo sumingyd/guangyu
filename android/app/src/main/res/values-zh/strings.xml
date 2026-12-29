@@ -141,6 +141,7 @@
     <!-- Portrait Bottom Tab Bar -->
     <string name="tab_home">频道</string>
     <string name="tab_list">收藏</string>
+    <string name="tab_config">配置</string>
     <string name="tab_tools">工具</string>
     <string name="tab_settings">设置</string>
 
@@ -166,17 +167,22 @@
     <string name="aptv_delete_local_title">删除本地列表</string>
     <string name="aptv_delete_local_confirm">确定删除本地列表？其中的频道将全部移除且无法恢复，已设置的节目提醒也会一并取消。</string>
     <string name="aptv_no_local_sources">暂无本地列表，点击下方"导入本地列表"添加</string>
-    <string name="aptv_delete_local_source_confirm">确定删除「%1$s」？其中的 %2$d 个频道将全部移除且无法恢复，已设置的节目提醒也会一并取消；本地文件不会被删除。</string>
+    <string name="aptv_delete_local_source_confirm">删除后无法恢复，确定删除「%1$s」？其中的 %2$d 个频道会一并移除，已设置的节目提醒也会取消；本地文件不会被删除。</string>
+    <string name="aptv_batch_delete_local_confirm">删除后无法恢复，确定删除选中的 %1$d 条本地列表？其中的频道会一并移除，已设置的节目提醒也会取消；本地文件不会被删除。</string>
+    <string name="aptv_batch_delete_source_confirm">删除后无法恢复，确定删除选中的 %1$d 个订阅源？这些源下的频道会从列表中移除。</string>
+    <string name="aptv_select_all">全选</string>
+    <string name="aptv_unselect_all">取消全选</string>
+    <string name="aptv_selected_count">已选 %1$d 项</string>
     <string name="aptv_action_add">添加</string>
     <string name="aptv_action_delete">删除</string>
     <string name="aptv_action_cancel">取消</string>
     <string name="aptv_delete_source_title">删除订阅源</string>
-    <string name="aptv_delete_source_confirm">确定删除该订阅源？其频道将从列表移除。</string>
+    <string name="aptv_delete_source_confirm">删除后无法恢复，确定删除「%1$s」？该订阅源下的频道会从列表中移除。</string>
     <string name="aptv_group_player_tools">播放工具</string>
     <string name="aptv_player_tools">播放工具面板</string>
     <string name="aptv_player_tools_desc">截图、切片、EPG时间轴、搜索等</string>
     <string name="aptv_delete_epg_title">删除EPG源</string>
-    <string name="aptv_delete_epg_confirm">确定删除该EPG源？其节目单将一并移除。</string>
+    <string name="aptv_delete_epg_confirm">删除后无法恢复，确定删除「%1$s」？其节目单会一并移除。</string>
     <string name="aptv_group_epg">EPG源</string>
     <string name="aptv_no_epg_sources">暂无EPG源</string>
     <string name="aptv_epg_not_updated">未更新</string>

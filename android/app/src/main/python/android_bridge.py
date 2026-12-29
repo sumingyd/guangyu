@@ -1077,6 +1077,75 @@ def delete_local_source(local_source_id):
         return _err(str(e))
 
 
+def rename_local_source(local_source_id, name):
+    """重命名本地列表条目（只改展示名，不动频道与本地文件）。"""
+    try:
+        ctx = _get_ctx()
+        if ctx is None:
+            return _err('not inited')
+        if not ctx.rename_local_source(str(local_source_id), str(name or '')):
+            return _err('本地列表不存在或名称为空')
+        return _ok({'ok': True})
+    except Exception as e:
+        _ab_logger.exception('rename_local_source failed')
+        return _err(str(e))
+
+
+def reorder_local_sources(ids_json):
+    """按给定 local_source_id 顺序持久化本地列表排序（顺序即展示优先级）。"""
+    try:
+        ctx = _get_ctx()
+        if ctx is None:
+            return _err('not inited')
+        ids = _json.loads(ids_json) if isinstance(ids_json, str) else (ids_json or [])
+        if not ctx.reorder_local_sources([str(i) for i in ids]):
+            return _err('排序为空')
+        return _ok({'ok': True})
+    except Exception as e:
+        _ab_logger.exception('reorder_local_sources failed')
+        return _err(str(e))
+
+
+def get_channels_for_sources_json(local_ids_json, source_urls_json):
+    """按本地源 id / 订阅源 URL 取频道（含停用本地列表的频道），用于批量导出 M3U。"""
+    try:
+        ctx = _get_ctx()
+        if ctx is None:
+            return _err('not inited')
+        local_ids = _json.loads(local_ids_json) if isinstance(local_ids_json, str) else (local_ids_json or [])
+        source_urls = _json.loads(source_urls_json) if isinstance(source_urls_json, str) else (source_urls_json or [])
+        local_ids = [str(i) for i in local_ids if i]
+        source_urls = [str(u) for u in source_urls if u]
+
+        from services.logo_resolver import resolve_channel_logo
+
+        def _clean(channel):
+            item = {k: v for k, v in channel.items() if not k.startswith('_')}
+            item['logo'] = resolve_channel_logo(channel)
+            return item
+
+        by_local = {}
+        for channel in ctx.get_channels_for_local_sources(local_ids):
+            by_local.setdefault(channel.get('local_source', ''), []).append(channel)
+        by_source = {}
+        wanted_urls = set(source_urls)
+        if wanted_urls:
+            for channel in ctx.get_all_channels() or []:
+                src = channel.get('source', '')
+                if src in wanted_urls:
+                    by_source.setdefault(src, []).append(channel)
+
+        ordered = []
+        for local_id in local_ids:
+            ordered.extend(by_local.get(local_id, []))
+        for url in source_urls:
+            ordered.extend(by_source.get(url, []))
+        return _ok({'channels': [_clean(c) for c in ordered]})
+    except Exception as e:
+        _ab_logger.exception('get_channels_for_sources_json failed')
+        return _err(str(e))
+
+
 def _describe_parse_failure(stats):
     """把解析统计翻成用户能看懂的一句话，同时用于失败提示与日志"""
     if not stats:
@@ -1806,6 +1875,42 @@ def update_source(idx, json_data):
         return _ok({'ok': True})
     except Exception as e:
         _ab_logger.exception('update_source failed')
+        return _err(str(e))
+
+
+def reorder_playlist_sources(ids_json):
+    """按给定 source_id（缺失时按 URL）顺序持久化订阅源排序。"""
+    try:
+        ctx = _get_ctx()
+        if ctx is None:
+            return _err('not inited')
+        config = ctx.get_config()
+        if config is None:
+            return _err('no config')
+        keys = _json.loads(ids_json) if isinstance(ids_json, str) else (ids_json or [])
+        keys = [str(k) for k in keys if k]
+        sources = config.load_playlist_sources() or []
+        by_id = {s.get('source_id'): s for s in sources if s.get('source_id')}
+        by_url = {}
+        for source in sources:
+            by_url.setdefault(source.get('url', ''), source)
+        ordered = []
+        seen = set()
+        for key in keys:
+            source = by_id.get(key) or by_url.get(key)
+            if source is None or id(source) in seen:
+                continue
+            ordered.append(source)
+            seen.add(id(source))
+        for source in sources:
+            if id(source) not in seen:
+                ordered.append(source)
+        config.save_playlist_sources(ordered)
+        # 订阅频道按新顺序重排，播放/展示优先级即时生效
+        ctx.reorder_subscription_channels([s.get('url', '') for s in ordered])
+        return _ok({'ok': True, 'count': len(ordered)})
+    except Exception as e:
+        _ab_logger.exception('reorder_playlist_sources failed')
         return _err(str(e))
 
 
