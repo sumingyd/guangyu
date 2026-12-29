@@ -1,4 +1,4 @@
-"""WCG / IPTV 推断 HLG 渲染参数回归测试。"""
+"""HLG / IPTV 推断 HLG 渲染参数回归测试。"""
 
 import types
 
@@ -80,28 +80,12 @@ class _Facade:
     def _apply_passthrough_config(self, is_pq=True):
         return MpvHdr(self)._apply_passthrough_config(is_pq)
 
-    def _apply_wcg_config(self):
-        return MpvHdr(self)._apply_wcg_config()
-
 
 def _hdr_without_probe(facade):
     """文件加载路径的测试不跑真实的 SPS/ffprobe 探测。"""
     hdr = MpvHdr(facade)
     hdr._resolve_recovered_color_tags = lambda *args, **kwargs: None
     return hdr
-
-
-def test_wcg_config_converges_to_bt709():
-    """SDR 输出统一收敛到 bt.709 + perceptual，不再向 sRGB Surface 塞 bt.2020。"""
-    facade = _Facade()
-    MpvHdr(facade)._apply_wcg_config()
-    assert facade.props['target-prim'] == 'bt.709'
-    assert facade.props['target-trc'] == 'bt.1886'
-    assert facade.props['target-peak'] == str(IPTV_HLG_SDR_WHITE)
-    assert facade.props['gamut-mapping-mode'] == 'perceptual'
-    assert facade.props['target-colorspace-hint'] == 'no'
-    assert 'd3d11-output-csp' not in facade.props or \
-        facade.props['d3d11-output-csp'] == 'srgb'
 
 
 def test_hlg_manual_peak_is_clamped_to_panel():
@@ -258,7 +242,6 @@ def test_passthrough_never_writes_runtime_output_csp():
     hdr._apply_passthrough_config(is_pq=False)
     hdr._apply_tonemap_config(is_hlg=True, system_hdr=True, force_sdr=False)
     hdr._apply_disable_config(system_hdr=True)
-    hdr._apply_wcg_config()
     hdr._restore_mpv_defaults()
     assert 'd3d11-output-csp' not in facade.props
 
@@ -291,7 +274,7 @@ def test_iptv_hlg_inference_off_by_never_mode():
     hdr._apply_hdr_on_file_loaded()
 
     verdict = facade._last_color_verdict
-    assert verdict is not None and verdict.hdr_type == 'WCG'
+    assert verdict is not None and verdict.hdr_type == 'HLG'
     assert HLG_INFER_FILTER not in facade._shader.filters
     assert facade.props['target-prim'] == 'bt.709'
 
@@ -306,7 +289,7 @@ def test_auto_mode_does_not_infer_8bit_streams():
     hdr._apply_hdr_on_file_loaded()
 
     verdict = facade._last_color_verdict
-    assert verdict is not None and verdict.hdr_type == 'WCG'
+    assert verdict is not None and verdict.hdr_type == 'HLG'
     assert HLG_INFER_FILTER not in facade._shader.filters
 
 
@@ -325,3 +308,29 @@ def test_compat_mode_infers_8bit_streams():
     assert HLG_INFER_FILTER in facade._shader.filters
     assert facade.props['tone-mapping'] == 'auto'
     assert facade.props['hdr-compute-peak'] == 'yes'
+
+
+def test_bt2020_bt1886_stream_renders_as_hlg_not_sdr():
+    """BT.2020 + bt.1886 + 无峰值：按 HLG 下发参数与面板峰值，不能退回 SDR 输出。
+
+    用“不推断”档让 setparams 滤镜不介入，直接验证渲染分支本身走 HLG：
+    直通时是 HLG→PQ（target-trc=pq、target-peak=面板峰值），而不是 bt.709/SDR。
+    """
+    facade = _Facade()
+    facade._playback_settings = {'hlg_infer_mode': 'never'}
+    hdr = _hdr_without_probe(facade)
+    hdr._panel_peak = lambda: 358.0
+    hdr._current_mode = lambda: 'passthrough'
+    hdr._check_system_hdr = lambda: True
+    # 让门面复用同一个实例，面板峰值替身才会生效
+    facade._apply_passthrough_config = hdr._apply_passthrough_config
+
+    hdr._apply_hdr_on_file_loaded()
+
+    verdict = facade._last_color_verdict
+    assert verdict is not None and verdict.hdr_type == 'HLG'
+    assert verdict.base_transfer == 'hlg'
+    assert facade.props['target-trc'] == 'pq'
+    assert facade.props['target-prim'] == 'bt.2020'
+    assert facade.props['target-peak'] == '358'
+    assert facade.props['tone-mapping'] == 'auto'

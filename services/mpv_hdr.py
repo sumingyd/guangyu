@@ -8,8 +8,9 @@ HDR 输出模式（与界面、右键菜单保持一致，只有三个）：
   真正决定输出（bt.709 + 系统对应的 SDR gamma + 100nit），高光做压缩。
 - disable: 强制 SDR。同样关闭 colorspace hint，但用 clip 曲线不压缩高光，
   画面更亮、超过 SDR 的高光会被硬切。
-- WCG（宽色域 SDR）：SDR 输出统一收敛到 bt.709 + perceptual 色域映射。
-  sRGB Surface 装不下 BT.2020 三角，继续下发 bt.2020 会让高饱和区域过曝。
+
+没有单独的“宽色域 SDR”一类：BT.2020 原色 + bt.1886 / 未声明传输特性的流
+实际就是 HLG，按 HLG 下发参数，不会退回 SDR 输出。
 
 旧配置里的 auto / scrgb 会在读取时归一到 passthrough（历史上三者实现相同）。
 """
@@ -77,7 +78,7 @@ class MpvHdr:
 
     # 网络流在 FILE_LOADED 时 video-params 可能还是空的，延时复查三次
     _RECHECK_DELAYS_MS = (700, 1600, 3200)
-    # SDR/WCG 不干预时显式恢复的 mpv 默认值；hint 放最后，避免用旧 target 重建交换链。
+    # SDR 不干预时显式恢复的 mpv 默认值；hint 放最后，避免用旧 target 重建交换链。
     # 不含 d3d11-output-csp：该选项只在初始化时决定交换链格式，运行时改不动。
     _DEFAULT_PLAYBACK_PROPS = (
         ('target-colorspace-hint-mode', 'target'),
@@ -131,7 +132,7 @@ class MpvHdr:
             verdict = analyze_color_tags(
                 vp_cm, vp_gamma, vp_peak, vp_prim, recovered=recovered)
             # 传递函数缺失的 4K 组播流（BT.2020 原色 + BT.2020 NCL + >8bit）会被
-            # 当成 SDR/WCG 解码，整片发白；开启推断后补一条 setparams 让 mpv 按 HLG 处理。
+            # 当成 SDR 解码，整片发白；开启推断后补一条 setparams 让 mpv 按 HLG 处理。
             verdict = self._apply_hlg_inference(verdict, vp_cm, vp_format)
             self._facade._last_color_verdict = verdict
             self._facade.logger.info(
@@ -141,7 +142,7 @@ class MpvHdr:
                 + (f", 原因={verdict.reason_text}" if verdict.reason_text else "")
                 + ")"
             )
-            # SPS 补探把 WCG 升级成 HLG 后，界面要立刻换掉旧判定，
+            # SPS 补探把 BT.2020+SDR 标签纠正成 HLG 后，界面要立刻换掉旧判定，
             # 否则底栏/属性面板会一直停在升级前的类型。
             self._emit_media_info()
             hdr_type = verdict.hdr_type
@@ -151,11 +152,6 @@ class MpvHdr:
             is_hlg = verdict.base_transfer == 'hlg'
 
             system_hdr = self._check_system_hdr()
-
-            if hdr_type == 'WCG':
-                self._facade.logger.info("WCG视频（宽色域SDR），按 bt.709 收敛输出")
-                self._facade._apply_wcg_config()
-                return
 
             if not (is_pq or is_hlg):
                 self._facade.logger.info("非HDR视频，重置HDR参数为默认值")
@@ -229,8 +225,8 @@ class MpvHdr:
                 if tags:
                     return tags
             # 只有 BT.2020 + SDR/未知传递函数 + 峰值 0 这组可疑标签才值得
-            # 额外跑一次 ffprobe。mpv 对正常 SDR 也报 sig_peak=0，所以这组
-            # 标签本身不能区分 WCG 与“被 SEI 覆盖的 HLG”，必须看 SPS。
+            # 额外跑一次 ffprobe。mpv 对正常 SDR 也报 sig_peak=0，这组标签
+            # 本身分不清“没写传输特性的 HLG”与“被 SEI 覆盖的 HLG”，必须看 SPS。
             cm = (colormatrix or '').lower()
             prim = normalize_primaries(primaries)
             transfer = normalize_transfer(gamma)
@@ -777,26 +773,6 @@ class MpvHdr:
             f"HDR配置: 强制SDR (bt.709/{sdr_trc}, target-peak={IPTV_HLG_SDR_WHITE}, "
             f"ref-white={SDR_REFERENCE_WHITE}, clip, hint=no)")
 
-    def _apply_wcg_config(self):
-        """WCG 视频：SDR 输出统一收敛到 bt.709 + perceptual。
-
-        sRGB Surface 装不下 BT.2020 三角；继续下发 bt.2020 会让 mpv 把广色域
-        内容原样塞进 sRGB，高饱和区域过曝或偏色。统一压到 bt.709，颜色可预期。
-        """
-        self._set_hdr_prop('target-colorspace-hint', 'no')
-        self._set_hdr_prop('target-colorspace-hint-mode', 'target')
-        self._set_hdr_prop('tone-mapping', 'auto')
-        self._set_hdr_prop('hdr-compute-peak', 'no')
-        self._set_hdr_prop('target-prim', 'bt.709')
-        self._set_hdr_prop('target-trc', 'bt.1886')
-        self._set_hdr_prop('target-peak', str(IPTV_HLG_SDR_WHITE))
-        self._set_hdr_prop('hdr-reference-white', SDR_REFERENCE_WHITE)
-        self._set_hdr_prop('gamut-mapping-mode', 'perceptual')
-        self._facade.logger.info(
-            f"HDR配置: WCG → bt.709 收敛 (bt.709/bt.1886, "
-            f"target-peak={IPTV_HLG_SDR_WHITE}, "
-            f"ref-white={SDR_REFERENCE_WHITE}, gamut=perceptual, hint=no)")
-
     def _restore_mpv_defaults(self):
         """把之前改过的 HDR 相关属性恢复到 mpv 默认值（已经是默认值的不重复写）。"""
         for key, value in self._DEFAULT_PLAYBACK_PROPS:
@@ -832,9 +808,8 @@ class MpvHdr:
                         recovered: dict | None = None):
         """统一色彩判定（PC/Android 同一套规则）。
 
-        检测优先级：杜比视界 → PQ(HDR10) → HLG → WCG → SDR。
-        - BT.2020 原色 + SDR/未知传递函数 + 峰值为 0：视为可疑标签，不判 WCG。
-        - BT.2020 原色 + 峰值 > 1 且传递函数缺失：按 HLG 兜底，渲染也走 HLG。
+        检测优先级：杜比视界 → PQ(HDR10) → HLG → SDR，没有单独的宽色域类别。
+        - BT.2020 原色 + SDR/未知传递函数（含峰值为 0）：按 HLG 处理，不退回 SDR。
         - recovered 为扫描阶段解析的 HEVC SPS 原始 VUI，用于纠正被无效 SEI
           覆盖成 reserved / SDR 的传递函数。
         """

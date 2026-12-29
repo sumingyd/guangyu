@@ -848,7 +848,7 @@ def get_dv_profile(url: str):
 # ==================== 片源色彩标签传递 ====================
 #
 # 扫描阶段解析 HEVC SPS 得到原始色彩描述后按 URL 登记；播放阶段优先使用它，
-# 避免容器/SEI 把 transfer 覆盖成 reserved 后误判成 WCG。本地文件没有扫描
+# 避免容器/SEI 把 transfer 覆盖成 reserved 后误判成 SDR。本地文件没有扫描
 # 结果时，播放前补一次带缓存的探测。
 
 _color_tag_cache = {}

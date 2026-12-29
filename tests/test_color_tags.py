@@ -37,12 +37,13 @@ def test_hexdump_bytes_roundtrip():
     assert parse_extradata_bytes(data)['transfer'] == 'hlg'
 
 
-def test_172_without_sps_is_suspicious_wcg_not_sdr():
-    # mpv 对正常 SDR 也报 sig_peak=0，不能据此降成 SDR（会把 BT.2020 压到 bt.709）
+def test_172_without_sps_is_hlg_not_sdr():
+    # mpv 对正常 SDR 也报 sig_peak=0；这类 BT.2020 + bt.1886 的流本身就是
+    # 没写传输特性的 HLG，不能降成 SDR（会把 BT.2020 压到 bt.709、发灰发暗）
     verdict = analyze_color_tags(
         'bt.2020nc', 'bt.1886', 0.0, 'bt.2020')
-    assert verdict.hdr_type == 'WCG'
-    assert verdict.base_transfer == 'sdr'
+    assert verdict.hdr_type == 'HLG'
+    assert verdict.base_transfer == 'hlg'
     assert verdict.suspicious is True
     assert verdict.reason_key == 'color_tag_bt2020_sdr_peak0'
 
@@ -65,11 +66,11 @@ def test_184_hlg_unchanged():
     assert verdict.suspicious is False
 
 
-def test_genuine_wcg():
+def test_bt2020_with_sdr_transfer_and_small_peak_is_hlg():
     verdict = analyze_color_tags(
         'bt.2020nc', 'bt.1886', 1.0, 'bt.2020')
-    assert verdict.hdr_type == 'WCG'
-    assert verdict.base_transfer == 'sdr'
+    assert verdict.hdr_type == 'HLG'
+    assert verdict.base_transfer == 'hlg'
     assert verdict.suspicious is False
 
 
@@ -77,15 +78,16 @@ def test_sps_confirmed_sdr_is_not_suspicious():
     verdict = analyze_color_tags(
         'bt.2020nc', 'bt.1886', 0.0, 'bt.2020',
         recovered={'transfer': 'sdr', 'primaries': 'bt2020'})
-    assert verdict.hdr_type == 'WCG'
+    assert verdict.hdr_type == 'HLG'
     assert verdict.source == 'sps'
     assert verdict.suspicious is False
 
 
-def test_bt2020_sdr_transfer_is_wcg():
+def test_bt2020_sdr_transfer_is_hlg():
     verdict = analyze_color_tags(
         'bt.2020nc', 'bt2020-10', 0.0, 'bt.2020')
-    assert verdict.hdr_type == 'WCG'
+    assert verdict.hdr_type == 'HLG'
+    assert verdict.base_transfer == 'hlg'
 
 
 def test_unknown_transfer_with_peak_falls_back_to_hlg():
@@ -94,6 +96,27 @@ def test_unknown_transfer_with_peak_falls_back_to_hlg():
     assert verdict.hdr_type == 'HLG'
     assert verdict.base_transfer == 'hlg'
     assert verdict.suspicious is True
+
+
+def test_four_category_verdict_table():
+    """只有四类：SDR / HLG / PQ(HDR10) / 杜比视界，没有单独的宽色域类别。"""
+    cases = [
+        # 矩阵, 传递函数, sig_peak, 原色, 期望类型, 期望基础层
+        ('bt.2020nc', 'bt.1886', 0.0, 'bt.2020', 'HLG', 'hlg'),
+        ('bt.2020nc', '', 0.0, 'bt.2020', 'HLG', 'hlg'),
+        ('bt.2020nc', 'bt2020-10', 0.0, 'bt.2020', 'HLG', 'hlg'),
+        ('bt.2020nc', 'pq', 1000.0, 'bt.2020', 'HDR10', 'pq'),
+        ('bt.2020nc', 'smpte2084', 5.0, 'bt.2020', 'HDR10', 'pq'),
+        ('bt.2020nc', 'hlg', 4.926, 'bt.2020', 'HLG', 'hlg'),
+        ('bt.2020nc', 'arib-std-b67', 0.0, 'bt.2020', 'HLG', 'hlg'),
+        ('bt.709', 'bt.1886', 0.0, 'bt.709', 'SDR', 'sdr'),
+        ('dolbyvision', 'pq', 0.0, 'bt.2020', 'DV', 'pq'),
+    ]
+    for cm, gamma, peak, prim, hdr_type, base in cases:
+        verdict = analyze_color_tags(cm, gamma, peak, prim)
+        assert verdict.hdr_type == hdr_type, (cm, gamma, peak, prim)
+        assert verdict.base_transfer == base, (cm, gamma, peak, prim)
+        assert verdict.hdr_type in ('SDR', 'HLG', 'HDR10', 'DV')
 
 
 def test_h264_extradata_returns_none():
@@ -208,7 +231,7 @@ def test_transfer_declared_only_accepts_pq_hlg_and_explicit_bt709():
 
 def test_mark_iptv_hlg_rewrites_verdict_as_separate_category():
     base = analyze_color_tags('bt2020nc', 'bt2020-10', 0, 'bt2020')
-    assert base.hdr_type == 'WCG'
+    assert base.hdr_type == 'HLG'
     result = infer_hlg(base.primaries, 'bt2020nc', base.transfer, 10)
     verdict = mark_iptv_hlg(base, result)
     assert verdict.hdr_type == IPTV_HLG

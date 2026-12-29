@@ -3,13 +3,12 @@ package com.iptv.scanner.editor.pro.player
 /**
  * 色彩标签判定（与 PC 端 utils/color_tags.py 保持同一套规则）。
  *
- * 优先级：杜比视界 → PQ(HDR10) → HLG → WCG → SDR。
- * - BT.2020 原色 + SDR/未知传递函数 + 峰值为 0：视为可疑标签，不判 WCG。
- * - BT.2020 原色 + 峰值 > 1 且传递函数缺失：按 HLG 兜底，渲染也走 HLG，
- *   避免出现“显示 HLG、实际按 SDR 渲染”的不一致。
+ * 优先级：杜比视界 → PQ(HDR10) → HLG → SDR。没有单独的“宽色域 SDR”一类：
+ * BT.2020 原色配 bt.1886 或未声明传输特性的流，实际就是没写传输特性的 HLG，
+ * 统一按 HLG 处理，渲染参数也走 HLG，绝不退回 SDR 输出。
  */
 data class ColorVerdict(
-    val hdrType: String,      // DV / HDR10 / HDR10+ / HLG / IPTV_HLG / WCG / SDR
+    val hdrType: String,      // DV / HDR10 / HDR10+ / HLG / IPTV_HLG / SDR
     val baseTransfer: String, // pq / hlg / sdr
     val suspicious: Boolean,
     val reason: String
@@ -39,7 +38,7 @@ internal fun normalizeHlgInferMode(mode: String?): String =
  * 最近一次文件加载的推断结论，供徽标/媒体信息复用。
  *
  * 判定本体在播放路径（经桥接调用共享规则），UI 只读这里的结论，避免在
- * Compose 里重复判定、也避免“画面按推断渲染、徽标却显示 WCG”的错位。
+ * Compose 里重复判定、也避免“画面按推断渲染、徽标却显示别的类型”的错位。
  */
 internal object ColorInferenceState {
     @Volatile var active: Boolean = false
@@ -108,13 +107,14 @@ fun detectColorVerdict(
         return ColorVerdict("HLG", TRANSFER_HLG, false, "")
     }
     if (isBt2020) {
-        // mpv 对正常 SDR 也报 sig_peak=0；这组标签既可能是 WCG，也可能是被
-        // SEI 覆盖的 HLG。先按可疑 WCG 保留 BT.2020，不能降成 SDR 压到 bt.709。
+        // BT.2020 原色 + SDR/未知传递函数：这类流实际是 HLG，只是码流没写 HLG
+        // 传输特性（典型是 BT.2020 + bt.1886 或未声明）。统一按 HLG 处理，
+        // 不能降成 SDR 把 BT.2020 压到 bt.709（画面会发灰发暗）。
         if ((transfer == TRANSFER_SDR || transfer == TRANSFER_UNKNOWN) && sigPeak <= 0.0) {
-            return ColorVerdict("WCG", TRANSFER_SDR, true, "color_tag_bt2020_sdr_peak0")
+            return ColorVerdict("HLG", TRANSFER_HLG, true, "color_tag_bt2020_sdr_peak0")
         }
         if (sigPeak <= 1.0) {
-            return ColorVerdict("WCG", TRANSFER_SDR, false, "")
+            return ColorVerdict("HLG", TRANSFER_HLG, false, "")
         }
         return ColorVerdict("HLG", TRANSFER_HLG, true, "color_tag_bt2020_unknown_peak")
     }

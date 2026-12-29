@@ -2559,7 +2559,7 @@ internal var musicQueueRestored: Boolean = false
     // - 不改变 vo（保持用户持久化选择），只在文件加载时应用 HDR 配置
     // - PASSTHROUGH 使用 target-colorspace-hint 让 Android 系统自动切换 HDR 显示模式
     // - AUTO 模式：检测设备 HDR 能力，支持则直通，不支持则色调映射
-    // - 支持 HDR10/HDR10+/HLG/WCG（bt.2020 色域）/杜比视界（8.1 版本兼容）
+    // - 支持 HDR10/HDR10+/HLG/杜比视界（8.1 版本兼容）
 
     // 文件操作（打开播放列表 / 打开网络流 / 打开本地视频）
     // 与 PC 端 文件 菜单组对齐

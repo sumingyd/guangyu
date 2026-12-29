@@ -813,7 +813,6 @@ internal fun PortraitMediaInfoBar(viewModel: AppViewModel) {
                     com.iptv.scanner.editor.pro.player.ColorInferenceState.active ->
                         MediaBadge(label = "HLG 推断", oc = oc, isHighlight = true)
                     verdict.hdrType == "HLG" -> MediaBadge(label = "HLG", oc = oc, isHighlight = true)
-                    verdict.hdrType == "WCG" -> MediaBadge(label = "WCG", oc = oc)
                 }
                 if (verdict.suspicious) {
                     MediaBadge(label = "色彩标签可疑", oc = oc, isAccent = false)

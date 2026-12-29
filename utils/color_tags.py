@@ -1,5 +1,9 @@
 """片源色彩标签解析与判定（PC / Android 共用同一套规则）。
 
+判定结果只有四类：SDR / HLG / PQ(HDR10) / 杜比视界。没有单独的“宽色域 SDR”
+一类：BT.2020 原色配 bt.1886 或未声明传输特性的流，实际就是没写传输特性的
+HLG，统一按 HLG 处理，绝不退回 SDR（压到 bt.709 会发灰发暗）。
+
 判定输入优先使用解码器/容器报出的原色、传递函数、矩阵和 sig-peak；
 当传输特性明显无效（reserved / unknown / 被 SEI 覆盖成 SDR）时，允许用
 HEVC SPS 的原始 VUI 值纠偏——真实片源里 SPS 往往仍保留正确值，
@@ -50,8 +54,8 @@ REASON_HLG_INFER_10BIT = 'color_tag_hlg_inferred_10bit'
 REASON_HLG_INFER_8BIT = 'color_tag_hlg_inferred_8bit'
 
 _REASON_TEXT = {
-    REASON_BT2020_SDR_PEAK0: 'BT.2020 原色配 SDR 传递函数且峰值为 0，标签可疑，按 WCG 保留 BT.2020',
-    REASON_BT2020_UNKNOWN_PEAK: 'BT.2020 原色缺少有效传递函数但峰值大于 1，按 HLG 兜底',
+    REASON_BT2020_SDR_PEAK0: 'BT.2020 原色配 SDR 传递函数且峰值为 0，按 HLG 处理',
+    REASON_BT2020_UNKNOWN_PEAK: 'BT.2020 原色缺少有效传递函数，按 HLG 处理',
     REASON_BT2020_MATRIX_MISMATCH: 'BT.2020 矩阵与原色不一致，标签可疑',
     REASON_HLG_INFER_10BIT: '传递函数缺失但原色/矩阵为 BT.2020 且位深大于 8，已按 HLG 推断处理',
     REASON_HLG_INFER_8BIT: ('传递函数缺失，原色/矩阵为 BT.2020 但已被转成 8 位；'
@@ -63,7 +67,7 @@ _REASON_TEXT = {
 class ColorVerdict:
     """一次色彩判定的结果。"""
 
-    hdr_type: str            # DV / HDR10 / HLG / IPTV_HLG / WCG / SDR
+    hdr_type: str            # DV / HDR10 / HLG / IPTV_HLG / SDR
     base_transfer: str       # pq / hlg / sdr，渲染分支直接用它，避免再按 gamma 猜
     suspicious: bool
     reason_key: str
@@ -134,7 +138,7 @@ def analyze_color_tags(
     primaries: str,
     recovered: dict | None = None,
 ) -> ColorVerdict:
-    """统一判定 SDR / WCG / HLG / HDR10 / DV。
+    """统一判定 SDR / HLG / HDR10 / DV。
 
     recovered 为 SPS 解析结果（parse_hevc_sps_color 的返回值）。只有在当前
     传递函数为 SDR/未知、且 SPS 明确是 PQ/HLG 时才采用 SPS，避免把正常
@@ -183,19 +187,18 @@ def analyze_color_tags(
                             raw_transfer)
 
     if is_bt2020:
-        # BT.2020 原色 + 显式 SDR/未知传递函数 + 峰值 0：mpv 对 SDR 片源
-        # 本来就会报 sig_peak=0，所以这组标签既可能是正常 WCG SDR，也可能是
-        # 被 SEI 覆盖坏的 HLG。不能直接降成 SDR（会把 BT.2020 压到 bt.709），
-        # 先按可疑 WCG 保留广色域；拿到 SPS 原始描述后再升级为 HLG/PQ。
+        # BT.2020 原色 + SDR/未知传递函数：这类流实际是 HLG，只是码流里没写
+        # HLG 传输特性（典型是 BT.2020 + bt.1886 或未声明），统一按 HLG 处理。
+        # 不能降成 SDR（会把 BT.2020 压到 bt.709、画面发灰发暗），也不能单列
+        # 一类“宽色域 SDR”：渲染参数和峰值解析都走 HLG 分支。
         if transfer in (TRANSFER_SDR, TRANSFER_UNKNOWN) and peak <= 0:
             reason = REASON_BT2020_SDR_PEAK0
-            return ColorVerdict('WCG', TRANSFER_SDR, not confirmed_sdr, reason,
+            return ColorVerdict('HLG', TRANSFER_HLG, not confirmed_sdr, reason,
                                 transfer, prim, source, raw_transfer)
         if peak <= 1.0:
-            return ColorVerdict('WCG', TRANSFER_SDR, False, '', transfer, prim,
+            return ColorVerdict('HLG', TRANSFER_HLG, False, '', transfer, prim,
                                 source, raw_transfer)
-        # 传递函数缺失但峰值 > 1：按 HLG 兜底，并且渲染分支也按 HLG 走，
-        # 不再出现“显示 HLG、实际按 SDR 渲染”的不一致。
+        # 传递函数缺失但峰值 > 1：同样按 HLG，保证“判定与渲染一致”。
         return ColorVerdict('HLG', TRANSFER_HLG, True, REASON_BT2020_UNKNOWN_PEAK,
                             transfer, prim, source, raw_transfer)
 

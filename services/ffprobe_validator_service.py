@@ -401,7 +401,7 @@ class FfprobeStreamValidator:
         的 color_transfer 反映的是覆盖后的值，所以这里同时解析 extradata。
 
         ffprobe 提供更丰富的元数据，可以准确检测 HDR10+（ST.2094-40 side_data）。
-        检测优先级：DV → HDR10+ → HDR10 → HLG → WCG → SDR
+        检测优先级：DV → HDR10+ → HDR10 → HLG → SDR，没有单独的宽色域类别。
         """
         codec_name = (video_stream.get('codec_name') or '').lower()
         codec_tag = (video_stream.get('codec_tag_string') or '').lower()

@@ -1079,7 +1079,7 @@ class ContextMenuController:
             try:
                 info = pc.get_live_media_info() if hasattr(pc, 'get_live_media_info') else None
                 if info:
-                    # 用统一判定结果（SPS 补探后会从 WCG 升级为 HLG），
+                    # 用统一判定结果（SPS 补探后可能从 BT.2020+SDR 标签纠正为 HLG），
                     # 只在拿不到判定时才按原始标签重算。
                     current_hdr_type = (info.get('hdr_type', '') or '').strip()
                 if not current_hdr_type and info:

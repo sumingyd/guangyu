@@ -432,8 +432,8 @@ class MpvPlayback:
                     self._facade.mpv_handle, 'target-colorspace-hint',
                     'yes' if hdr_mode == 'passthrough' else 'no')
                 # 预设 SDR 默认值，避免 mpv auto 检测到 bt.1886（gamma≈2.4）
-                # 而 _apply_wcg_config/_reset_hdr_params 设置 srgb（gamma≈2.2）时
-                # 产生 gamma 跳变（首次播放 WCG 色彩偏暗）
+                # 而 _apply_tonemap_config/_reset_hdr_params 设置 srgb（gamma≈2.2）时
+                # 产生 gamma 跳变（首次播放 SDR 内容偏暗）
                 sdr_trc_init = self._facade._get_sdr_target_trc()
                 _mpv_set_option_string(self._facade.mpv_handle, 'target-trc', sdr_trc_init)
                 _mpv_set_option_string(self._facade.mpv_handle, 'target-peak', '100')

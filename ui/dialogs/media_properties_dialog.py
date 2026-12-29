@@ -694,7 +694,7 @@ class MediaPropertiesDialog(FloatingDialog):
             self._set_chip('hwdec', tr('properties_hwdec_hw_short', '硬解'))
         # HDR 徽章用统一判定结果；没有判定时才按传递函数兜底
         verdict = (hdr_type or '').strip().upper()
-        if verdict in ('HLG', 'HDR10', 'HDR10+', 'DV', 'WCG'):
+        if verdict in ('HLG', 'HDR10', 'HDR10+', 'DV'):
             self._set_chip('hdr', verdict)
         elif gamma == 'pq':
             self._set_chip('hdr', 'HDR10')

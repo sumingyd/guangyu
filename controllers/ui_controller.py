@@ -665,7 +665,7 @@ class UIController:
                 info.get('sig_peak', 0),
                 info.get('container', ''),
                 info.get('protocol', ''),
-                # 判定会在 SPS 补探后从 WCG 升级为 HLG，必须参与去重，
+                # 判定会在 SPS 补探后从“BT.2020+SDR 标签”纠正为 HLG，必须参与去重，
                 # 否则底栏徽章会一直停在升级前的类型。
                 info.get('hdr_type', ''),
                 info.get('color_suspicious', False),

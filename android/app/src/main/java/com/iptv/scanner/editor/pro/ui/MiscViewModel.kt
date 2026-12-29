@@ -695,7 +695,6 @@ internal suspend fun AppViewModel.reportPlayerStatus() {
             verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" -> "HDR10"
             com.iptv.scanner.editor.pro.player.ColorInferenceState.active -> "HLG (推断)"
             verdict.hdrType == "HLG" -> "HLG"
-            verdict.hdrType == "WCG" -> "WCG"
             else -> ""
         }
         // 播放报告/诊断浮层也会显示 HLG，属于第四处来源，同样纳入可见性埋点

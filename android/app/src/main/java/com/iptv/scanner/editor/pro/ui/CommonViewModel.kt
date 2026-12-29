@@ -501,7 +501,7 @@ private fun resolveHlgPixelFormat(mpv: Player): HlgPixelFormat.Source = runCatch
  * 桥接调用**不再在主线程执行**：主线程只做缓存查询，未命中就转 [Dispatchers.IO]
  * 算一次，算完回主线程校验 fileLoadSeq/url 仍是当前路再重新走一遍本函数（此时命中缓存）。
  *
- * 返回 PENDING 表示结论还没算出来，调用方本次先不下结论（避免先按 SDR/WCG 应用一遍
+ * 返回 PENDING 表示结论还没算出来，调用方本次先不下结论（避免先按 SDR 应用一遍
  * 参数、结论回来再纠正，造成一段颜色错误）。
  */
 internal fun AppViewModel.applyHlgInferenceIfNeeded(
@@ -631,7 +631,7 @@ private fun parseHlgInference(raw: String?): HlgInference {
 
 /**
  * 把结论落到播放参数上（只在主线程调用）：挂/摘 HLG 滤镜、必要时改 hwdec、更新徽章。
- * 返回 true 表示已按 IPTV 推断的 HLG 接管渲染（调用方跳过 WCG/SDR 分支）。
+ * 返回 true 表示已按 IPTV 推断的 HLG 接管渲染（调用方跳过 SDR 分支）。
  */
 private fun AppViewModel.applyHlgDecision(mpv: Player, decision: HlgInference): HlgInferOutcome {
     val decisionStart = SystemClock.elapsedRealtime()
@@ -1019,18 +1019,18 @@ private fun AppViewModel.applyHdrOnFileLoadedWithProbe(
         val dvUrl = probe.dvUrl
 
         // FILE_LOADED 时 video-params 可能尚未就绪（gamma 为空但 primaries 已有值时
-        // 极易被误判成 WCG/SDR）。空值直接下结论会把 HDR/杜比片源按 SDR 输出，
+        // 极易被误判成 SDR）。空值直接下结论会把 HDR/杜比片源按 SDR 输出，
         // 与菜单选中的模式不一致；按 PC 端同样的节奏延时复查，次数用尽才按非 HDR 处理。
         if (gamma.isEmpty() && scheduleHdrRecheck()) return
         hdrRecheckAttempts = HDR_RECHECK_DELAYS_MS.size
 
-        // 与 PC 端 utils/color_tags.py 同一套规则：峰值 0 的 BT.2020+SDR 视为可疑
-        // 标签，不再判 WCG；峰值 >1 的 BT.2020 按 HLG 兜底且渲染也走 HLG。
+        // 与 PC 端 utils/color_tags.py 同一套规则：BT.2020 + SDR/未知传递函数一律
+        // 按 HLG 处理（这类流就是没写传输特性的 HLG），不能降成 SDR 压到 bt.709。
         val verdict = detectColorVerdict(cm, gamma, peak, prim)
         // HLG 推断：规则本体在 utils/color_tags.py（通过桥接调用），命中也只加滤镜，
         // 不改模式设置；档位为“不推断”时最多提示一次。
         // 桥接已转后台：结论未就绪时返回 PENDING，本次先不下结论，等结论回来重走一遍，
-        // 避免“先按 SDR/WCG 应用一遍、再被 HLG 纠正”造成一段颜色错误。
+        // 避免“先按 SDR 应用一遍、再被 HLG 纠正”造成一段颜色错误。
         val hlgOutcome = applyHlgInferenceIfNeeded(mpv, gamma, prim, cm)
         if (hlgOutcome == HlgInferOutcome.PENDING) {
             Log.i(
@@ -1044,7 +1044,6 @@ private fun AppViewModel.applyHdrOnFileLoadedWithProbe(
         val isHlg = iptvHlg || verdict.baseTransfer == "hlg"
         val isHdr = iptvHlg || verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" ||
             verdict.hdrType == "HLG" || verdict.hdrType == "DV"
-        val isWcg = !iptvHlg && verdict.hdrType == "WCG"
         // 杜比视界：mpv 把 DV 片源的 colormatrix 报成 dolbyvision；有些通路读不到这个
         // 标记，此时以扫描阶段登记的 profile 为准（仅在确认是 HDR 基础层时采信，
         // 避免同一地址内容变化后旧 profile 把 SDR 误判成杜比）
@@ -1052,7 +1051,7 @@ private fun AppViewModel.applyHdrOnFileLoadedWithProbe(
         val isDv = verdict.hdrType == "DV" || (profile != null && isHdr)
 
         Log.i(AppViewModel.TAG, "HDR 检测：gamma=$gamma, primaries=$prim, sig_peak=$peak, " +
-            "type=${verdict.hdrType}, isHdr=$isHdr, isWcg=$isWcg, isPq=$isPq, " +
+            "type=${verdict.hdrType}, isHdr=$isHdr, isPq=$isPq, " +
             "isHlg=$isHlg, isDv=$isDv, suspicious=${verdict.suspicious}, " +
             "iptvHlg=$iptvHlg")
         if (verdict.suspicious) {
@@ -1076,13 +1075,6 @@ private fun AppViewModel.applyHdrOnFileLoadedWithProbe(
                 // 无法正确转换时仍按基础层输出（避免黑屏），但必须如实告知颜色可能异常
                 showOsd("杜比视界 profile 5：当前设备无法正确转换，颜色可能异常")
             }
-        }
-
-        // WCG 视频无论 hdr_mode 如何都必须收敛到 bt.709，避免向 sRGB Surface 塞 bt.2020
-        if (isWcg) {
-            applyWcgConfig(mpv)
-            Log.i(AppViewModel.TAG, "HDR 配置：WCG 视频 → 收敛到 bt.709 + 感知映射")
-            return
         }
 
         if (!isHdr) {
@@ -1594,19 +1586,6 @@ internal fun AppViewModel.applyDisableConfig(mpv: Player) {
     safeSetProperty(mpv, "target-peak", "100")
     safeSetProperty(mpv, "target-colorspace-hint", "no")
     safeSetProperty(mpv, "gamut-mapping-mode", "clip")
-}
-
-internal fun AppViewModel.applyWcgConfig(mpv: Player) {
-    // WCG 视频（宽色域 SDR）：SDR 输出统一收敛到 bt.709 + perceptual
-    // （与 PC 端 _apply_wcg_config 对齐）。sRGB Surface 装不下 BT.2020 三角，
-    // 继续下发 bt.2020 会让高饱和区域过曝或偏色。
-    safeSetProperty(mpv, "tone-mapping", "auto")
-    safeSetProperty(mpv, "hdr-compute-peak", "no")
-    safeSetProperty(mpv, "target-prim", "bt.709")
-    safeSetProperty(mpv, "target-trc", "bt.1886")
-    safeSetProperty(mpv, "target-colorspace-hint", "no")
-    safeSetProperty(mpv, "target-peak", IPTV_HLG_SDR_WHITE.toString())
-    safeSetProperty(mpv, "gamut-mapping-mode", "perceptual")
 }
 
 internal fun AppViewModel.applyTonemapConfig(
