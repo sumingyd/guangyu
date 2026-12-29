@@ -183,7 +183,7 @@ jobs:
           if effective_chars < 200:
               sys.exit(f"{path} 内容过少（{effective_chars} 个有效字符），发布说明不能为空壳")
 
-          allowed = {"修复", "新增", "移除", "致谢"}
+          allowed = {"修复", "新增", "移除", "频道与台标更新", "致谢"}
           sections = {}
           current = None
           for raw_line in text.splitlines():
