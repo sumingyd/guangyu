@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 
@@ -17,22 +18,22 @@ if importlib.util.find_spec("PySide6.QtWidgets") is None:
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 _COMMON = r'''
-import os, tempfile
+import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-home = tempfile.mkdtemp(prefix='gy_epg_width_')
-os.environ['HOME'] = home
-os.environ['XDG_CONFIG_HOME'] = os.path.join(home, '.config')
-os.environ['XDG_CACHE_HOME'] = os.path.join(home, '.cache')
 
 from PySide6.QtWidgets import QApplication
 app = QApplication.instance() or QApplication([])
 import pyqt_player
 from pyqt_player import IPTVPlayer
+from core.config_manager import ConfigManager
 for name in ('_check_for_updates_async', '_auto_start_server', 'start_subscription_timers'):
     if hasattr(IPTVPlayer, name):
         setattr(IPTVPlayer, name, lambda self, *a, **k: None)
 
-def make_window():
+def make_window(theme_id='classic'):
+    # 显式写入启动主题：不依赖「隔离后的配置默认就是 classic」这条隐含前提，
+    # 断言只检验 EPG 宽度规则本身
+    ConfigManager().save_layout_theme(theme_id)
     window = IPTVPlayer()
     window.show()
     app.processEvents(); app.processEvents()
@@ -41,16 +42,17 @@ def make_window():
     app.processEvents(); app.processEvents()
     window.update_floating_position()
     app.processEvents()
+    assert window.layout_engine.current_theme == theme_id, (
+        window.layout_engine.current_theme, theme_id)
     return window
 '''
 
 _LEGACY_WIDE_SCRIPT = _COMMON + r'''
-from core.config_manager import ConfigManager
 cfg = ConfigManager()
 # 旧版全局 epg_width 被撑到 900，应被识别为非法并回退
 cfg.save_ui_settings({'epg_width': 900})
 
-window = make_window()
+window = make_window('classic')
 engine = window.layout_engine
 lo, hi, default = engine.epg_width_limits()
 width = window.epg_dock.width()
@@ -69,9 +71,8 @@ os._exit(0)
 '''
 
 _PER_THEME_SCRIPT = _COMMON + r'''
-from core.config_manager import ConfigManager
 cfg = ConfigManager()
-window = make_window()
+window = make_window('classic')
 engine = window.layout_engine
 lo, hi, default = engine.epg_width_limits()
 
@@ -111,10 +112,30 @@ os._exit(0)
 '''
 
 
-def _run(script):
+def _run(script, work_dir):
+    """在用例专属的临时目录里跑子进程，完全不碰真实的用户配置目录。
+
+    Windows 上 HOME/XDG_* 都不生效，只靠它们会读写真实 %APPDATA%\\GuangYu；
+    这里给出 IPTV_CONFIG_DIR（app_paths 的配置目录开关）挡住真实配置，再用
+    LOCALAPPDATA 把缓存也挪进 work_dir。APPDATA 保持原值：Windows 的用户级
+    site-packages 由它推导，改掉会让装在用户目录里的 PySide6 在子进程里找不到。
+    """
     env = os.environ.copy()
     env['QT_QPA_PLATFORM'] = 'offscreen'
     env['PYTHONPATH'] = _REPO_ROOT + os.pathsep + env.get('PYTHONPATH', '')
+    home = os.path.join(work_dir, 'home')
+    config_dir = os.path.join(work_dir, 'config')
+    for path in (home, config_dir):
+        os.makedirs(path, exist_ok=True)
+    # 预置一个空 config.ini：migrate_legacy_data 只在配置目录没有该文件时
+    # 才从程序目录复制旧配置，留空即断开对仓库根/真实配置的依赖
+    with open(os.path.join(config_dir, 'config.ini'), 'w', encoding='utf-8'):
+        pass
+    env['HOME'] = home
+    env['XDG_CONFIG_HOME'] = os.path.join(home, '.config')
+    env['XDG_CACHE_HOME'] = os.path.join(home, '.cache')
+    env['LOCALAPPDATA'] = os.path.join(home, 'AppData', 'Local')
+    env['IPTV_CONFIG_DIR'] = config_dir
     result = subprocess.run(
         [sys.executable, '-c', script], cwd=_REPO_ROOT, env=env,
         capture_output=True, text=True, timeout=300,
@@ -127,11 +148,19 @@ def _run(script):
     return result.stdout
 
 
-def test_legacy_wide_epg_width_is_clamped_and_cleaned():
-    stdout = _run(_LEGACY_WIDE_SCRIPT)
-    assert 'LEGACY OK' in stdout, stdout[-4000:]
+def test_legacy_wide_epg_width_is_clamped_and_cleaned(tmp_path):
+    work_dir = str(tmp_path / 'legacy')
+    try:
+        stdout = _run(_LEGACY_WIDE_SCRIPT, work_dir)
+        assert 'LEGACY OK' in stdout, stdout[-4000:]
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
-def test_classic_does_not_inherit_other_theme_epg_width():
-    stdout = _run(_PER_THEME_SCRIPT)
-    assert 'PER THEME OK' in stdout, stdout[-4000:]
+def test_classic_does_not_inherit_other_theme_epg_width(tmp_path):
+    work_dir = str(tmp_path / 'per_theme')
+    try:
+        stdout = _run(_PER_THEME_SCRIPT, work_dir)
+        assert 'PER THEME OK' in stdout, stdout[-4000:]
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
