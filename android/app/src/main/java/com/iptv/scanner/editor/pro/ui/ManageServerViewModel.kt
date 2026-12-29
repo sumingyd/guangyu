@@ -85,8 +85,6 @@ internal fun AppViewModel.showChannelsPanel() { _channelsPanelOpen.value = true 
 
 internal fun AppViewModel.showEpgPanel() { _epgPanelOpen.value = true }
 
-internal fun AppViewModel.showMenuPanel() { _menuPanelOpen.value = true }
-
 internal fun AppViewModel.showFileBrowser() {
     closeAllPanels()
     _fileBrowserMode.value = FileBrowserMode.PLAYLIST

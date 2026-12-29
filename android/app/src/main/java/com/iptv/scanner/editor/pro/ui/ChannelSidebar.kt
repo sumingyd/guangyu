@@ -397,25 +397,11 @@ internal fun PortraitListScreen(
                 }
             }
             Spacer(modifier = Modifier.width(6.dp))
-            // 右侧：视图模式（频道列表 / 电视节目单 / 音乐播放）
-            AptvGlassChip(cornerRadius = 20.dp, modifier = Modifier.size(40.dp)) {
-                IconButton(onClick = { showViewSheet = true }, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        imageVector = when (homeView) {
-                            HomeChannelView.CHANNELS ->
-                                if (viewMode == ListViewMode.LIST) Icons.Default.ViewList else Icons.Default.GridView
-                            HomeChannelView.EPG -> Icons.Default.CalendarMonth
-                            HomeChannelView.MUSIC -> Icons.Default.MusicNote
-                        },
-                        contentDescription = "切换视图模式",
-                        tint = AptvAccent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            // 频道列表模式下保留原有的宫格 / 单列表快捷切换
+            // 右侧：视图切换入口，每种模式只渲染一个按钮。
+            // 频道列表模式：单个按钮直接在宫格 / 单列表之间切换（图标表示「切到哪一边」）；
+            // 节目单 / 音乐播放模式：单个按钮打开视图弹窗，用来看图标选回频道列表。
+            // 不能同时渲染这两个按钮，否则宫格与列表图标会并排出现，看起来像两个独立操作。
             if (homeView == HomeChannelView.CHANNELS) {
-                Spacer(modifier = Modifier.width(2.dp))
                 AptvGlassChip(cornerRadius = 20.dp, modifier = Modifier.size(40.dp)) {
                     IconButton(
                         onClick = {
@@ -428,7 +414,19 @@ internal fun PortraitListScreen(
                     ) {
                         Icon(
                             imageVector = if (viewMode == ListViewMode.LIST) Icons.Default.GridView else Icons.Default.ViewList,
-                            contentDescription = "切换列表样式",
+                            contentDescription = "切换宫格与单列表",
+                            tint = AptvAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            } else {
+                AptvGlassChip(cornerRadius = 20.dp, modifier = Modifier.size(40.dp)) {
+                    IconButton(onClick = { showViewSheet = true }, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = if (homeView == HomeChannelView.EPG) Icons.Default.CalendarMonth
+                            else Icons.Default.MusicNote,
+                            contentDescription = "切换视图模式",
                             tint = AptvAccent,
                             modifier = Modifier.size(20.dp)
                         )
@@ -964,6 +962,9 @@ internal fun PortraitListScreen(
                         viewModel.generateMissingThumbnails(displayChannels)
                     })
                     menuItems.add("清除预览图" to { viewModel.clearAllThumbnails() })
+                    // 视图模式弹窗（频道列表 / 电视节目单 / 音乐播放 + 列表样式）的入口：
+                    // 顶部只留一个宫格 / 单列表开关，弹窗改从这里打开，列表样式入口不丢。
+                    menuItems.add("视图模式与列表样式" to { showViewSheet = true })
                     // 批量选择任意页签可用；清空只针对本地频道
                     if (filteredChannels.isNotEmpty() && !selectionMode) {
                         menuItems.add("批量选择" to { viewModel.enterSelection() })

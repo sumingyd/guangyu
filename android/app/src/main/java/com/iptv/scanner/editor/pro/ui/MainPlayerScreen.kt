@@ -183,7 +183,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -456,6 +455,7 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     val showHome by viewModel.showHome.collectAsState()
     val portraitTab by viewModel.portraitTab.collectAsState()
     val landscapeSidebarVisible by viewModel.landscapeSidebarVisible.collectAsState()
+    val controlsPinned by viewModel.controlsPinned.collectAsState()
     val multiViewState by viewModel.multiViewState.collectAsState()
     // 应用内伪全屏：大屏设备忽略 requestedOrientation 时仍渲染横屏布局
     val forceLandscape by viewModel.forceLandscapeLayout.collectAsState()
@@ -627,6 +627,9 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
 
     val anyPanelOpen by viewModel.anyPanelOpenFlow.collectAsState()
     val showControls = controlsVisible && !anyPanelOpen
+    // 横屏全屏 chrome 是否可见：与 TvPlayerLayout 的 showOverlays 同一判据
+    // （侧边栏 / 控制层 / 钉住），视频层快捷按钮跟随它显隐，不另立状态
+    val landscapeChromeVisible = landscapeSidebarVisible || controlsVisible || controlsPinned
 
     // 横屏/TV 模式：启动时若无频道加载且无面板打开，自动弹出频道列表面板供用户选择
     // 修复：关闭自动续播后横屏启动直接进入空白播放页面的问题
@@ -1069,13 +1072,15 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
                                         }
                                     }
                                 }
-                                // 固定位快捷动作：画中画 / 截屏 / 全屏 / 操作菜单。
-                                // 常驻在视频层最上层（控制栏收起也能点），原来藏在控制层里的
-                                // 画中画与全屏按钮已由这里统一承接，避免两套入口位置不一致。
-                                VideoQuickActions(
-                                    viewModel = viewModel,
-                                    onAction = { controlsVisible = false }
-                                )
+                                // 固定位快捷动作：画中画 / 截屏 / 全屏，视频层不再有操作菜单入口。
+                                // 跟随控制层显隐：只在视频控制层（遮罩 + 中央暂停）可见时出现，
+                                // 收起后一并隐藏，不再常驻压在画面上。
+                                if (controlsVisible) {
+                                    VideoQuickActions(
+                                        viewModel = viewModel,
+                                        onAction = { controlsVisible = false }
+                                    )
+                                }
                             }
                         }
                         PortraitMediaInfoBar(viewModel = viewModel)
@@ -1290,9 +1295,10 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
                                 Box(modifier = Modifier.fillMaxSize()) {
                                     VideoSlot(state = videoSlot, modifier = Modifier.fillMaxSize())
                                     // 手机横屏 / 竖屏进全屏：右侧竖排补上画中画与截屏，
-                                    // 全屏与操作菜单由底栏承接，避免两组按钮压在一起。
+                                    // 全屏与其余操作由底栏承接，避免两组按钮压在一起。
+                                    // 与控制层（侧边栏 / 底栏 / 钉住）同进同退，收起后不再常驻。
                                     // TV 不加：遥控器走底栏与菜单，覆盖按钮不可聚焦反而挡画面。
-                                    if (!uiMode.isTV) {
+                                    if (!uiMode.isTV && landscapeChromeVisible) {
                                         VideoQuickActions(
                                             viewModel = viewModel,
                                             compact = true

@@ -480,14 +480,14 @@ internal fun PortraitInfoBarV2(viewModel: AppViewModel) {
     }
 }
 /**
- * 播放页视频层固定位快捷动作（对齐 APTV）：
- * 右上画中画、右中截屏、左下全屏、右下操作菜单。
+ * 播放页视频层固定位快捷动作：
+ * 竖屏右上画中画、右中截屏、左下全屏，视频层只有这三个动作，不再提供操作菜单入口。
  *
  * - 只给手机/平板这类触控设备用：TV 遥控器的入口仍在底栏与播放工具面板，
  *   再加上不可聚焦的覆盖按钮只会挡画面。
  * - 设备没有 PiP 能力时直接不渲染画中画按钮，不做「点了没反应」的假入口。
- * - 竖屏常驻：控制栏收起后依然可以点，和单击呼出控制层的手势互不影响
- *   （按钮自己消费点击，落在别处的点击仍走原来的手势层）。
+ * - 显隐由调用方按控制层可见状态决定：本组件只画按钮，控制层显示时才出现，
+ *   收起后一并隐藏，不再作为视频层常驻入口。
  * - 横屏（compact）只保留右侧竖排两个动作，避开右上角时钟组与底部控制条。
  */
 @Composable
@@ -560,16 +560,6 @@ internal fun VideoQuickActions(
                     .padding(12.dp)
             ) {
                 viewModel.toggleFullscreen()
-                onAction()
-            }
-            QuickActionButton(
-                icon = Icons.Default.MoreVert,
-                description = "操作菜单",
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(12.dp)
-            ) {
-                viewModel.toggleMenuPanel()
                 onAction()
             }
         }
