@@ -363,8 +363,9 @@ fun ScanPanel(viewModel: AppViewModel) {
     var baseUrl by remember { mutableStateOf("http://192.168.1.[1-255]:8080") }
     var timeout by remember { mutableStateOf(10) }
     var threads by remember { mutableStateOf(4) }
-    // 探测深度：fast=HTTP 状态码+内容嗅探；mpv=libmpv 真实拉流
-    var realProbe by remember { mutableStateOf(false) }
+    // 探测深度：fast=HTTP 状态码+内容嗅探；probe=离屏探针真实解析媒体（不占播放器）
+    // 默认走探针：扫描结果为真实分辨率/帧率/编码/码率，失败原因能落到结果里
+    var realProbe by remember { mutableStateOf(true) }
 
     // 结果整理：筛选与排序
     var validOnly by remember { mutableStateOf(false) }
@@ -485,14 +486,14 @@ fun ScanPanel(viewModel: AppViewModel) {
                     selected = realProbe,
                     onClick = { realProbe = true },
                     enabled = !running,
-                    label = { Text("真实拉流", fontSize = 11.sp) },
+                    label = { Text("离屏探针", fontSize = 11.sp) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
                         selectedLabelColor = MaterialTheme.colorScheme.primary
                     ),
                     modifier = Modifier.rowEndFocus()
                 )
-                DescText(if (realProbe) "使用 libmpv 拉流，并发 2–4" else "只看状态码与内容特征，适合大批量")
+                DescText(if (realProbe) "离屏探针解析真实分辨率/帧率/编码，并发 2" else "只看状态码与内容特征，适合大批量")
             }
 
             // 控制按钮
@@ -515,7 +516,7 @@ fun ScanPanel(viewModel: AppViewModel) {
                         onClick = {
                             viewModel.startScan(
                                 baseUrl.trim(), timeout, threads,
-                                engine = if (realProbe) "mpv" else "fast"
+                                engine = if (realProbe) "probe" else "fast"
                             )
                         },
                         enabled = !scanLoading,
@@ -536,7 +537,7 @@ fun ScanPanel(viewModel: AppViewModel) {
                         onClick = {
                             viewModel.startValidate(
                                 timeout, threads,
-                                engine = if (realProbe) "mpv" else "fast"
+                                engine = if (realProbe) "probe" else "fast"
                             )
                         },
                         enabled = !scanLoading,
