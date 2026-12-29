@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -52,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,13 +63,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -321,7 +328,7 @@ fun SourceManagerPanel(viewModel: AppViewModel, focusUrlInput: Boolean = false) 
             when (sourceTab) {
                 SourceTab.PLAYLIST -> {
                     if (sources.isEmpty()) {
-                        EmptyHint("暂无频道订阅源，点击上方输入框添加")
+                        EmptyHint("还没有频道订阅源", "在上方输入 M3U 地址，点「添加」")
                     } else {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
@@ -341,7 +348,7 @@ fun SourceManagerPanel(viewModel: AppViewModel, focusUrlInput: Boolean = false) 
                 }
                 SourceTab.EPG -> {
                     if (epgSources.isEmpty()) {
-                        EmptyHint("暂无 EPG 订阅源，点击上方输入框添加")
+                        EmptyHint("还没有 EPG 订阅源", "在上方输入 XMLTV 地址，点「添加」")
                     } else {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
@@ -597,18 +604,16 @@ private fun EpgSourceItem(
     }
 }
 
+/**
+ * 订阅源为空的提示：走共用空态（一行标题 + 一句下一步），不再各处拼一行灰字。
+ */
 @Composable
-private fun EmptyHint(text: String) {
-    Box(
-        modifier = Modifier.fillMaxWidth().padding(32.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
+private fun EmptyHint(title: String, subtitle: String = "") {
+    EmptyStateView(
+        title = title,
+        subtitle = subtitle,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+    )
 }
 
 /**
@@ -960,6 +965,8 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel) {
     val adminCountdown by viewModel.adminCountdown.collectAsState()
     var showQrCode by remember { mutableStateOf(false) }
     var autoStop by remember { mutableStateOf(viewModel.getAdminAutoStop()) }
+    // 添加频道订阅源走三段式全屏表单
+    var showSourceForm by remember { mutableStateOf(false) }
 
     // server 启动时自动展开二维码；同时同步自动关闭开关状态
     LaunchedEffect(adminRunning) {
@@ -1118,10 +1125,28 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel) {
             // 添加订阅源
             SettingsGroup(if (sourceTab == SourceTab.PLAYLIST) "添加频道订阅源" else "添加 EPG 订阅源") {
                 when (sourceTab) {
-                    SourceTab.PLAYLIST -> AddSourceRow(
-                        placeholder = "输入 M3U 订阅源 URL",
-                        onAdd = { url, name -> viewModel.addSource(url, name) }
-                    )
+                    SourceTab.PLAYLIST -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusBorder(cornerRadius = 10)
+                            .clickable { showSourceForm = true }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = null,
+                            tint = tvPalette.accentGraphic,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "添加订阅源",
+                            color = tvPalette.accentText,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                     SourceTab.EPG -> AddSourceRow(
                         placeholder = "输入 EPG 订阅源 URL（XMLTV）",
                         onAdd = { url, name -> viewModel.addEpgSource(url, name) }
@@ -1134,7 +1159,7 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel) {
                 when (sourceTab) {
                     SourceTab.PLAYLIST -> {
                         if (sources.isEmpty()) {
-                            EmptyHint("暂无频道订阅源，点击上方输入框添加")
+                            EmptyHint("还没有频道订阅源", "在上方输入 M3U 地址，点「添加」")
                         } else {
                             sources.forEachIndexed { idx, source ->
                                 SourceItem(
@@ -1150,7 +1175,7 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel) {
                     }
                     SourceTab.EPG -> {
                         if (epgSources.isEmpty()) {
-                            EmptyHint("暂无 EPG 订阅源，点击上方输入框添加")
+                            EmptyHint("还没有 EPG 订阅源", "在上方输入 XMLTV 地址，点「添加」")
                         } else {
                             epgSources.forEachIndexed { idx, source ->
                                 EpgSourceItem(
@@ -1163,6 +1188,448 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel) {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if (showSourceForm) {
+        SourceEditFormPanel(viewModel = viewModel, onDismiss = { showSourceForm = false })
+    }
+}
+
+// -----------------------------------------------------------------
+// APTV 式订阅源编辑表单（全屏）
+// -----------------------------------------------------------------
+
+/**
+ * APTV 结构的订阅源编辑表单：三段式
+ *
+ * 1. 必填区：配置链接（带清除）+ 配置名称 + 节目单地址；
+ * 2. 刷新策略：自动刷新开关 + 天/小时/分 三列滚轮，折算成分钟保存
+ *    （与 PC 端 update_interval 同语义，不足一天也按分钟存）；
+ * 3. 高级开关：关闭预览图、关闭延迟检测（对应现有频道显示偏好，全局生效）。
+ *
+ * 保存前做最小校验：链接或名称为空时保存按钮禁用，并在字段下方给行内提示。
+ *
+ * 字段落点：
+ * - 配置链接 / 配置名称 -> 订阅源 url / name（update_source / add_source）
+ * - 节目单地址 -> 同名 EPG 源（有则改、无则新增），不改 EPG 数据结构
+ * - 刷新策略 -> 订阅源自动刷新开关 + 间隔（分钟）
+ * - 关闭预览图 / 关闭延迟检测 -> channel_show_thumbnail / channel_show_latency 取反
+ *
+ * @param editIndex 非空表示编辑第 idx 条订阅源，为空表示新增
+ * @param epgSourceIndex 该订阅源已绑定的同名 EPG 源下标（-1 表示未绑定）
+ */
+@Composable
+internal fun SourceEditFormPanel(
+    viewModel: AppViewModel,
+    editIndex: Int? = null,
+    initialUrl: String = "",
+    initialName: String = "",
+    initialEpgUrl: String = "",
+    epgSourceIndex: Int = -1,
+    onDismiss: () -> Unit,
+) {
+    var url by remember { mutableStateOf(initialUrl) }
+    var name by remember { mutableStateOf(initialName) }
+    var epgUrl by remember { mutableStateOf(initialEpgUrl) }
+    // 首次输入前不提示，避免一打开就满屏报错
+    var urlTouched by remember { mutableStateOf(false) }
+    var nameTouched by remember { mutableStateOf(false) }
+
+    var autoRefresh by remember { mutableStateOf(viewModel.isSourceAutoRefresh()) }
+    val totalMinutes = remember { viewModel.getSourceRefreshIntervalMinutes() }
+    var days by remember { mutableIntStateOf(totalMinutes / (24 * 60)) }
+    var hours by remember { mutableIntStateOf((totalMinutes % (24 * 60)) / 60) }
+    var minutes by remember { mutableIntStateOf(totalMinutes % 60) }
+    // 0 分会折算成 1 分钟，滚轮到「0 天 0 时 0 分」时提示一句
+    val intervalMinutes = (days * 24 * 60 + hours * 60 + minutes).coerceAtLeast(1)
+
+    var thumbnailDisabled by remember { mutableStateOf(!viewModel.channelShowThumbnail.value) }
+    var latencyDisabled by remember { mutableStateOf(!viewModel.channelShowLatency.value) }
+
+    val urlInvalid = url.isBlank()
+    val nameInvalid = name.isBlank()
+    val canSave = !urlInvalid && !nameInvalid
+    val context = LocalContext.current
+    val urlFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { urlFocus.requestFocus() } }
+
+    fun save() {
+        if (!canSave) return
+        val trimmedUrl = url.trim()
+        val trimmedName = name.trim()
+        // 刷新策略：先存开关与间隔（分钟），滚轮不足一天也按分钟折算
+        viewModel.setSourceAutoRefresh(autoRefresh)
+        viewModel.setSourceRefreshIntervalMinutes(intervalMinutes)
+        // 高级开关是全局频道显示偏好，取反保存
+        viewModel.setChannelShowThumbnail(!thumbnailDisabled)
+        viewModel.setChannelShowLatency(!latencyDisabled)
+        if (editIndex != null) {
+            viewModel.updateSource(editIndex, trimmedUrl, trimmedName)
+        } else {
+            viewModel.addSource(trimmedUrl, trimmedName)
+        }
+        // 节目单地址：落到同名 EPG 源（不改 EPG 数据结构）
+        val trimmedEpg = epgUrl.trim()
+        if (trimmedEpg.isNotEmpty()) {
+            if (epgSourceIndex >= 0) {
+                viewModel.updateEpgSource(epgSourceIndex, trimmedEpg, trimmedName)
+            } else {
+                viewModel.addEpgSource(trimmedEpg, trimmedName)
+            }
+        }
+        onDismiss()
+    }
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false
+        )
+    ) {
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .systemBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+            ) {
+                // 三栏顶栏：关闭 / 标题 / 保存
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "关闭",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clickable(onClick = onDismiss)
+                    )
+                    Text(
+                        text = if (editIndex != null) "修改订阅配置" else "添加订阅配置",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "保存",
+                        color = if (canSave) tvPalette.accentText
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clickable(enabled = canSave) { save() }
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                    )
+                }
+
+                // 顶栏黄色提示条：链接与名称都填好之前一直显示
+                if (urlInvalid || nameInvalid) {
+                    Surface(
+                        color = tvPalette.warning.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = tvPalette.warning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "先输入直播源地址，再输入直播源名称",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+
+                // ① 必填区
+                SettingsGroup("必填") {
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it; urlTouched = true },
+                        label = { Text("配置链接") },
+                        placeholder = { Text("http://example.com/playlist.m3u") },
+                        singleLine = true,
+                        isError = urlTouched && urlInvalid,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        trailingIcon = {
+                            if (url.isNotEmpty()) {
+                                IconButton(onClick = { url = "" }) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "清除",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvTextField()
+                            .focusRequester(urlFocus)
+                    )
+                    if (urlTouched && urlInvalid) {
+                        Text(
+                            text = "配置链接不能为空",
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val pasted = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                            if (pasted.isNotEmpty()) {
+                                url = pasted
+                                urlTouched = true
+                            }
+                        },
+                        modifier = Modifier.tvFocusBorder()
+                    ) {
+                        Text("从剪贴板读取链接", fontSize = 12.sp, color = tvPalette.accentText)
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it; nameTouched = true },
+                        label = { Text("配置名称") },
+                        placeholder = { Text("例如：家庭直播源") },
+                        singleLine = true,
+                        isError = nameTouched && nameInvalid,
+                        modifier = Modifier.fillMaxWidth().tvTextField()
+                    )
+                    if (nameTouched && nameInvalid) {
+                        Text(
+                            text = "配置名称不能为空",
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = epgUrl,
+                        onValueChange = { epgUrl = it },
+                        label = { Text("节目单地址（可选）") },
+                        placeholder = { Text("http://example.com/epg.xml") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        modifier = Modifier.fillMaxWidth().tvTextField()
+                    )
+                    Text(
+                        text = when {
+                            epgSourceIndex >= 0 && epgUrl.isNotBlank() -> "保存后同步更新同名 EPG 源"
+                            epgSourceIndex >= 0 -> "留空表示不改动已绑定的 EPG 源"
+                            else -> "留空则不配置节目单；填写后按配置名称保存为 EPG 源"
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+
+                // ② 刷新策略
+                SettingsGroup("刷新策略") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "自动刷新配置",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                text = "按下方间隔自动重新拉取订阅源",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = autoRefresh,
+                            onCheckedChange = { autoRefresh = it },
+                            modifier = Modifier.tvFocusBorder()
+                        )
+                    }
+                    AptvRowDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        WheelColumn(
+                            values = 0..30,
+                            selected = days,
+                            enabled = autoRefresh,
+                            onSelected = { days = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                        WheelColumn(
+                            values = 0..23,
+                            selected = hours,
+                            enabled = autoRefresh,
+                            onSelected = { hours = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                        WheelColumn(
+                            values = 0..59,
+                            selected = minutes,
+                            enabled = autoRefresh,
+                            onSelected = { minutes = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("天", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                        Text("时", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                        Text("分", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                    }
+                    Text(
+                        text = "当前间隔：$intervalMinutes 分钟" +
+                            if (days * 24 * 60 + hours * 60 + minutes < 1) "（最小 1 分钟）" else "",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+                    )
+                }
+
+                // ③ 高级开关（只做已有偏好对应的两项）
+                SettingsGroup("高级") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("关闭预览图", color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp)
+                            Text(
+                                "频道卡片不再显示预览图，列表更轻",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = thumbnailDisabled,
+                            onCheckedChange = { thumbnailDisabled = it },
+                            modifier = Modifier.tvFocusBorder()
+                        )
+                    }
+                    AptvRowDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("关闭延迟检测", color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp)
+                            Text(
+                                "频道卡片不再显示测速延迟",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = latencyDisabled,
+                            onCheckedChange = { latencyDisabled = it },
+                            modifier = Modifier.tvFocusBorder()
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(32.dp))
+            }
+        }
+    }
+}
+
+/**
+ * 滚轮列：三行可见、上下滚动吸附，中间一行是当前值。
+ * 点击任意行也能直接选中，避免只能靠滑动。
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun WheelColumn(
+    values: IntRange,
+    selected: Int,
+    enabled: Boolean,
+    onSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val valuesList = values.toList()
+    val itemHeight = 34.dp
+    val state = rememberLazyListState(
+        initialFirstVisibleItemIndex = valuesList.indexOf(selected).coerceAtLeast(0)
+    )
+    val flingBehavior = rememberSnapFlingBehavior(lazyListState = state)
+
+    // 外部值变化（例如初次进入表单）时滚到对应位置
+    LaunchedEffect(selected) {
+        val target = valuesList.indexOf(selected)
+        if (target >= 0 && target != state.firstVisibleItemIndex) {
+            state.scrollToItem(target)
+        }
+    }
+    // 停止滚动后把中间一行回传给表单
+    LaunchedEffect(state.isScrollInProgress) {
+        if (!state.isScrollInProgress) {
+            valuesList.getOrNull(state.firstVisibleItemIndex)?.let { value ->
+                if (value != selected) onSelected(value)
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .height(itemHeight * 3)
+            .alpha(if (enabled) 1f else 0.45f),
+        contentAlignment = Alignment.Center
+    ) {
+        LazyColumn(
+            state = state,
+            flingBehavior = flingBehavior,
+            contentPadding = PaddingValues(vertical = itemHeight),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(valuesList.size) { index ->
+                val value = valuesList[index]
+                Box(
+                    modifier = Modifier
+                        .height(itemHeight)
+                        .fillMaxWidth()
+                        .clickable(enabled = enabled) { onSelected(value) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = value.toString().padStart(2, '0'),
+                        color = if (value == selected) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        fontSize = if (value == selected) 17.sp else 14.sp,
+                        fontWeight = if (value == selected) FontWeight.Medium else FontWeight.Normal
+                    )
                 }
             }
         }
