@@ -1,8 +1,11 @@
 package com.iptv.scanner.editor.pro.ui
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -30,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvGlassSelected
@@ -302,19 +308,32 @@ internal fun AptvGroupCard(
     }
 }
 
-/** APTV 设置行：主色圆角图标 + 标题 + 右侧值 + 箭头 */
+/** APTV 设置行：主色圆角图标 + 标题 + 右侧值 + 箭头（单行：标题/副标题/右值都不折行） */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun AptvRow(
     icon: ImageVector,
     title: String,
     value: String = "",
-    /** 标题下方的补充说明（小于一行宽时自动换行，最多两行） */
+    /** 标题下方的补充说明（固定一行，超出省略；长按整行可看全文） */
     subtitle: String = "",
     disabled: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit = {}
 ) {
+    // 副标题限一行后会被省略号截断，长按整行弹出全文，避免说明读不全
+    var subtitleTipOpen by remember { mutableStateOf(false) }
+    if (subtitleTipOpen) {
+        AlertDialog(
+            onDismissRequest = { subtitleTipOpen = false },
+            confirmButton = {
+                TextButton(onClick = { subtitleTipOpen = false }) { Text("知道了", fontSize = 14.sp) }
+            },
+            title = { Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium) },
+            text = { Text(subtitle, fontSize = 13.sp, lineHeight = 19.sp) }
+        )
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -326,7 +345,11 @@ internal fun AptvRow(
             .then(if (disabled) Modifier else Modifier.tvFocusBorder())
             .then(
                 if (disabled) Modifier
-                else Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+                else Modifier.combinedClickable(
+                    role = androidx.compose.ui.semantics.Role.Button,
+                    onClick = onClick,
+                    onLongClick = if (subtitle.isEmpty()) null else ({ subtitleTipOpen = true })
+                )
             )
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -348,6 +371,8 @@ internal fun AptvRow(
                 text = title,
                 color = if (disabled) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f) else MaterialTheme.colorScheme.onSurface,
                 fontSize = 15.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
             if (subtitle.isNotEmpty()) {
                 Text(
@@ -355,20 +380,29 @@ internal fun AptvRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }
         }
         if (value.isNotEmpty()) {
-            Text(
-                text = value,
-                // 深色主题的行底曾被玻璃高光抬到中灰（#7E8087），用 onSurfaceVariant(#AAA)
-                // 只有 3.1:1；行值属于正文，改用 onSurface（深色=白，浅色=#333）
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
-            )
+            // 右值列最宽只占 40%，标题优先拿到横向空间；字号比正文低一档（14sp→13sp，
+            // 与设置页既有 13sp 小字层级一致），仍放不下时只对右值省略
+            Box(
+                modifier = Modifier.fillMaxWidth(0.40f),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Text(
+                    text = value,
+                    // 深色主题的行底曾被玻璃高光抬到中灰（#7E8087），用 onSurfaceVariant(#AAA)
+                    // 只有 3.1:1；行值属于正文，改用 onSurface（深色=白，浅色=#333）
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+            }
             Spacer(modifier = Modifier.width(6.dp))
         }
         if (trailing != null) {
@@ -388,7 +422,7 @@ internal fun AptvRow(
 }
 
 /**
- * APTV 风格开关行：图标+标题+Switch，用于设置页通用分组。
+ * APTV 风格开关行：图标+标题+紧凑开关，用于设置页通用分组（与 AptvRow 等高 48dp）。
  */
 @Composable
 internal fun AptvSwitchRow(
@@ -401,6 +435,8 @@ internal fun AptvSwitchRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            // 与 AptvRow 同为 48dp 行：28dp 内容 + 2×10dp 内边距；开关只占 22dp，不再把行撑到 68dp
+            .heightIn(min = 48.dp)
             // tvFocusBorder 在 clickable 之前（外层）才能收到焦点事件
             .tvFocusBorder()
             .clickable { onCheckedChange(!checked) }
@@ -421,15 +457,65 @@ internal fun AptvSwitchRow(
             text = title,
             color = MaterialTheme.colorScheme.onSurface,
             fontSize = 15.sp,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            // 整行已可聚焦（clickable）：内层 Switch 若单独成为焦点节点，
-            // 方向键会命中这个小组件、且外层 tvFocusBorder 观察不到子节点焦点（无行高亮），
-            // 与 MiniPlayerBar 内播放按钮同样的处理：不参与焦点
-            modifier = Modifier.focusProperties { canFocus = false }
+        // 开关只做视觉：点击与焦点都由整行承接（整行 48dp 高，热区不缩小）
+        AptvMiniSwitch(checked = checked)
+    }
+}
+
+/**
+ * 紧凑开关：轨道 40×22dp、滑块 18dp、行程 18dp，选中靠滑块右移 + 轨道变色区分。
+ *
+ * 不用 Material3 Switch 的原因：M3 的 Switch 自带 48dp 最小触控目标
+ * （Modifier.minimumInteractiveComponentSize），放在上下各 10dp 内边距的行里
+ * 会把行撑到 68dp，比无开关的行高 20dp。这里只画 22dp 高的轨道，行高回到 48dp；
+ * 触控由整行承接（行本身 clickable，整行 48dp 高、宽满行，热区不缩小）。
+ */
+@Composable
+internal fun AptvMiniSwitch(
+    checked: Boolean,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val trackWidth = 40.dp
+    val trackHeight = 22.dp
+    val thumbSize = 18.dp
+    val inset = 2.dp
+    // 滑块行程 = 40 - 18 - 2×2 = 18dp：关→开是纯位移，不只看颜色
+    val travel = trackWidth - thumbSize - inset * 2
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) travel else 0.dp,
+        animationSpec = tween(durationMillis = 160),
+        label = "aptvMiniSwitchThumb"
+    )
+    Box(
+        modifier = modifier
+            .size(trackWidth, trackHeight)
+            .clip(RoundedCornerShape(trackHeight / 2))
+            .background(
+                when {
+                    !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    checked -> tvPalette.accentFill
+                    else -> MaterialTheme.colorScheme.surfaceVariant
+                }
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .offset(x = inset + thumbOffset)
+                .size(thumbSize)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        checked -> tvPalette.accentOn
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
         )
     }
 }
