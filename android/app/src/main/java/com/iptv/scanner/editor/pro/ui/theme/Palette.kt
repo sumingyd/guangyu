@@ -259,11 +259,11 @@ internal val DEFAULT_LIGHT = PaletteTokens(
     panelControlBackgroundAlt = Color(0xCCDCDCDC),
     panelDivider = Color(0xFFC0C0C0),
 
-    accentBase = Color(0xFF2A6EFF),
+    accentBase = Color(0xFF2563EB),
     accentHover = Color(0xFF1A5EFF),
     accentPressed = Color(0xFF0A4EFF),
     accentOn = Color(0xFFFFFFFF),
-    // 三用途强调色（浅色主题）：基准同样是启动转圈蓝（浅色下 accentBase #2A6EFF），
+    // 三用途强调色（浅色主题）：基准同样是启动转圈蓝（浅色下 accentBase #2563EB），
     // 文字/图形/承白字的底都加深，保证浅底上的对比度
     accentText = Color(0xFF1746D0),
     accentGraphic = Color(0xFF1B4FD8),
