@@ -1338,6 +1338,7 @@
   "scan_complete": "Scan Complete",
   "scan_completed": "Scan Completed",
   "scan_engine": "Scan Engine",
+  "scan_engine_probe": "Offscreen probe (real resolution / fps / codec)",
   "scan_engine_ffprobe": "ffprobe (Detailed)",
   "scan_engine_mpv": "mpv (Lightweight)",
   "scan_engine_tooltip": "Select the core engine for scanning and validation. mpv: lightweight and efficient, low resource usage; ffprobe: more detailed analysis, broader compatibility",

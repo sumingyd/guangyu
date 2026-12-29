@@ -579,8 +579,10 @@ class IPTVPlayer(
         from utils.resource_cleaner import register_cleanup
         from services.ffprobe_validator_service import FfprobeStreamValidator
         from services.mpv_validator_service import MpvStreamValidator
+        from services.mpv_probe_service import terminate as terminate_offscreen_probe
         register_cleanup(FfprobeStreamValidator.terminate_all, "ffprobe_validator_terminate_all")
         register_cleanup(MpvStreamValidator.terminate_all, "mpv_validator_terminate_all")
+        register_cleanup(terminate_offscreen_probe, "offscreen_probe_terminate")
 
         self._theme_manager.register_window(self)
 
@@ -741,6 +743,18 @@ class IPTVPlayer(
     def _init_player(self):
 
         self.player_controller = MpvPlayerController(self.video_widget)
+        # 离屏探针的降级信号：播放会话期间探针只取元数据、并发降到串行，
+        # 不与播放器抢带宽（探针本身是另一个 vo=null 的 mpv 实例，不共用句柄）
+        try:
+            from services.probe_runtime import set_playback_state_provider
+            set_playback_state_provider(
+                lambda: bool(
+                    getattr(self.player_controller, 'is_playing', False)
+                    or getattr(self.player_controller, 'is_paused', False)
+                )
+            )
+        except Exception as e:
+            logger.debug(f"探针降级信号注册失败: {e}")
         if hasattr(self, '_audio_visual_widget') and self._audio_visual_widget:
             self.player_controller.audio_visual._widget = self._audio_visual_widget
 

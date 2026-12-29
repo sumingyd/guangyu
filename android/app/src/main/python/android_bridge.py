@@ -2057,13 +2057,13 @@ def get_epg_channels_json():
 # 扫描（URL 范围扫描）
 # -------------------------------------------------------------------
 
-def start_scan(base_url, timeout=10, threads=4, engine='requests', retry=False, append=False):
+def start_scan(base_url, timeout=10, threads=4, engine='probe', retry=False, append=False):
     """启动 URL 范围扫描（异步）。base_url 支持 [1-255] 范围表达式。
     命名变量同步：[1-255:n] 定义变量 n，{n} 引用（两处 n 同步变化）。
 
     Args:
-        engine: 扫描引擎 ('requests' / 'ffprobe' / 'mpv')。
-        standalone 模式下始终使用 requests（ffprobe/mpv 不可用）。
+        engine: 扫描引擎 ('probe' 默认，离屏探针；'requests'/'fast' 弱检查；
+                'ffprobe'/'mpv' 保留给桌面同构路径)。
         retry: 是否启用智能重试（失败 URL 用 2x 超时重试）
         append: 是否追加模式（不清空已有扫描结果，不覆盖已有频道）
     返回 {started} 或 {error}
@@ -2081,7 +2081,7 @@ def start_scan(base_url, timeout=10, threads=4, engine='requests', retry=False, 
             base_url=str(base_url),
             timeout=int(timeout),
             threads=int(threads),
-            engine=str(engine) if engine else 'requests',
+            engine=str(engine) if engine else 'probe',
             retry=bool(retry),
             append=bool(append),
         )

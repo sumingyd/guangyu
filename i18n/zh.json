@@ -1338,6 +1338,7 @@
   "scan_complete": "扫描完成",
   "scan_completed": "扫描完成",
   "scan_engine": "扫描引擎",
+  "scan_engine_probe": "离屏探针（真实分辨率/帧率/编码）",
   "scan_engine_ffprobe": "ffprobe (详细分析)",
   "scan_engine_mpv": "mpv (轻量高效)",
   "scan_engine_tooltip": "选择扫描和检测使用的核心引擎。mpv：轻量高效，资源占用低；ffprobe：分析更详细，兼容性更广",

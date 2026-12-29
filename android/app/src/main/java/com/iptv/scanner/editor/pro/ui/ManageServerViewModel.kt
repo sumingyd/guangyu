@@ -53,6 +53,7 @@ import com.iptv.scanner.editor.pro.data.SpeedConfig
 import com.iptv.scanner.editor.pro.player.PlayerCapabilities
 import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.player.ProgressHelper
+import com.iptv.scanner.editor.pro.player.probe.ProbeOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
@@ -892,7 +893,7 @@ internal fun AppViewModel.toggleScanPanel() {
 
 internal fun AppViewModel.startScan(
     baseUrl: String, timeout: Int = 10, threads: Int = 4,
-    engine: String = "requests", retry: Boolean = false, append: Boolean = false
+    engine: String = "probe", retry: Boolean = false, append: Boolean = false
 ) {
     if (baseUrl.isBlank()) {
         showOsd("扫描", "请输入基础 URL")
@@ -956,148 +957,77 @@ internal fun AppViewModel.loadScanResultsCache() {
     }
 }
 
-internal fun AppViewModel.measureHttpLatency(url: String): Int {
-    // FCC 会话诊断：HEAD 探测同样会向代理建一条连接，必须计入并发
-    com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.open("latency", url)
-    return try {
-        val start = System.currentTimeMillis()
-        val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-        connection.connectTimeout = 3000
-        connection.readTimeout = 3000
-        connection.requestMethod = "HEAD"
-        // 登记在跑连接：播放暂停时立刻 disconnect，让阻塞中的 connect 立即返回，
-        // 不会把这条 HEAD 会话带到恢复之后
-        ScanCancelRegistry.register(connection) { connection.disconnect() }
-        try {
-            connection.connect()
-            (System.currentTimeMillis() - start).toInt()
-        } finally {
-            ScanCancelRegistry.unregister(connection)
-            try { connection.disconnect() } catch (_: Exception) {}
-        }
-    } catch (e: Exception) {
-        try {
-            val start = System.currentTimeMillis()
-            val connection = java.net.URL(url).openConnection()
-            connection.connectTimeout = 3000
-            connection.readTimeout = 3000
-            ScanCancelRegistry.register(connection) {
-                (connection as? java.net.HttpURLConnection)?.disconnect()
-            }
-            try {
-                connection.getInputStream().use { it.read() }
-                (System.currentTimeMillis() - start).toInt()
-            } finally {
-                ScanCancelRegistry.unregister(connection)
-                try { (connection as? java.net.HttpURLConnection)?.disconnect() } catch (_: Exception) {}
-            }
-        } catch (e2: Exception) { -1 }
-    } finally {
-        com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.close("latency", url)
-    }
-}
-
+/**
+ * 媒体信息（分辨率/帧率/编码/码率/响应耗时）：改用离屏探针。
+ *
+ * 改造前每个频道要开三条连接：MMR 取帧（预览图那条）、MMR 读元数据、HEAD 测延迟。
+ * 现在一条探针连接一次拿全——建连耗时即响应耗时，不再单独发 HEAD；
+ * 同 URL 去重与并发上限由 [forEachProbed] 统一兜住，播放会话期间整体挂起。
+ */
 internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvChannel>) {
     thumbnailJob?.cancel()
     thumbnailJob = viewModelScope.launch {
+        val progressOwner = Any().also { thumbnailTaskOwner = it }
         _thumbnailGenProgress.value = Pair(0, channelsToFetch.size)
+        publishTaskProgress(progressOwner, "正在读取频道信息", 0, channelsToFetch.size)
+        val total = channelsToFetch.size
         var done = 0
         val scanOwner = Any()
-        PlaybackScanGate.setRemainingProvider(scanOwner) { channelsToFetch.size - done }
+        PlaybackScanGate.setRemainingProvider(scanOwner) { (total - done).coerceAtLeast(0) }
         try {
-        for (ch in channelsToFetch) {
-            if (!isActive) break
-            // 播放会话期间整体挂起（含起播阶段）：媒体信息与延迟探测共用这个循环，
-            // 一起停在这里，播放中不会新开任何 ?fcc= 连接；恢复后从剩余项继续。
-            if (PlaybackScanGate.isPaused()) {
-                PlaybackScanGate.awaitResume()
-                if (!isActive) break
-                TraceLog.event(
-                    "scan",
-                    "后台扫描恢复 remaining=${channelsToFetch.size - done} sid=${PlaybackScanGate.currentSessionId()}"
-                )
+            // 正在播放/正在起播的同一 URL 不另开连接：mpv 正在建 FCC 会话，再开一条会抢单播配额
+            val todo = channelsToFetch.filter { ch ->
+                ch.url.isNotEmpty() && ch.url != currentPlaybackUrl &&
+                    !_mediaInfoMap.value.containsKey(ch.url)
             }
-            // 正在播放/正在起播的同一 URL 不再单独拉流：MMR 会另开一条 HTTP（FCC）连接，
-            // 与 mpv 播放抢单播配额（现场代理日志出现同秒多条 Init complete）。
-            // 起播阶段（尚未 FILE_LOADED）同样要跳过，只看当前播放 URL。
-            if (ch.url == currentPlaybackUrl) {
-                done++
-                _thumbnailGenProgress.value = Pair(done, channelsToFetch.size)
-                continue
-            }
-            if (ch.url.isEmpty()) {
-                done++
-                _thumbnailGenProgress.value = Pair(done, channelsToFetch.size)
-                continue
-            }
-            // 测量网络延迟
-            if (!_liveLatencyMap.value.containsKey(ch.url) && !PlaybackScanGate.isPaused()) {
-                val lat = withContext(kotlinx.coroutines.Dispatchers.IO) { measureHttpLatency(ch.url) }
-                if (lat > 0) {
-                    _liveLatencyMap.value = _liveLatencyMap.value.toMutableMap().apply { put(ch.url, lat) }
-                }
-            }
-            if (_mediaInfoMap.value.containsKey(ch.url)) {
-                done++
-                _thumbnailGenProgress.value = Pair(done, channelsToFetch.size)
-                continue
-            }
-            try {
-                val mediaInfo = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    // 暂停竞态：建连前再查一次闸门，避免「暂停当秒又冒一条 mediainfo」
-                    if (PlaybackScanGate.isPaused()) return@withContext null
-                    val retriever = MediaMetadataRetriever()
-                    try {
-                        com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.open("mediainfo", ch.url)
-                        // 登记在跑连接：播放暂停时立刻掐断，不等这条自然结束
-                        ScanCancelRegistry.register(retriever) { retriever.release() }
-                        retriever.setDataSource(ch.url, HashMap<String, String>())
-                        val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-                        val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-                        val fps = if (android.os.Build.VERSION.SDK_INT >= 29) retriever.extractMetadata(30)?.toFloatOrNull() else null
-                        val br = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
-                        val mimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE) ?: ""
-                        if (done < 5) Log.i(AppViewModel.TAG, "mediaInfo: ${ch.name} w=$w h=$h fps=$fps br=$br mime=$mimeType")
-                        val parts = mutableListOf<String>()
-                        if (w > 0 && h > 0) {
-                            parts.add(when { w >= 3800 -> "4K"; w >= 1900 -> "1080P"; w >= 1200 -> "720P"; else -> "${h}P" })
+            done = total - todo.size
+            _thumbnailGenProgress.value = Pair(done, total)
+            publishTaskProgress(progressOwner, "正在读取频道信息", done, total)
+            forEachProbed(
+                items = todo,
+                urlOf = { it.url },
+                // 只要元数据：不建解码器、不取帧，成本远低于预览图那条
+                probe = { ch ->
+                    probeQuietly(ch.url, wantFrame = false, maxEdge = 0, source = "mediainfo")
+                },
+                handle = { ch, result ->
+                    if (result.connectMs > 0) {
+                        _liveLatencyMap.value = _liveLatencyMap.value.toMutableMap().apply {
+                            put(ch.url, result.connectMs.toInt())
                         }
-                        if (mimeType.isNotEmpty()) {
-                            val container = when {
-                                mimeType.contains("mp2ts") -> "TS"
-                                mimeType.contains("mp4") -> "MP4"
-                                mimeType.contains("matroska") -> "MKV"
-                                mimeType.contains("avi") -> "AVI"
-                                mimeType.contains("flv") -> "FLV"
-                                mimeType.contains("webm") -> "WEBM"
-                                else -> mimeType.substringAfter("/").take(4).uppercase()
-                            }
-                            if (container.isNotEmpty()) parts.add(container)
-                        }
-                        if (fps != null && fps > 0) parts.add("${fps.toInt()}FPS")
-                        if (br > 0) parts.add(formatBitrateCompact(br.toLong()))
-                        val proto = ch.url.substringBefore("://").lowercase()
-                        when (proto) { "http" -> parts.add("HTTP"); "https" -> parts.add("HTTPS"); "rtsp" -> parts.add("RTSP"); "udp" -> parts.add("UDP"); "rtp" -> parts.add("RTP") }
-                        parts.joinToString(" ")
-                    } catch (e: Exception) { "" } finally {
-                        ScanCancelRegistry.unregister(retriever)
-                        try { retriever.release() } catch (_: Exception) {}
-                        com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.close("mediainfo", ch.url)
                     }
-                } ?: ""
-                if (mediaInfo.isNotEmpty()) {
-                    _mediaInfoMap.value = _mediaInfoMap.value.toMutableMap().apply { put(ch.url, mediaInfo) }
-                }
-            } catch (e: Exception) {
-                Log.w(AppViewModel.TAG, "fetchMediaInfoForAll: error for ${ch.url}: ${e.message}")
-            }
-            done++
-            _thumbnailGenProgress.value = Pair(done, channelsToFetch.size)
-        }
-        _thumbnailGenProgress.value = null
-        Log.i(AppViewModel.TAG, "fetchMediaInfoForAll: done, $done/${channelsToFetch.size}")
+                    // 健康角标直接消费探针结论：可播放 / 超时 / 连不上 / 无媒体
+                    result.outcome.toChannelHealth()?.let { health ->
+                        if (_probeHealth.value[ch.url] != health) {
+                            _probeHealth.value = _probeHealth.value.toMutableMap().apply { put(ch.url, health) }
+                        }
+                    }
+                    val badges = result.mediaInfoBadges()
+                    if (badges.isNotEmpty()) {
+                        _mediaInfoMap.value = _mediaInfoMap.value.toMutableMap().apply {
+                            put(ch.url, badges)
+                        }
+                    } else if (result.outcome != ProbeOutcome.OK) {
+                        // 连不上 / 连上但无媒体：不进徽章缓存，退避由预览图那一轮统一记录
+                        TraceLog.event("mediainfo", "探测无元数据 outcome=${result.outcome}", ch.url)
+                    }
+                },
+                onProgress = { progress, _ ->
+                    done = total - todo.size + progress
+                    _thumbnailGenProgress.value = Pair(done, total)
+                    publishTaskProgress(progressOwner, "正在读取频道信息", done, total)
+                },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AppViewModel.TAG, "fetchMediaInfoForAll: 批次异常 ${e.message}")
         } finally {
             PlaybackScanGate.clearRemainingProvider(scanOwner)
+            _thumbnailGenProgress.value = null
+            finishTaskProgress(progressOwner)
+            if (thumbnailTaskOwner === progressOwner) thumbnailTaskOwner = null
+            Log.i(AppViewModel.TAG, "fetchMediaInfoForAll: done, $done/$total")
         }
     }
 }

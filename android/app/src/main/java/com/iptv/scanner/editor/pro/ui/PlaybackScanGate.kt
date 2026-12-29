@@ -1,6 +1,7 @@
 package com.iptv.scanner.editor.pro.ui
 
 import com.iptv.scanner.editor.pro.diagnostics.TraceLog
+import com.iptv.scanner.editor.pro.player.probe.ProbeRuntime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 
@@ -60,6 +61,8 @@ internal object PlaybackScanGate {
     fun pause(reason: String): Boolean {
         if (pausedState.value) return false
         pausedState.value = true
+        // 探针降级信号：播放期间只取元数据、不建解码器（不走闸门的零散调用也受这条约束）
+        ProbeRuntime.playbackActive = true
         sessionId++
         val remaining = try {
             remainingProvider?.invoke() ?: -1
@@ -83,6 +86,7 @@ internal object PlaybackScanGate {
     fun resume(reason: String): Boolean {
         if (!pausedState.value) return false
         pausedState.value = false
+        ProbeRuntime.playbackActive = false
         // 与 [pause] 配对；remaining 由扫描循环在真正继续时补一条带 sid 的记录，
         // 没有存活的扫描任务时这里就是唯一一条恢复记录。
         TraceLog.event("scan", "后台扫描恢复信号 reason=$reason sid=$sessionId")
@@ -100,8 +104,20 @@ internal object PlaybackScanGate {
         pausedState.first { !it }
     }
 
+    /**
+     * 需要在恢复时补一条带剩余数量的日志（与 pause 那条逐次对齐）时用这个重载。
+     * 未暂停时立即返回 false，不产生任何日志。
+     */
+    suspend fun awaitResume(remaining: Int): Boolean {
+        if (!pausedState.value) return false
+        awaitResume()
+        TraceLog.event("scan", "后台扫描恢复 remaining=$remaining sid=$sessionId")
+        return true
+    }
+
     /** 仅供单测：把状态复位成「运行中」 */
     internal fun resetForTest() {
         pausedState.value = false
+        ProbeRuntime.playbackActive = false
     }
 }

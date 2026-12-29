@@ -37,6 +37,8 @@ import com.iptv.scanner.editor.pro.data.ChannelPlayerSettings
 import com.iptv.scanner.editor.pro.data.ScanResult
 import com.iptv.scanner.editor.pro.data.ScanStatus
 import com.iptv.scanner.editor.pro.data.SubtitleItem
+import com.iptv.scanner.editor.pro.data.ThumbnailMemoryCache
+import com.iptv.scanner.editor.pro.data.ThumbnailStore
 import com.iptv.scanner.editor.pro.data.UserPrefs
 import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import com.iptv.scanner.editor.pro.mpv.MpvController
@@ -53,6 +55,7 @@ import com.iptv.scanner.editor.pro.data.SpeedConfig
 import com.iptv.scanner.editor.pro.player.PlayerCapabilities
 import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.player.ProgressHelper
+import com.iptv.scanner.editor.pro.player.probe.StreamProbeResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -1164,41 +1167,52 @@ internal fun AppViewModel.preloadEpgForChannels(missingIdxs: List<Int>) {
     if (uncachedIdxs.isEmpty()) return
     Log.i(AppViewModel.TAG, "preloadEpgForChannels: ${uncachedIdxs.size} channels need EPG preload")
     viewModelScope.launch {
-        // 分批并发，每批 5 个；批次内全部完成后再自增一次版本号，
-        // 避免每条成功都触发列表重组。
-        uncachedIdxs.chunked(5).forEach { batch ->
-            val loadedAny = kotlinx.coroutines.coroutineScope {
-                batch.map { idx ->
-                    async {
-                        val channel = channels.getOrNull(idx) ?: return@async false
-                        // 与 fetchEpgForChannel/fetchEpgForCurrent 一致：去掉画质后缀再匹配，
-                        // 否则 "XXX-4K" 这类频道名匹配不到/错配到其他频道，
-                        // 导致频道列表下方"当前节目名"与底栏节目名显示错乱
-                        val baseName = channel.name
-                            .removeSuffix("-4K").removeSuffix("-HDR").removeSuffix("-8K")
-                            .removeSuffix(" 4K").removeSuffix(" HDR").removeSuffix(" 8K")
-                        try {
-                            val epgList = repository.getEpg(
-                                channelName = baseName,
-                                tvgId = channel.tvgId,
-                                tvgName = channel.tvgName,
-                                commaName = channel.name
-                            ).getOrNull() ?: return@async false
-                            epgMetaCache[idx] = EpgMatchMeta.from(epgList)
-                            val programs = epgList.programmes
-                            if (programs.isNotEmpty()) {
-                                epgCache[idx] = programs
-                                Log.d(AppViewModel.TAG, "preloadEpg: ${programs.size} programs for ${channel.name}")
-                                true
-                            } else false
-                        } catch (_: Throwable) {
-                            false
+        // 底部进度条：「正在加载节目单数据 3/7」——多频道逐批拉取时用户能知道还要等多久
+        val progressOwner = Any()
+        var loaded = 0
+        val total = uncachedIdxs.size
+        publishTaskProgress(progressOwner, "正在加载节目单数据", 0, total)
+        try {
+            // 分批并发，每批 5 个；批次内全部完成后再自增一次版本号，
+            // 避免每条成功都触发列表重组。
+            uncachedIdxs.chunked(5).forEach { batch ->
+                val loadedAny = kotlinx.coroutines.coroutineScope {
+                    batch.map { idx ->
+                        async {
+                            val channel = channels.getOrNull(idx) ?: return@async false
+                            // 与 fetchEpgForChannel/fetchEpgForCurrent 一致：去掉画质后缀再匹配，
+                            // 否则 "XXX-4K" 这类频道名匹配不到/错配到其他频道，
+                            // 导致频道列表下方"当前节目名"与底栏节目名显示错乱
+                            val baseName = channel.name
+                                .removeSuffix("-4K").removeSuffix("-HDR").removeSuffix("-8K")
+                                .removeSuffix(" 4K").removeSuffix(" HDR").removeSuffix(" 8K")
+                            try {
+                                val epgList = repository.getEpg(
+                                    channelName = baseName,
+                                    tvgId = channel.tvgId,
+                                    tvgName = channel.tvgName,
+                                    commaName = channel.name
+                                ).getOrNull() ?: return@async false
+                                epgMetaCache[idx] = EpgMatchMeta.from(epgList)
+                                val programs = epgList.programmes
+                                if (programs.isNotEmpty()) {
+                                    epgCache[idx] = programs
+                                    Log.d(AppViewModel.TAG, "preloadEpg: ${programs.size} programs for ${channel.name}")
+                                    true
+                                } else false
+                            } catch (_: Throwable) {
+                                false
+                            }
                         }
-                    }
-                }.awaitAll()
+                    }.awaitAll()
+                }
+                if (loadedAny.any { it }) _epgCacheVersion.value++
+                loaded += batch.size
+                publishTaskProgress(progressOwner, "正在加载节目单数据", loaded, total)
+                kotlinx.coroutines.delay(200)
             }
-            if (loadedAny.any { it }) _epgCacheVersion.value++
-            kotlinx.coroutines.delay(200)
+        } finally {
+            finishTaskProgress(progressOwner)
         }
     }
 }
@@ -1517,146 +1531,180 @@ private fun AppViewModel.startThumbnailGeneration(
         captureChannelThumbnail()
     }
 
-    // 用 MediaMetadataRetriever 在后台逐个生成缩略图
+    // 后台预览图生成：改用离屏探针（一条连接同时拿首帧 + 元数据），WebP 落盘 + index 索引
     thumbnailJob?.cancel()
     thumbnailJob = viewModelScope.launch {
-        _thumbnailGenProgress.value = Pair(0, missing.size)
         val app = getApplication<Application>()
-        val thumbDir = java.io.File(app.cacheDir, "thumbnails")
-        thumbDir.mkdirs()
-        var done = 0
+        val dir = ThumbnailStore.dir(app)
+        // 只读 index.tsv：不 listFiles、不逐个 stat
+        val index = withContext(Dispatchers.IO) {
+            dir.mkdirs()
+            ThumbnailStore.load(dir)
+        }
+        // index 里已经可用的图先回填，避免重复探测（上次启动留下的）
+        val cached = index.entries
+            .filter { it.value.isOk }
+            .associate { (url, entry) ->
+                url to ThumbnailStore.fileFor(dir, entry.md5, entry.rev).absolutePath
+            }
+        if (cached.isNotEmpty()) {
+            _thumbnailPaths.value = _thumbnailPaths.value + cached
+        }
+        val now = System.currentTimeMillis()
+        // 退避期内的失败条目本次不再探测（死链不反复重扫），但仍计入进度
+        val skipped = missing.count { !ThumbnailStore.shouldProbe(index[it.url], now) }
+        var done = skipped
+        _thumbnailGenProgress.value = Pair(done, missing.size)
+        // 底部进度条：预览图批量生成可能跑几十秒，OSD 在竖屏不渲染，只能用底部条反馈
+        val progressOwner = Any().also { thumbnailTaskOwner = it }
+        var taskFailed = false
+        publishTaskProgress(progressOwner, "正在获取预览图", done, missing.size)
         // 暂停日志里的 remaining 由这里提供，便于与恢复时的 remaining 逐次对齐
         val scanOwner = Any()
-        PlaybackScanGate.setRemainingProvider(scanOwner) { missing.size - done }
+        PlaybackScanGate.setRemainingProvider(scanOwner) { (missing.size - done).coerceAtLeast(0) }
         try {
-        for (ch in missing) {
-            if (!isActive) break
-            // 播放会话期间整体挂起（含起播阶段）：只是挂起协程，不阻塞线程；
-            // done 计数与已完成缓存都保留，恢复后从剩余项继续，串行/限速不变。
-            if (PlaybackScanGate.isPaused()) {
-                PlaybackScanGate.awaitResume()
-                if (!isActive) break
-                TraceLog.event(
-                    "scan",
-                    "后台扫描恢复 remaining=${missing.size - done} sid=${PlaybackScanGate.currentSessionId()}"
-                )
+            val todo = missing.filter { ch ->
+                // 正在播放/起播的频道不另开连接：mpv 正在建 FCC 会话，再开一条会抢单播配额；
+                // 这一路的预览图由 captureChannelThumbnail（播放器抓帧）负责。
+                ch.url != currentPlaybackUrl && ThumbnailStore.shouldProbe(index[ch.url], now)
             }
-            // 当前正在播放/正在起播的频道用 mpv 截图（captureChannelThumbnail），不再用 MMR 另开连接。
-            // 起播阶段（尚未 FILE_LOADED）也必须跳过：此时 mpv 正在建立 FCC 连接，
-            // 再开一条同 ?fcc= 连接会抢单播配额（现场代理日志同秒多条 Init complete），
-            // 表现是起播更慢甚至画面定格。
-            if (ch.url == currentPlaybackUrl) {
-                done++
-                _thumbnailGenProgress.value = Pair(done, missing.size)
-                continue
-            }
-            try {
-                // 测量网络延迟
-                if (!_liveLatencyMap.value.containsKey(ch.url)) {
-                    val lat = withContext(kotlinx.coroutines.Dispatchers.IO) { measureHttpLatency(ch.url) }
-                    if (lat > 0) {
-                        _liveLatencyMap.value = _liveLatencyMap.value.toMutableMap().apply { put(ch.url, lat) }
+            forEachProbed(
+                items = todo,
+                urlOf = { it.url },
+                probe = { ch ->
+                    probeQuietly(
+                        url = ch.url,
+                        wantFrame = true,
+                        maxEdge = ThumbnailStore.MAX_EDGE,
+                        source = "thumb",
+                    )
+                },
+                handle = { ch, result -> applyProbeResult(app, dir, index, ch, result) },
+                onProgress = { progress, _ ->
+                    done = skipped + progress
+                    _thumbnailGenProgress.value = Pair(done, missing.size)
+                    publishTaskProgress(progressOwner, "正在获取预览图", done, missing.size)
+                    // 每 10 条落一次索引：进程被杀也不会丢掉已生成的图（写盘在 IO 线程）
+                    if (progress % 10 == 0) {
+                        withContext(Dispatchers.IO) { ThumbnailStore.save(dir, index) }
                     }
-                }
-                val bitmap = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    // 暂停竞态：建连前再查一次闸门。pause() 的 abort 只掐「已登记」的连接，
-                    // 若本项恰好在这一刻开始，就会漏开一条（现场暂停当秒仍冒 mediainfo）
-                    if (PlaybackScanGate.isPaused()) return@withContext null
-                    val retriever = MediaMetadataRetriever()
-                    try {
-                        com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.open("thumb", ch.url)
-                        // 登记在跑连接：播放暂停时要立刻掐断，而不是等这条自然结束
-                        ScanCancelRegistry.register(retriever) { retriever.release() }
-                        retriever.setDataSource(ch.url, HashMap<String, String>())
-                        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    } catch (e: Exception) {
-                        Log.w(AppViewModel.TAG, "generateMissingThumbnails: failed for ${ch.name}: ${e.message}")
-                        null
-                    } finally {
-                        ScanCancelRegistry.unregister(retriever)
-                        try { retriever.release() } catch (_: Exception) {}
-                        com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace.close("thumb", ch.url)
-                    }
-                }
-                if (bitmap != null) {
-                    val thumbFile = java.io.File(thumbDir, "${ch.url.hashCode()}.png")
-                    // PNG 编码 + 落盘是 CPU/磁盘操作，不能放在 Main（本协程跑在 viewModelScope）
-                    withContext(Dispatchers.IO) {
-                        java.io.FileOutputStream(thumbFile).use { fos ->
-                            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 80, fos)
-                        }
-                    }
-                    bitmap.recycle()
-                    _thumbnailPaths.value = _thumbnailPaths.value.toMutableMap().apply {
-                        put(ch.url, thumbFile.absolutePath)
-                    }
-                }
-                // 抓帧被暂停掐断后不要再马上开第二条连接拿媒体信息：
-                // 先回到闸门挂起，等播放结束再继续这一项
-                if (PlaybackScanGate.isPaused()) {
-                    PlaybackScanGate.awaitResume()
-                    if (!isActive) break
-                }
-                // 获取媒体信息
-                val mediaInfo = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    if (PlaybackScanGate.isPaused()) return@withContext null
-                    val retriever = MediaMetadataRetriever()
-                    try {
-                        ScanCancelRegistry.register(retriever) { retriever.release() }
-                        retriever.setDataSource(ch.url, HashMap<String, String>())
-                        val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-                        val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-                        val fps = if (android.os.Build.VERSION.SDK_INT >= 29) retriever.extractMetadata(30)?.toFloatOrNull() else null
-                        val br = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
-                        val mimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE) ?: ""
-                        val parts = mutableListOf<String>()
-                        // 分辨率
-                        if (w > 0 && h > 0) {
-                            parts.add(when { w >= 3800 -> "4K"; w >= 1900 -> "1080P"; w >= 1200 -> "720P"; else -> "${h}P" })
-                        }
-                        // 容器格式
-                        if (mimeType.isNotEmpty()) {
-                            val container = when {
-                                mimeType.contains("mp2ts") -> "TS"
-                                mimeType.contains("mp4") -> "MP4"
-                                mimeType.contains("matroska") -> "MKV"
-                                mimeType.contains("avi") -> "AVI"
-                                mimeType.contains("flv") -> "FLV"
-                                mimeType.contains("webm") -> "WEBM"
-                                else -> ""
-                            }
-                            if (container.isNotEmpty()) parts.add(container)
-                        }
-                        // 帧率
-                        if (fps != null && fps > 0) parts.add("${fps.toInt()}FPS")
-                        // 码率（与播放页徽章同一套紧凑写法：5.0M / 640K）
-                        if (br > 0) parts.add(formatBitrateCompact(br.toLong()))
-                        // 协议
-                        val proto = ch.url.substringBefore("://").lowercase()
-                        when (proto) { "http" -> parts.add("HTTP"); "https" -> parts.add("HTTPS"); "rtsp" -> parts.add("RTSP"); "udp" -> parts.add("UDP"); "rtp" -> parts.add("RTP") }
-                        parts.joinToString(" ")
-                    } catch (e: Exception) { "" } finally {
-                        ScanCancelRegistry.unregister(retriever)
-                        try { retriever.release() } catch (_: Exception) {}
-                    }
-                } ?: ""
-                if (mediaInfo.isNotEmpty()) {
-                    _mediaInfoMap.value = _mediaInfoMap.value.toMutableMap().apply {
-                        put(ch.url, mediaInfo)
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(AppViewModel.TAG, "generateMissingThumbnails: error for ${ch.url}: ${e.message}")
-            }
-            done++
-            _thumbnailGenProgress.value = Pair(done, missing.size)
-        }
-        _thumbnailGenProgress.value = null
-        Log.i(AppViewModel.TAG, "generateMissingThumbnails: batch done, $done/${missing.size}")
+                },
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AppViewModel.TAG, "generateMissingThumbnails: 批次异常 ${e.message}")
+            taskFailed = true
         } finally {
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                ThumbnailStore.save(dir, index)
+            }
             PlaybackScanGate.clearRemainingProvider(scanOwner)
+            _thumbnailEpoch.value = _thumbnailEpoch.value + 1
+            _thumbnailGenProgress.value = null
+            // 失败时保留带「重试」的底部条；成功（或只被取消）直接收起
+            if (taskFailed) {
+                publishTaskProgress(
+                    progressOwner,
+                    "预览图获取失败",
+                    done,
+                    missing.size,
+                    failed = true,
+                    retry = TaskRetry.THUMBNAIL,
+                )
+            } else {
+                finishTaskProgress(progressOwner)
+            }
+            if (thumbnailTaskOwner === progressOwner) thumbnailTaskOwner = null
+            Log.i(AppViewModel.TAG, "generateMissingThumbnails: batch done, $done/${missing.size}")
         }
     }
+}
+
+/**
+ * 把一次探针的结果落到三处状态：延迟、媒体徽章、预览图文件。
+ *
+ * WebP 编码与位图处理全部在 IO 线程：480 长边的 WebP 编码在主线程要几十毫秒，
+ * 一屏十几张就会掉帧。
+ */
+private suspend fun AppViewModel.applyProbeResult(
+    app: Application,
+    dir: java.io.File,
+    index: MutableMap<String, ThumbnailStore.Entry>,
+    ch: IptvChannel,
+    result: StreamProbeResult,
+) {
+    val url = ch.url
+    if (result.connectMs > 0) {
+        _liveLatencyMap.value = _liveLatencyMap.value.toMutableMap().apply {
+            put(url, result.connectMs.toInt())
+        }
+    }
+    result.outcome.toChannelHealth()?.let { health ->
+        if (_probeHealth.value[url] != health) {
+            _probeHealth.value = _probeHealth.value.toMutableMap().apply { put(url, health) }
+        }
+    }
+    val badges = result.mediaInfoBadges()
+    if (badges.isNotEmpty() && _mediaInfoMap.value[url] != badges) {
+        _mediaInfoMap.value = _mediaInfoMap.value.toMutableMap().apply { put(url, badges) }
+    }
+    val previous = index[url]
+    val frame = result.frame
+    if (result.ok && frame != null) {
+        val md5 = ThumbnailStore.md5(url)
+        val rev = System.currentTimeMillis()
+        val file = ThumbnailStore.fileFor(dir, md5, rev)
+        val written = withContext(Dispatchers.IO) { ThumbnailStore.writeWebp(file, frame) }
+        frame.recycle()
+        if (written) {
+            index[url] = ThumbnailStore.Entry(
+                md5 = md5,
+                rev = rev,
+                width = result.width,
+                height = result.height,
+                outcome = ThumbnailStore.OUTCOME_OK,
+            )
+            // 同一 URL 的新图换了文件名：旧文件删掉，不留孤儿
+            if (previous != null && (previous.md5 != md5 || previous.rev != rev)) {
+                withContext(Dispatchers.IO) {
+                    ThumbnailStore.fileFor(dir, previous.md5, previous.rev).delete()
+                }
+            }
+            _thumbnailPaths.value = _thumbnailPaths.value.toMutableMap().apply {
+                put(url, file.absolutePath)
+            }
+            TraceLog.event(
+                "thumb",
+                "预览图生成 ${result.width}x${result.height} $badges " +
+                    "connect=${result.connectMs}ms frame=${result.firstFrameMs}ms",
+                url
+            )
+        } else {
+            markThumbFailure(index, url, previous, "io_error")
+        }
+    } else {
+        // 区分连不上 / 连上但无媒体 / 有媒体但解不出帧：三种都会退避，但状态文案不同
+        markThumbFailure(index, url, previous, result.outcome.name.lowercase())
+    }
+}
+
+private fun markThumbFailure(
+    index: MutableMap<String, ThumbnailStore.Entry>,
+    url: String,
+    previous: ThumbnailStore.Entry?,
+    outcome: String,
+) {
+    val attempts = (previous?.attempts ?: 0) + 1
+    index[url] = ThumbnailStore.Entry(
+        md5 = previous?.md5 ?: ThumbnailStore.md5(url),
+        rev = previous?.rev ?: 0L,
+        width = previous?.width ?: 0,
+        height = previous?.height ?: 0,
+        outcome = outcome,
+        attempts = attempts,
+        nextAt = System.currentTimeMillis() + ThumbnailStore.backoffMs(attempts),
+    )
 }
 
 
@@ -1877,26 +1925,20 @@ internal fun AppViewModel.loadThumbnailPaths() {
     if (urls.isEmpty()) return
     viewModelScope.launch {
         try {
-            // 本地缩略图扫描是磁盘 I/O + O(文件数×频道数) 匹配：放到 IO 线程，
-            // 避免打开频道列表时在主线程 listFiles/逐文件 stat。
+            val app = getApplication<Application>()
+            val dir = ThumbnailStore.dir(app)
+            // 只读 index.tsv：不再 listFiles + 逐文件 stat（几千频道会卡住打开列表）
             val localPaths = withContext(Dispatchers.IO) {
-                val app = getApplication<Application>()
-                val thumbDir = java.io.File(app.cacheDir, "thumbnails")
+                val index = ThumbnailStore.load(dir)
                 val local = mutableMapOf<String, String>()
-                if (thumbDir.exists()) {
-                    // 文件名是 url.hashCode().png：先建映射，避免双重循环
-                    val byHash = urls.associateBy { it.hashCode().toString() }
-                    thumbDir.listFiles()?.forEach { file ->
-                        if (file.isFile && file.name.endsWith(".png")) {
-                            byHash[file.nameWithoutExtension]?.let { url ->
-                                local[url] = file.absolutePath
-                            }
-                        }
-                    }
+                for (url in urls) {
+                    val entry = index[url] ?: continue
+                    if (!entry.isOk) continue
+                    local[url] = ThumbnailStore.fileFor(dir, entry.md5, entry.rev).absolutePath
                 }
                 local
             }
-            // 再从服务器加载
+            // 再从服务器加载（播放器抓帧上传的那一份，优先级高于本地扫描）
             val result = repository.getThumbnailPaths(urls)
             result.onSuccess { serverPaths ->
                 _thumbnailPaths.value = localPaths.apply { putAll(serverPaths) }
@@ -1937,18 +1979,20 @@ internal fun AppViewModel.clearAllThumbnails() {
 internal fun AppViewModel.refreshMissingThumbnails() {
     val channels = _channels.value
     viewModelScope.launch {
-        // 清除本地缓存的缩略图文件（磁盘 I/O，放 IO 线程）
+        // 清除本地缓存的缩略图文件与索引（磁盘 I/O，放 IO 线程）
         withContext(Dispatchers.IO) {
             val app = getApplication<Application>()
-            val thumbDir = java.io.File(app.cacheDir, "thumbnails")
+            val thumbDir = ThumbnailStore.dir(app)
             if (thumbDir.exists()) {
                 thumbDir.listFiles()?.forEach { it.delete() }
             }
         }
+        ThumbnailMemoryCache.clear()
         _thumbnailPaths.value = emptyMap()
         // 清除媒体信息和延迟缓存，强制重新获取
         _mediaInfoMap.value = emptyMap()
         _liveLatencyMap.value = emptyMap()
+        _probeHealth.value = emptyMap()
         delay(300)
         generateMissingThumbnails(channels)
     }
@@ -1960,6 +2004,77 @@ internal fun AppViewModel.setThumbnailEnabled(enabled: Boolean) {
     if (!enabled) {
         thumbnailJob?.cancel()
         _thumbnailGenProgress.value = null
+        thumbnailTaskOwner?.let { finishTaskProgress(it) }
+        thumbnailTaskOwner = null
+    }
+}
+
+
+/**
+ * 刷新指定频道的预览图（长按菜单/批量操作）。
+ *
+ * 与 [refreshMissingThumbnails] 的区别：只作废这些频道的索引条目与图片文件，
+ * 然后按整批重新探测。整表清空会让整页宫格同时重新解码，而这里只影响选中的几张。
+ */
+internal fun AppViewModel.refreshChannelThumbnails(targets: List<IptvChannel>) {
+    val distinct = targets.distinctBy { it.url }.filter { it.url.isNotEmpty() }
+    if (distinct.isEmpty()) return
+    val urls = distinct.map { it.url }.toSet()
+    // 关掉预览图开关时后台任务会被 cancel，这里显式打开，否则「刷新」看起来没反应
+    _thumbnailEnabled.value = true
+    viewModelScope.launch {
+        withContext(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val dir = ThumbnailStore.dir(app)
+            val index = ThumbnailStore.load(dir)
+            urls.forEach { url ->
+                index.remove(url)?.let { entry ->
+                    ThumbnailStore.fileFor(dir, entry.md5, entry.rev).delete()
+                }
+            }
+            ThumbnailStore.save(dir, index)
+        }
+        // 路径表里去掉旧图，列表立刻回到「无预览」占位，等待新图回填
+        _thumbnailPaths.value = _thumbnailPaths.value - urls
+        // 新图写盘会换 rev（文件名变化），Coil 缓存键自然失效，不需要清整表内存缓存
+        startThumbnailGeneration(distinct, distinct)
+    }
+}
+
+
+/**
+ * 批量收藏 / 取消收藏（与 [toggleFavoriteChannel] 同一真源：先写 Python，成功后更新本地缓存）。
+ */
+internal fun AppViewModel.setFavoriteBulk(indices: Collection<Int>, favorite: Boolean) {
+    val targets = indices.distinct().mapNotNull { idx ->
+        _channels.value.getOrNull(idx)?.let { idx to it }
+    }
+    if (targets.isEmpty()) return
+    viewModelScope.launch {
+        val ok = withContext(Dispatchers.IO) {
+            if (!ensureFavoritesMigrated()) return@withContext false
+            var allOk = true
+            targets.forEach { (_, channel) ->
+                val written = repository.setFavoriteSync(
+                    channel.url, favorite, channel.name, channel.logo, channel.group, channel.tvgId
+                )
+                if (!written) allOk = false
+            }
+            allOk
+        }
+        if (!ok) {
+            showOsd("操作失败", "本地保存失败，请重试")
+            return@launch
+        }
+        favoritesWriteGeneration++
+        val next = _favorites.value.toMutableSet()
+        targets.forEach { (idx, channel) ->
+            userPrefs.setFavoriteUrl(channel.url, favorite)
+            userPrefs.setFavorite(idx, favorite)
+            if (favorite) next.add(idx) else next.remove(idx)
+        }
+        _favorites.value = next
+        showOsd(if (favorite) "已收藏 ${targets.size} 个频道" else "已取消收藏 ${targets.size} 个频道")
     }
 }
 

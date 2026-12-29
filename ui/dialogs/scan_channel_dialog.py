@@ -112,19 +112,37 @@ class ScanChannelDialog(
         self._setup_shortcuts()
 
     def _get_validator_class(self):
-        """根据配置获取验证器类"""
+        """根据配置获取验证器类（与 scanner_service 同一套引擎选择）"""
         engine = 'ffprobe'
         try:
             settings = self.config.load_scan_engine_settings()
             engine = settings.get('engine', 'ffprobe')
         except Exception as e:
             logger.debug(f"_get_validator_class: {e}")
+        if engine == 'probe':
+            try:
+                from services.android_probe_service import (
+                    AndroidProbeValidator, probe_available,
+                )
+                if probe_available():
+                    return AndroidProbeValidator
+            except Exception as e:
+                logger.debug(f"_get_validator_class: {e}")
+            try:
+                from services.mpv_probe_service import MpvProbeValidator, is_available
+                if is_available():
+                    return MpvProbeValidator
+            except Exception as e:
+                logger.debug(f"_get_validator_class: {e}")
+            engine = 'ffprobe'
         if engine == 'ffprobe':
             from services.ffprobe_validator_service import FfprobeStreamValidator
             return FfprobeStreamValidator
-        else:
-            from services.mpv_validator_service import MpvStreamValidator
-            return MpvStreamValidator
+        if engine == 'fast':
+            from services.fast_probe_service import FastProbeValidator
+            return FastProbeValidator
+        from services.mpv_validator_service import MpvStreamValidator
+        return MpvStreamValidator
 
     def done(self, result):
         if hasattr(self, 'scanner') and self.scanner is not None:

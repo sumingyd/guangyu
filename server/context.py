@@ -18,6 +18,7 @@ from core.subscription_manager import normalize_epg_url
 from services.stream_protocols import is_validatable_stream_url
 from services.m3u_parser import load_m3u_from_url_data, parse_m3u_content, extract_tvg_url_from_header
 from services.channel_dedup_service import normalize_stream_url
+from services.probe_contract import channel_patch
 from utils.general_utils import redact_url
 
 logger = logging.getLogger('server.context')
@@ -106,18 +107,18 @@ class StandaloneScanner:
 
     def start_range_scan(
         self, base_url: str, timeout: int = 10, threads: int = 4,
-        engine: str = 'requests', retry: bool = False, append: bool = False
+        engine: str = 'probe', retry: bool = False, append: bool = False
     ) -> bool:
         """开始 URL 范围扫描（PC 端"扫描整理"功能）
 
         解析方括号范围表达式（如 rtp://239.1.1.[1-255]:5002），
         命名变量同步：[1-255:n] 定义变量 n，{n} 引用（两处 n 同步变化）。
-        对每个 URL 做可达性检查（HTTP/HTTPS 用 requests HEAD），
-        将有效 URL 添加为频道。rtp/udp/rtsp 等非 HTTP 协议直接添加不验证。
+        对每个 URL 跑一次离屏探针（安卓 StreamProbe / 桌面 libmpv），
+        拿真实分辨率/帧率/编码/码率与失败类型，不再靠 HEAD 建连试探。
+        将可播的 URL 添加为频道。
 
         Args:
-            engine: 扫描引擎 ('requests' / 'ffprobe' / 'mpv')。
-                    standalone 模式下始终使用 requests（ffprobe/mpv 不可用）。
+            engine: 扫描引擎 ('probe' 默认 / 'requests' / 'ffprobe' / 'mpv')
             retry: 是否启用智能重试（失败 URL 用 2x 超时重试）
             append: 是否追加模式（不清空已有扫描结果，不覆盖已有频道）
         """
@@ -138,11 +139,39 @@ class StandaloneScanner:
     def _make_probe(self, engine: str, timeout: int, threads: int):
         """按引擎返回单 URL 探测函数。
 
+        - probe：离屏探针（安卓 StreamProbe / 桌面 libmpv 独立实例），一条连接拿
+          真实分辨率/帧率/编码/码率/耗时，判定走 services/probe_contract.py
         - requests/fast：HTTP 状态码 + 内容嗅探（弱检查）
         - mpv：使用包里已有的 libmpv 真实拉流（并发压到 2–4）
         - ffprobe：独立模式通常没有 ffprobe，自动回退到快速探测
         """
         engine = (engine or 'requests').lower()
+        if engine == 'probe':
+            # 探针一次只跑几条真实媒体连接（硬上限见 probe_runtime）
+            threads = max(1, min(threads, 4))
+            try:
+                from services.android_probe_service import (
+                    AndroidProbeValidator, probe_available,
+                )
+                if probe_available():
+                    AndroidProbeValidator.set_max_concurrent(threads)
+                    AndroidProbeValidator.reset_terminating()
+                    validator = AndroidProbeValidator()
+                    return lambda u: validator.validate_stream(u, timeout=timeout)
+            except Exception as exc:
+                logger.debug(f"安卓离屏探针不可用: {exc}")
+            try:
+                from services.mpv_probe_service import (
+                    MpvProbeValidator, is_available,
+                )
+                if is_available():
+                    MpvProbeValidator.set_max_concurrent(threads)
+                    MpvProbeValidator.reset_terminating()
+                    validator = MpvProbeValidator()
+                    return lambda u: validator.validate_stream(u, timeout=timeout)
+            except Exception as exc:
+                logger.warning(f"桌面离屏探针不可用: {exc}")
+            logger.info("离屏探针不可用，回退快速探测")
         if engine == 'mpv':
             # libmpv 句柄较重，并发压到 2–4，避免创建失败与长时间排队
             threads = max(2, min(threads, 4))
@@ -172,7 +201,7 @@ class StandaloneScanner:
 
     def _range_scan_worker(
         self, base_url: str, timeout: int, threads: int,
-        engine='requests', retry=False, append=False
+        engine='probe', retry=False, append=False
     ):
         """URL 范围扫描工作线程"""
         try:
@@ -207,9 +236,9 @@ class StandaloneScanner:
             valid_count = 0
             suspected_count = 0
             invalid_count = 0
-            if (engine or '').lower() == 'mpv':
-                # 与 _make_probe 的信号量保持一致，避免大量线程空等 30 秒
-                threads = max(2, min(threads, 4))
+            if (engine or '').lower() in ('mpv', 'probe'):
+                # 与 _make_probe 的信号量保持一致，避免大量线程空等
+                threads = max(1, min(threads, 4))
             probe = self._make_probe(engine, timeout, threads)
 
             def _check_one(u: str):
@@ -251,6 +280,10 @@ class StandaloneScanner:
                             'latency': result.get('latency', 0),
                             'group': '扫描结果',
                         }
+                        # 探针拿到的媒体字段一并进结果列表（分辨率/帧率/编码/码率/音频）
+                        result_item.update(channel_patch(result))
+                        result_item['media_summary'] = result.get('media_summary') or ''
+                        result_item['failure_type'] = result.get('error_type') or ''
                         scan_results.append(result_item)
                         if ch:
                             found_channels.append(ch)
@@ -424,6 +457,19 @@ class StandaloneScanner:
         engine = (engine or 'auto').lower()
         if engine != 'auto':
             return engine
+        # 离屏探针优先：一次探针就能给出真实分辨率/帧率/编码，且不占播放器
+        try:
+            from services.android_probe_service import probe_available
+            if probe_available():
+                return 'probe'
+        except Exception:
+            pass
+        try:
+            from services.mpv_probe_service import is_available as _probe_available
+            if _probe_available():
+                return 'probe'
+        except Exception:
+            pass
         try:
             from services.mpv_validator_service import _is_mpv_available
             if _is_mpv_available():
@@ -503,11 +549,9 @@ class StandaloneScanner:
                                 ch['valid'] = tier == VALID
                                 ch['status'] = result.get('status') or STATUS_TEXT[tier]
                                 if tier == VALID:
-                                    if result.get('latency') is not None:
-                                        ch['latency'] = result['latency']
-                                    for key in ('resolution', 'codec', 'bitrate'):
-                                        if result.get(key):
-                                            ch[key] = result[key]
+                                    # 探针字段按共用清单写回：分辨率/帧率/编码/码率/音频参数
+                                    for key, value in channel_patch(result).items():
+                                        ch[key] = value
                                 break
                         if tier == VALID:
                             valid_count += 1

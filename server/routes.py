@@ -1773,7 +1773,9 @@ async def handle_scan_range(request):
     body: {url, timeout?, threads?, engine?, retry?, append?}
     url 支持 [1-255] / [1,5,10] / [1-10,20-30] 等方括号范围表达式
     命名变量同步：[1-255:n] 定义变量 n，{n} 引用（两处 n 同步变化）
-    engine: 扫描引擎 ('requests'/'ffprobe'/'mpv')，standalone 模式下始终使用 requests
+    engine: 扫描引擎 ('probe'/'requests'/'ffprobe'/'mpv')，
+            probe 为离屏探针（安卓 StreamProbe / 桌面 libmpv，真实元数据），
+            不可用时自动回退快速探测
     retry: 是否启用智能重试
     append: 是否追加模式
     """
@@ -1799,7 +1801,7 @@ async def handle_scan_range(request):
     threads = int(data.get('threads', 4) or 4)
     timeout = max(1, min(timeout, 60))
     threads = max(1, min(threads, 64))
-    engine = data.get('engine', 'requests') or 'requests'
+    engine = data.get('engine', 'probe') or 'probe'
     retry = bool(data.get('retry', False))
     append = bool(data.get('append', False))
     if scanner.start_range_scan(base_url, timeout, threads, engine, retry, append):
@@ -1824,7 +1826,8 @@ async def handle_scan_validate(request):
     """验证所有频道的 URL 可达性
 
     body: {timeout?, threads?, engine?}
-    engine: 'auto'（默认，libmpv 可用时真实拉流）/ 'mpv' / 'fast'
+    engine: 'auto'（默认：有离屏探针就用探针——安卓 StreamProbe / 桌面 libmpv，
+            其次 libmpv 校验器、最后快速探测）/ 'probe' / 'mpv' / 'fast'
     更新频道的 valid/validity/status 字段并持久化。
     """
     ctx = get_context()
@@ -1845,7 +1848,7 @@ async def handle_scan_validate(request):
     timeout = max(1, min(int(data.get('timeout', 10) or 10), 60))
     threads = max(1, min(int(data.get('threads', 4) or 4), 32))
     engine = str(data.get('engine', 'auto') or 'auto').lower()
-    if engine not in ('auto', 'fast', 'mpv'):
+    if engine not in ('auto', 'fast', 'mpv', 'probe'):
         engine = 'auto'
     if scanner.start_validate(timeout, threads, engine):
         return _json_success(message='频道验证已开始')

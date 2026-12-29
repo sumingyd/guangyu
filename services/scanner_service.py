@@ -385,6 +385,9 @@ class ScannerController(QObject):
                 'logo': None,   # 默认无logo，异步线程中更新
                 'needs_details': False  # 重要：这里设为False，异步线程中再决定是否需要获取详情
             }
+            # 探针额外字段（帧率/音频参数/容器/分辨率分档），与验证路径同一份清单
+            from services.probe_contract import channel_patch
+            channel_info.update(channel_patch(result))
 
             # 计算流质量评分（仅确证有效的频道有意义；疑似不展示评分条）
             if validity == VALID:
@@ -530,7 +533,14 @@ class ScannerController(QObject):
             self.logger.debug(f"更新频道详细信息失败: {e}")
 
     def _get_validator_class(self):
-        """根据配置获取验证器类"""
+        """根据配置获取验证器类
+
+        - probe：离屏探针（安卓 StreamProbe，桌面 libmpv 独立实例），一条连接拿
+          真实分辨率/帧率/编码/码率/耗时；不可用时回退 ffprobe
+        - ffprobe：深度扫描（保留 HDR/DV/色彩判据）
+        - fast：状态码 + 内容嗅探（弱检查，不拉流）
+        - mpv：libmpv 轻量校验
+        """
         engine = 'ffprobe'
         try:
             from core.config_manager import ConfigManager
@@ -539,6 +549,26 @@ class ScannerController(QObject):
         except Exception as e:
             global_logger.debug(f"_get_validator_class: {e}")
         self._scan_engine = engine
+        if engine == 'probe':
+            try:
+                from services.android_probe_service import (
+                    AndroidProbeValidator, probe_available,
+                )
+                if probe_available():
+                    return AndroidProbeValidator
+            except Exception as e:
+                global_logger.debug(f"_get_validator_class: {e}")
+            try:
+                from services.mpv_probe_service import (
+                    MpvProbeValidator, is_available,
+                )
+                if is_available():
+                    return MpvProbeValidator
+            except Exception as e:
+                global_logger.debug(f"_get_validator_class: {e}")
+            global_logger.info("离屏探针不可用（无 Chaquopy 桥且 libmpv 缺失），回退 ffprobe")
+            engine = 'ffprobe'
+            self._scan_engine = engine
         if engine == 'ffprobe':
             from services.ffprobe_validator_service import FfprobeStreamValidator
             return FfprobeStreamValidator
@@ -715,8 +745,9 @@ class ScannerController(QObject):
         )
 
         ValidatorClass = self._get_validator_class()
-        if self._scan_engine == 'mpv':
-            ValidatorClass.set_max_concurrent(min(thread_count, 8))
+        if self._scan_engine in ('mpv', 'probe'):
+            # 探针每条都是一条真实媒体连接 / 一个 mpv 实例：并发必须压低
+            ValidatorClass.set_max_concurrent(min(thread_count, 4))
         else:
             ValidatorClass.set_max_concurrent(thread_count)
         ValidatorClass.reset_terminating()
@@ -830,8 +861,9 @@ class ScannerController(QObject):
         scan_round.optimal_queue_size = calculate_optimal_queue_size(thread_count)
 
         ValidatorClass = self._get_validator_class()
-        if self._scan_engine == 'mpv':
-            ValidatorClass.set_max_concurrent(min(thread_count, 8))
+        if self._scan_engine in ('mpv', 'probe'):
+            # 探针每条都是一条真实媒体连接 / 一个 mpv 实例：并发必须压低
+            ValidatorClass.set_max_concurrent(min(thread_count, 4))
         else:
             ValidatorClass.set_max_concurrent(thread_count)
         ValidatorClass.reset_terminating()
@@ -1257,6 +1289,7 @@ class ScannerController(QObject):
 
         if validations:
             from services.stream_quality_scorer import StreamQualityScorer
+            from services.probe_contract import channel_patch
             self.model.beginResetModel()
             for url, validity, result in validations:
                 for ch in self.model.channels:
@@ -1264,16 +1297,10 @@ class ScannerController(QObject):
                         ch['validity'] = validity
                         ch['valid'] = VALID_BOOL[validity]
                         ch['status'] = STATUS_TEXT[validity]
-                        # 同步更新验证时探测到的字段（保留最新值）
+                        # 同步更新验证时探针拿到的字段（分辨率/帧率/编码/码率/音频参数）
                         if result:
-                            if result.get('latency') is not None:
-                                ch['latency'] = result['latency']
-                            if result.get('resolution'):
-                                ch['resolution'] = result['resolution']
-                            if result.get('codec'):
-                                ch['codec'] = result['codec']
-                            if result.get('bitrate'):
-                                ch['bitrate'] = result['bitrate']
+                            for key, value in channel_patch(result).items():
+                                ch[key] = value
                         # 重新计算流质量评分（仅确证有效的频道才有意义）
                         if validity == VALID:
                             score_info = StreamQualityScorer.score_from_channel(ch)

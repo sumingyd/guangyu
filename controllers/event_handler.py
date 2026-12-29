@@ -43,6 +43,11 @@ def terminate_external_processes(window=None):
     except Exception as e:
         logger.debug(f"销毁扫描用 mpv 句柄失败: {e}")
     try:
+        from services.mpv_probe_service import terminate as terminate_offscreen_probe
+        terminate_offscreen_probe()
+    except Exception as e:
+        logger.debug(f"终止离屏探针失败: {e}")
+    try:
         from services.deep_probe_service import terminate_all_deep_probes
         leftover_pids.extend(terminate_all_deep_probes() or [])
     except Exception as e:

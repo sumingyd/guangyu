@@ -311,6 +311,10 @@ class ScanDialogUiMixin:
         engine_layout.addWidget(engine_label)
 
         self.scan_engine_combo = QtWidgets.QComboBox()
+        # 离屏探针：libmpv 独立实例，一条连接拿分辨率/帧率/编码/码率/耗时
+        self.scan_engine_combo.addItem(
+            tr('scan_engine_probe', '离屏探针（真实分辨率/帧率/编码）'), "probe"
+        )
         self.scan_engine_combo.addItem(tr('scan_engine_ffprobe', 'ffprobe (Detailed)'), "ffprobe")
         self.scan_engine_combo.addItem(tr('scan_engine_mpv', 'mpv (Lightweight)'), "mpv")
         # 快速嗅探：只看状态码与内容特征，适合几万个候选的批量扫描
