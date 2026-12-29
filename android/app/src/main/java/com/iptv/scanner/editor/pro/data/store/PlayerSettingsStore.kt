@@ -25,6 +25,7 @@ class PlayerSettingsStore(
 
     /** 获取持久化的 video output，未持久化时按设备类型给默认值 */
     fun getVo(): String {
+        migrateLegacyInitBlacklistIfNeeded()
         migrateRenderPathIfNeeded()
         migrateTvDirectWriteIfNeeded()
         migrateRemovedCopybackIfNeeded()
@@ -76,6 +77,7 @@ class PlayerSettingsStore(
      * 旧的 gpu+auto-copy 崩溃不会继续挡住 mediacodec_embed+mediacodec 直写路径。
      */
     fun getHwdec(): String {
+        migrateLegacyInitBlacklistIfNeeded()
         migrateRenderPathIfNeeded()
         migrateTvDirectWriteIfNeeded()
         migrateRemovedCopybackIfNeeded()
@@ -292,6 +294,14 @@ class PlayerSettingsStore(
             .apply()
     }
 
+    /**
+     * 清理硬解黑名单（可编程恢复路径）。
+     *
+     * 用途：用户在设置里「重试硬件解码」、或归因迁移清理历史误拉黑。
+     * 清理后下次起播重新按设备默认组合尝试。
+     */
+    fun clearHwdecBlacklist() = clearRenderBlacklist()
+
     /** 黑名单记录是否带崩溃证据（原生信号 / 硬解初始化失败），旧记录没有该标记 */
     private fun hasBlacklistEvidence(): Boolean =
         prefs.getString(KEY_HWDEC_CRASH_EVIDENCE, null)?.isNotEmpty() == true
@@ -380,7 +390,7 @@ class PlayerSettingsStore(
     /** 启动时调用：清理上次遗留的 embed pending 标记，并判定该组合不可用 */
     fun recoverPendingEmbedSession() {
         if (!prefs.getBoolean(KEY_EMBED_PENDING, false)) return
-        markEmbedComboUnusable()
+        markEmbedComboUnusable(HWDEC_EVIDENCE_PENDING)
     }
 
     /**
@@ -388,23 +398,74 @@ class PlayerSettingsStore(
      * 清 pending 标记、写入崩溃黑名单组合、落盘 gpu + 软解，并置自动回退标记
      * （下次以 gpu + 软解起播）。
      *
-     * 由两处共用：启动时发现上次 embed 起播未出帧（recoverPendingEmbedSession），
-     * 以及运行中延迟初始化 configure 失败（首帧超时）时立即回退。
+     * [evidence] 必须由调用方按归因给出，绝不默认成某个值：
+     * - [HWDEC_EVIDENCE_DECODE]：归因确认是解码器没产出（唯一由解码失败写入的来源）；
+     * - [HWDEC_EVIDENCE_PENDING]：上次 embed 起播没等到首帧进程就没了（可能是被杀/被回收，
+     *   不是解码证据）；
+     * - [HWDEC_EVIDENCE_INIT]：旧版本「3s 无帧 + 尺寸未知」写入，无法区分传输/解码，
+     *   由 [migrateLegacyInitBlacklistIfNeeded] 一次性清掉。
+     *
+     * 传输类失败（只能走 UDP 的 RTSP 源在默认 TCP 下）不得调用本方法。
      *
      * 用 commit() 同步落盘：回退过程紧接着会做 VO 重组，若进程在此间退出，
      * apply() 的异步写可能丢失，导致下次启动又选中已失败的组合。
      */
-    fun markEmbedComboUnusable(): Boolean {
+    fun markEmbedComboUnusable(evidence: String): Boolean {
         val combo = "$VO_MEDIACODEC_EMBED|$HWDEC_MEDIACODEC"
         return prefs.edit()
             .putBoolean(KEY_EMBED_PENDING, false)
             .putBoolean(KEY_HWDEC_CRASH_BLACKLIST, true)
             .putString(KEY_HWDEC_CRASH_COMBO, combo)
-            .putString(KEY_HWDEC_CRASH_EVIDENCE, HWDEC_EVIDENCE_INIT)
+            .putString(KEY_HWDEC_CRASH_EVIDENCE, evidence)
             .putBoolean(KEY_VO_AUTO_FALLBACK, true)
             .putString(KEY_HWDEC, HWDEC_SOFTWARE)
             .putString(KEY_VO, DEFAULT_VO_VALUE)
             .commit()
+    }
+
+    /**
+     * 清理旧版「3s 无帧 + 尺寸未知」写下的误拉黑（一次性）。
+     *
+     * 那一版没有归因，网络/传输失败（典型是只能走 UDP 的 RTSP 源）也会被记成
+     * 硬解初始化失败，把 mediacodec_embed|mediacodec 永久拉黑。证据为 init 的条目
+     * 无法区分真假，升级后清一次，让默认组合重新跑一轮；原生崩溃（native）与
+     * 新归因写入（decode）的记录保持不动。
+     */
+    @Synchronized
+    private fun migrateLegacyInitBlacklistIfNeeded() {
+        if (prefs.getBoolean(KEY_BLACKLIST_ATTRIBUTION_MIGRATED, false)) return
+        prefs.edit().putBoolean(KEY_BLACKLIST_ATTRIBUTION_MIGRATED, true).apply()
+        if (getHwdecCrashEvidence() != HWDEC_EVIDENCE_INIT) return
+        android.util.Log.i(
+            "PlayerSettingsStore",
+            "legacy init hwdec blacklist cleared: 旧版无归因的拉黑无法区分传输/解码，恢复默认组合"
+        )
+        TraceLog.warn(
+            "render",
+            "已清理旧版无归因的硬解黑名单（历史 3s 无帧判据会把传输失败记成解码失败），默认组合恢复可用"
+        )
+        clearHwdecBlacklist()
+        // 旧版拉黑的同时把 vo/hwdec 落成了 gpu + 软解。只清黑名单但不动这两个值，
+        // 用户仍然跑在回退路径上，所以这里一并恢复设备默认组合（用户手选过则不动）。
+        if (prefs.getBoolean(KEY_VO_AUTO_FALLBACK, false) &&
+            !prefs.getBoolean(KEY_RENDER_USER_CHOSEN, false)
+        ) {
+            val restoredVo = defaultVo()
+            val restoredHwdec = defaultHwdec()
+            prefs.edit()
+                .putString(KEY_VO, restoredVo)
+                .putString(KEY_HWDEC, restoredHwdec)
+                .putBoolean(KEY_VO_AUTO_FALLBACK, false)
+                .apply()
+            android.util.Log.i(
+                "PlayerSettingsStore",
+                "render path restored to device default: vo=$restoredVo hwdec=$restoredHwdec"
+            )
+            TraceLog.warn(
+                "render",
+                "已把渲染方式恢复为设备默认（vo=$restoredVo hwdec=$restoredHwdec），重新尝试默认硬解组合"
+            )
+        }
     }
 
     // -----------------------------------------------------------------
@@ -768,8 +829,10 @@ class PlayerSettingsStore(
             .remove(KEY_HWDEC)
             .remove(KEY_VO_FALLBACK)
             .remove(KEY_VO_AUTO_FALLBACK)
+            .remove(KEY_HWDEC_CRASH_BLACKLIST)
             .remove(KEY_HWDEC_CRASH_COMBO)
             .remove(KEY_HWDEC_CRASH_EVIDENCE)
+            .remove(KEY_EMBED_PENDING)
             .remove(KEY_HWDEC_COPYBACK_NOTICE)
             .remove(KEY_HWDEC_MIGRATED)
             .remove(KEY_RENDER_MIGRATED)
@@ -819,9 +882,16 @@ class PlayerSettingsStore(
         /** 硬解崩溃设备黑名单：置位后强制软解，用户手动切回硬解时解除 */
         internal const val KEY_HWDEC_CRASH_BLACKLIST = "player_hwdec_crash_blacklist"
 
-        /** 黑名单证据来源（native=原生信号崩溃，init=硬解初始化失败）；缺失=旧版本记录 */
+        /** 黑名单证据来源（native=原生信号崩溃，decode=归因确认解码无产出，pending=上次未出帧，init=旧版无归因） */
         internal const val KEY_HWDEC_CRASH_EVIDENCE = "player_hwdec_crash_evidence"
 
+        /** 归因确认是解码器没产出（唯一由解码失败写入的来源） */
+        internal const val HWDEC_EVIDENCE_DECODE = "decode"
+
+        /** 上次 embed 起播没等到首帧进程就没了：可能是被杀/被回收，不是解码证据 */
+        internal const val HWDEC_EVIDENCE_PENDING = "pending"
+
+        /** 旧版「3s 无帧 + 尺寸未知」写入，无法区分传输/解码，升级时一次性清掉 */
         internal const val HWDEC_EVIDENCE_INIT = "init"
 
         internal const val HWDEC_SOFTWARE = "no"
@@ -834,6 +904,9 @@ class PlayerSettingsStore(
 
         /** 电视默认渲染路径已按「直写硬解优先」迁移过一次 */
         private const val KEY_TV_DIRECT_WRITE_MIGRATED = "player_tv_direct_write_migrated"
+
+        /** 旧版无归因（evidence=init）的硬解黑名单已清理过一次 */
+        private const val KEY_BLACKLIST_ATTRIBUTION_MIGRATED = "player_hwdec_blacklist_attribution_migrated"
         private const val KEY_PLAYER_TYPE = "player_type"
         private const val DEFAULT_PLAYER_TYPE = "MPV"
         private const val KEY_HDR_MODE = "hdr_output_mode"
@@ -866,7 +939,9 @@ class PlayerSettingsStore(
         private const val KEY_SPEED_PARAMS = "speed_params"
         private const val DEFAULT_SPEED_PARAMS = "0.5,3,0.25,0.5,1,2"
         private const val KEY_RTSP_TRANSPORT = "rtsp_transport"
-        private const val DEFAULT_RTSP_TRANSPORT = "tcp"
+
+        /** 默认自动：先按 TCP 起播，取不到画面时自动换 UDP 再试一次（手选 tcp/udp 仍保留） */
+        private const val DEFAULT_RTSP_TRANSPORT = "auto"
         private const val KEY_EXO_SURFACE_VIEW = "exo_surface_view"
         private const val KEY_DEINTERLACE = "deinterlace"
         private const val DEFAULT_DEINTERLACE = "no"

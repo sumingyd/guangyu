@@ -23,6 +23,8 @@ class PlaybackWatchdogLadderTest {
         audioAlive: Boolean = false,
         pausedForCache: Boolean = false,
         embedPath: Boolean = false,
+        attribution: Attribution? = null,
+        transportRetryAvailable: Boolean = false,
         lastDone: PlaybackWatchdogLadder.Stage? = null,
         weakCheckArmed: Boolean = false,
         surfaceReusePending: Boolean = false,
@@ -40,6 +42,8 @@ class PlaybackWatchdogLadderTest {
         audioAlive = audioAlive,
         pausedForCache = pausedForCache,
         embedPath = embedPath,
+        attribution = attribution,
+        transportRetryAvailable = transportRetryAvailable,
         lastDone = lastDone,
         weakCheckArmed = weakCheckArmed,
         surfaceReusePending = surfaceReusePending,
@@ -326,5 +330,79 @@ class PlaybackWatchdogLadderTest {
         )
         assertEquals(PlaybackWatchdogLadder.Action.NONE, decision.action)
         assertFalse(decision.stop)
+    }
+
+    // ---------------- 归因分派 ----------------
+
+    private val transport = Attribution(FailureKind.TRANSPORT, "no-demux-output")
+    private val decode = Attribution(FailureKind.DECODE, "hwdec-fell-back")
+    private val render = Attribution(FailureKind.RENDER, "vo-not-configured")
+
+    @Test
+    fun `传输可疑且没有轨道时先换传输方式`() {
+        val decision = PlaybackWatchdogLadder.decide(
+            progress(
+                elapsedMs = 1_500L, voConfigured = false, hasVideoTrack = false,
+                attribution = transport, transportRetryAvailable = true,
+            )
+        )
+        assertEquals(PlaybackWatchdogLadder.Action.RETRY_TRANSPORT, decision.action)
+        assertEquals("transport-no-demux-output", decision.reason)
+        assertTrue(decision.stop)
+        assertFalse(decision.terminal)
+    }
+
+    @Test
+    fun `传输可疑但重试预算用完时不写黑名单`() {
+        val decision = PlaybackWatchdogLadder.decide(
+            progress(
+                elapsedMs = 3_000L,
+                lastDone = PlaybackWatchdogLadder.Stage.NO_VIDEO_TRACK,
+                embedPath = true, sizeKnown = false, hasVideoTrack = true, audioAlive = true,
+                attribution = transport, transportRetryAvailable = false, reloadUsed = true,
+            )
+        )
+        // 旧版这里会 DEGRADE_HWDEC 拉黑默认组合
+        assertEquals(PlaybackWatchdogLadder.Action.NONE, decision.action)
+        assertEquals("transport-no-retry", decision.reason)
+    }
+
+    @Test
+    fun `解码归因才允许降级硬解`() {
+        val retry = PlaybackWatchdogLadder.decide(
+            progress(
+                elapsedMs = 3_000L,
+                lastDone = PlaybackWatchdogLadder.Stage.NO_VIDEO_TRACK,
+                embedPath = true, sizeKnown = false, hasVideoTrack = true,
+                attribution = decode,
+            )
+        )
+        assertEquals(PlaybackWatchdogLadder.Action.RETRY_FULL_PROBE, retry.action)
+
+        val degrade = PlaybackWatchdogLadder.decide(
+            progress(
+                elapsedMs = 3_000L,
+                lastDone = PlaybackWatchdogLadder.Stage.NO_VIDEO_TRACK,
+                embedPath = true, sizeKnown = false, hasVideoTrack = true,
+                attribution = decode, reloadUsed = true,
+            )
+        )
+        assertEquals(PlaybackWatchdogLadder.Action.DEGRADE_HWDEC, degrade.action)
+        assertEquals("decode-hwdec-fell-back", degrade.reason)
+    }
+
+    @Test
+    fun `渲染归因重建渲染面且不动硬解`() {
+        val decision = PlaybackWatchdogLadder.decide(
+            progress(
+                elapsedMs = 3_000L,
+                lastDone = PlaybackWatchdogLadder.Stage.NO_VIDEO_TRACK,
+                embedPath = true, sizeKnown = true, hasVideoTrack = true,
+                attribution = render,
+            )
+        )
+        assertEquals(PlaybackWatchdogLadder.Action.REBUILD_VO, decision.action)
+        assertTrue(decision.terminal)
+        assertTrue(decision.stop)
     }
 }

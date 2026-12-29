@@ -187,8 +187,11 @@ class UserPrefs private constructor() {
     fun beginEmbedSession() = playerSettingsStore.beginEmbedSession()
     fun endEmbedSession() = playerSettingsStore.endEmbedSession()
     fun recoverPendingEmbedSession() = playerSettingsStore.recoverPendingEmbedSession()
-    /** 判定 mediacodec_embed + mediacodec 不可用：写黑名单组合并置自动回退 */
-    fun markEmbedComboUnusable() = playerSettingsStore.markEmbedComboUnusable()
+    /** 判定 mediacodec_embed + mediacodec 不可用：写黑名单组合并置自动回退（evidence 必须由归因给出） */
+    fun markEmbedComboUnusable(evidence: String) = playerSettingsStore.markEmbedComboUnusable(evidence)
+
+    /** 清理硬解黑名单（用户重试硬解 / 归因迁移清理历史误拉黑） */
+    fun clearHwdecBlacklist() = playerSettingsStore.clearHwdecBlacklist()
     fun getHdrMode(): String = playerSettingsStore.getHdrMode()
     fun setHdrMode(mode: String) = playerSettingsStore.setHdrMode(mode)
 

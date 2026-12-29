@@ -77,9 +77,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -89,7 +90,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -98,11 +104,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import com.iptv.scanner.editor.pro.R
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import com.iptv.scanner.editor.pro.data.ReminderItem
 import com.iptv.scanner.editor.pro.data.UserPrefs
 import com.iptv.scanner.editor.pro.data.IptvChannel
@@ -158,7 +168,9 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.iptv.scanner.editor.pro.player.CatchupHelper
@@ -203,6 +215,187 @@ private fun findHostActivity(context: Context): Activity? {
  * - 控制层底部是 ControlPanel（3 行布局）
  * - 面板打开时控制层自动隐藏
  */
+/**
+ * 视频渲染面占位状态。
+ *
+ * 播放页只保留一个视频宿主（[VideoSurfaceHost] 里的 AndroidView / SurfaceView），它不属于
+ * 竖屏或横屏任何一棵布局树，只跟随当前布局上报的占位矩形改位置与尺寸。旋转时布局换掉、
+ * 占位矩形变化，宿主只是重新 layout，Surface 走 surfaceChanged（写 android-surface-size），
+ * 不会被搬进另一个父容器触发 surfaceDestroyed → surfaceCreated，画面不再黑一下。
+ */
+@Stable
+internal class VideoSlotState {
+    /** 当前布局给视频留出的矩形（窗口坐标）；null 表示布局还没量出来。 */
+    var bounds by mutableStateOf<android.graphics.Rect?>(null)
+
+    /** 视频窗口需要的圆角（px），0 表示不裁。 */
+    var cornerRadiusPx by mutableFloatStateOf(0f)
+}
+
+/**
+ * 布局里的「视频洞」：本身不渲染视频，只把自己的窗口矩形与圆角写给 [VideoSurfaceHost]。
+ *
+ * [content] 放必须盖在视频上方的交互层（单击/双击/滑动/暂停按钮等），它们仍属于当前布局树，
+ * 所以焦点、手势、圆角裁剪的语义与改造前一致。
+ */
+@Composable
+internal fun VideoSlot(
+    state: VideoSlotState,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 0.dp,
+    clipCorners: Boolean = true,
+    content: @Composable BoxScope.() -> Unit = {}
+) {
+    val density = LocalDensity.current
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .then(if (clipCorners && cornerRadius > 0.dp) Modifier.clip(shape) else Modifier)
+            .onGloballyPositioned { coordinates ->
+                val r = coordinates.boundsInWindow()
+                val rect = android.graphics.Rect(
+                    r.left.roundToInt(),
+                    r.top.roundToInt(),
+                    r.right.roundToInt(),
+                    r.bottom.roundToInt()
+                )
+                if (state.bounds != rect) state.bounds = rect
+                val radiusPx = if (clipCorners) with(density) { cornerRadius.toPx() } else 0f
+                if (state.cornerRadiusPx != radiusPx) state.cornerRadiusPx = radiusPx
+            },
+        content = content
+    )
+}
+
+/**
+ * 全屏唯一的视频宿主：把视频 View 放在 [slot] 指定的窗口矩形上。
+ *
+ * 关键点：宿主在组合树里的位置永远不变（播放页根 Box 的固定一层），旋转/切分屏只改
+ * offset、尺寸与圆角，所以 SurfaceView 不会 detach，Surface 只收到尺寸变化。
+ */
+@Composable
+internal fun VideoSurfaceHost(
+    slot: VideoSlotState,
+    rootOrigin: () -> IntOffset,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val density = LocalDensity.current
+    val radiusDp = with(density) { slot.cornerRadiusPx.toDp() }
+    Box(
+        modifier = modifier
+            .offset {
+                val bounds = slot.bounds
+                if (bounds == null) {
+                    IntOffset.Zero
+                } else {
+                    val origin = rootOrigin()
+                    IntOffset(bounds.left - origin.x, bounds.top - origin.y)
+                }
+            }
+            .layout { measurable, constraints ->
+                val bounds = slot.bounds
+                if (bounds == null) {
+                    // 占位还没量出来（首帧）：先按父容器给的最大尺寸落位，下一帧再对齐
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                } else {
+                    val placeable = measurable.measure(
+                        Constraints.fixed(
+                            bounds.width().coerceAtLeast(0),
+                            bounds.height().coerceAtLeast(0)
+                        )
+                    )
+                    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                }
+            }
+            .then(
+                if (slot.cornerRadiusPx > 0f) Modifier.clip(RoundedCornerShape(radiusDp)) else Modifier
+            )
+    ) {
+        content()
+    }
+}
+
+/** 竖屏播放页的环境画布（渐变底 + 三色光斑）：只做绘制，画在视频层下面。 */
+@Composable
+private fun PortraitCanvasBackdrop() {
+    val canvasDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind {
+                drawRect(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(tvPalette.canvasStart, tvPalette.canvasEnd)
+                    )
+                )
+                val g = if (canvasDark) 0.32f else 0.15f
+                drawCircle(
+                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                        listOf(tvPalette.spotBlue.copy(alpha = g), androidx.compose.ui.graphics.Color.Transparent)
+                    ),
+                    radius = size.width * 0.85f,
+                    center = androidx.compose.ui.geometry.Offset(size.width * 0.15f, size.height * 0.12f)
+                )
+                drawCircle(
+                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                        listOf(tvPalette.spotPurple.copy(alpha = g * 0.85f), androidx.compose.ui.graphics.Color.Transparent)
+                    ),
+                    radius = size.width * 0.75f,
+                    center = androidx.compose.ui.geometry.Offset(size.width * 0.95f, size.height * 0.52f)
+                )
+                drawCircle(
+                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                        listOf(tvPalette.spotGreen.copy(alpha = g * 0.7f), androidx.compose.ui.graphics.Color.Transparent)
+                    ),
+                    radius = size.width * 0.7f,
+                    center = androidx.compose.ui.geometry.Offset(size.width * 0.2f, size.height * 0.95f)
+                )
+            }
+    ) {}
+}
+
+/** 横屏分屏的环境画布：与横屏首页同一套渐变底 + 三色光斑，画在视频层下面。 */
+@Composable
+private fun LandscapeCanvasBackdrop() {
+    val canvasDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .drawBehind {
+                drawRect(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(tvPalette.canvasStart, tvPalette.canvasEnd)
+                    )
+                )
+                val g = if (canvasDark) 0.32f else 0.24f
+                drawCircle(
+                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                        listOf(tvPalette.spotBlue.copy(alpha = g), androidx.compose.ui.graphics.Color.Transparent)
+                    ),
+                    radius = size.width * 0.85f,
+                    center = androidx.compose.ui.geometry.Offset(size.width * 0.15f, size.height * 0.12f)
+                )
+                drawCircle(
+                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                        listOf(tvPalette.spotPurple.copy(alpha = g * 0.85f), androidx.compose.ui.graphics.Color.Transparent)
+                    ),
+                    radius = size.width * 0.75f,
+                    center = androidx.compose.ui.geometry.Offset(size.width * 0.95f, size.height * 0.52f)
+                )
+                drawCircle(
+                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                        listOf(tvPalette.spotGreen.copy(alpha = g * 0.7f), androidx.compose.ui.graphics.Color.Transparent)
+                    ),
+                    radius = size.width * 0.7f,
+                    center = androidx.compose.ui.geometry.Offset(size.width * 0.2f, size.height * 0.95f)
+                )
+            }
+    ) {}
+}
+
 /** EXO 播放器渲染视图 tag（SurfaceView/TextureView 切换时按 tag 重建子 View） */
 private const val TAG_EXO_SURFACE = "exo_surface"
 private const val TAG_EXO_TEXTURE = "exo_texture"
@@ -478,21 +671,10 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     val sessionFileLoaded by player.fileLoaded.collectAsState()
     val sessionVideoHeight by player.videoHeight.collectAsState()
 
-    // 旋转后换 Surface：Realtek 系解码器在旧 Surface 上继续 4K 会话会报 0x80001000。
-    // 只有 4K（>=2160）才换渲染面；1080P 及以下交给 surfaceChanged 改
-    // android-surface-size —— 旋转时重建 SurfaceView 会让 mpv 的 vo 线程在
-    // 「旧 Surface 引用已删除、新窗口刚 attach」之间读到失效引用被 CheckJNI abort。
-    // 首次组合不算旋转（否则启动就白重建一次）。
-    val rotationSurfaceArmed = remember { androidx.compose.runtime.mutableStateOf(false) }
-    LaunchedEffect(isPortrait) {
-        if (!rotationSurfaceArmed.value) {
-            rotationSurfaceArmed.value = true
-            return@LaunchedEffect
-        }
-        if (sessionVideoHeight >= 2160) {
-            viewModel.requestSurfaceReset("rotation")
-        }
-    }
+    // 旋转不再换 Surface：视频节点固定在播放页唯一的宿主里，横竖屏只改宿主的尺寸/位置，
+    // Surface 走 surfaceChanged，mpv 只会收到新的 android-surface-size。原来「旋转后
+    // 丢弃 MPVView 重建 Surface」的 requestSurfaceReset("rotation") 已随旧结构一并删除，
+    // 4K 会话仍由下面的计数与 AppViewModel 的 4K 复用探测兜底。
     LaunchedEffect(sessionFileLoaded, sessionVideoHeight) {
         if (!sessionFileLoaded || sessionVideoHeight < 2160) return@LaunchedEffect
         viewModel.noteSurface4kSession("${viewModel.playerType.value.name}:${viewModel.currentPlaybackUrl}")
@@ -508,78 +690,38 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
         }
     }
 
-// -----------------------------------------------------------------
-// 屏幕旋转修复：检测方向变化，恢复播放
-//
-// 优化策略：
-// 1. 使用 remember（无 key）保持同一个 movableContentOf，避免旋转时重建 AndroidView
-// 2. 旋转只触发 surfaceDestroyed → surfaceCreated 生命周期
-// 3. surfaceCreated 里重绑 Surface 并重建 VO，一般不需要再 loadfile
-// 4. 本 LaunchedEffect 只做兜底：等 800ms（+ 400ms 采样）后看帧号有没有前进，
-//    帧号不前进才重载一次。判据不用 videoWidth/videoHeight —— 换 Surface 期间
-//    这两个值还是上一条流的，旋转后立刻就是非 0，兜底永远不会触发；
-//    偶尔读不到 0x0 又会误判成「没恢复」，把整条流拆掉重连（闪黑）。
-// -----------------------------------------------------------------
-LaunchedEffect(isPortrait) {
-if (viewModel.playerType.value == PlayerType.MPV && viewModel.mpv.fileLoaded.value) {
-Log.i("MainPlayerScreen", "Rotation detected: isPortrait=$isPortrait")
-kotlinx.coroutines.delay(800)
-val path = viewModel.mpvGetPath()
-val framesBefore = viewModel.mpvFrameNumber()
-kotlinx.coroutines.delay(400)
-val framesAfter = viewModel.mpvFrameNumber()
-Log.i("MainPlayerScreen", "After rotation (1200ms): path=$path, frames=$framesBefore→$framesAfter")
-if (path.isNotEmpty() && framesAfter <= framesBefore) {
-Log.i("MainPlayerScreen", "Frames not advancing after rotation, reloading: $path")
-viewModel.mpvSuppressFileError()
-viewModel.mpv.playFile(path)
-kotlinx.coroutines.delay(300)
-viewModel.mpvClearSuppressFileError()
-} else if (path.isEmpty()) {
-val savedPath = com.iptv.scanner.editor.pro.mpv.MPVView.sharedState.savedPlaybackPath
-if (savedPath != null) {
-Log.i("MainPlayerScreen", "Path empty after rotation, restoring from saved: $savedPath")
-viewModel.mpvSuppressFileError()
-viewModel.mpv.playFile(savedPath)
-kotlinx.coroutines.delay(500)
-viewModel.mpvClearSuppressFileError()
-}
-}
-// 恢复音量和静音状态（MPV 属性在 loadfile 后可能被重置）
-val savedVol = viewModel.mpv.volume.value
-val savedMute = viewModel.mpv.muted.value
-if (savedVol > 0) viewModel.mpv.setVolume(savedVol)
-viewModel.mpv.setMute(savedMute)
-}
-// ExoPlayer: 旋转后检查播放状态，恢复音频和音量
-if (viewModel.playerType.value == PlayerType.EXO && viewModel.mpv.fileLoaded.value) {
-Log.i("MainPlayerScreen", "Rotation detected (EXO): isPortrait=$isPortrait")
-kotlinx.coroutines.delay(300)
-if (viewModel.mpv.paused.value) {
-Log.i("MainPlayerScreen", "EXO paused after rotation, resuming")
-viewModel.mpv.setPause(false)
-}
-// 恢复音量和静音状态
-val savedVol = viewModel.mpv.volume.value
-val savedMute = viewModel.mpv.muted.value
-if (savedVol > 0) viewModel.mpv.setVolume(savedVol)
-viewModel.mpv.setMute(savedMute)
-}
-}
+    // 旋转兜底已删除：宿主的 Surface 在旋转前后是同一颗（只收到 surfaceChanged），
+    // 不再需要「等 800ms + 采 400ms 帧号、不前进就 loadfile」这套重载兜底，
+    // 也不需要旋转后恢复音量/静音（核心属性不跨 loadfile 重建）。
 
     // 液态玻璃：背景采样源状态（视频层标记 hazeSource，玻璃面板 hazeEffect 取景模糊）
     val hazeState = rememberLiquidHazeState()
 
+    // 播放页根容器。层次固定为三层，不随方向变化：
+    // 1) 背景层（纯绘制：竖屏画布 / 横屏分屏画布）
+    // 2) 视频层（全屏唯一的宿主，Surface 从头到尾只有一颗）
+    // 3) chrome 覆盖层（信息栏、控制条、侧边栏、面板、首页、音乐页…）
+    // 原来按方向分两棵树、用 movableContentOf 把视频节点搬来搬去的结构已删除。
+    val rootOriginState = remember { mutableStateOf(IntOffset.Zero) }
+    val videoSlot = remember { VideoSlotState() }
+    // 横屏分屏：与 TvSplitScreen 共用同一判定，避免背景层与实际的横屏布局不一致
+    val landscapeSplitModePref by viewModel.landscapeSplitMode.collectAsState()
+    val landscapeSplit =
+        !portraitSplit && landscapeSplitModePref && !multiViewState.active && !portraitFullscreen
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned { coordinates ->
+                val origin = coordinates.positionInWindow()
+                rootOriginState.value = IntOffset(origin.x.roundToInt(), origin.y.roundToInt())
+            }
             // 关键：不能设置不透明 background！
             // SurfaceView 默认 Z-order 在普通 View 后面，不透明 background 会遮挡视频画面
             // 黑色背景由 Activity window background + SurfaceView 自身提供
     ) {
         val playerType by viewModel.playerType.collectAsState()
-        // rememberUpdatedState：确保 movableContentOf 内部的 lambda 始终引用最新的 playerType
-        // （movableContentOf 被 remember 缓存后，内部 lambda 不会随外层 recompose 自动更新）
+        // rememberUpdatedState：确保宿主里的 update lambda 始终引用最新的 playerType
         val playerTypeUpdated = rememberUpdatedState(playerType)
         // ExoPlayer 视频渲染视图（true=SurfaceView, false=TextureView），变化时触发 update 回调重建
         val exoSurfaceView by viewModel.exoSurfaceView.collectAsState()
@@ -587,7 +729,7 @@ viewModel.mpv.setMute(savedMute)
         // Surface 重置令牌：变化时丢弃当前 MPVView 重建一个全新 SurfaceView。
         // 4K→4K 换台已改为「先尝试原 Surface，确认失败（无首帧/硬解退化）或需要绕开
         // Realtek 0x80001000 时才重建」，不再每次换台都提前重建。
-        // 令牌通过 movableContentOf 参数传进播放器节点（见下方 primaryPlayer），
+        // 令牌在根层视频宿主的 update 回调里读取，令牌一变就由 update 重建 SurfaceView
         // 在组合阶段读取，保证 update 能拿到最新值。
         val surfaceResetToken by viewModel.surfaceResetToken.collectAsState()
 
@@ -710,79 +852,46 @@ viewModel.mpv.setMute(savedMute)
             Log.i("MainPlayerScreen", "onRelease: container destroyed")
         }
 
-        // 关键：不使用 remember(portraitSplit)！
-        // portraitSplit 变化（竖屏→横屏旋转）时会创建新的 movableContentOf，
-        // 导致旧的 AndroidView 被 dispose（onRelease → MPVView.destroy() → stop + playlist-clear），
-        // 新的 AndroidView 创建新 MPVView 但文件已被 stop，surfaceCreated 时 path 为空 → 黑屏。
-        //
-        // 使用 remember（无 key）让同一个 movableContentOf 在竖屏/横屏布局之间移动，
-        // SurfaceView 被 reparent 时只触发 surfaceDestroyed → surfaceCreated 生命周期，
-        // MPVView 在 surfaceCreated 中检测到 path 非空会自动恢复渲染，无需重新 loadfile。
-        val primaryPlayer = remember {
-            // 带参 movableContent：Surface 令牌在组合阶段读取，令牌一变就重新执行，
-            // 由 update 重建 SurfaceView（update 内部读 State 依赖快照观察，不够可靠）
-            movableContentOf<Int> { token ->
-                AndroidView(
-                    factory = createPlayerView,
-                    update = { container -> updatePlayerView(container, token) },
-                    onRelease = onReleasePlayer,
-                    modifier = Modifier.fillMaxSize()
-                )
+        // -----------------------------------------------------------------
+        // 1) 背景层：只做绘制，永远在视频层下面（SurfaceView 会把自己的区域打洞，
+        //    竖屏/横屏切换只是换一层背景，不碰视频 View）
+        // -----------------------------------------------------------------
+        if (portraitSplit) {
+            Box(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
+                PortraitCanvasBackdrop()
             }
+        } else if (landscapeSplit) {
+            LandscapeCanvasBackdrop()
         }
 
-            // -----------------------------------------------------------------
-            // 布局：PHONE 竖屏 = 上下分屏 | PHONE 横屏 / TV = 全屏 + 抽屉
-            //
-            // 竖屏分屏：视频 16:9（fillMaxWidth + aspectRatio）+ 频道列表填满剩余
-            // 横屏全屏：视频居中 + compact 抽屉（频道/EPG 宽度 1/4，无标题无搜索）
-            // TV 全屏：视频居中 + 统一面板（DPAD 导航）
-            // -----------------------------------------------------------------
-            if (portraitSplit) {
+        // -----------------------------------------------------------------
+        // 2) 视频层：全屏唯一的宿主。
+        // 宿主在组合树里的位置固定（播放页根 Box 的第二层），横竖屏只改它的
+        // offset/尺寸/圆角（由各布局里 VideoSlot 上报），SurfaceView 不会 detach，
+        // 旋转只走 surfaceChanged，不会 surfaceDestroyed → surfaceCreated。
+        // -----------------------------------------------------------------
+        VideoSurfaceHost(
+            slot = videoSlot,
+            rootOrigin = { rootOriginState.value }
+        ) {
+            AndroidView(
+                factory = createPlayerView,
+                update = { container -> updatePlayerView(container, surfaceResetToken) },
+                onRelease = onReleasePlayer,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
-                // ---- 竖屏布局 ----
-                // 播放器始终在固定位置渲染（16:9 视频区域），不移动。
+        // -----------------------------------------------------------------
+        // 3) chrome 覆盖层：竖屏 / 横屏各自的信息栏、控制条、侧边栏与面板，
+        // 都画在视频层上面；视频放哪儿由它们内部的 VideoSlot 占位决定。
+        // -----------------------------------------------------------------
+        if (portraitSplit) {
+
+                // ---- 竖屏布局（只有 chrome；画布背景与视频宿主都在根层）----
                 // showHome=true 时首页 UI 覆盖播放器（不透明背景完全遮盖，但 Surface 活跃）。
-                // showHome=false 时播放器正常显示。
-                // 这避免了 movableContentOf 移动 SurfaceView 导致的 surface 销毁/重建，
-                // 彻底解决返回播放页无画面问题。
                 Box(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
-                    // 整页环境画布：标题栏/视频窗口/控制条/面板都浮在同一块画布上
-                    val canvasDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .drawBehind {
-                                drawRect(
-                                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                                        listOf(tvPalette.canvasStart, tvPalette.canvasEnd)
-                                    )
-                                )
-                                val g = if (canvasDark) 0.32f else 0.15f
-                                drawCircle(
-                                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
-                                        listOf(tvPalette.spotBlue.copy(alpha = g), androidx.compose.ui.graphics.Color.Transparent)
-                                    ),
-                                    radius = size.width * 0.85f,
-                                    center = androidx.compose.ui.geometry.Offset(size.width * 0.15f, size.height * 0.12f)
-                                )
-                                drawCircle(
-                                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
-                                        listOf(tvPalette.spotPurple.copy(alpha = g * 0.85f), androidx.compose.ui.graphics.Color.Transparent)
-                                    ),
-                                    radius = size.width * 0.75f,
-                                    center = androidx.compose.ui.geometry.Offset(size.width * 0.95f, size.height * 0.52f)
-                                )
-                                drawCircle(
-                                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
-                                        listOf(tvPalette.spotGreen.copy(alpha = g * 0.7f), androidx.compose.ui.graphics.Color.Transparent)
-                                    ),
-                                    radius = size.width * 0.7f,
-                                    center = androidx.compose.ui.geometry.Offset(size.width * 0.2f, size.height * 0.95f)
-                                )
-                            }
-                    ) {}
-                    // 播放器 + 控制栏（始终在组合树中，Surface 不被销毁）
+                    // 播放器 + 控制栏
                     // 整列都浮在画布上：玻璃统一走 canvas 模式（磨砂减淡，避免叠加发白）
                     androidx.compose.runtime.CompositionLocalProvider(
                         com.iptv.scanner.editor.pro.ui.theme.LocalGlassOnCanvas provides true
@@ -792,30 +901,23 @@ viewModel.mpv.setMute(savedMute)
                         // 竖屏视频覆盖层的控制层可见性：提到视频 Box 之外，
                         // 圆角裁剪要按它决定（见下面的 clip 说明）
                         var videoControlsVisible by remember { mutableStateOf(false) }
-                        // 视频渲染层：画布上的圆角视频窗口（边距/圆角与玻璃条一致）。
+                        // 视频占位：画布上的圆角视频窗口（边距/圆角与玻璃条一致）。
+                        // 视频本体由根层的唯一宿主渲染，这里只上报位置/尺寸/圆角。
                         // API31+ SurfaceView 支持按 View outline 圆角裁剪（SurfaceFlinger 直接裁，
                         // 不走 GPU 合成）；API31 以下圆角裁剪只能靠 GPU 合成，会把 SurfaceView
                         // 从 hardware overlay / direct scan-out 拉下来，所以待机态（控制层不可见）
                         // 不叠加圆角，等控制层呼出后再裁。
                         val canOutlineClip =
                             android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
-                        Box(
+                        VideoSlot(
+                            state = videoSlot,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 8.dp)
-                                .aspectRatio(16f / 9f)
-                                .then(
-                                    if (canOutlineClip || videoControlsVisible) {
-                                        Modifier.clip(RoundedCornerShape(14.dp))
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                            // 不要在这层加 background：窗口一旦被判定为不透明，
-                            // SurfaceView（视频层）会被 SurfaceFlinger 整层裁掉，
-                            // 表现就是只有声音没有画面。黑底交给 SurfaceView 自己。
+                                .aspectRatio(16f / 9f),
+                            cornerRadius = 14.dp,
+                            clipCorners = canOutlineClip || videoControlsVisible
                         ) {
-                            primaryPlayer(surfaceResetToken)
                             // 竖屏视频覆盖层：单击切换控制层 + 双击全屏 + 上下滑动换台
                             if (!showHome && !anyPanelOpen) {
                                 var controlsVisible by remember { mutableStateOf(false) }
@@ -960,34 +1062,15 @@ viewModel.mpv.setMute(savedMute)
                                                 modifier = Modifier.size(48.dp)
                                             )
                                         }
-                                        IconButton(
-                                            onClick = { viewModel.enterPip(); controlsVisible = false },
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(8.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.PictureInPicture,
-                                                contentDescription = "画中画",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { viewModel.toggleFullscreen(); controlsVisible = false },
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .padding(8.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Fullscreen,
-                                                contentDescription = "全屏",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
                                     }
                                 }
+                                // 固定位快捷动作：画中画 / 截屏 / 全屏 / 操作菜单。
+                                // 常驻在视频层最上层（控制栏收起也能点），原来藏在控制层里的
+                                // 画中画与全屏按钮已由这里统一承接，避免两套入口位置不一致。
+                                VideoQuickActions(
+                                    viewModel = viewModel,
+                                    onAction = { controlsVisible = false }
+                                )
                             }
                         }
                         PortraitMediaInfoBar(viewModel = viewModel)
@@ -1047,8 +1130,8 @@ viewModel.mpv.setMute(savedMute)
                             // 内容区域（iOS 式淡入淡出转场）
                             // 内容延伸到底部，底部 tab 栏悬浮其上 —— tab 栏对滚动内容实时真模糊
                             // 液态玻璃采样源只挂内容 Box：hazeEffect（tab 栏）必须不在 source 子树内
-                            // 注意：不可挂在 movableContentOf 的视频层上 —— movable 移动
-                            // 时 Haze 节点注册失效会随机崩溃；且视频是 SurfaceView 本就不可采样
+                            // 注意：不可挂到视频宿主上 —— 视频是 SurfaceView，采样不到画面，
+                            // 且会让 Haze 节点跨方向重新注册
                             Box(
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -1164,30 +1247,16 @@ viewModel.mpv.setMute(savedMute)
                     }
                 }
             } else {
-                // ---- 横屏模式（手机横屏 + TV横屏统一） ----
-
-                // 视频宽高比：用于 SurfaceView 比例保持（解决视频被拉长铺满的问题）。
-                // 根因：vo=mediacodec_embed 直接用 MediaCodec 渲染到 Surface buffer，不经过
-                // GPU 渲染管线，mpv 的 keepaspect 选项不生效；Surface buffer 会按 SurfaceView
-                // 尺寸拉伸视频。用 aspectRatio 限制 SurfaceView 外框，让 buffer 匹配视频比例。
-                // 仅横屏/TV 需要：放到竖屏分支外会让 videoWidth/videoHeight 的变化在竖屏
-                // 换台时触发整页重组，故只在横屏分支内按需订阅。
-                val videoWidth by player.videoWidth.collectAsState()
-                val videoHeight by player.videoHeight.collectAsState()
-                val aspectRatio = if (videoWidth > 0 && videoHeight > 0) {
-                    videoWidth.toFloat() / videoHeight.toFloat()
-                } else {
-                    16f / 9f  // 默认 16:9（未加载时）
-                }
-
-                if (multiViewState.active) {
-                    // ---- 多画面模式：沉浸式侧边栏 + 底栏 ----
-                    TvPlayerLayout(
+                // ---- 横屏模式（手机横屏 + TV横屏统一）----
+                // 三种横屏 chrome 都只声明视频占位，视频本体仍由根层唯一宿主渲染。
+                when {
+                    // ---- 多画面模式：网格铺满全屏（主画面占位 + 副画面 ExoPlayer）+ 侧边栏/底栏 ----
+                    multiViewState.active -> TvPlayerLayout(
                         viewModel = viewModel,
-                        primaryPlayer = {
+                        videoSlot = {
                             MultiViewOverlay(
                                 state = multiViewState,
-                                primaryContent = { primaryPlayer(surfaceResetToken) },
+                                videoSlotState = videoSlot,
                                 getSubPlayer = { idx -> viewModel.getSubPlayer(idx) },
                                 onViewportClick = { idx ->
                                     viewModel.setFocusedViewport(idx)
@@ -1197,59 +1266,76 @@ viewModel.mpv.setMute(savedMute)
                                 onExit = { viewModel.exitMultiView() }
                             )
                         },
-                        videoAspectRatio = aspectRatio
+                        homeOverlay = false
                     )
-                } else {
-                // ---- 单画面模式：侧边栏风格沉浸式侧边栏 + 底栏 ----
-                Box(modifier = Modifier.fillMaxSize()) {
-                    TvPlayerLayout(
+
+                    landscapeSplit -> TvSplitScreen(
                         viewModel = viewModel,
-                        primaryPlayer = { primaryPlayer(surfaceResetToken) },
-                        videoAspectRatio = aspectRatio,
-                        homeOverlay = showHome && !uiMode.isTV
+                        videoSlotState = videoSlot
                     )
-                    // 音频：整页音乐播放器覆盖全屏 / 分屏（视频 Surface 仍挂载，音频继续播放）
-                    if (isAudioMode && !showHome) {
-                        MusicPlayerPage(
+
+                    // ---- 单画面全屏：沉浸式侧边栏 + 底栏 ----
+                    else -> Box(modifier = Modifier.fillMaxSize()) {
+                        TvPlayerLayout(
                             viewModel = viewModel,
-                            isTv = uiMode.isTV,
-                            onBack = {
-                                if (uiMode.isTV) viewModel.toggleTvUnifiedPanel()
-                                else viewModel.showHomeScreen()
+                            videoSlot = {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    VideoSlot(state = videoSlot, modifier = Modifier.fillMaxSize())
+                                    // 手机横屏 / 竖屏进全屏：右侧竖排补上画中画与截屏，
+                                    // 全屏与操作菜单由底栏承接，避免两组按钮压在一起。
+                                    // TV 不加：遥控器走底栏与菜单，覆盖按钮不可聚焦反而挡画面。
+                                    if (!uiMode.isTV) {
+                                        VideoQuickActions(
+                                            viewModel = viewModel,
+                                            compact = true
+                                        )
+                                    }
+                                }
                             },
-                            onStop = {
-                                viewModel.stopPlay()
-                                if (!uiMode.isTV) viewModel.showHomeScreen()
-                            },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .systemBarsPadding()
+                            homeOverlay = showHome && !uiMode.isTV
                         )
-                    }
-                    // 横屏首页：左右双屏（左宫格 + 右EPG + 玻璃TAB），覆盖在播放层上
-                    // （播放器保持组合树中，Surface 不销毁，与竖屏首页策略一致）
-                    // TV 无独立首页：直接进入全屏模式（全屏自带频道列表/菜单/底栏）
-                    if (showHome && !uiMode.isTV) {
-                        // DPI 自适应缩放（基准 900dp、下限 0.60）：
-                        // 手机横屏/小平板进一步缩小整页 UI 提升内容密度，TV 端 ≥900dp 不缩放
-                        val homeOrigDensity = androidx.compose.ui.platform.LocalDensity.current
-                        val homeDpiScale = (configuration.screenHeightDp / 900f).coerceIn(0.60f, 1f)
-                        androidx.compose.runtime.CompositionLocalProvider(
-                            androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(
-                                homeOrigDensity.density * homeDpiScale,
-                                homeOrigDensity.fontScale
-                            )
-                        ) {
-                            LandscapeHomeScreen(
+                        // 音频：整页音乐播放器覆盖全屏 / 分屏（视频 Surface 仍挂载，音频继续播放）
+                        if (isAudioMode && !showHome) {
+                            MusicPlayerPage(
                                 viewModel = viewModel,
-                                playlistLauncher = playlistLauncher,
-                                videoLauncher = videoLauncher,
-                                hazeState = hazeState
+                                isTv = uiMode.isTV,
+                                onBack = {
+                                    if (uiMode.isTV) viewModel.toggleTvUnifiedPanel()
+                                    else viewModel.showHomeScreen()
+                                },
+                                onStop = {
+                                    viewModel.stopPlay()
+                                    if (!uiMode.isTV) viewModel.showHomeScreen()
+                                },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .systemBarsPadding()
                             )
+                        }
+                        // 横屏首页：左右双屏（左宫格 + 右EPG + 玻璃TAB），覆盖在播放层上
+                        // （播放器保持组合树中，Surface 不销毁，与竖屏首页策略一致）
+                        // TV 无独立首页：直接进入全屏模式（全屏自带频道列表/菜单/底栏）
+                        if (showHome && !uiMode.isTV) {
+                            // DPI 自适应缩放（基准 900dp、下限 0.60）：
+                            // 手机横屏/小平板进一步缩小整页 UI 提升内容密度，TV 端 ≥900dp 不缩放
+                            val homeOrigDensity = androidx.compose.ui.platform.LocalDensity.current
+                            val homeDpiScale = (configuration.screenHeightDp / 900f).coerceIn(0.60f, 1f)
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(
+                                    homeOrigDensity.density * homeDpiScale,
+                                    homeOrigDensity.fontScale
+                                )
+                            ) {
+                                LandscapeHomeScreen(
+                                    viewModel = viewModel,
+                                    playlistLauncher = playlistLauncher,
+                                    videoLauncher = videoLauncher,
+                                    hazeState = hazeState
+                                )
+                            }
                         }
                     }
                 }
-            }
             }
 
         androidx.compose.runtime.CompositionLocalProvider(

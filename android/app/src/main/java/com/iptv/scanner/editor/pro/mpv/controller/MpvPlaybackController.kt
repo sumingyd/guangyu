@@ -11,6 +11,7 @@ import com.iptv.scanner.editor.pro.mpv.MpvProtocolConstants
 import com.iptv.scanner.editor.pro.mpv.SwitchPerf
 import com.iptv.scanner.editor.pro.player.FccHelper
 import com.iptv.scanner.editor.pro.player.StreamGuardBridge
+import com.iptv.scanner.editor.pro.player.TransportPolicy
 
 /**
  * 播放控制子控制器：playFile/stop/pause/seek/volume/mute/speed/音轨字幕切换/章节/AB循环/逐帧。
@@ -459,6 +460,100 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         pendingEndFileError = null
     }
 
+    // -----------------------------------------------------------------
+    // RTSP 传输方式自适应
+    // -----------------------------------------------------------------
+
+    /** 本次会话里各 host 成功出过画面的 RTSP 传输方式（不落盘：网络环境会变） */
+    private val transportByHost = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** 自动翻转只对「哪个 URL」生效：换到别的频道不再继承这次的 udp/tcp */
+    private var transportOverrideUrl = ""
+
+    private var transportOverrideTransport = ""
+
+    /** 本次会话已经翻过传输方式的 URL（每 URL 只翻一次） */
+    private var transportTriedUrl = ""
+
+    private var transportFallbacks = 0
+
+    private var transportLastFallbackAt = 0L
+
+    /**
+     * 本次加载实际写给 mpv 的 RTSP 传输方式。
+     *
+     * 自动模式：优先用同 host 本次会话成功过的值，否则先试 TCP；失败翻转后的
+     * 覆盖值只对同一个 URL 生效。手动模式原样返回。
+     */
+    fun resolveRtspTransport(url: String): String {
+        val mode = try { UserPrefs.getInstance().getRtspTransport() } catch (_: Throwable) {
+            TransportPolicy.AUTO_PREFERRED
+        }
+        if (TransportPolicy.normalize(mode) == TransportPolicy.MODE_AUTO &&
+            transportOverrideUrl == url && transportOverrideTransport.isNotEmpty()
+        ) {
+            return transportOverrideTransport
+        }
+        return TransportPolicy.resolve(mode, transportByHost[TransportPolicy.hostOf(url)])
+    }
+
+    /** 当前是否还允许为这个 URL 换另一种传输方式（供看门狗阶梯判定） */
+    fun canFallbackTransport(url: String): Boolean = fallbackTransportFor(url) != null
+
+    /**
+     * 传输类失败后换另一种传输方式重载一次。
+     *
+     * 与换源逻辑的分工：这里只重载同一个 URL、不消耗换线预算、不触发切换频道；
+     * 每 URL 一次、会话内有总次数与冷却（见 [TransportPolicy]）。
+     *
+     * @return true 表示已经发起了换传输方式的重载
+     */
+    fun retryWithAlternateTransport(url: String): Boolean {
+        if (!TransportPolicy.isRtspUrl(url)) return false
+        val next = fallbackTransportFor(url) ?: return false
+        val used = resolveRtspTransport(url)
+        transportTriedUrl = url
+        transportOverrideUrl = url
+        transportOverrideTransport = next
+        transportFallbacks++
+        transportLastFallbackAt = SystemClock.elapsedRealtime()
+        Log.w(TAG, "rtsp transport: $used 取不到画面，换 $next 重试 url=$url")
+        TraceLog.warn(
+            "playback",
+            "RTSP 传输自适配：$used 下没有画面，自动换 $next 重载一次" +
+                "（本次会话第 $transportFallbacks 次，不写硬解黑名单）",
+            url
+        )
+        playFile(url)
+        return true
+    }
+
+    /** 首帧出画：记住这个 host 可用的传输方式，同一服务器的下一个频道直接用 */
+    fun noteTransportSuccess(url: String) {
+        if (!TransportPolicy.isRtspUrl(url)) return
+        val host = TransportPolicy.hostOf(url)
+        if (host.isEmpty()) return
+        val used = resolveRtspTransport(url)
+        if (transportByHost.put(host, used) != used) {
+            Log.i(TAG, "rtsp transport: 记住 host=$host 可用 $used")
+        }
+    }
+
+    private fun fallbackTransportFor(url: String): String? {
+        if (!TransportPolicy.isRtspUrl(url)) return null
+        val mode = try { UserPrefs.getInstance().getRtspTransport() } catch (_: Throwable) { null }
+        return TransportPolicy.fallback(
+            TransportPolicy.FallbackState(
+                mode = mode,
+                usedTransport = resolveRtspTransport(url),
+                alreadyTriedForUrl = transportTriedUrl == url,
+                sessionFallbacks = transportFallbacks,
+                lastFallbackAtMs = transportLastFallbackAt,
+                nowMs = SystemClock.elapsedRealtime(),
+            )
+        )
+    }
+
     /**
      * 已经用完整探测预算重试过的 URL（同一 URL 只回退一次）。
      * setupProtocolOptions 按 URL 比对，避免换台时把回退预算误用到别的频道。
@@ -583,7 +678,9 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
                     Log.i(TAG, "HLS options: readahead=120s, cache-secs=3600, prefetch=yes")
                 }
                 u.startsWith("rtsp://") -> {
-                    val transport = UserPrefs.getInstance().getRtspTransport()
+                    // 自动模式在这里解析成具体的 tcp/udp（含「同 host 上次成功过」的记忆），
+                    // 不再把用户设置里的 auto 直接写进 mpv。
+                    val transport = resolveRtspTransport(url)
                     set("rtsp-transport", transport)
                     set("user-agent", MpvProtocolConstants.FCC_USER_AGENT)
                     set("cache", "yes")

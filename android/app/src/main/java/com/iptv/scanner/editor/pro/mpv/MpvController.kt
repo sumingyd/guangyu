@@ -12,6 +12,7 @@ import `is`.xyz.mpv.MPVLib
 import com.iptv.scanner.editor.pro.BuildConfig
 import com.iptv.scanner.editor.pro.NativeCrashLogger
 import com.iptv.scanner.editor.pro.data.UserPrefs
+import com.iptv.scanner.editor.pro.data.store.PlayerSettingsStore
 import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import com.iptv.scanner.editor.pro.mpv.controller.FilterApplyCheck
 import com.iptv.scanner.editor.pro.mpv.controller.MpvAudioEqController
@@ -22,6 +23,10 @@ import com.iptv.scanner.editor.pro.mpv.controller.MpvScreenshotController
 import com.iptv.scanner.editor.pro.mpv.controller.MpvSubtitleController
 import com.iptv.scanner.editor.pro.mpv.controller.ThumbnailResult
 import com.iptv.scanner.editor.pro.mpv.controller.MpvVideoEqController
+import com.iptv.scanner.editor.pro.player.Attribution
+import com.iptv.scanner.editor.pro.player.FailureAttribution
+import com.iptv.scanner.editor.pro.player.FailureFacts
+import com.iptv.scanner.editor.pro.player.FailureKind
 import com.iptv.scanner.editor.pro.player.PlaybackWatchdogLadder
 import com.iptv.scanner.editor.pro.player.Player
 import com.iptv.scanner.editor.pro.player.PlayerCapabilities
@@ -168,6 +173,10 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     private var ladderReloadUsed = false
     private var ladderFallbackUsed = false
     private var ladderTerminalUsed = false
+
+    /** 本次阶梯最近一次失败归因（TRANSPORT / DECODE / RENDER / UNKNOWN） */
+    @Volatile
+    private var ladderAttribution: Attribution? = null
 
     /**
      * 黑帧兜底：PixelCopy 抓 SurfaceView 实际像素，连续 3s 纯黑才切换。
@@ -800,6 +809,12 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     SwitchPerf.markFirstFrame()
                     // 直写 Surface 已出帧：清掉 pending 标记，下次启动不再判该组合不可用
                     try { UserPrefs.getInstance().endEmbedSession() } catch (_: Throwable) {}
+                    // 这一路能出画：记住 RTSP 传输方式，同一服务器的下一个频道直接用
+                    try {
+                        playbackController.noteTransportSuccess(
+                            playbackController.lastLoadedUrl.ifEmpty { playbackController.loadingUrl }
+                        )
+                    } catch (_: Throwable) {}
                     val elapsed = if (loadStartedAtMs > 0) {
                         android.os.SystemClock.elapsedRealtime() - loadStartedAtMs
                     } else {
@@ -1064,6 +1079,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         ladderReloadUsed = false
         ladderFallbackUsed = false
         ladderTerminalUsed = false
+        ladderAttribution = null
         scheduleLadderTick()
     }
 
@@ -1276,6 +1292,18 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
             try { MPVLib.getPropertyString("video-format") ?: "" } catch (_: Throwable) { "" }
         } else ""
         val tracks = if (detail) trackTypeSummary() else ""
+        val url = playbackController.lastLoadedUrl.ifEmpty { playbackController.loadingUrl }
+        // 归因只在首帧没出来时算：把「3s 无帧 + 尺寸未知」拆成传输/解码/渲染/未知，
+        // 只有 DECODE 才允许写硬解黑名单（见 FailureAttribution）。
+        if (detail) {
+            ladderAttribution = attributeFailure(
+                sizeKnown = sizeKnown,
+                hasVideoTrack = hasVideoTrack,
+                audioBitrate = audioBitrate,
+                pausedForCache = pausedForCache,
+                voConfigured = voConfigured,
+            )
+        }
         val decision = PlaybackWatchdogLadder.decide(
             PlaybackWatchdogLadder.Progress(
                 generation = ladderGen,
@@ -1288,6 +1316,10 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 audioAlive = audioBitrate > 0,
                 pausedForCache = pausedForCache,
                 embedPath = _voCache == "mediacodec_embed",
+                // 有帧就已经 HEALTHY 收工，这里只是时序兜底
+                everDecodedFrame = false,
+                attribution = ladderAttribution,
+                transportRetryAvailable = playbackController.canFallbackTransport(url),
                 lastDone = ladderLastStage,
                 weakCheckArmed = ladderWeakArmed,
                 // 4K 复用探针可能在 FILE_LOADED 之后才武装，这里按实时状态判断
@@ -1378,13 +1410,29 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 }
             }
 
+            PlaybackWatchdogLadder.Action.RETRY_TRANSPORT -> {
+                decision.stage?.let { ladderLastStage = it }
+                logLadderAction(decision, elapsedMs, frames, sizeKnown, hasVideoTrack, audioBitrate, videoFormat, tracks)
+                postOnUiThread {
+                    if (playbackController.switchGeneration != ladderGen) return@postOnUiThread
+                    // 同一个 URL、只换传输方式（TCP↔UDP）：不消耗换线预算，也不动 hwdec
+                    if (playbackController.retryWithAlternateTransport(url)) {
+                        cancelPlaybackWatchdog()
+                    } else {
+                        scheduleLadderTick()
+                    }
+                }
+            }
+
             PlaybackWatchdogLadder.Action.DEGRADE_HWDEC -> {
                 ladderTerminalUsed = true
                 logLadderAction(decision, elapsedMs, frames, sizeKnown, hasVideoTrack, audioBitrate, videoFormat, tracks)
+                val attribution = ladderAttribution
+                    ?: Attribution(FailureKind.UNKNOWN, "no-attribution")
                 val detail = "no frames in ${elapsedMs}ms (video size unknown, tracks=$tracks)"
                 postOnUiThread {
                     if (playbackController.switchGeneration != ladderGen) return@postOnUiThread
-                    triggerEmbedHwdecFailure(detail)
+                    triggerEmbedHwdecFailure(detail, attribution)
                 }
             }
 
@@ -1393,10 +1441,17 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 logLadderAction(decision, elapsedMs, frames, sizeKnown, hasVideoTrack, audioBitrate, videoFormat, tracks)
                 postOnUiThread {
                     if (playbackController.switchGeneration != ladderGen) return@postOnUiThread
-                    playbackController.showOsd("当前渲染方式无法出画，已尝试全部可用方式", 5000)
+                    playbackController.showOsd(terminalOsdText(), 5000)
                 }
             }
         }
+    }
+
+    /** 终态提示文案按归因区分「网络/传输」与「渲染/解码」，避免把网络问题说成画面问题 */
+    private fun terminalOsdText(): String = when (ladderAttribution?.kind) {
+        FailureKind.TRANSPORT -> "网络或传输方式取不到画面，可在设置里换一种传输方式"
+        FailureKind.RENDER -> "画面输出无法建立，已尝试重新挂载渲染面"
+        else -> "当前渲染方式无法出画，已尝试全部可用方式"
     }
 
     /** 阶梯动作的现场日志（与收敛前的日志字段保持一致，便于对照历史 app.log）。 */
@@ -1421,7 +1476,8 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
             "看门狗阶梯 t=${elapsedMs}ms stage=${decision.stage} -> ${decision.action} " +
                 "(${decision.reason}) vo=$_voCache format=${videoFormat.ifEmpty { "?" }} " +
                 "sizeKnown=$sizeKnown hwdec-current=${_actualHwdec.value.ifEmpty { "?" }} " +
-                "audioBitrate=${audioBitrate.toInt()} tracks=$tracks",
+                "audioBitrate=${audioBitrate.toInt()} tracks=$tracks " +
+                "归因=${ladderAttribution?.kind ?: "?"}(${ladderAttribution?.reason ?: "?"})",
             playbackController.lastLoadedUrl.ifEmpty { playbackController.loadingUrl }
         )
     }
@@ -1499,6 +1555,51 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         return true
     }
 
+    /**
+     * 首帧没出来时的失败归因。
+     *
+     * 所有事实都来自已有只读属性，不新增埋点：
+     * - 传输：`demuxer-cache-duration/time` 不涨（解复用没数据）、`idle-active`、
+     *   `paused-for-cache`；
+     * - 解码：有轨道、有缓存数据但从未出帧，且 `hwdec-current` 掉回 no/空；
+     * - 渲染：Surface 未 attach，或 `vo-configured=false` 但内容/音频已知。
+     *
+     * 只在 probe 线程、首帧之前调用，避免每 tick 多读 JNI。
+     */
+    private fun attributeFailure(
+        sizeKnown: Boolean,
+        hasVideoTrack: Boolean,
+        audioBitrate: Double,
+        pausedForCache: Boolean,
+        voConfigured: Boolean?,
+    ): Attribution {
+        val cacheDuration = try {
+            MPVLib.getPropertyDouble("demuxer-cache-duration") ?: 0.0
+        } catch (_: Throwable) { 0.0 }
+        val cacheTime = try {
+            MPVLib.getPropertyDouble("demuxer-cache-time") ?: 0.0
+        } catch (_: Throwable) { 0.0 }
+        val hwdecCurrent = _actualHwdec.value.ifEmpty {
+            try { MPVLib.getPropertyString("hwdec-current") ?: "" } catch (_: Throwable) { "" }
+        }
+        return FailureAttribution.attribute(
+            FailureFacts(
+                hasVideoTrack = hasVideoTrack,
+                sizeKnown = sizeKnown,
+                everDecodedFrame = false,
+                audioAlive = audioBitrate > 0,
+                voConfigured = voConfigured,
+                surfaceAttached = mpvView?.isSurfaceValid == true,
+                demuxOutflow = cacheDuration > 0.05 || cacheTime > 0.0,
+                bufferingStuck = pausedForCache,
+                idleActive = boolProp("idle-active"),
+                hardwarePath = _voCache == "mediacodec_embed" || _hwdecCache != "no",
+                hwdecRequested = _hwdecCache,
+                hwdecCurrent = hwdecCurrent,
+            )
+        )
+    }
+
     /** 容器里是否存在视频轨（区分纯音频电台与解码链没起来） */
     private fun hasVideoTrack(canRead: () -> Boolean = { true }): Boolean {
         if (!canRead()) return false
@@ -1543,25 +1644,46 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     }
 
     /**
-     * 直写 Surface 硬解初始化失败（MediaCodec configure 失败 / 解码链未建立）的收口：
-     * 与 native 崩溃走同一条黑名单——记录 mediacodec_embed + mediacodec 不可用，
-     * 落盘 gpu + 软解，并在本次会话内重建播放器立即出画。
+     * 直写 Surface 硬解初始化失败的收口（**唯一**的「拉黑默认组合」入口）。
      *
-     * 触发时机：首帧 3s 超时且视频尺寸始终未知（延迟初始化 configure 失败后
-     * mpv 会停在 “Could not initialize video chain”，音频正常但永远没有画面）。
+     * 只有归因为 [FailureKind.DECODE] 才允许落盘：传输类（拿不到 RTP、HTTP 4xx/5xx、
+     * 解复用没出流）与证据不足的情况一律直接返回，只写日志。历史上这里只有
+     * 「3s 无帧 + 尺寸未知」一条判据，导致只能走 UDP 的 RTSP 源在默认 TCP 下失败时
+     * 把 mediacodec_embed|mediacodec 永久拉黑，后面所有频道都用不上默认组合。
+     *
+     * 触发时机：首帧 3s 超时且视频尺寸始终未知，且归因确认是解码器没产出。
      */
-    private fun triggerEmbedHwdecFailure(reason: String) {
+    private fun triggerEmbedHwdecFailure(reason: String, attribution: Attribution) {
+        if (attribution.kind != FailureKind.DECODE) {
+            Log.w(
+                TAG,
+                "embed hwdec failure not blacklisted: attribution=${attribution.kind} " +
+                    "(${attribution.reason}) $reason"
+            )
+            TraceLog.warn(
+                "render",
+                "未写硬解黑名单：归因=${attribution.kind}（${attribution.reason}），" +
+                    "按传输/渲染/证据不足处理: $reason"
+            )
+            return
+        }
         if (voFallbackDone) return
         voFallbackDone = true
         val prefs = try { UserPrefs.getInstance() } catch (_: Throwable) { return }
-        Log.w(TAG, "embed hwdec failure: $reason, blacklist mediacodec_embed|mediacodec -> gpu + software")
+        Log.w(
+            TAG,
+            "embed hwdec failure: $reason (attribution=${attribution.reason}), " +
+                "blacklist mediacodec_embed|mediacodec -> gpu + software"
+        )
         TraceLog.warn(
             "render",
-            "直写 Surface 硬解不可用，拉黑 mediacodec_embed|mediacodec 并回退 gpu+软解: $reason"
+            "直写 Surface 硬解不可用（归因=${attribution.reason}），" +
+                "拉黑 mediacodec_embed|mediacodec 并回退 gpu+软解: $reason"
         )
         try {
-            // 一次原子落盘：黑名单组合 + gpu + 软解 + 自动回退标记
-            prefs.markEmbedComboUnusable()
+            // 一次原子落盘：黑名单组合 + gpu + 软解 + 自动回退标记；
+            // 证据标记为 decode，与原生崩溃（native）、上次未出帧（pending）区分开
+            prefs.markEmbedComboUnusable(PlayerSettingsStore.HWDEC_EVIDENCE_DECODE)
         } catch (e: Throwable) {
             Log.w(TAG, "embed hwdec failure: persist failed: ${e.message}")
         }
@@ -2531,11 +2653,31 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                     // 换台失败：必须清理切换标志，否则后续错误回调全部被当成「换台中」跳过
                     playbackController.clearSwitchingState()
                     playbackController.clearPendingLoadUrl()
-                    // 探测预算回退：1MB/0.5s 探测失败时用 5MB/5s 重载一次，成功则不再报错
-                    if (playbackController.retryWithFullProbeBudget(endedUrl)) {
+                    // 传输自适配：RTSP 的 TCP/UDP 可能要换一种才通，先换传输方式重载一次
+                    if (playbackController.retryWithAlternateTransport(endedUrl)) {
+                        Log.w(TAG, "transport fallback: reload '$endedUrl' with alternate rtsp transport")
+                    } else if (playbackController.retryWithFullProbeBudget(endedUrl)) {
+                        // 探测预算回退：1MB/0.5s 探测失败时用 5MB/5s 重载一次，成功则不再报错
                         Log.w(TAG, "probe budget fallback: reload '$endedUrl' with full 5M/5s")
                     } else {
-                        degradeHwdecOnLoadFailure()
+                        // 一点数据都没到（尺寸未知）说明是传输/源问题，不降级会话解码方式
+                        val attribution = FailureAttribution.attribute(
+                            FailureFacts(
+                                sizeKnown = false,
+                                audioAlive = false,
+                                demuxOutflow = false,
+                                idleActive = boolProp("idle-active"),
+                                hardwarePath = _hwdecCache != "no",
+                                hwdecRequested = _hwdecCache,
+                                hwdecCurrent = _actualHwdec.value,
+                            )
+                        )
+                        TraceLog.warn(
+                            "playback",
+                            "文件未加载归因=${attribution.kind}（${attribution.reason}）",
+                            endedUrl
+                        )
+                        if (attribution.kind == FailureKind.DECODE) degradeHwdecOnLoadFailure()
                         postOnUiThread { onFileError?.invoke() }
                     }
                 } else if (wasPlaying && !_eofReached.value) {
