@@ -64,8 +64,6 @@
     <string name="tools_recent">Recent</string>
     <string name="tools_recent_desc">Recently played files</string>
     <string name="tools_tools">Tools</string>
-    <string name="tools_screenshot">Screenshot</string>
-    <string name="tools_screenshot_desc">Capture current frame</string>
     <string name="tools_clip_export">Clip Export</string>
     <string name="tools_clip_export_desc">Export video segments</string>
     <string name="tools_audio_visualizer">Audio Visualizer</string>

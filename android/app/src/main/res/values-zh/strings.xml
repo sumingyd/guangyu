@@ -63,8 +63,6 @@
     <string name="tools_recent">最近打开</string>
     <string name="tools_recent_desc">最近播放的文件</string>
     <string name="tools_tools">工具</string>
-    <string name="tools_screenshot">截图</string>
-    <string name="tools_screenshot_desc">截取当前画面</string>
     <string name="tools_clip_export">切片导出</string>
     <string name="tools_clip_export_desc">导出视频片段</string>
     <string name="tools_audio_visualizer">音频可视化</string>

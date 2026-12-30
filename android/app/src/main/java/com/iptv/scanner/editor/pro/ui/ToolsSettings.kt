@@ -50,12 +50,9 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPicture
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -228,10 +225,8 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.CloudSync
@@ -1518,12 +1513,6 @@ internal fun PortraitToolsScreen(
     // 横屏（TV/平板）首页：面板入口走右侧详情路由（master-detail），竖屏走弹窗
     val isLandscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
         android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    // 播放工具已平铺到本页，行的文案/可用性跟着播放态走（与播放工具面板一致）：
-    // 暂停/继续按当前暂停态切换，截图在直写 Surface 时置灰，退出回看仅在回看/时移时出现
-    val paused by viewModel.mpv.paused.collectAsState()
-    val showExitCatchup by viewModel.showExitCatchup.collectAsState()
-    val surfaceDirect = viewModel.actualVo.collectAsState().value == "mediacodec_embed"
-
     // 底栏 TAB 的 UP 落点：源管理搬走后，工具页首项是「频道工具」的第一行
     val entryFocus = remember { FocusRequester() }
     DisposableEffect(Unit) {
@@ -1585,65 +1574,19 @@ internal fun PortraitToolsScreen(
             }
         }
 
-        // 播放工具（原「播放工具面板」二级页的条目直接平铺；播放时仍可从控制浮层进入面板）
+        // 播放工具（唯一实现在播放工具面板里：这里只留入口，不再把同一批条目抄一份）
         AptvSectionHeader(stringResource(R.string.aptv_group_player_tools))
         AptvGroupCard {
-            // —— 播放控制：对应面板里「暂停/继续、停止、返回分屏、频道信息、退出回看」——
             AptvRow(
-                if (paused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                if (paused) "继续播放" else "暂停播放",
-                subtitle = "播放 / 暂停当前频道"
+                Icons.Default.PlayCircle,
+                stringResource(R.string.aptv_player_tools),
+                subtitle = "EPG 时间线 / 搜索 / 续播 / 书签 / 提醒 / 切片 / 歌词"
             ) {
-                viewModel.mpv.setPause(!paused)
-            }
-            AptvRow(Icons.Default.Stop, "停止播放", subtitle = "停止当前播放") {
-                viewModel.stopPlay()
-            }
-            AptvRow(Icons.Default.FullscreenExit, "返回分屏", subtitle = "左视频 + 右面板") {
-                // 面板里是「关面板 + 进分屏」；平铺后没有面板可关，只做进分屏
-                viewModel.setLandscapeSplitMode(true)
-            }
-            AptvRow(Icons.Default.Info, "频道信息", subtitle = "当前频道详情") {
-                viewModel.toggleChannelInfo()
-            }
-            if (showExitCatchup) {
-                AptvRow(Icons.AutoMirrored.Filled.Backspace, "退出回看/时移", subtitle = "恢复直播") {
-                    viewModel.exitCatchup()
-                }
-            }
-            // —— 各工具面板：点击行为与二级页一致（横屏压右侧详情，竖屏弹窗）——
-            AptvRow(
-                Icons.Default.CameraAlt,
-                stringResource(R.string.tools_screenshot),
-                subtitle = if (surfaceDirect) "直写 Surface 播放中不可用，切回 GPU 后恢复"
-                else stringResource(R.string.tools_screenshot_desc),
-                disabled = surfaceDirect
-            ) {
-                splitDetailOrToggle(isLandscape, viewModel.screenshotPanelOpen, { ScreenshotPanel(viewModel = viewModel) }) { viewModel.toggleScreenshotPanel() }
-            }
-            AptvRow(Icons.Default.Movie, stringResource(R.string.tools_clip_export), subtitle = stringResource(R.string.tools_clip_export_desc)) {
-                splitDetailOrToggle(isLandscape, viewModel.clipExportPanelOpen, { ClipExportPanel(viewModel) }) { viewModel.toggleClipExportPanel() }
-            }
-            AptvRow(Icons.Default.CalendarMonth, stringResource(R.string.tools_epg_timeline), subtitle = stringResource(R.string.tools_epg_timeline_desc)) {
-                splitDetailOrToggle(isLandscape, viewModel.epgTimelineOpen, { EpgTimelinePanel(viewModel = viewModel) }) { viewModel.toggleEpgTimelinePanel() }
-            }
-            AptvRow(Icons.Default.Search, stringResource(R.string.tools_global_search), subtitle = stringResource(R.string.tools_global_search_desc)) {
-                splitDetailOrToggle(isLandscape, viewModel.searchPanelOpen, { SearchPanel(viewModel) }) { viewModel.toggleSearchPanel() }
-            }
-            AptvRow(Icons.Default.Notifications, stringResource(R.string.tools_reminder), subtitle = stringResource(R.string.tools_reminder_desc)) {
-                splitDetailOrToggle(isLandscape, viewModel.reminderPanelOpen, { ReminderPanel(viewModel) }) { viewModel.toggleReminderPanel() }
-            }
-            AptvRow(Icons.Default.History, stringResource(R.string.tools_resume), subtitle = stringResource(R.string.tools_resume_desc)) {
-                splitDetailOrToggle(isLandscape, viewModel.resumePanelOpen, { ResumePanel(viewModel) }) { viewModel.toggleResumePanel() }
-            }
-            AptvRow(Icons.Default.Bookmark, stringResource(R.string.tools_bookmark), subtitle = stringResource(R.string.tools_bookmark_desc)) {
-                splitDetailOrToggle(isLandscape, viewModel.bookmarkPanelOpen, { BookmarkPanel(viewModel) }) { viewModel.toggleBookmarkPanel() }
-            }
-            AptvRow(Icons.Default.Analytics, stringResource(R.string.tools_audio_visualizer), subtitle = stringResource(R.string.tools_audio_visualizer_desc)) {
-                splitDetailOrToggle(isLandscape, viewModel.audioVisualizerOpen, { AudioVisualizerPanel(viewModel) }) { viewModel.toggleAudioVisualizer() }
-            }
-            AptvRow(Icons.Default.Subtitles, stringResource(R.string.tools_lyrics), subtitle = stringResource(R.string.tools_lyrics_desc)) {
-                splitDetailOrToggle(isLandscape, viewModel.lyricsOpen, { LyricsPanel(viewModel = viewModel) }) { viewModel.toggleLyricsPanel() }
+                splitDetailOrToggle(
+                    isLandscape,
+                    viewModel.playerToolsOpen,
+                    { PlayerToolsPanel(viewModel = viewModel) }
+                ) { viewModel.togglePlayerToolsPanel() }
             }
         }
     }
@@ -1689,8 +1632,8 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
     // 底栏 TAB 的 UP 落点 + 详情关闭后的焦点回归：设置列表每一行都挂 FocusRequester。
     // - 底栏居中悬浮、正上方是 Mini 播放条，几何 UP 永远只会回到播放条，入口必须显式注册；
     // - BACK 关闭右侧详情后，焦点回到「进入详情前那一行」，而不是永远回第一项。
-    val rowFocuses = remember { List(30) { FocusRequester() } }
-    val rowBrings = remember { List(30) { BringIntoViewRequester() } }
+    val rowFocuses = remember { List(29) { FocusRequester() } }
+    val rowBrings = remember { List(29) { BringIntoViewRequester() } }
     var showLogoSourcePanel by remember { mutableStateOf(false) }
     // 恢复所有设置：二次确认（只重置播放相关偏好，不动频道/订阅源/收藏）
     var showResetSettingsConfirm by remember { mutableStateOf(false) }
@@ -1700,9 +1643,9 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
     // 0-10 常规（主题/界面模式/续播/底栏样式/玻璃/玻璃折射/自启/屏保/屏保等待/日志等级/关于），
     // 11-14 频道显示（延迟/分辨率帧率/分组角标/预览图），
     // 15-21 播放设置（播放器/视频/音频/字幕/播放设置/截图/视图），
-    // 22-25 网络（频道映射/网络增强/局域网同步/GitHub 加速代理），
-    // 26 台标，
-    // 27-29 关于与支持（检查更新/项目主页/恢复所有设置）
+    // 22-24 网络（网络增强/局域网同步/GitHub 加速代理），
+    // 25 台标，
+    // 26-28 关于与支持（检查更新/项目主页/恢复所有设置）
     // 显式接管上下键：目标行在可视区外时几何焦点搜索命中不了（整列滚动的视口外节点），
     // 只靠 bringIntoView 会「先要焦点再滚动」形成死锁，到了「视图设置」就停住。
     fun moveRowFocus(from: Int, dir: Int) {
@@ -1947,20 +1890,17 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
             }
         }
 
-        // ===== 网络：连接/映射/代理相关（与 PC「网络」页签一致）=====
+        // ===== 网络：连接/代理/同步相关（与 PC「网络」页签一致；频道映射入口在工具页）=====
         AptvSectionHeader(stringResource(R.string.settings_group_network))
         AptvGroupCard {
-            AptvRow(Icons.Default.CompareArrows, stringResource(R.string.settings_mapping), modifier = rowModifier(22)) {
-                splitDetailOrToggle(isLandscape, viewModel.mappingPanelOpen, { MappingPanel(viewModel = viewModel) }) { viewModel.toggleMappingPanel() }
-            }
-            AptvRow(Icons.Default.Wifi, stringResource(R.string.settings_network), modifier = rowModifier(23)) {
+            AptvRow(Icons.Default.Wifi, stringResource(R.string.settings_network), modifier = rowModifier(22)) {
                 splitDetailOrToggle(isLandscape, viewModel.networkPanelOpen, { NetworkPanel(viewModel = viewModel) }) { viewModel.toggleNetworkPanel() }
             }
             AptvRow(
                 Icons.Default.SyncAlt,
                 "局域网同步",
                 "收藏与订阅源 / 多端同步",
-                modifier = rowModifier(24)
+                modifier = rowModifier(23)
             ) {
                 splitDetailOrToggle(
                     isLandscape,
@@ -1972,7 +1912,7 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
                 Icons.Default.CloudSync,
                 "GitHub 加速代理",
                 value = if (githubProxyEnabled) "已开启 · $githubProxySelected" else "已关闭",
-                modifier = rowModifier(25)
+                modifier = rowModifier(24)
             ) {
                 splitDetailOrToggle(
                     isLandscape,
@@ -1989,7 +1929,7 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
                 Icons.Default.Image,
                 "台标来源",
                 value = "本地 / M3U / EPG / 规则",
-                modifier = rowModifier(26)
+                modifier = rowModifier(25)
             ) {
                 showLogoSourcePanel = true
             }
@@ -2003,13 +1943,13 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
                 is UpdateState.UpToDate -> "已是最新"
                 is UpdateState.UpdateAvailable -> "发现 v${st.latestVersion}"
                 is UpdateState.Error -> "检查失败"
-                else -> "v$appVersion"
+                else -> "点击检查"
             }
             AptvRow(
                 Icons.Default.SystemUpdate,
                 "检查更新",
                 value = updateLabel,
-                modifier = rowModifier(27)
+                modifier = rowModifier(26)
             ) {
                 viewModel.checkForUpdates(auto = false)
             }
@@ -2018,7 +1958,7 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
                 Icons.Default.Language,
                 "项目主页",
                 value = "GitHub",
-                modifier = rowModifier(28)
+                modifier = rowModifier(27)
             ) {
                 runCatching {
                     appContext.startActivity(
@@ -2032,7 +1972,7 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
             AptvRowDivider()
             // 恢复所有设置：红字行 + 二次确认（只重置偏好，不动频道数据）
             Row(
-                modifier = rowModifier(29)
+                modifier = rowModifier(28)
                     .fillMaxWidth()
                     .tvFocusBorder()
                     .clickable { showResetSettingsConfirm = true }
