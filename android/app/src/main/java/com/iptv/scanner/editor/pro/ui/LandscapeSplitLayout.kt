@@ -48,11 +48,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.Alignment
@@ -99,7 +96,7 @@ import kotlinx.coroutines.delay
  * - 右列（42%）：常驻暗玻璃面板 = 顶部收藏/投屏/信息 + 分段控件（分类/频道/节目/信息）+ 内容区
  *   （复用竖屏播放页视频下方4大内容组件）
  *
- * 全屏模式（setLandscapeSplitMode(false)）保持原有 TvPlayerLayout 沉浸式布局不变。
+ * 全屏模式（viewModel.toggleFullscreen() 一步进入）保持原有 TvPlayerLayout 沉浸式布局不变。
  *
  * 视觉规范（与项目硬约束对齐）：
  * - 右列面板使用 GlassPanel(overlayDark=true)：暗玻璃霜层 + DarkOverlayTheme 白系文字
@@ -386,7 +383,8 @@ internal fun TvSplitLayout(
                                             else viewModel.mpv.setPause(true)
                                         },
                                         onDoubleTap = {
-                                            viewModel.setLandscapeSplitMode(false)
+                                            // 统一全屏入口：双击与底栏/视频层全屏按钮走同一条路径
+                                            viewModel.toggleFullscreen()
                                         }
                                     )
                                 }
@@ -519,8 +517,8 @@ internal fun TvSplitLayout(
                         IconButton(onClick = { viewModel.togglePlayerSettings() }, modifier = Modifier.size(32.dp).tvFocusBorder()) {
                             Icon(Icons.Default.Settings, "播放器设置", tint = oc.iconTint, modifier = Modifier.size(17.dp))
                         }
-                        // 全屏：切回传统全屏布局
-                        IconButton(onClick = { viewModel.setLandscapeSplitMode(false) }, modifier = Modifier.size(32.dp).tvFocusBorder()) {
+                        // 全屏：一步进视频铺满全屏态（与视频层全屏按钮/双击同一入口）
+                        IconButton(onClick = { viewModel.toggleFullscreen() }, modifier = Modifier.size(32.dp).tvFocusBorder()) {
                             Icon(
                                 Icons.Default.Fullscreen,
                                 contentDescription = "全屏",
@@ -660,6 +658,10 @@ private fun SplitSidePanel(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                // 页签栏的留白（外沿 8dp/2dp 与内部 3dp 描边间距）由栏自身吃掉触摸：
+                // 页签之间与栏内的空白不能穿透到下层，点空白只应什么都不发生。
+                // detectTapGestures 只在没有子页签消费时生效，页签点击不受影响。
+                .pointerInput(Unit) { detectTapGestures { } }
                 .padding(horizontal = 8.dp, vertical = 2.dp)
         ) {
             Row(
@@ -674,12 +676,9 @@ private fun SplitSidePanel(
                         modifier = Modifier
                             .weight(1f)
                             .clip(tabShape)
-                            .then(
-                                if (isSelected) Modifier
-                                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f), tabShape)
-                                else Modifier
-                            )
-                            .tvFocusBorder(cornerRadius = 8)
+                            // 选中描边与焦点环都按整格绘制、四周内缩 2dp：
+                            // 与竖屏底栏同一规则，框填满自己那一格，格子之间只剩均匀小间距
+                            .tvFocusBorder(cornerRadius = 8, inset = 2.dp)
                             .focusRequester(if (index == 0 && firstTabRequester != null) firstTabRequester else tabFocusRequesters[index])
                             // focusProperties 需在 clickable/focusable 之前；仅第 1 个页签 LEFT 回视频区
                             .then(
@@ -699,6 +698,18 @@ private fun SplitSidePanel(
                             .padding(vertical = 7.dp),
                         contentAlignment = Alignment.Center
                     ) {
+                        if (isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .padding(2.dp)
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                                        tabShape
+                                    )
+                            )
+                        }
                         Text(
                             text = label,
                             color = if (isSelected) tvPalette.accentText else oc.textSecondary,
@@ -782,9 +793,9 @@ private fun SplitSidePanel(
 }
 
 /**
- * 分屏左列徽章标识行：对齐全屏底栏第1行技术标签组 + 竖屏播放页媒体徽章，
- * 能显示的尽量全：频道号/播放状态/暂停/已收藏 + 视频/音频/传输全量徽章（buildSplitAllBadges）。
- * 横向 LazyRow 可滚动，2 秒刷新一次媒体信息。
+ * 分屏左列状态徽章行：频道号 / 播放状态（直播·时移·回看）/ 暂停 / 已收藏。
+ * 媒体参数（编码、分辨率、帧率、码率、解码…）不在这里重复——右栏「信息」页签已经完整列出了，
+ * 与竖屏播放页去掉视频下方媒体徽章行同一处理。
  */
 @Composable
 private fun SplitBadgeRow(viewModel: AppViewModel, isFavorite: Boolean) {
@@ -792,27 +803,7 @@ private fun SplitBadgeRow(viewModel: AppViewModel, isFavorite: Boolean) {
     val playbackState by viewModel.playbackState.collectAsState()
     val showExitCatchup by viewModel.showExitCatchup.collectAsState()
     val paused by viewModel.mpv.paused.collectAsState()
-    val videoWidth by viewModel.mpv.videoWidth.collectAsState()
-    val videoHeight by viewModel.mpv.videoHeight.collectAsState()
     val currentIdx by viewModel.currentIdx.collectAsState()
-
-    // 媒体信息 2 秒刷新（与竖屏信息 Tab 节奏一致）。
-    // buildSplitAllBadges 内部 getMediaInfo() 一次同步读 27 个 mpv 属性，
-    // 原来在组合线程跑，4K 起播时会让分屏页整页卡住；改到 Default 线程读取。
-    var tick by remember { mutableStateOf(0L) }
-    LaunchedEffect(Unit) { while (true) { tick = System.currentTimeMillis(); delay(2000L) } }
-    val mediaBadges by produceState(
-        initialValue = emptyList<String>(),
-        fileLoaded,
-        tick,
-        videoWidth,
-        videoHeight,
-    ) {
-        value = if (!fileLoaded) emptyList()
-        else withContext(Dispatchers.Default) {
-            buildSplitAllBadges(viewModel.mpv, videoWidth, videoHeight, viewModel.getCurrentPlaybackUrl())
-        }
-    }
 
     // 播放状态徽章（与全屏底栏一致：直播/时移/回看）
     val statusBadge = when {
@@ -839,7 +830,6 @@ private fun SplitBadgeRow(viewModel: AppViewModel, isFavorite: Boolean) {
         if (isFavorite) {
             item { SplitBadge("已收藏", tint = tvPalette.favorite) }
         }
-        items(mediaBadges.size) { i -> SplitBadge(mediaBadges[i]) }
     }
 }
 
@@ -1074,79 +1064,3 @@ private fun SplitSpectrumBlock(viewModel: AppViewModel) {
     }
 }
 
-/**
- * 分屏左列全量徽章：在 buildTvMediaBadges（全屏底栏，最多 8 个）基础上不截断并补充
- * 精确分辨率/像素格式/采样率/硬解/轨道数等，尽量多尽量全。
- */
-private fun buildSplitAllBadges(
-    mpv: com.iptv.scanner.editor.pro.player.Player,
-    videoWidth: Int,
-    videoHeight: Int,
-    playbackUrl: String
-): List<String> {
-    val result = mutableListOf<String>()
-    val mediaInfo = try { mpv.getMediaInfo() } catch (_: Exception) { emptyMap() }
-    fun v(key: String) = mediaInfo[key]?.takeIf { it.isNotEmpty() && it != "null" && it != "0" && it != "0.000" }
-    // 视频编码
-    v("videoCodec")?.let { result.add(it.removePrefix("video/").removePrefix("audio/").uppercase()) }
-    // 分辨率档位 + 精确分辨率
-    if (videoWidth > 0 && videoHeight > 0) {
-        result.add(when { videoWidth >= 3800 -> "4K"; videoWidth >= 1900 -> "1080P"; videoWidth >= 1200 -> "720P"; else -> "${videoHeight}P" })
-        result.add("${videoWidth}×${videoHeight}")
-    }
-    // 视频码率
-    val videoBitrate = try { mpv.getPropertyInt("video-bitrate") } catch (_: Exception) { null }
-    if (videoBitrate != null && videoBitrate > 0) {
-        result.add(formatBitrateCompact(videoBitrate.toLong()))
-    }
-    // HDR（传输特性/色彩域）
-    when {
-        com.iptv.scanner.editor.pro.player.ColorInferenceState.active -> result.add("HLG 推断")
-        mediaInfo["videoGamma"] == "hlg" -> result.add("HLG")
-        mediaInfo["videoGamma"] == "pq" -> result.add("HDR10")
-        mediaInfo["videoPrimaries"] == "bt.2020" -> result.add("HDR")
-    }
-    // 像素格式
-    v("pixelFormat")?.let { result.add(it) }
-    // 音频编码
-    v("audioCodec")?.let { result.add(it.removePrefix("audio/").uppercase()) }
-    // 声道
-    val audioCh = try { mpv.getPropertyInt("audio-params/channels") } catch (_: Exception) { null }
-    if (audioCh != null && audioCh > 0) {
-        result.add(when (audioCh) { 1 -> "单声道"; 2 -> "立体声"; 6 -> "5.1ch"; 8 -> "7.1ch"; else -> "${audioCh}ch" })
-    }
-    // 采样率
-    v("audioSampleRate")?.let { s ->
-        s.toDoubleOrNull()?.let { hz -> result.add(String.format("%.1fkHz", hz / 1000)) }
-    }
-    // 帧率
-    v("fps")?.let { s ->
-        s.toFloatOrNull()?.let { f -> result.add("${f.toInt()}FPS") }
-    }
-    // 容器格式
-    v("containerFormat")?.let { fmt ->
-        val short = fmt.substringAfter("/").substringAfterLast(".")
-        if (short.isNotEmpty()) result.add(short.uppercase())
-    }
-    // 传输协议
-    if (playbackUrl.isNotEmpty()) {
-        when (playbackUrl.substringBefore("://").lowercase()) {
-            "http", "https" -> result.add("HTTP")
-            "rtsp" -> result.add("RTSP")
-            "udp", "rtp" -> result.add("UDP")
-            "file" -> result.add("本地")
-        }
-    }
-    // 解码方式
-    mediaInfo["hwdec"]?.takeIf { it.isNotEmpty() && it != "null" }?.let {
-        result.add(if (it == "no") "软解" else "硬解")
-    }
-    // 轨道数
-    v("trackCount")?.let { result.add("${it}轨道") }
-    com.iptv.scanner.editor.pro.diagnostics.HlgBadgeTrace.onBadgeListBuilt(
-        "split",
-        result,
-        mediaInfo["videoGamma"],
-    )
-    return result
-}

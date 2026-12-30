@@ -403,7 +403,8 @@ private const val TAG_EXO_TEXTURE = "exo_texture"
 fun MainPlayerScreen(viewModel: AppViewModel) {
     val uiMode by viewModel.uiMode.collectAsState()
     val liquidGlass by viewModel.liquidGlass.collectAsState()
-
+    // 画中画激活期间只渲染视频层：小窗里出现任何界面元素都是整个任务窗口被缩放的残影
+    val pipActive by viewModel.inPip.collectAsState()
 
     val controlsVisible by viewModel.controlsVisible.collectAsState()
     val channelsPanelOpen by viewModel.channelsPanelOpen.collectAsState()
@@ -454,6 +455,8 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     val fileLoaded by player.fileLoaded.collectAsState()
     val showHome by viewModel.showHome.collectAsState()
     val portraitTab by viewModel.portraitTab.collectAsState()
+    // 首页频道视图（频道列表 / 电视节目单 / 音乐播放）：任务进度条的页面归属要用
+    val homeView by viewModel.homeChannelView.collectAsState()
     val landscapeSidebarVisible by viewModel.landscapeSidebarVisible.collectAsState()
     val controlsPinned by viewModel.controlsPinned.collectAsState()
     val multiViewState by viewModel.multiViewState.collectAsState()
@@ -461,6 +464,8 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     val forceLandscape by viewModel.forceLandscapeLayout.collectAsState()
     // 竖屏点全屏进入的横屏全屏：BACK 要回竖屏，而不是横屏分屏/首页链路
     val portraitFullscreen by viewModel.portraitFullscreen.collectAsState()
+    // 统一全屏态（竖屏/横屏分屏/平板分屏进入的都是这一个）：BACK 先退出全屏回进入前的布局
+    val fullscreenActive by viewModel.fullscreenActive.collectAsState()
     // 音频分类（起播入口同步写入；BACK / 布局路由都要用）
     val isAudioMode by viewModel.isAudioPlayback.collectAsState()
 
@@ -471,6 +476,27 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     /** 布局横屏 = 真实横屏 或 应用内伪全屏 */
     val layoutLandscape = isLandscape || forceLandscape
 
+    // -----------------------------------------------------------------
+    // 任务进度条的页面归属：只由「当前可见的是什么页面」决定，任务本身照旧在后台跑。
+    // 播放页 / 全屏 / 多画面 / 画中画一律 HIDDEN（看片画面上不留任何任务进度）；
+    // 频道列表页与节目单面板各自放行对应归属的任务（见 TaskScope）。
+    // -----------------------------------------------------------------
+    val taskProgressPage = when {
+        pipActive || fullscreenActive || portraitFullscreen || multiViewState.active ->
+            TaskProgressPage.HIDDEN
+        // 节目单面板：竖屏底部弹层 / 横屏抽屉 / 节目时间线
+        epgPanelOpen || epgTimelineOpen -> TaskProgressPage.EPG_PANEL
+        // 频道列表面板、TV 统一侧栏、横屏侧边栏：都是频道列表的承载页
+        channelsPanelOpen || tvUnifiedPanelOpen || landscapeSidebarVisible ->
+            TaskProgressPage.CHANNEL_LIST
+        // 横屏首页整体就是频道列表页（左宫格 + 右节目单），TV 没有独立首页
+        showHome && layoutLandscape && !uiMode.isTV -> TaskProgressPage.CHANNEL_LIST
+        // 竖屏首页：只有频道页算，音乐播放视图与其它页签都不显示
+        showHome && !layoutLandscape && portraitTab == PortraitTab.CHANNELS &&
+            homeView != HomeChannelView.MUSIC -> TaskProgressPage.CHANNEL_LIST
+        else -> TaskProgressPage.HIDDEN
+    }
+
     // 退出竖屏全屏后，等竖屏布局真正生效再移除标记，避免旋屏过渡期间闪一下分屏页
     LaunchedEffect(layoutLandscape, portraitFullscreen) {
         if (!layoutLandscape && portraitFullscreen) {
@@ -479,8 +505,15 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     }
 
     // 系统返回键处理：右侧详情面板→侧边栏→退出伪全屏→退出多画面→返回首页→退出确认
-    BackHandler(enabled = true) {
+    // PiP 小窗里不接管：界面层不渲染，按 BACK 交给系统默认（关闭小窗），
+    // 否则会去改一个看不见的面板/退出确认状态
+    BackHandler(enabled = !pipActive) {
         when {
+            // 竖屏频道页标题行的搜索展开时优先收起：与点「收起」一致，不落到底下的面板/退出确认。
+            // 频道页自己注册的 BackHandler 在 Crossfade 子组合里优先级低于这里，收不到 BACK。
+            viewModel.channelSearchExpanded.value -> {
+                viewModel._channelSearchExpanded.value = false
+            }
             // 批量选择态优先退出：返回键先退出批量，再关面板/返回，退出后不残留选中
             selectionMode -> {
                 viewModel.exitSelection()
@@ -507,6 +540,10 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
                 // 竖屏进入的横屏全屏：BACK 退出回竖屏播放页
                 viewModel.exitPortraitFullscreen()
             }
+            fullscreenActive && !multiViewState.active -> {
+                // 横屏分屏进入的全屏：BACK 先回分屏（伪横屏设备上也一样，不先拆掉横屏布局）
+                viewModel.exitFullscreen()
+            }
             forceLandscape && !isLandscape -> {
                 // 伪全屏（物理竖屏 + 横屏布局）：BACK 先退出伪全屏回竖屏布局
                 viewModel.setForceLandscapeLayout(false)
@@ -526,7 +563,8 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
                     }
                 } else if (layoutLandscape) {
                     if (!viewModel.landscapeSplitMode.value) {
-                        viewModel.setLandscapeSplitMode(true)
+                        // 全屏 → 回进入前的布局（分屏入口回分屏，退出后按钮不会再「点两次才退」
+                        viewModel.exitFullscreenOrSplit()
                     } else {
                         viewModel.showHomeScreen()
                     }
@@ -639,6 +677,8 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     val currentIdx by viewModel.currentIdx.collectAsState()
     var autoSidebarTriggered by remember { mutableStateOf(false) }
     LaunchedEffect(isLandscape, fileLoaded, currentIdx) {
+        // PiP 小窗不渲染 chrome：这里若把侧边栏拉起来，退出小窗后会凭空多出一个面板
+        if (pipActive) return@LaunchedEffect
         if (!autoSidebarTriggered && isLandscape && currentIdx < 0 && !fileLoaded && !multiViewState.active && (!showHome || uiMode.isTV)) {
             autoSidebarTriggered = true
             viewModel.setLandscapeSidebarVisible(true)
@@ -714,8 +754,12 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     val videoSlot = remember { VideoSlotState() }
     // 横屏分屏：与 TvSplitScreen 共用同一判定，避免背景层与实际的横屏布局不一致
     val landscapeSplitModePref by viewModel.landscapeSplitMode.collectAsState()
+    // 首页可见时必须走「全屏 + 首页覆盖」这一支：分屏支不渲染首页，
+    // showHome 置 true 后界面仍停在分屏页（BACK / 返回首页按钮变成死键），
+    // 平板与强制手机档因此既到不了底部导航，也进不了设置。
     val landscapeSplit =
-        !portraitSplit && landscapeSplitModePref && !multiViewState.active && !portraitFullscreen
+        !portraitSplit && landscapeSplitModePref && !multiViewState.active && !portraitFullscreen &&
+        !showHome
 
     Box(
         modifier = Modifier
@@ -863,13 +907,16 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
         // -----------------------------------------------------------------
         // 1) 背景层：只做绘制，永远在视频层下面（SurfaceView 会把自己的区域打洞，
         //    竖屏/横屏切换只是换一层背景，不碰视频 View）
+        //    PiP 小窗里不画：那里只允许出现视频
         // -----------------------------------------------------------------
-        if (portraitSplit) {
-            Box(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
-                PortraitCanvasBackdrop()
+        if (!pipActive) {
+            if (portraitSplit) {
+                Box(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
+                    PortraitCanvasBackdrop()
+                }
+            } else if (landscapeSplit) {
+                LandscapeCanvasBackdrop()
             }
-        } else if (landscapeSplit) {
-            LandscapeCanvasBackdrop()
         }
 
         // -----------------------------------------------------------------
@@ -890,10 +937,20 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
             )
         }
 
+        // 2.1) PiP 小窗：视频占满整个小窗，不加内边距/圆角。
+        // 小窗比例由 setAspectRatio 按视频宽高比给定，mpv keepaspect 只留必要黑边，
+        // 不会因为收起界面而拉伸或裁切。
+        if (pipActive) {
+            VideoSlot(state = videoSlot, modifier = Modifier.fillMaxSize())
+        }
+
         // -----------------------------------------------------------------
         // 3) chrome 覆盖层：竖屏 / 横屏各自的信息栏、控制条、侧边栏与面板，
         // 都画在视频层上面；视频放哪儿由它们内部的 VideoSlot 占位决定。
+        // PiP 小窗里整层不组合：界面骨架、覆盖按钮、底栏、标题栏、弹层、
+        // 加载/提示浮层都不进小窗，退出 PiP 后随状态恢复原样重新组合。
         // -----------------------------------------------------------------
+        if (!pipActive) {
         if (portraitSplit) {
 
                 // ---- 竖屏布局（只有 chrome；画布背景与视频宿主都在根层）----
@@ -1083,7 +1140,9 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
                                 }
                             }
                         }
-                        PortraitMediaInfoBar(viewModel = viewModel)
+                        // 视频下方那一行媒体徽章（H264 | 1080P | 25FPS | MP2 | HW）已去掉：
+                        // 与下方「信息」页签顶部的五格（动态范围 / 分辨率 / 视频编码 / 音频编码 / 解码）
+                        // 是同一批值，留一份就够；省下的高度直接给画面与下方内容区。
                         PortraitControlsV2(viewModel = viewModel)
                         Box(
                             modifier = Modifier
@@ -1634,10 +1693,13 @@ if (lyricsOpen) {
 
         // -----------------------------------------------------------------
         // 5. 底部进度条：订阅源刷新 / 节目单拉取 / 预览图批量生成
-        // OSD 在竖屏不渲染，这类耗时操作的进度只能由底部条承担；完成后自动收起
+        // OSD 在竖屏不渲染，这类耗时操作的进度只能由底部条承担；完成后自动收起。
+        // 只挂在「页面允许」时才显示：把当前页面归属交给进度条自己判定，
+        // 播放页 / 全屏 / 其它页签拿到的是一次空归属，不会有任何残留。
         // -----------------------------------------------------------------
         AppTaskProgressBar(
             viewModel = viewModel,
+            page = taskProgressPage,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)
         )
 
@@ -1661,6 +1723,7 @@ if (lyricsOpen) {
         }
         }
         }   // CompositionLocalProvider（液态玻璃开关 + HazeState）闭合
+        }   // if (!pipActive)：PiP 小窗不组合任何 chrome
     }
 }
 

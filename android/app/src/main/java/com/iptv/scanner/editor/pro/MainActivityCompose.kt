@@ -185,6 +185,10 @@ class MainActivityCompose : ComponentActivity() {
     private fun dispatchHomeGridKey(kc: Int, event: KeyEvent): Boolean {
         val handled = super.dispatchKeyEvent(event)
         if (!handled) {
+            // 列表/宫格最后一行再按 DOWN：Compose 焦点搜索没有候选，事件不消费。
+            // 平板 / 强制手机档没有全局换台兜底，这里必须显式把焦点交给底部导航，
+            // 否则焦点锁在列表里出不去，底栏的「设置」页签永远够不到。
+            if (kc == KeyEvent.KEYCODE_DPAD_DOWN && tryEscapeToBottomNav(panelGuard = true)) return true
             val treeHasFocus = viewModel.homeGridTreeHasFocus
             val decision = FocusRecovery.decide(
                 FocusRecoveryInput(treeHasFocus = treeHasFocus, directionalOrConfirm = true)
@@ -199,6 +203,43 @@ class MainActivityCompose : ComponentActivity() {
             }
         }
         return true
+    }
+
+    /**
+     * 列表边缘把焦点交给底部导航（底栏页签）。
+     *
+     * [panelGuard] 为 true 时只在没有面板/详情栈时生效：面板自身的滚动列表到末尾按 DOWN
+     * 不该把焦点偷到背后的底栏上。
+     */
+    private fun tryEscapeToBottomNav(panelGuard: Boolean): Boolean {
+        if (panelGuard && (viewModel.anyPanelOpen || LandscapeSplitDetail.stack.isNotEmpty())) return false
+        if (!BottomNavFocusEntry.request()) return false
+        Log.i(TAG, "DPAD_DOWN at list edge: focus escaped to bottom nav")
+        return true
+    }
+
+    /**
+     * 遥控器打开/关闭主菜单：MENU 键与分屏页短按 OK 共用同一套互斥处理
+     * （有别的面板先收掉再开菜单；频道列表开着时先关列表）。
+     */
+    private fun toggleMainMenuFromRemote() {
+        when {
+            viewModel.menuPanelOpen.value -> {
+                viewModel.closeAllPanels()
+            }
+            viewModel.landscapeSidebarVisible.value -> {
+                // 频道列表打开时，MENU键关闭频道列表再开设置菜单
+                viewModel.setLandscapeSidebarVisible(false)
+                viewModel.toggleMenuPanel()
+            }
+            viewModel.anyPanelOpen -> {
+                viewModel.closeAllPanels()
+                viewModel.toggleMenuPanel()
+            }
+            else -> {
+                viewModel.toggleMenuPanel()
+            }
+        }
     }
 
     /**
@@ -381,12 +422,28 @@ class MainActivityCompose : ComponentActivity() {
      */
     /** 横屏触控处理 */
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        // PiP 小窗里只有视频：不接分区手势，避免在小窗上误调亮度/音量或换台
+        if (viewModel.inPip.value) return super.dispatchTouchEvent(ev)
+        // 本函数在未命中 Compose 控件时，末尾还要自己再派发一次，这里记住是否已经派发过
+        var deliveredToCompose = false
         // 伪全屏（如大屏设备不跟随 requestedOrientation）物理仍是竖屏，
         // 但界面已经是横屏全屏布局，触控也必须走同一套横屏分区逻辑。
         if (isLandscapeMode() || viewModel.forceLandscapeLayout.value) {
             val multiActive = viewModel.multiViewState.value.active
             // 横屏首页（左右双屏）：全 Compose 触控，不做分区呼出/暂停拦截
             if (viewModel.showHome.value && !multiActive) return super.dispatchTouchEvent(ev)
+            // 触屏设备（手机/平板）：全屏 chrome 与电视共用，但下面的分区路由是电视语义
+            // （点空白=唤醒/收起控制层、左右边缘=呼出面板），会把落在控制层按钮、右侧菜单项、
+            // 快捷动作上的点击一并吞掉，表现为「全屏里按钮和菜单点不动，只能遥控器操作」。
+            // 这里先让 Compose 判定这一下是否命中可交互控件（按钮/菜单项/列表），命中就把
+            // 整段手势交给 Compose；没命中才继续走原来的分区逻辑（点空白唤醒、竖滑调亮度音量）。
+            // 多画面例外：视口本身可点，长按移除与点空视口加台仍由本函数兜底。
+            // TV 档不走这里，遥控器逻辑保持原样。
+            if (!isTvMode() && !multiActive) {
+                deliveredToCompose = true
+                // Compose 命中可交互控件（按钮/菜单项/列表/弹窗）就会消费这一颗，整段手势都不再拦截
+                if (super.dispatchTouchEvent(ev)) return true
+            }
             if (ev.action == android.view.MotionEvent.ACTION_DOWN) {
                 Log.v(TAG, "dispatchTouchEvent: ACTION_DOWN x=${ev.x}, y=${ev.y}, multiActive=$multiActive")
             }
@@ -600,6 +657,9 @@ class MainActivityCompose : ComponentActivity() {
                 }
             }
         }
+        // 触屏设备这一颗已经派发给 Compose（未命中控件），不能再派发第二次；
+        // 未消费时的 onTouchEvent（用户活动/退屏保）已由上面那次 super 调用走完
+        if (deliveredToCompose) return false
         return super.dispatchTouchEvent(ev)
     }
 
@@ -703,6 +763,9 @@ class MainActivityCompose : ComponentActivity() {
     }
 
      override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // PiP 小窗里不接管按键路由：面板/退出确认在 PiP 下不渲染，
+        // 按键照旧去改这些状态会留下「看不见的层」；BACK 交给系统关小窗
+        if (viewModel.inPip.value) return super.dispatchKeyEvent(event)
         // 空闲停绘/屏保：任意按键按下即视为用户操作。
         // 屏保可见时，这一下按键只用于「退出屏保」，并在最前面吞掉：
         // 不会继续走到面板开关、BACK 逐层关闭、退出确认等分支，因此不存在
@@ -857,6 +920,19 @@ class MainActivityCompose : ComponentActivity() {
                 }
             }
         }
+        // 强制手机档 + 横屏首页：DPAD/OK 同样交给 Compose 焦点系统（宫格/EPG/底栏），
+        // 未消费时与平板档共用同一套兜底（列表边缘 DOWN 交底栏、焦点树真空归零到首卡）。
+        // 此前手机档在横屏首页完全没有按键级处理，宫格最后一行的 DOWN 直接被丢掉，
+        // 遥控器既移不到底栏也回不到播放页。
+        if (!isTvMode() && !isTabletMode() && isLandscapeMode() &&
+            viewModel.showHome.value && event.action == KeyEvent.ACTION_DOWN
+        ) {
+            val kc = event.keyCode
+            val isDpad = kc == KeyEvent.KEYCODE_DPAD_UP || kc == KeyEvent.KEYCODE_DPAD_DOWN ||
+                    kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                    kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER
+            if (isDpad) return dispatchHomeGridKey(kc, event)
+        }
         // 平板模式：DPAD/OK 一律交给 Compose 焦点系统（首页宫格/EPG 网格/抽屉页签/分屏面板/底栏按钮），
         // 只有 Compose 明确没消费时才兜底把焦点请求回当前页面主入口，避免"焦点丢了以后整页无响应"。
         if (isTabletMode() && event.action == KeyEvent.ACTION_DOWN) {
@@ -870,6 +946,7 @@ class MainActivityCompose : ComponentActivity() {
                 if (viewModel.showHome.value) return dispatchHomeGridKey(kc, event)
                 val handled = super.dispatchKeyEvent(event)
                 if (!handled) {
+                    if (kc == KeyEvent.KEYCODE_DPAD_DOWN && tryEscapeToBottomNav(panelGuard = true)) return true
                     val treeHasFocus = viewModel.splitTreeHasFocus
                     val decision = FocusRecovery.decide(
                         FocusRecoveryInput(treeHasFocus = treeHasFocus, directionalOrConfirm = true)
@@ -1028,6 +1105,13 @@ class MainActivityCompose : ComponentActivity() {
                 viewModel.exitPortraitFullscreen()
                 return true
             }
+            // 横屏分屏进入的全屏（含大屏伪横屏）：BACK 先退出全屏回分屏，
+            // 不能落到下面的 showHomeScreen，否则遥控器一按 BACK 就从全屏跳回首页
+            if (viewModel.fullscreenActive.value) {
+                shadowBackDecision(policyAction, BackAction.EnterSplit)
+                viewModel.exitFullscreen()
+                return true
+            }
             // 播放器模式返回首页（横屏：全屏→回分屏，分屏→回首页；竖屏直接回首页）
             // TV 无独立首页：全屏即主页，分屏是最后一层可关闭的层，退回全屏后再按 BACK
             // 必须落到退出确认（此前这里无条件重新打开侧边栏，导致 BACK 在
@@ -1043,7 +1127,9 @@ class MainActivityCompose : ComponentActivity() {
                     }
                 } else if (isLandscapeMode() && !viewModel.landscapeSplitMode.value) {
                     shadowBackDecision(policyAction, BackAction.EnterSplit)
-                    viewModel.setLandscapeSplitMode(true)
+                    // 全屏 → 回进入前的布局：分屏入口回分屏，竖屏入口由上面的
+                    // portraitFullscreen 分支先拦下，这里只处理横屏全屏
+                    viewModel.exitFullscreenOrSplit()
                 } else {
                     shadowBackDecision(policyAction, BackAction.ReturnHome)
                     viewModel.showHomeScreen()
@@ -1058,26 +1144,11 @@ class MainActivityCompose : ComponentActivity() {
 
         // MENU 键：侧边栏风格 — TV/PHONE 都打开右侧设置菜单
         if (keyCode == KeyEvent.KEYCODE_MENU) {
-            // 主菜单仅全屏布局可呼出：分屏模式（分屏首页/分屏播放页）下 MENU 键不响应。
-            // 平板模式例外：分屏播放页的右侧是常驻面板，需要一个能打开主菜单（设置/工具）的入口。
-            if (isLandscapeMode() && !isFullscreenPlayback() && !isTabletMode()) return true
-            when {
-                viewModel.menuPanelOpen.value -> {
-                    viewModel.closeAllPanels()
-                }
-                viewModel.landscapeSidebarVisible.value -> {
-                    // 频道列表打开时，MENU键关闭频道列表再开设置菜单
-                    viewModel.setLandscapeSidebarVisible(false)
-                    viewModel.toggleMenuPanel()
-                }
-                viewModel.anyPanelOpen -> {
-                    viewModel.closeAllPanels()
-                    viewModel.toggleMenuPanel()
-                }
-                else -> {
-                    viewModel.toggleMenuPanel()
-                }
-            }
+            // TV 保留原判据：主菜单仅全屏布局可呼出（TV 不会进入分屏，实际不触发）。
+            // 手机/平板的横屏首页与分屏播放页此前被整体吞掉，遥控器在强制手机档既开不了
+            // 主菜单也进不了设置，这里不再拦截。
+            if (isTvMode() && isLandscapeMode() && !isFullscreenPlayback()) return true
+            toggleMainMenuFromRemote()
             return true
         }
 
@@ -1327,9 +1398,16 @@ class MainActivityCompose : ComponentActivity() {
             if (viewModel.anyPanelOpen) {
                 return super.onKeyUp(keyCode, event)
             }
-            // 侧边栏仅全屏布局可呼出：分屏模式（手机横屏分屏）短按 OK 不再呼出
+            // 分屏布局没有可呼出的侧边栏/全屏底栏：返回 super 等于把 OK 吞掉。
+            // 平板档的 OK 归 Compose 焦点系统（激活焦点项），保持原样；
+            // 强制手机档在这里直接打开主菜单，否则分屏页上遥控器没有任何可用入口。
+            // 注意：焦点在可点击行上时 Compose 会消费 KEYUP 直接激活该行，走不到这里，
+            // 两种情况互斥，不会出现"既换台又弹菜单"。
             if (isLandscapeMode() && !isFullscreenPlayback()) {
-                return super.onKeyUp(keyCode, event)
+                if (isTvMode() || isTabletMode()) return super.onKeyUp(keyCode, event)
+                toggleMainMenuFromRemote()
+                Log.i(TAG, "Short press OK in split: toggle main menu")
+                return true
             }
             // 短按 OK 键：打开侧边栏（替代统一面板，适配无菜单键遥控器）
             viewModel.setLandscapeSidebarVisible(!viewModel.landscapeSidebarVisible.value)
@@ -1386,31 +1464,37 @@ class MainActivityCompose : ComponentActivity() {
     /** 全屏切换：竖屏→强制横屏（落全屏视频页而不是分屏页），横屏→跟随传感器（可回竖屏）。
      * 大屏设备（sw>=600dp）系统会忽略 requestedOrientation，此时由
      * forceLandscapeLayout 驱动应用内伪横屏布局，保证全屏按钮始终有效。 */
+    /**
+     * 全屏切换 —— 全屏唯一入口（视频层全屏按钮、横屏分屏页全屏键、双击手势都走这里）。
+     *
+     * 竖屏播放页：转横屏并直接落全屏视频页（不再先经过分屏页）；
+     * 横屏分屏页（手机横屏 / 平板）：只切换布局档位，一步进视频铺满全屏；
+     * 已处于全屏：退出回进入前的布局，按钮连点不会多退一层。
+     */
     fun toggleFullscreen() {
         try {
-            // 手动指定 TV / 平板时方向已被模式锁死，全屏按钮不再解锁
+            // 已处于全屏：同一个入口直接退出（竖屏入口同时转回竖屏，分屏入口回分屏页）
+            if (viewModel.fullscreenActive.value || viewModel.portraitFullscreen.value) {
+                Log.i(TAG, "toggleFullscreen: exit fullscreen")
+                viewModel.exitFullscreen()
+                return
+            }
+            // TV / 平板模式方向已被界面模式锁死，只切布局档位，不动 requestedOrientation。
+            // 伪横屏（大屏不跟随 requestedOrientation）物理竖屏但界面已是横屏布局，同样不转屏。
             val pref = viewModel.uiModePref.value
-            if (pref == UiModePreference.TV || pref == UiModePreference.TABLET) {
-                Log.i(TAG, "toggleFullscreen: forced ${pref.storageValue}, keep landscape")
-                return
-            }
-            // 已处于竖屏进入的全屏：再次触发等同于退出回竖屏
-            if (viewModel.portraitFullscreen.value) {
-                Log.i(TAG, "toggleFullscreen: exit portrait fullscreen")
-                viewModel.exitPortraitFullscreen()
-                return
-            }
-            val portrait = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
-            Log.i(TAG, "toggleFullscreen: portrait=$portrait -> forceLandscape=$portrait")
+            val landscapeLocked = pref == UiModePreference.TV || pref == UiModePreference.TABLET
+            val portrait = !landscapeLocked && !viewModel.forceLandscapeLayout.value &&
+                resources.configuration.orientation ==
+                android.content.res.Configuration.ORIENTATION_PORTRAIT
+            Log.i(TAG, "toggleFullscreen: portrait=$portrait locked=$landscapeLocked")
             if (portrait) {
-                // 竖屏全屏必须落传统全屏视频页：横屏默认是分屏模式，这里临时关掉
-                viewModel.enterPortraitFullscreen()
-                viewModel.setForceLandscapeLayout(true)
+                // 先进全屏态再转屏：横屏落地时直接渲染全屏页，不闪分屏页
                 cancelPortraitOrientationUnlock()
+                viewModel.enterFullscreen(fromPortrait = true)
+                viewModel.setForceLandscapeLayout(true)
                 requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             } else {
-                viewModel.setForceLandscapeLayout(false)
-                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                viewModel.enterFullscreen(fromPortrait = false)
             }
         } catch (e: Exception) {
             Log.w(TAG, "toggleFullscreen failed: ${e.message}")
@@ -1479,9 +1563,16 @@ class MainActivityCompose : ComponentActivity() {
             && packageManager.hasSystemFeature("android.software.picture_in_picture")
         ) {
             try {
-                enterPictureInPictureMode(buildPipParams())
+                // 先把界面收成「只有视频」再进小窗：进入动画的首帧就是纯视频，
+                // 不会把控制层/底栏一起缩进小窗
+                viewModel.setPipMode(true)
+                if (!enterPictureInPictureMode(buildPipParams())) {
+                    viewModel.setPipMode(false)
+                    viewModel.showOsd("画中画", "不支持或失败")
+                }
                 Log.i(TAG, "Manual PiP entered")
             } catch (e: Exception) {
+                viewModel.setPipMode(false)
                 Log.w(TAG, "Manual PiP failed: ${e.message}")
                 viewModel.showOsd("画中画", "不支持或失败")
             }
@@ -1629,33 +1720,37 @@ class MainActivityCompose : ComponentActivity() {
             && mpv.fileLoaded.value && !mpv.paused.value
         ) {
             try {
-                enterPictureInPictureMode(buildPipParams())
+                // 与手动入口同一套：先收成纯视频再进小窗，所有入口在小窗里的画面一致
+                viewModel.setPipMode(true)
+                if (!enterPictureInPictureMode(buildPipParams())) {
+                    viewModel.setPipMode(false)
+                }
                 Log.i(TAG, "Auto-entered PiP on user leave")
             } catch (e: Exception) {
+                viewModel.setPipMode(false)
                 Log.w(TAG, "Auto PiP failed: ${e.message}")
             }
         }
     }
 
     /**
-     * PiP 模式变化回调：进入 PiP 时关闭所有面板并隐藏控制层（小窗口只显示视频），
-     * 退出 PiP 时恢复控制层显示。
+     * PiP 模式变化回调：进入 PiP 时收起所有面板与控制层（组合树只剩视频层），
+     * 退出 PiP 时按进入前的状态恢复控制层。
      */
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode)
         if (isInPictureInPictureMode) {
-            viewModel.closeAllPanels()
-            viewModel.hideControls()
             // 进入 PiP 时保持播放器不动，不要重载
-            Log.i(TAG, "Entered PiP: panels closed, controls hidden")
+            viewModel.setPipMode(true)
+            Log.i(TAG, "Entered PiP: video-only")
         } else {
-            // 退出 PiP 时不要重载视频，只是恢复控制层
+            // 退出 PiP 时不要重载视频，只是恢复界面
             pipExitRequested = false
             pipExitInFlight = false
-            viewModel.showControls()
+            viewModel.setPipMode(false)
             // 退出小窗后系统会重新显示状态栏，这里按当前页面重放（全屏播放页继续隐藏）
             reapplySystemBars()
-            Log.i(TAG, "Exited PiP: controls shown")
+            Log.i(TAG, "Exited PiP: controls restored")
         }
     }
 

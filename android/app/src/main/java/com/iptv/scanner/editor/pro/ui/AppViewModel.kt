@@ -407,6 +407,10 @@ it.onStalledAudio = {
         _stylePreview.value = null
         _controlsVisible.value = false
         _controlsPinned.value = false
+        // 切换界面模式等于换一套布局：全屏态按新模式的默认档位重新开始，不带上旧状态
+        _fullscreenActive.value = false
+        fullscreenOrigin = FullscreenOrigin.NONE
+        landscapeSplitPref = userPrefs.getLandscapeSplitMode()
         if (next == UiMode.TV) {
             // TV 无独立首页，且不允许进入分屏
             _landscapeSplitMode.value = false
@@ -2165,6 +2169,23 @@ internal var musicQueueRestored: Boolean = false
         MutableStateFlow(_uiMode.value != UiMode.TV && userPrefs.getLandscapeSplitMode())
     val landscapeSplitMode: StateFlow<Boolean> = _landscapeSplitMode.asStateFlow()
 
+    /** 用户持久化的横屏分屏偏好：全屏进出只临时改布局档位，不改写这份偏好 */
+    private var landscapeSplitPref = userPrefs.getLandscapeSplitMode()
+
+    /**
+     * 统一全屏状态：竖屏播放页、手机横屏分屏、平板分屏点「全屏」都落到这一个状态。
+     *
+     * 之前横屏分屏入口直接改 landscapeSplitMode，竖屏入口另走 portraitFullscreen 覆盖，
+     * 两条路径各自记账：竖屏进来时先渲染一帧分屏页，全屏态再按按钮也会被当成「还没进全屏」。
+     * 现在进入统一走 [enterFullscreen]，退出统一走 [exitFullscreen]，按进入前的档位还原布局。
+     */
+    internal val _fullscreenActive = MutableStateFlow(false)
+    val fullscreenActive: StateFlow<Boolean> = _fullscreenActive.asStateFlow()
+
+    /** 进入全屏前的布局档位，决定退出全屏回到哪一页 */
+    private enum class FullscreenOrigin { NONE, PORTRAIT, SPLIT }
+    private var fullscreenOrigin = FullscreenOrigin.NONE
+
     /**
      * 是否处于「竖屏点全屏/双击进入的横屏全屏」。
      *
@@ -2178,9 +2199,42 @@ internal var musicQueueRestored: Boolean = false
     internal val _portraitFullscreen = MutableStateFlow(false)
     val portraitFullscreen: StateFlow<Boolean> = _portraitFullscreen.asStateFlow()
 
-    /** 竖屏进入横屏全屏：横屏后落全屏视频页 */
-    fun enterPortraitFullscreen() {
-        _portraitFullscreen.value = true
+    /**
+     * 进入视频全屏（全屏唯一入口）。
+     *
+     * @param fromPortrait 竖屏播放页进入：方向切换与伪横屏由 Activity 负责，这里只置标记，
+     *   让横屏落地时直接进全屏布局而不是分屏页；横屏分屏页进入：只把布局档位临时收到全屏。
+     */
+    fun enterFullscreen(fromPortrait: Boolean) {
+        if (_fullscreenActive.value) return
+        if (fromPortrait) {
+            fullscreenOrigin = FullscreenOrigin.PORTRAIT
+            _portraitFullscreen.value = true
+            _fullscreenActive.value = true
+            return
+        }
+        // 已经是全屏档（用户关掉了分屏偏好）时没有可退的下一层，保持原样
+        if (!_landscapeSplitMode.value) return
+        fullscreenOrigin = FullscreenOrigin.SPLIT
+        applyLandscapeSplitLayout(false)
+        _fullscreenActive.value = true
+    }
+
+    /**
+     * 退出全屏：回到进入前的布局（竖屏入口转回竖屏播放页，分屏入口回分屏播放页）。
+     * 已经不在全屏时是空操作，按钮连点不会多退一层。
+     */
+    fun exitFullscreen() {
+        if (!_fullscreenActive.value) return
+        // 竖屏进入的全屏连屏幕方向一起转回竖屏，复用既有解锁流程
+        if (_portraitFullscreen.value) {
+            exitPortraitFullscreen()
+            return
+        }
+        val origin = fullscreenOrigin
+        _fullscreenActive.value = false
+        fullscreenOrigin = FullscreenOrigin.NONE
+        if (origin == FullscreenOrigin.SPLIT) applyLandscapeSplitLayout(landscapeSplitPref)
     }
 
     /**
@@ -2191,6 +2245,8 @@ internal var musicQueueRestored: Boolean = false
      */
     fun exitPortraitFullscreen() {
         if (!_portraitFullscreen.value) return
+        _fullscreenActive.value = false
+        fullscreenOrigin = FullscreenOrigin.NONE
         _forceLandscapeLayout.value = false
         onExitPortraitFullscreen?.invoke()
     }
@@ -2199,19 +2255,25 @@ internal var musicQueueRestored: Boolean = false
     fun onPortraitLayoutVisible() {
         if (_portraitFullscreen.value && !_forceLandscapeLayout.value) {
             _portraitFullscreen.value = false
+            _fullscreenActive.value = false
+            fullscreenOrigin = FullscreenOrigin.NONE
         }
     }
 
     /**
-     * 横屏全屏页的「返回分屏/退出全屏」按钮：
-     * 竖屏进入的全屏回竖屏播放页；普通横屏仍按原逻辑回分屏页。
+     * 全屏页的「退出全屏 / 返回分屏」按钮（底栏、播放工具、视频层退出按钮共用）：
+     * 先退出全屏回进入前的布局；本来就不在全屏时才进分屏。
      */
     fun exitFullscreenOrSplit() {
+        if (_fullscreenActive.value) {
+            exitFullscreen()
+            return
+        }
         if (_portraitFullscreen.value) {
             exitPortraitFullscreen()
-        } else {
-            setLandscapeSplitMode(true)
+            return
         }
+        setLandscapeSplitMode(true)
     }
 
     /**
@@ -2262,14 +2324,28 @@ internal var musicQueueRestored: Boolean = false
         _homeFocusResetTick.value++
     }
 
-    /** 设置横屏分屏模式（TV 端禁止进入分屏，直接保持全屏页面） */
+    /** 设置横屏分屏模式（用户偏好，落盘；TV 端禁止进入分屏，直接保持全屏页面） */
     fun setLandscapeSplitMode(value: Boolean) {
         if (_uiMode.value == UiMode.TV && value) return
-        _landscapeSplitMode.value = value
+        landscapeSplitPref = value
+        // 进入分屏即离开全屏态：全屏/分屏是同一组互斥档位，不能只切布局留下旧的全屏状态
+        if (value) {
+            _fullscreenActive.value = false
+            fullscreenOrigin = FullscreenOrigin.NONE
+        }
         userPrefs.setLandscapeSplitMode(value)
-        // 进入分屏：全屏专属悬浮层（左右侧边栏/主菜单/全屏底栏/样式预览弹窗）全部收起。
-        // 这些悬浮窗仅在全屏布局可呼出，若状态残留会导致分屏内 anyPanelOpen=true
-        // 拦截 DPAD 切台/seek，表现为分屏页方向键失灵
+        applyLandscapeSplitLayout(value)
+    }
+
+    /**
+     * 只切换横屏布局档位，不改写分屏偏好（全屏进出用）。
+     * 进入分屏：全屏专属悬浮层（左右侧边栏/主菜单/全屏底栏/样式预览弹窗）全部收起。
+     * 这些悬浮窗仅在全屏布局可呼出，若状态残留会导致分屏内 anyPanelOpen=true
+     * 拦截 DPAD 切台/seek，表现为分屏页方向键失灵。
+     */
+    private fun applyLandscapeSplitLayout(value: Boolean) {
+        if (_uiMode.value == UiMode.TV && value) return
+        _landscapeSplitMode.value = value
         if (value) {
             _landscapeSidebarVisible.value = false
             _menuPanelOpen.value = false
@@ -2589,6 +2665,38 @@ internal var musicQueueRestored: Boolean = false
     /** 打开/关闭流质量检测面板 */
 
     // 画中画 (PiP) — 与 PC 端 PipController 对齐
+
+    /**
+     * PiP 小窗是否激活。
+     *
+     * 激活期间播放页只组合视频层：界面骨架、控制层、底栏、侧栏、弹层、加载浮层全部不渲染，
+     * 否则小窗里会显示整个应用界面（系统只按小窗尺寸缩放整个任务窗口）。
+     */
+    internal val _inPip = MutableStateFlow(false)
+    val inPip: StateFlow<Boolean> = _inPip.asStateFlow()
+
+    /** 进入 PiP 前的控制层可见性，退出时按进入前的状态恢复，不无条件拉起 */
+    private var controlsVisibleBeforePip = false
+
+    /**
+     * 切换 PiP 状态：所有进入入口（控制层按钮 / 主菜单 / 退出确认弹窗 / Home 自动进入）
+     * 都经这里收口，保证小窗里只剩下视频、退出后界面按进入前恢复。
+     */
+    fun setPipMode(active: Boolean) {
+        if (_inPip.value == active) return
+        if (active) {
+            controlsVisibleBeforePip = _controlsVisible.value
+            // closeAllPanels 内部会顺手拉起控制条，紧接着收掉，避免退出后控制层状态错位
+            closeAllPanels()
+            hideControls()
+        } else if (controlsVisibleBeforePip) {
+            showControls()
+        } else {
+            hideControls()
+        }
+        _inPip.value = active
+        Log.i(TAG, "PiP mode=$active restoreControls=$controlsVisibleBeforePip")
+    }
 
     /** 手动进入 PiP 模式（由 Activity 的 enterPipManual() 实现） */
 
