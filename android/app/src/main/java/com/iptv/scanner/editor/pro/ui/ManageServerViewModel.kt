@@ -269,6 +269,15 @@ internal fun AppViewModel.toggleAboutPanel() {
 
 /** 读取 Python 端解析出的真实数据目录（设置/关于页展示用） */
 internal fun AppViewModel.refreshStorageInfo() {
+    val app = getApplication<Application>()
+    val granted = AppStorage.hasStoragePermission(app)
+    // 权限可能刚在系统设置里授予（没有回调，也没触发回前台）：刷新前先补一次切换判定，
+    // 否则「关于」会一直显示旧的私有目录，用户以为授权没生效
+    Log.i(AppViewModel.TAG, "refreshStorageInfo: permission=$granted shared=${_storageInfo.value?.shared}")
+    if (granted && _storageInfo.value?.shared == false) {
+        switchToSharedStorage(force = true)
+        return
+    }
     viewModelScope.launch {
         repository.getStorageInfo()
             .onSuccess { _storageInfo.value = it }
@@ -297,6 +306,91 @@ internal fun AppViewModel.openStoragePermissionDialog() {
 
 internal fun AppViewModel.dismissStoragePermissionDialog() {
     _storagePermissionDialogOpen.value = false
+}
+
+/** 上一次回到前台时看到的存储权限状态；null 表示还没判定过 */
+private var storagePermissionGranted: Boolean? = null
+
+/** 本次授权是否已经尝试过切换数据目录（避免每次回前台都重复迁移/弹提示） */
+private var storageSwitchAttempted = false
+
+/**
+ * 存储权限结果回调：运行时授权（Android 10 及以下的 WRITE_EXTERNAL_STORAGE）
+ * 返回后立刻切目录，不再让用户自己去重启应用。
+ */
+internal fun AppViewModel.onStoragePermissionResult(granted: Boolean) {
+    if (!granted) {
+        showOsd("继续使用私有目录", "文件管理器中看不到数据，卸载应用会一并删除")
+        return
+    }
+    switchToSharedStorage()
+}
+
+/**
+ * 回到前台时补一次判定：Android 11+ 的「所有文件访问权限」是在系统设置页授予的，
+ * 没有任何回调，只能在这里发现"刚才没权限、现在有了"，然后真正把数据目录切过去。
+ */
+internal fun AppViewModel.checkStoragePermissionOnResume() {
+    if (_initState.value !is InitState.Ready) return
+    val app = getApplication<Application>()
+    val granted = AppStorage.hasStoragePermission(app)
+    val previous = storagePermissionGranted
+    storagePermissionGranted = granted
+    if (!granted) {
+        // 权限被撤销：下次再授予时允许重新尝试一次切换
+        storageSwitchAttempted = false
+        return
+    }
+    if (storageSwitchAttempted) return
+    // 刚授予（false→true），或者权限本来就有但数据还落在私有目录：都要切换一次
+    val stillPrivate = _storageInfo.value?.shared == false
+    if (previous == false || stillPrivate) switchToSharedStorage()
+}
+
+/**
+ * 把数据目录切到共享目录：Python 侧重新解析根目录、迁移旧数据、重定向日志与配置，
+ * 成功后「关于」里的路径与「当前使用共享目录」立刻变成新结果。
+ *
+ * [force] 为 true 时忽略「本次已尝试过」标记：用户主动点「刷新」/打开「关于」时
+ * 应当重新判定一次（权限可能是刚用 adb 或系统设置授予的，没有回调也没有回前台）。
+ */
+internal fun AppViewModel.switchToSharedStorage(force: Boolean = false) {
+    if (storageSwitchAttempted && !force) return
+    storageSwitchAttempted = true
+    val app = getApplication<Application>()
+    val publicRoot = AppStorage.publicRoot().absolutePath
+    val privateRoot = AppStorage.privateRoot(app).absolutePath
+    viewModelScope.launch {
+        Log.i(AppViewModel.TAG, "switchToSharedStorage: request root switch public=$publicRoot")
+        TraceLog.event("storage", "检测到存储权限已授予，尝试把数据目录切到共享目录")
+        repository.refreshStorageRoot(publicRoot, privateRoot).fold(
+            onSuccess = { info ->
+                Log.i(AppViewModel.TAG, "switchToSharedStorage: result root=${info.root} shared=${info.shared}")
+                _storageInfo.value = info
+                if (info.shared) {
+                    showOsd("已切换到共享目录", "数据现在保存到 ${info.root}，文件管理器可直接查看")
+                    // 数据根目录变了：频道缓存与本地列表按新目录重新加载一次
+                    loadChannels()
+                    loadLocalSources()
+                } else {
+                    // 权限拿到了但共享目录仍不可写（个别 ROM 的挂载限制）：明确告知，不静默
+                    val reason = info.degraded.firstOrNull().orEmpty()
+                    showOsd(
+                        "仍使用私有目录",
+                        reason.ifBlank { "共享目录不可写：${publicRoot}" }
+                    )
+                    TraceLog.warn(
+                        "storage",
+                        "权限已授予但共享目录不可写: ${publicRoot} ${reason}"
+                    )
+                }
+            },
+            onFailure = { e ->
+                TraceLog.warn("storage", "切换数据目录失败: ${e.javaClass.simpleName}: ${e.message?.take(200)}")
+                showOsd("切换目录失败", e.message ?: "请在关于页点「刷新」重试")
+            }
+        )
+    }
 }
 
 internal fun AppViewModel.getCurrentVersion(): String {

@@ -747,6 +747,9 @@ class MainActivityCompose : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.noteAppForeground(true)
+        // 从系统设置页授完「所有文件访问权限」返回时没有任何回调，只能在这里补判定：
+        // 权限从无到有就直接把数据目录切到共享目录，不再要求用户手动重启应用
+        viewModel.checkStoragePermissionOnResume()
         // 退出 PiP / 回到前台时系统栏会被系统重新显示，按上次请求重放（全屏页隐藏）
         reapplySystemBars()
     }

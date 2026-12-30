@@ -206,6 +206,42 @@ class ConfigManager(Singleton):
     def load_suspected_recheck_settings(self):
         return self._network_settings_store.load_suspected_recheck_settings()
 
+    def rebind_storage(self) -> bool:
+        """数据根目录运行期切换后，把配置路径重新指向新目录并重载配置。
+
+        授权后从私有目录切到共享目录（/sdcard/GuangYu）时调用：
+        旧目录的数据已由 ``utils.app_paths.migrate_android_layout`` 复制过去
+        （只复制不覆盖），这里只负责把内存里的路径、域存储与缓存切到新目录，
+        否则进程还得重启才能真正写到新位置。
+        返回 True 表示确实切换了目录。
+        """
+        config_dir = get_config_dir()
+        if not config_dir:
+            return False
+        if os.path.abspath(config_dir) == os.path.abspath(self.config_dir):
+            return False
+        with self._lock:
+            # 先把未落盘的修改写进旧目录，迁移时才会一起带过去
+            self._cancel_save_timer()
+            self._do_save_config()
+            os.makedirs(config_dir, exist_ok=True)
+            self.config_dir = config_dir
+            self.config_file = os.path.join(
+                config_dir, os.path.basename(self.config_file or 'config.ini'))
+            self._resume_file = os.path.join(config_dir, 'resume_positions.json')
+            self._resume_cache = None
+            self._bookmark_file = os.path.join(config_dir, 'bookmarks.json')
+            self._bookmark_cache = None
+            self._music_queue_file = os.path.join(config_dir, 'music_queue.json')
+            self.config = configparser.ConfigParser(interpolation=None, strict=False)
+            # 域存储按新路径重建：它们各自持有构造时传入的路径
+            self._resume_store = ResumeStore(self, self._resume_file)
+            self._bookmark_store = BookmarkStore(self, self._bookmark_file)
+            self._music_queue_store = MusicQueueStore(self, self._music_queue_file)
+            self.load_config()
+        logger.info(f'配置管理-数据根目录切换，配置已重定向到: {self.config_dir}')
+        return True
+
     def load_config(self):
         with self._lock:
             if os.path.exists(self.config_file):

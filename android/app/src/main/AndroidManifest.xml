@@ -45,11 +45,15 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
+    <!-- Android 10（API 29）分区存储开关：targetSdk 已到 35，默认启用分区存储，
+         WRITE_EXTERNAL_STORAGE 即使授予也写不进 /sdcard/GuangYu。显式声明 legacy 存储
+         （Android 10 生效；Android 11+ 由 MANAGE_EXTERNAL_STORAGE 接管，该标志被忽略）。 -->
     <application
         android:name=".IptvApplication"
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup_rules"
 android:largeHeap="true"
+        android:requestLegacyExternalStorage="true"
 
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"

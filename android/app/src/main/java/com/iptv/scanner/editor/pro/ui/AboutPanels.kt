@@ -120,6 +120,7 @@ import java.util.Locale
 /**
  * 关于面板：版本信息 + 检查更新 + 功能说明。
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun AboutPanel(viewModel: AppViewModel) {
     val currentVersion = remember { viewModel.getCurrentVersion() }
@@ -183,9 +184,12 @@ fun AboutPanel(viewModel: AppViewModel) {
                         modifier = Modifier.padding(top = 2.dp)
                     )
                 }
-                Row(
-                    modifier = Modifier.padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // 三个按钮宽度加起来超过竖屏卡片宽度：用 FlowRow 自动换行，
+                // 否则长文案「申请所有文件访问权限」会被压成一列一个字（竖排）
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
                         onClick = { viewModel.refreshStorageInfo() },
@@ -203,7 +207,10 @@ fun AboutPanel(viewModel: AppViewModel) {
                         OutlinedButton(
                             onClick = { viewModel.openStoragePermissionDialog() },
                             modifier = Modifier.rowEndFocus().tvFocusBorder()
-                        ) { Text("申请所有文件访问权限") }
+                        ) {
+                            // 单行显示：按钮内部不允许换行，宽度不够时由外层 FlowRow 整块换行
+                            Text("申请所有文件访问权限", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
                 openDirHint?.let { hint ->
@@ -309,11 +316,8 @@ fun StoragePermissionDialog(viewModel: AppViewModel) {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         viewModel.dismissStoragePermissionDialog()
-        if (granted) {
-            viewModel.showOsd("权限已授予", "请重启应用，把数据切换到 /sdcard/GuangYu")
-        } else {
-            viewModel.showOsd("继续使用私有目录", "文件管理器中看不到数据，卸载应用会一并删除")
-        }
+        // Android 10 及以下：运行时授权返回后直接切目录，不再要求用户自己重启
+        viewModel.onStoragePermissionResult(granted)
     }
 
     AlertDialog(
@@ -337,8 +341,8 @@ fun StoragePermissionDialog(viewModel: AppViewModel) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     "不授权也能正常使用：数据会保存到应用私有目录，但文件管理器看不到，" +
-                        "卸载或清除数据时会被删除。授权后重启应用生效，旧数据会自动迁移，" +
-                        "不会覆盖新目录里已有的文件。",
+                        "卸载或清除数据时会被删除。授权后回到应用会自动切到共享目录，" +
+                        "旧数据随之迁移过去，不会覆盖新目录里已有的文件。",
                     fontSize = 12.sp,
                     color = tvPalette.warning
                 )
@@ -350,7 +354,10 @@ fun StoragePermissionDialog(viewModel: AppViewModel) {
                     if (isR) {
                         val ok = AppStorage.openAllFilesAccessSettings(context)
                         viewModel.dismissStoragePermissionDialog()
-                        if (!ok) {
+                        if (ok) {
+                            // 系统设置页没有回调：回到应用时由 onResume 的权限检查自动切目录
+                            viewModel.showOsd("授予后返回应用", "会自动把数据切到共享目录")
+                        } else {
                             viewModel.showOsd("无法打开权限设置", "请到系统设置手动授予「所有文件访问权限」")
                         }
                     } else {

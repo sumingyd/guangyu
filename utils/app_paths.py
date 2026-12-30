@@ -534,6 +534,39 @@ def migrate_android_layout(root: str = None, private_root: str = None) -> list:
     return migrated
 
 
+def clear_resolution_cache() -> None:
+    """清空 Android 子目录解析缓存与降级记录。
+
+    切换数据根目录后必须调用：``_android_dir_cache`` 以 (root, private, name)
+    为键缓存解析结果，不清掉的话即使 IPTV_DATA_DIR 改了，各目录仍返回旧路径；
+    降级记录同理，留着会把「之前私有目录的降级原因」误报给新目录。
+    """
+    _android_dir_cache.clear()
+    _degraded_messages.clear()
+    _degraded_logged.clear()
+
+
+def switch_android_root(new_root: str) -> bool:
+    """运行期把 Android 数据根目录切到 new_root，返回是否真的发生了切换。
+
+    用于「启动时没授权、用户进设置授权后返回应用」的场景：不重启进程就把
+    IPTV_DATA_DIR 指到共享目录，让后续读写与 get_storage_info 都按新根走。
+    新根写探针不通过（权限没真正生效）时不切换，避免把数据写到不可写目录。
+    """
+    if _app_platform() != 'android' or not new_root:
+        return False
+    new_root = new_root.rstrip('/\\')
+    current = get_android_root()
+    if current and os.path.abspath(current) == os.path.abspath(new_root):
+        return False
+    if not _ensure_writable_dir(new_root):
+        return False
+    os.environ['IPTV_DATA_DIR'] = new_root
+    clear_resolution_cache()
+    ensure_android_layout(new_root)
+    return True
+
+
 def get_storage_info() -> dict:
     """当前实际使用的存储路径信息（供设置/关于页展示）。"""
     android = _app_platform() == 'android'
@@ -635,5 +668,4 @@ def reset_for_tests() -> None:
     global _migration_done, _android_migration_done
     _migration_done = False
     _android_migration_done = False
-    _degraded_messages.clear()
-    _android_dir_cache.clear()
+    clear_resolution_cache()

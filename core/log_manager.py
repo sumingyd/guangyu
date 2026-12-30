@@ -126,6 +126,54 @@ class LogManager(Singleton):
             except Exception:
                 pass
 
+    def rebind_log_file(self) -> str:
+        """数据根目录切换后把文件日志改指到新的 logs 目录，返回切换后的日志路径。
+
+        授权后从私有目录切到共享目录时，日志也要跟着走，否则用户在
+        /sdcard/GuangYu/logs 里找不到 app.log，现场只剩私有目录那一份。
+        旧 handler 可能挂在 LogManager 自己的 logger 上，也可能已被
+        android_bridge.init_context 移到 root logger，两处都要清理。
+        切换失败时保留原路径，不影响应用继续运行。
+        """
+        target = os.path.join(
+            get_log_dir(), os.path.basename(self.primary_log_file or 'app.log'))
+        if os.path.abspath(target) == os.path.abspath(self.log_file):
+            return self.log_file
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            handler = RotatingFileHandler(
+                target,
+                maxBytes=self.max_bytes,
+                backupCount=self.backup_count,
+                encoding='utf-8',
+                mode='a'
+            )
+        except Exception as e:
+            self.init_errors.append(f'切换日志文件失败({target}): {e}')
+            return self.log_file
+        handler.setLevel(self.file_level)
+        handler.setFormatter(logging.Formatter(
+            '%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+            datefmt='%Y-%m-%d %H:%M:%S'
+        ))
+        attached = False
+        for target_logger in (self.logger, logging.getLogger()):
+            stale = [h for h in target_logger.handlers if isinstance(h, RotatingFileHandler)]
+            for old in stale:
+                target_logger.removeHandler(old)
+                try:
+                    old.close()
+                except Exception:
+                    pass
+            if stale and not attached:
+                target_logger.addHandler(handler)
+                attached = True
+        if not attached:
+            logging.getLogger().addHandler(handler)
+        self.primary_log_file = target
+        self.log_file = target
+        return target
+
     def debug(self, message: str):
         self.logger.debug(message)
 

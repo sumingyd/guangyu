@@ -185,6 +185,13 @@ class IptvRepository private constructor() {
     suspend fun getStorageInfo(): Result<StorageInfo> =
         callPyTyped("get_storage_info")
 
+    /**
+     * 授权返回后重新解析数据根目录（运行期切换，不必重启应用）。
+     * 返回切换后的存储信息，供「关于」立即反映共享目录 / 私有目录。
+     */
+    suspend fun refreshStorageRoot(publicRoot: String, privateRoot: String): Result<StorageInfo> =
+        callPyTyped("refresh_storage_root", publicRoot, privateRoot)
+
     /** 设置应用版本信息（供 Web 界面使用） */
     suspend fun setAppInfo(version: String, buildDate: String): Result<Unit> {
         val raw = callPyRaw("set_app_info", version, buildDate)

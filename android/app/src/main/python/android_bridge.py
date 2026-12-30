@@ -81,6 +81,21 @@ def _install_exception_hooks():
 _install_exception_hooks()
 
 
+def _data_root_candidates(public_root='', private_root='', ext_files_dir='', files_dir=''):
+    """数据根目录候选（按优先级）：共享目录 -> 私有目录 -> 外部私有目录 -> 内部目录。"""
+    from utils.app_paths import APP_NAME
+    candidates = []
+    if public_root:
+        candidates.append(public_root)
+    if private_root:
+        candidates.append(private_root)
+    if ext_files_dir:
+        candidates.append(os.path.join(ext_files_dir, APP_NAME))
+    if files_dir:
+        candidates.append(os.path.join(files_dir, APP_NAME))
+    return candidates
+
+
 def _setup_android_paths(ext_files_dir='', files_dir='', native_lib_dir='',
                          public_root='', private_root=''):
     """设置 Android 数据根目录（IPTV_DATA_DIR 环境变量）与子目录布局。
@@ -145,15 +160,8 @@ def _setup_android_paths(ext_files_dir='', files_dir='', native_lib_dir='',
         os.environ['IPTV_INTERNAL_DIR'] = files_dir
 
     # 1. 共享存储根目录（写入探针验证真实可写性，不只看权限声明）
-    candidates = []
-    if public_root:
-        candidates.append(public_root)
-    if private_root:
-        candidates.append(private_root)
-    if ext_files_dir:
-        candidates.append(os.path.join(ext_files_dir, APP_NAME))
-    if files_dir:
-        candidates.append(os.path.join(files_dir, APP_NAME))
+    candidates = _data_root_candidates(
+        public_root, private_root, ext_files_dir, files_dir)
 
     for candidate in candidates:
         try:
@@ -503,6 +511,64 @@ def get_storage_info():
     except Exception as e:
         _ab_logger.exception('get_storage_info failed')
         return _err(f'get_storage_info failed: {e}')
+
+
+def refresh_storage_root(public_root='', private_root=''):
+    """授权返回后重新解析数据根目录（运行期切换，不必重启应用）。
+
+    首启引导里点了「去授权」，用户授完返回应用时 Kotlin 端调用本函数：
+    传入最新候选路径，按写探针重新挑根；确实从私有目录切到共享目录时，
+    把旧目录数据迁移过去（只复制不覆盖）、日志与配置路径一并重定向，
+    最后返回与 get_storage_info 相同的结构，让「关于」立刻显示新目录。
+    """
+    try:
+        from utils.app_paths import (
+            get_android_private_root, get_android_public_root, get_storage_info,
+            is_writable_dir, migrate_android_layout, switch_android_root,
+        )
+        if public_root:
+            os.environ['IPTV_PUBLIC_ROOT'] = public_root
+        if private_root:
+            os.environ['IPTV_PRIVATE_ROOT'] = private_root
+        public_root = get_android_public_root()
+        private_root = get_android_private_root()
+
+        candidates = _data_root_candidates(
+            public_root, private_root,
+            os.environ.get('IPTV_EXTERNAL_FILES_DIR', ''),
+            os.environ.get('IPTV_INTERNAL_DIR', ''))
+        new_root = ''
+        for candidate in candidates:
+            if is_writable_dir(candidate):
+                new_root = candidate
+                break
+
+        switched = bool(new_root) and switch_android_root(new_root)
+        if switched:
+            _log(f'refresh_storage_root: data root -> {new_root}')
+            try:
+                # 旧目录（私有目录）里的数据搬到新根，目标已存在的文件不覆盖
+                migrate_android_layout(new_root, private_root)
+            except Exception as e:
+                _log(f'refresh_storage_root: migrate failed: {e}', 'W')
+            try:
+                from core.log_manager import global_logger
+                new_log = global_logger.rebind_log_file()
+                _log(f'refresh_storage_root: log file -> {new_log}')
+            except Exception as e:
+                _log(f'refresh_storage_root: rebind log failed: {e}', 'W')
+            try:
+                from core.config_manager import ConfigManager
+                if ConfigManager().rebind_storage():
+                    _log('refresh_storage_root: config rebound to new root')
+            except Exception as e:
+                _log(f'refresh_storage_root: rebind config failed: {e}', 'W')
+        else:
+            _log('refresh_storage_root: data root unchanged (no writable candidate or same root)', 'W')
+        return _ok(get_storage_info())
+    except Exception as e:
+        _ab_logger.exception('refresh_storage_root failed')
+        return _err(f'refresh_storage_root failed: {e}')
 
 
 def init_context(ext_files_dir='', files_dir='', log_level='info', native_lib_dir='',
