@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -335,16 +336,10 @@ fun TvPlayerLayout(
             }
         }
 
-        // 零频道提示：无频道且无面板打开时，在播放页中央提示添加订阅源（沿用 OSD 卡片样式）
+        // 零频道首启引导：无频道且无面板打开时，用可聚焦的入口卡片组替代原来那行小字。
+        // 遥控器方向键在卡片间移动、OK 触发对应入口（焦点由 TvEmptyGuide 内部请求）。
         if (zeroChannels && !anyPanelOpen) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                OsdView(
-                    title = "还没有频道",
-                    subtitle = "按 OK 添加订阅源",
-                    extra = "",
-                    modifier = Modifier
-                )
-            }
+            TvEmptyGuide(viewModel = viewModel, modifier = Modifier.fillMaxSize())
         } else if (!zeroChannels && allChannels.isNotEmpty() && displayInfo.idx < 0 && !anyPanelOpen) {
             // 有频道但未选台（例如停止播放后回到播放页）：否则只剩黑底与时钟，
             // 用户会误以为应用卡死；给出手动入口说明，OK/左键可直接呼出频道列表
@@ -358,6 +353,70 @@ fun TvPlayerLayout(
             }
         }
         } // CompositionLocalProvider
+    }
+}
+
+/**
+ * 电视端零频道首启引导。
+ *
+ * 原来这里只有一行「还没有频道 / 按 OK 添加订阅源」，整屏黑基本没法用；
+ * 现在摆成玻璃卡 + 两列入口（添加订阅源 / 导入播放列表 / 打开本地文件夹 /
+ * 播放本地音乐 / 打开本地视频），全部落到应用里已有的入口，
+ * 遥控器方向键在卡片间移动、OK 直接触发。字号与卡片按电视视距放大。
+ *
+ * 电视没有底部 tab，零频道时进不到设置页：这里额外补一张次级「设置」卡片，
+ * 复用主菜单（MENU 键同一个 toggleMenuPanel）作为设置入口，不与「添加订阅源」抢主位。
+ */
+@Composable
+private fun TvEmptyGuide(viewModel: AppViewModel, modifier: Modifier = Modifier) {
+    val actions = rememberEmptyGuideActions(
+        viewModel,
+        includeSubscribe = true,
+        includeSettings = true
+    )
+    val firstFocus = remember { FocusRequester() }
+    // 遥控器没有触摸，进页面必须自己把焦点落到第一张卡片，否则方向键永远找不到落点
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(60)
+        runCatching { firstFocus.requestFocus() }
+    }
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        // 电视上液态玻璃会被系统设置关掉，AptvGlassChip 此时不画底：这里叠一层常驻的
+        // 半透明面板，保证任何画质设置下都不是"黑底一行字"，而是一块有边界的引导卡
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f),
+            shape = RoundedCornerShape(26.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+            modifier = Modifier
+                .fillMaxWidth(0.72f)
+                .padding(vertical = 12.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 32.dp, vertical = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "还没有频道",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "添加订阅源，或直接从本机导入播放列表、音乐与视频",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 16.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+                EmptyStateActionGrid(
+                    actions = actions,
+                    columns = 2,
+                    big = true,
+                    firstActionFocusRequester = firstFocus
+                )
+            }
+        }
     }
 }
 

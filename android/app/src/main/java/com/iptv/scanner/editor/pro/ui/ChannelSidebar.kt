@@ -1227,7 +1227,9 @@ internal fun PortraitListScreen(
                 searchQuery = searchQuery,
                 groupName = selectedGroup,
                 onAddSource = { viewModel.toggleSourceManager() },
-                onRefresh = { viewModel.reloadSources() }
+                onRefresh = { viewModel.reloadSources() },
+                // 竖屏频道页首启：除「添加订阅源」外，把导入播放列表/文件夹/音乐/视频也摆出来
+                guideActions = rememberEmptyGuideActions(viewModel)
             )
             return
         }
@@ -2515,8 +2517,12 @@ internal fun ChannelEmptyState(
     groupName: String = "",
     onAddSource: (() -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
+    /** 首启引导入口（导入播放列表 / 打开本地文件夹 / 播放本地音乐 / 打开本地视频） */
+    guideActions: List<EmptyStateAction> = emptyList(),
     /** 主操作按钮的焦点入口（横屏底栏 UP 落点用）；为 null 时不挂请求器 */
     firstActionFocusRequester: FocusRequester? = null,
+    /** TV 端放大字号与卡片（电视观感） */
+    big: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     // 原始告警串只进日志：其中可能包含异常堆栈或订阅源 URL，不适合直接展示给用户
@@ -2564,6 +2570,12 @@ internal fun ChannelEmptyState(
         else -> refresh?.let { "刷新" to it }
     }
 
+    // 首启引导只在「真的没有任何数据」时出现：加载中、搜索无结果、订阅源告警、
+    // 某个分组为空都要保持原来的针对性文案，不能一律推一排导入入口。
+    val showGuide = guideActions.isNotEmpty() && !loading && !failed &&
+        searchQuery.isBlank() && groupName.isBlank() &&
+        (tab == ChannelTab.SUB || tab == ChannelTab.LOCAL)
+
     EmptyStateView(
         title = primary,
         subtitle = secondary,
@@ -2571,6 +2583,10 @@ internal fun ChannelEmptyState(
         primaryAction = primaryAction,
         secondaryAction = secondaryAction,
         primaryActionFocusRequester = firstActionFocusRequester,
+        actions = if (showGuide) guideActions else emptyList(),
+        big = big,
+        // 主按钮存在时焦点先落在主按钮上，否则落在第一张入口卡片
+        firstActionFocusRequester = if (primaryAction == null) firstActionFocusRequester else null,
         modifier = modifier
     )
 }

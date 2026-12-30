@@ -926,6 +926,17 @@ internal var switchPlayJob: Job? = null
     internal val _localFolderPickerRequest = MutableStateFlow(false)
     val localFolderPickerRequest: StateFlow<Boolean> = _localFolderPickerRequest.asStateFlow()
 
+    /**
+     * 请求宿主 Activity 拉起系统文件选择器导入播放列表（非 null 即请求一次，值为 MIME 过滤）。
+     * 空态引导等深层页面不必自己持有 launcher：根界面统一消费这个请求。
+     */
+    internal val _playlistPickerRequest = MutableStateFlow<Array<String>?>(null)
+    val playlistPickerRequest: StateFlow<Array<String>?> = _playlistPickerRequest.asStateFlow()
+
+    /** 请求宿主 Activity 拉起系统文件选择器打开本地音视频（持久授权，值为 MIME 过滤） */
+    internal val _mediaPickerRequest = MutableStateFlow<Array<String>?>(null)
+    val mediaPickerRequest: StateFlow<Array<String>?> = _mediaPickerRequest.asStateFlow()
+
     /** 文件夹扫描完成、等待用户选择播放全部或添加到列表 */
     internal val _pendingLocalFolder = MutableStateFlow<LocalFolderPending?>(null)
     internal val pendingLocalFolder: StateFlow<LocalFolderPending?> = _pendingLocalFolder.asStateFlow()

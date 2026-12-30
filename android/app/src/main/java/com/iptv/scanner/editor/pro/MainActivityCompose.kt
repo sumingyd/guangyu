@@ -141,6 +141,13 @@ class MainActivityCompose : ComponentActivity() {
     private fun isTabletMode(): Boolean = viewModel.uiMode.value == UiMode.TABLET
 
     /**
+     * 零频道首启引导是否可见：TV 全屏播放页、无任何面板、且后端确实没有任何频道。
+     * 与 TvLayout 里 TvEmptyGuide 的组合条件保持一致（同一判据，避免按键与画面错位）。
+     */
+    private fun isZeroChannelGuideVisible(): Boolean =
+        isTvMode() && isFullscreenPlayback() && viewModel.isZeroChannelState() && !viewModel.tvPanelOpen
+
+    /**
      * 全屏播放页判断：左右侧边栏与全屏底栏仅在全屏布局可呼出。
      * 分屏模式（分屏首页/分屏播放页）下返回 false；多画面布局属于全屏形态，返回 true。
      * 与 TvPlayerLayout 的 useSplit = splitModePref && !multiActive 对齐。
@@ -877,6 +884,17 @@ class MainActivityCompose : ComponentActivity() {
             val isDpad = kc == KeyEvent.KEYCODE_DPAD_UP || kc == KeyEvent.KEYCODE_DPAD_DOWN ||
                     kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_RIGHT
             if (event.action == KeyEvent.ACTION_DOWN) {
+                // 零频道首启引导：整屏是可聚焦的入口卡片组，方向键/OK 必须先交给 Compose
+                // 焦点系统，否则 DOWN/UP 会被下面的全局换台吞掉、卡片永远选不中。
+                // Compose 没接住时（焦点丢失）OK 仍回退到订阅源管理，方向键原地保持焦点。
+                if (isZeroChannelGuideVisible() && (isOk || isDpad)) {
+                    if (super.dispatchKeyEvent(event)) return true
+                    if (isOk) {
+                        viewModel.openSourceManagerForAdd()
+                        Log.i(TAG, "dispatchKeyEvent: zero-channel guide fallback open source manager")
+                    }
+                    return true
+                }
                 // TV 全屏底栏已改为只读（无控制按钮、不抢焦点），DPAD/OK 不再转交 Compose：
                 // 上下键始终优先换台、左右键时移/快退快进，避免焦点在底栏按钮间移动导致换台失效。
                 // 播放/停止/分屏等操作入口统一在「菜单 → 工具 → 播放工具」面板。

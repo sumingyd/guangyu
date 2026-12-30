@@ -102,6 +102,53 @@ internal fun AppViewModel.toggleFileBrowser() {
     if (!_fileBrowserOpen.value) showControlsAutoHide()
 }
 
+/** 本地音视频入口的类型：只决定文件选择器的 MIME 过滤，播放链路与「打开本地文件」完全一致 */
+internal enum class LocalMediaPickKind { AUDIO, VIDEO }
+
+/** 播放列表文件（M3U/M3U8）的 MIME 过滤：与配置页「导入本地列表」保持同一份 */
+private val PLAYLIST_PICK_MIMES = arrayOf(
+    "application/x-mpegurl", "application/vnd.apple.mpegurl",
+    "audio/x-mpegurl", "video/x-mpegurl",
+    "text/plain", "application/octet-stream"
+)
+
+private val AUDIO_PICK_MIMES = arrayOf("audio/*")
+
+private val VIDEO_PICK_MIMES = arrayOf(
+    "video/*", "application/x-matroska", "application/octet-stream"
+)
+
+/**
+ * 导入播放列表：SAF 可用时请求根界面拉起系统文件选择器，
+ * 不可用时退回应用内文件浏览器（同一份实现，不另造入口）。
+ */
+internal fun AppViewModel.openLocalPlaylistPicker() {
+    if (!isSafAvailable()) {
+        showFileBrowser()
+        return
+    }
+    _playlistPickerRequest.value = PLAYLIST_PICK_MIMES
+}
+
+/** 播放本地音乐 / 打开本地视频：打开后仍走 playLocalVideo（音频自动归到「本地音乐」） */
+internal fun AppViewModel.openLocalMediaPicker(kind: LocalMediaPickKind) {
+    if (!isSafAvailable()) {
+        showMediaFileBrowser()
+        return
+    }
+    _mediaPickerRequest.value = if (kind == LocalMediaPickKind.AUDIO) AUDIO_PICK_MIMES else VIDEO_PICK_MIMES
+}
+
+/** 根界面消费一次播放列表选择请求（消费后置空，避免重组时重复拉起） */
+internal fun AppViewModel.consumePlaylistPickerRequest() {
+    _playlistPickerRequest.value = null
+}
+
+/** 根界面消费一次音视频选择请求 */
+internal fun AppViewModel.consumeMediaPickerRequest() {
+    _mediaPickerRequest.value = null
+}
+
 internal fun AppViewModel.importPlaylistFromFile(path: String) {
 viewModelScope.launch {
 showOsd("正在导入播放列表...")
@@ -965,6 +1012,15 @@ internal fun AppViewModel.toggleNetworkPanel() {
 internal fun AppViewModel.toggleLanSyncPanel() {
     _lanSyncPanelOpen.value = !_lanSyncPanelOpen.value
     if (!_lanSyncPanelOpen.value) showControlsAutoHide()
+}
+
+/**
+ * 打开 WEB 管理端：入口就在「订阅源管理」面板顶部那一排（局域网管理 / 二维码），
+ * 这里复用同一条链路——打开面板，服务没跑就顺手启动，面板里直接出现访问地址与二维码。
+ */
+internal fun AppViewModel.openWebAdminPanel() {
+    if (!_sourceManagerOpen.value) toggleSourceManager()
+    if (!_adminServerRunning.value) toggleAdminServer()
 }
 
 internal fun AppViewModel.toggleGithubProxyPanel() {

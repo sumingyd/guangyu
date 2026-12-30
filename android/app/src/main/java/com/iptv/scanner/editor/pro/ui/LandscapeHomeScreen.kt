@@ -604,6 +604,8 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                     groupName = selectedGroup,
                     onAddSource = { viewModel.toggleSourceManager() },
                     onRefresh = { viewModel.reloadSources() },
+                    // 横屏首页首启：与竖屏频道页同一份引导入口
+                    guideActions = rememberEmptyGuideActions(viewModel),
                     // 底栏 UP / 焦点回归的落点：主按钮获得焦点的入口
                     firstActionFocusRequester = if (emptyHasActions) emptyActionFocus else null
                 )
