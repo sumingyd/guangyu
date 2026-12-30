@@ -3,9 +3,7 @@ package com.iptv.scanner.editor.pro.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,10 +11,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Surface
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import android.os.SystemClock
@@ -25,12 +22,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
 import com.iptv.scanner.editor.pro.diagnostics.TraceLog
+import com.iptv.scanner.editor.pro.ui.theme.GlassOverlayCard
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -46,12 +43,51 @@ internal enum class TaskRetry {
 }
 
 /**
+ * 任务的页面归属：决定这条进度条允许在哪些页面显示。
+ *
+ * 任务本身与页面无关，照旧在后台跑到底；页面归属只影响「看不看得见」，
+ * 切走不中断、切回时进度就是当前真实状态。
+ */
+internal enum class TaskScope {
+    /** 频道信息探测、预览图回填：频道列表页与预览图管理页 */
+    CHANNEL_LIST,
+
+    /** 节目单加载、预热、重载：频道页与节目单面板 */
+    EPG,
+}
+
+/**
+ * 当前可见页面（进度条的唯一显示依据）。
+ *
+ * 播放页、全屏、其它页签没有对应归属，一律 [HIDDEN]：任务进度条不该出现在看片画面上。
+ */
+internal enum class TaskProgressPage {
+    /** 频道列表页：竖屏频道页、横屏首页、频道列表面板 / 侧栏、预览图管理 */
+    CHANNEL_LIST,
+
+    /** 节目单面板：竖屏底部弹层、横屏抽屉、节目时间线 */
+    EPG_PANEL,
+
+    /** 播放页、全屏、多画面、收藏 / 配置 / 工具 / 设置 / 音乐等其它页面 */
+    HIDDEN,
+}
+
+/** 该页面允许显示的任务归属 */
+internal val TaskProgressPage.allowedTaskScopes: Set<TaskScope>
+    get() = when (this) {
+        TaskProgressPage.CHANNEL_LIST -> setOf(TaskScope.CHANNEL_LIST, TaskScope.EPG)
+        TaskProgressPage.EPG_PANEL -> setOf(TaskScope.EPG)
+        TaskProgressPage.HIDDEN -> emptySet()
+    }
+
+/**
  * 一条耗时任务的进度。
  *
  * [total] <= 0 表示进度不可知（例如订阅源整体重载，Python 侧只回加载中），此时展示不确定进度。
  */
 internal data class TaskProgress(
     val title: String,
+    val scope: TaskScope,
     val done: Int = 0,
     val total: Int = 0,
     val failed: Boolean = false,
@@ -81,9 +117,12 @@ private const val PROGRESS_STALL_CHECK_MS = 5_000L
  *
  * 同一时刻只承载一个任务：[owner] 是任务的唯一标识，已有其他任务在展示时本次直接忽略，
  * 避免「预览图生成」与「节目单预载」同时启动时互相覆盖、进度来回跳。
+ *
+ * [scope] 是任务的页面归属，由调用方按任务内容指定，决定这条进度条在哪个页面可见。
  */
 internal fun AppViewModel.publishTaskProgress(
     owner: Any,
+    scope: TaskScope,
     title: String,
     done: Int = 0,
     total: Int = 0,
@@ -92,7 +131,14 @@ internal fun AppViewModel.publishTaskProgress(
 ) {
     if (taskProgressOwner == null) taskProgressOwner = owner
     if (taskProgressOwner !== owner) return
-    _taskProgress.value = TaskProgress(title = title, done = done, total = total, failed = failed, retry = retry)
+    _taskProgress.value = TaskProgress(
+        title = title,
+        scope = scope,
+        done = done,
+        total = total,
+        failed = failed,
+        retry = retry,
+    )
     // 失败态停在底部条上等用户点「重试」：释放占用，避免后续任务因为 owner 没清空而永远显示不出来
     if (failed) {
         taskProgressOwner = null
@@ -167,61 +213,70 @@ internal fun AppViewModel.retryTaskProgress() {
  *
  * 不用 OSD 承担：OSD 在竖屏本来就不渲染，这些操作又大多发生在竖屏列表页。
  * 完成后自动收起，失败时保留一条带「重试」的提示。
+ *
+ * 可见范围由当前页面决定：只有 [page] 允许的任务归属才显示，任务本身不受影响
+ * （不进播放页、全屏、其它页签；切回对应页面时进度直接反映当时的真实状态）。
  */
 @Composable
-internal fun AppTaskProgressBar(viewModel: AppViewModel, modifier: Modifier = Modifier) {
+internal fun AppTaskProgressBar(
+    viewModel: AppViewModel,
+    page: TaskProgressPage,
+    modifier: Modifier = Modifier,
+) {
     val progress by viewModel.taskProgress.collectAsState()
+    val allowedScopes = page.allowedTaskScopes
     AnimatedVisibility(
-        visible = progress != null,
+        visible = progress?.let { it.scope in allowedScopes } == true,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = modifier
     ) {
-        val info = progress ?: return@AnimatedVisibility
+        val info = progress?.takeIf { it.scope in allowedScopes } ?: return@AnimatedVisibility
         Box(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center
         ) {
-            Surface(
-                color = Color(0xE61F2124),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f))
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!info.failed && info.indeterminate) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                color = Color.White.copy(alpha = 0.85f),
-                                strokeWidth = 1.8.dp
+            // 底板与启动读取提示同一套玻璃卡（GlassOverlayCard）：圆角/描边/内边距只维护一份。
+            // 低版本或关闭液态玻璃时它自己落回 surface 实底，下面的文字色都取主题色，两种底板都可读。
+            GlassOverlayCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!info.failed && info.indeterminate) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                            strokeWidth = 1.8.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = info.text,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (info.failed && info.retry != null) {
+                        TextButton(
+                            onClick = { viewModel.retryTaskProgress() },
+                            modifier = Modifier.tvFocusBorder()
+                        ) {
+                            Text(
+                                "重试",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                        }
-                        Text(
-                            text = info.text,
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (info.failed && info.retry != null) {
-                            TextButton(
-                                onClick = { viewModel.retryTaskProgress() },
-                                modifier = Modifier.tvFocusBorder()
-                            ) {
-                                Text("重试", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            }
                         }
                     }
-                    if (!info.failed && !info.indeterminate) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { (info.done.toFloat() / info.total.toFloat()).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(2.dp),
-                            color = Color.White,
-                            trackColor = Color.White.copy(alpha = 0.18f)
-                        )
-                    }
+                }
+                if (!info.failed && !info.indeterminate) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { (info.done.toFloat() / info.total.toFloat()).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+                    )
                 }
             }
         }

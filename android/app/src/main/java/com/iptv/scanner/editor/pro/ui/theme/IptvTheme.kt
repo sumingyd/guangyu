@@ -4,20 +4,28 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.draw.clip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.iptv.scanner.editor.pro.ui.AptvAccent
 import com.iptv.scanner.editor.pro.ui.AptvAccentText
 import com.iptv.scanner.editor.pro.ui.LocalAptvStyle
+import com.iptv.scanner.editor.pro.ui.LocalLiquidGlass
 
 /**
  * IPTV 应用主题。支持深色/浅色/跟随系统三种模式。
@@ -338,4 +346,45 @@ fun GlassSlider(
             disabledInactiveTrackColor = oc.trackInactive
         )
     )
+}
+
+/**
+ * 悬浮玻璃小卡：单向提示类浮层共用的一套外观（启动读取提示、列表上方的任务进度条）。
+ *
+ * 圆角、描边、内边距、降级策略只在这里维护一份，调用方只提供内容：
+ * - 静态玻璃：不采样背景 —— 冷启动首帧与滚动列表上方都不额外录一层背景，
+ *   也不会因为采不到内容层而出现空白/黑块；
+ * - 画布模式：染色略轻，让底下的渐变与光斑透出来，与首页/播放页的玻璃卡同一观感；
+ * - Android 8~10（API29 以下没有 GraphicsLayer）或关闭液态玻璃时，落回
+ *   [MaterialTheme.colorScheme.surface] 实底，文字对比度不变。
+ *
+ * @param cornerRadius 圆角，与其它悬浮弹层一致
+ * @param contentPadding 内边距，窄条与提示卡共用同一档
+ * @param contentModifier 内容列自身的尺寸约束（例如提示卡的最小/最大宽度）
+ */
+@Composable
+internal fun GlassOverlayCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 20.dp,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+    contentModifier: Modifier = Modifier,
+    horizontalAlignment: Alignment.Horizontal = Alignment.Start,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val enabled = LocalLiquidGlass.current && isLiquidGlassSupported()
+    CompositionLocalProvider(LocalGlassOnCanvas provides true) {
+        LiquidGlassSurface(
+            enabled = enabled,
+            cornerRadius = cornerRadius,
+            staticGlass = true,
+            fallbackColor = MaterialTheme.colorScheme.surface,
+            modifier = modifier
+        ) {
+            Column(
+                horizontalAlignment = horizontalAlignment,
+                modifier = contentModifier.padding(contentPadding),
+                content = content
+            )
+        }
+    }
 }

@@ -17,8 +17,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -51,7 +53,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.History
@@ -115,6 +116,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -326,14 +328,20 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
     val open by viewModel.exitConfirmOpen.collectAsState()
     if (!open) return
 
-    // 强制 TV/平板时没有应用首页，设置页也进不去；退出弹窗是触摸与遥控都能到达的地方，
-    // 在这里给出切回自动模式的入口，避免只能靠 MENU 键来回切
+    // 强制手机/平板/TV 都没有回到自动的常规入口（强制 TV/平板连首页都没有，
+    // 强制手机在分屏页也只剩退出弹窗可到达）：退出弹窗是触摸与遥控都能到的地方，
+    // 在这里统一给出切回自动模式的入口，避免三档里任何一档把自己锁死
     val uiModePref by viewModel.uiModePref.collectAsState()
-    val forcedUiMode = uiModePref == UiModePreference.TV || uiModePref == UiModePreference.TABLET
+    val forcedUiMode = uiModePref != UiModePreference.AUTO
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val activity = context as? android.app.Activity
     val isAptv = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
+    // 横屏首页：设置类子面板由右侧详情区承接（MainPlayerScreen 会 suppress 这里的弹窗），
+    // 「打开设置」必须走同一条路由，否则只把 playerSettingsOpen 置 true、界面毫无变化
+    val homeVisible by viewModel.showHome.collectAsState()
+    val landscapeHome = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+        homeVisible
 
     // 遥控器操作：弹窗出现后把焦点默认落到「取消」（安全项，避免误按 OK 直接退出），
     // 并把整列选项设为焦点组，方向键在弹窗内上下切换。此前没有任何初始焦点，
@@ -384,9 +392,9 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
                     )
                     Spacer(Modifier.height(14.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                    // 强制 TV/平板时先给「改回自动模式」，否则用户没有其它入口回到手机布局
+                    // 强制手机/平板/TV 时先给「改回自动模式」，否则这一档没有任何软出路
                     if (forcedUiMode) {
-                        ExitOptionRow("改回自动模式（手机布局）") {
+                        ExitOptionRow("改回自动模式") {
                             viewModel.dismissExitConfirm()
                             viewModel.setUiModePreference(UiModePreference.AUTO)
                         }
@@ -399,24 +407,37 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
                     ) {
                         ExitOptionRow("画中画") {
                             viewModel.dismissExitConfirm()
-                            try {
-                                val builder = android.app.PictureInPictureParams.Builder()
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    // 手动进入即可，不允许系统再自动重入（车机 ROM 会反复把小窗拉回）
-                                    builder.setAutoEnterEnabled(false)
-                                    builder.setSeamlessResizeEnabled(true)
-                                }
-                                activity.enterPictureInPictureMode(builder.build())
-                            } catch (e: Exception) {
-                                Log.e("ExitConfirmDialog", "PiP failed", e)
-                            }
+                            // 统一走 Activity 的 enterPipManual：小窗比例按视频宽高比设置，
+                            // 与底栏/菜单里的入口一致（直接调 enterPictureInPictureMode
+                            // 会按 Activity 比例出窗，两侧留黑边）
+                            viewModel.enterPip()
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                     }
-                    // 打开设置：不退出，转而打开播放器设置面板
+                    // 打开设置：不退出，转而打开播放器设置面板。
+                    // 横屏首页的子面板渲染在右侧详情区（这里的弹窗被 suppress），必须走
+                    // splitDetailOrToggle：只 toggle 状态会让 playerSettingsOpen 停在不可见的
+                    // true，anyPanelOpen 恒真，底栏不再抢焦点、OK 也不再开侧栏。
+                    // 右侧详情宿主只在「配置/工具/设置」页签渲染，频道/收藏页签下改为直接
+                    // 切到设置页——两种情况都真的把设置打开，且都不留不可见的 true。
                     ExitOptionRow("打开设置") {
                         viewModel.dismissExitConfirm()
-                        viewModel.togglePlayerSettings()
+                        val detailHostTab = viewModel.portraitTab.value == PortraitTab.CONFIG ||
+                            viewModel.portraitTab.value == PortraitTab.TOOLS ||
+                            viewModel.portraitTab.value == PortraitTab.SETTINGS
+                        if (landscapeHome && detailHostTab) {
+                            splitDetailOrToggle(
+                                true,
+                                viewModel.playerSettingsOpen,
+                                { PlayerSettingsPanel(viewModel = viewModel) }
+                            ) { viewModel.togglePlayerSettings() }
+                        } else if (landscapeHome) {
+                            if (viewModel.playerSettingsOpen.value) viewModel.togglePlayerSettings()
+                            LandscapeSplitDetail.clear()
+                            viewModel.setPortraitTab(PortraitTab.SETTINGS)
+                        } else {
+                            viewModel.togglePlayerSettings()
+                        }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                     // 立即退出（红色强调）
@@ -657,13 +678,13 @@ fun ToolsPanel(viewModel: AppViewModel) {
 
     PanelScaffold(
         title = "工具",
-        subtitle = "搜索 / EPG时间线 / 提醒 / 续播 / 书签 / 映射 / 扫描 / 流质量",
+        subtitle = "播放工具 / 文件 / 映射 / 扫描 / 流质量",
         onClose = { viewModel.toggleToolsPanel() },
         scrollable = false
     ) {
         val tools = listOf(
-            // —— 播放控制入口（TV 全屏底栏已改为只读，控制操作集中到播放工具面板）——
-            ToolEntry("播放工具", "播放/暂停 / 停止 / 分屏 / 频道信息", Icons.Default.FullscreenExit) {
+            // —— 播放工具：EPG/搜索/续播/书签/提醒等集中在播放工具面板，这里只留入口，不再各摆一份 ——
+            ToolEntry("播放工具", "EPG 时间线 / 搜索 / 续播 / 书签 / 提醒 / 切片 / 歌词", Icons.Default.PlayCircle) {
                 viewModel.toggleToolsPanel()
                 viewModel.togglePlayerToolsPanel()
             },
@@ -692,22 +713,7 @@ fun ToolsPanel(viewModel: AppViewModel) {
                 viewModel.toggleToolsPanel()
                 viewModel.requestLocalFolderPicker()
             },
-            // —— 原有工具 ——
-            ToolEntry("搜索", "全局搜索频道和节目", Icons.Default.Search) {
-                viewModel.toggleSearchPanel()
-            },
-            ToolEntry("EPG 时间线", "节目时间线视图", Icons.Default.CalendarMonth) {
-                viewModel.toggleEpgTimelinePanel()
-            },
-            ToolEntry("提醒管理", "节目提醒列表", Icons.Default.Notifications) {
-                viewModel.toggleReminderPanel()
-            },
-            ToolEntry("续播位置", "本地文件/点播断点续播", Icons.Default.History) {
-                viewModel.toggleResumePanel()
-            },
-            ToolEntry("书签管理", "播放位置书签（增删查/跳转）", Icons.Default.Bookmark) {
-                viewModel.toggleBookmarkPanel()
-            },
+            // —— 频道与网络工具 ——
             ToolEntry("频道映射", "远程映射 + 用户映射管理", Icons.Default.SyncAlt) {
                 viewModel.toggleMappingPanel()
             },
@@ -738,7 +744,7 @@ private data class ToolEntry(
 )
 
 @Composable
-private fun ToolEntryRow(tool: ToolEntry, compact: Boolean = false) {
+private fun ToolEntryRow(tool: ToolEntry) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -746,8 +752,7 @@ private fun ToolEntryRow(tool: ToolEntry, compact: Boolean = false) {
             .tvFocusBorder()
             .alpha(if (tool.enabled) 1f else 0.38f)
             .clickable(enabled = tool.enabled) { tool.onClick() }
-            // 横屏两列时行距收一点，9 个工具刚好一屏放下、不会卡半行
-            .padding(vertical = if (compact) 8.dp else 12.dp, horizontal = 4.dp),
+            .padding(vertical = 12.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -769,122 +774,158 @@ private fun ToolEntryRow(tool: ToolEntry, compact: Boolean = false) {
 }
 
 /**
- * 播放工具面板：播放时常用工具入口（截图/切片/EPG时间线/搜索/提醒/续播/书签/可视化/歌词）。
- * 从控制条"播放工具"按钮或设置页"播放工具"项进入，与 [ToolsPanel] 的通用工具列表互补。
+ * 播放工具面板：播放工具的唯一入口与唯一实现，按功能分组、组内用图标网格平铺（每行 3~4 个方块）。
+ *
+ * 排版约定：
+ * - 方块只放图标 + 短标签，不再每条带一行说明；确实需要解释的长按看提示；
+ * - 常用项（节目与进度）排前面，低频项（切片 / 可视化 / 歌词）单独一组，不再同等权重混排；
+ * - 暂停 / 停止 / 返回分屏 / 频道信息 / 截图 不在这里重复：底栏、视频层快捷按钮、
+ *   信息面板与「设置 → 播放设置 → 截图」各有入口，「工具页」「工具面板」也只留跳转到本面板的入口；
+ * - 竖屏 / 横屏 / TV 共用这一份网格，列数按可用宽度自动增加（3~6 列）。
+ *
  * 横屏分屏详情内：工具项点击 push 到第三列（左列表 + 中工具面板 + 右子面板）；
  * 竖屏/弹窗场景保持原 toggle 弹窗行为。
  */
 @Composable
 fun PlayerToolsPanel(viewModel: AppViewModel) {
-    // TV 全屏底栏改为只读后，播放/停止/分屏/频道信息的入口集中到这里
-    val paused by viewModel.mpv.paused.collectAsState()
     val playbackState by viewModel.playbackState.collectAsState()
-    val actualVo by viewModel.actualVo.collectAsState()
-    val surfaceDirect = actualVo == "mediacodec_embed"
     PanelScaffold(
         title = "播放工具",
-        subtitle = "播放控制 / 截图 / 切片 / EPG时间线 / 搜索 / 提醒 / 续播 / 书签",
-        onClose = { viewModel.togglePlayerToolsPanel() },
-        scrollable = false
+        onClose = { viewModel.togglePlayerToolsPanel() }
     ) {
         // 分屏详情内二级入口走第三列 push；否则原弹窗 toggle
         val embedded = LocalSplitDetailEmbedded.current
         fun routeOrToggle(flow: kotlinx.coroutines.flow.StateFlow<Boolean>, panel: @Composable () -> Unit, toggle: () -> Unit) {
             if (embedded) splitDetailPush(flow, panel, toggle) else toggle()
         }
-        val controlTools = buildList<ToolEntry> {
-            add(ToolEntry(if (paused) "继续播放" else "暂停播放", "播放 / 暂停当前频道", if (paused) Icons.Default.PlayArrow else Icons.Default.Pause) {
-                viewModel.mpv.setPause(!paused)
+        val commonTools = buildList {
+            add(PlayerTool("EPG 时间线", "按时间线查看各频道的节目", Icons.Default.CalendarMonth) {
+                routeOrToggle(viewModel.epgTimelineOpen, { EpgTimelinePanel(viewModel = viewModel) }) { viewModel.toggleEpgTimelinePanel() }
             })
-            add(ToolEntry("停止播放", "停止当前播放", Icons.Default.Stop) {
-                viewModel.stopPlay()
+            add(PlayerTool("搜索", "全局搜索频道和节目", Icons.Default.Search) {
+                routeOrToggle(viewModel.searchPanelOpen, { SearchPanel(viewModel) }) { viewModel.toggleSearchPanel() }
             })
-            add(ToolEntry("返回分屏", "左视频 + 右面板", Icons.Default.FullscreenExit) {
-                viewModel.setLandscapeSplitMode(true)
-                viewModel.togglePlayerToolsPanel()
+            add(PlayerTool("续播位置", "本地文件 / 点播的断点续播", Icons.Default.History) {
+                routeOrToggle(viewModel.resumePanelOpen, { ResumePanel(viewModel) }) { viewModel.toggleResumePanel() }
             })
-            add(ToolEntry("频道信息", "当前频道详情", Icons.Default.Info) {
-                viewModel.togglePlayerToolsPanel()
-                viewModel.toggleChannelInfo()
+            add(PlayerTool("书签管理", "保存并跳转播放位置书签", Icons.Default.Bookmark) {
+                routeOrToggle(viewModel.bookmarkPanelOpen, { BookmarkPanel(viewModel) }) { viewModel.toggleBookmarkPanel() }
+            })
+            add(PlayerTool("提醒管理", "查看已设置的节目提醒", Icons.Default.Notifications) {
+                routeOrToggle(viewModel.reminderPanelOpen, { ReminderPanel(viewModel) }) { viewModel.toggleReminderPanel() }
             })
             if (playbackState.mode.isCatchupOrTimeshift) {
-                add(ToolEntry("退出回看/时移", "恢复直播", Icons.AutoMirrored.Filled.Backspace) {
+                add(PlayerTool("退出回看", "退出回看 / 时移，恢复到直播", Icons.AutoMirrored.Filled.Backspace) {
                     viewModel.exitCatchup()
                 })
             }
         }
-        val tools = controlTools + listOf(
-            ToolEntry(
-                "截图",
-                if (surfaceDirect) "直写 Surface 播放中不可用，切回 GPU 后恢复" else "截取当前画面",
-                Icons.Default.CameraAlt,
-                enabled = !surfaceDirect,
-                disabledReason = "直写 Surface 播放中不可用，切回 GPU 后恢复"
-            ) {
-                routeOrToggle(viewModel.screenshotPanelOpen, { ScreenshotPanel(viewModel) }) { viewModel.toggleScreenshotPanel() }
-            },
-            ToolEntry("切片导出", "截取视频片段", Icons.Default.Movie) {
+        val moreTools = listOf(
+            PlayerTool("切片导出", "把当前片段截取并导出", Icons.Default.Movie) {
                 routeOrToggle(viewModel.clipExportPanelOpen, { ClipExportPanel(viewModel) }) { viewModel.toggleClipExportPanel() }
             },
-            ToolEntry("EPG 时间线", "节目时间线视图", Icons.Default.CalendarMonth) {
-                routeOrToggle(viewModel.epgTimelineOpen, { EpgTimelinePanel(viewModel = viewModel) }) { viewModel.toggleEpgTimelinePanel() }
-            },
-            ToolEntry("搜索", "全局搜索频道和节目", Icons.Default.Search) {
-                routeOrToggle(viewModel.searchPanelOpen, { SearchPanel(viewModel) }) { viewModel.toggleSearchPanel() }
-            },
-            ToolEntry("提醒管理", "节目提醒列表", Icons.Default.Notifications) {
-                routeOrToggle(viewModel.reminderPanelOpen, { ReminderPanel(viewModel) }) { viewModel.toggleReminderPanel() }
-            },
-            ToolEntry("续播位置", "本地文件/点播断点续播", Icons.Default.History) {
-                routeOrToggle(viewModel.resumePanelOpen, { ResumePanel(viewModel) }) { viewModel.toggleResumePanel() }
-            },
-            ToolEntry("书签管理", "播放位置书签", Icons.Default.Bookmark) {
-                routeOrToggle(viewModel.bookmarkPanelOpen, { BookmarkPanel(viewModel) }) { viewModel.toggleBookmarkPanel() }
-            },
-            ToolEntry("音频可视化", "频谱/波形可视化", Icons.Default.Analytics) {
+            PlayerTool("音频可视化", "频谱 / 波形可视化", Icons.Default.Analytics) {
                 routeOrToggle(viewModel.audioVisualizerOpen, { AudioVisualizerPanel(viewModel) }) { viewModel.toggleAudioVisualizer() }
             },
-            ToolEntry("歌词", "加载/显示歌词", Icons.Default.Subtitles) {
+            PlayerTool("歌词", "加载并显示歌词", Icons.Default.Subtitles) {
                 routeOrToggle(viewModel.lyricsOpen, { LyricsPanel(viewModel = viewModel) }) { viewModel.toggleLyricsPanel() }
             }
         )
-        SettingsGroup("工具列表") {
-            // 横屏分屏 / TV：单列 9 行在宽卡片里两侧全是空白，看起来仍是竖屏排版，
-            // 这里按两列铺开；竖屏保持单列。
-            val config = LocalConfiguration.current
-            val wide = config.orientation == Configuration.ORIENTATION_LANDSCAPE &&
-                config.screenWidthDp >= 600
-            LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                if (wide) {
-                    items(tools.chunked(2)) { pair ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            pair.forEachIndexed { index, tool ->
-                                if (index > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(1.dp)
-                                            .height(40.dp)
-                                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    )
-                                }
-                                Box(modifier = Modifier.weight(1f)) { ToolEntryRow(tool, compact = true) }
-                            }
-                            // 奇数个时右侧补等宽空位，保证两列对齐
-                            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                    }
-                } else {
-                    items(tools) { tool ->
-                        ToolEntryRow(tool)
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+        PlayerToolGroup("节目与进度", commonTools)
+        PlayerToolGroup("录制与画面", moreTools)
+    }
+}
+
+/** 播放工具条目：网格方块只显示图标 + 短标签，说明放 hint（长按查看） */
+private data class PlayerTool(
+    val title: String,
+    val hint: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val onClick: () -> Unit
+)
+
+/**
+ * 工具分组：分组标题 + 图标网格。
+ * 列数按可用宽度算（每格至少约 104dp，3~6 列），横屏/TV 自动铺更宽、不会把方块拉成大方块。
+ */
+@Composable
+private fun PlayerToolGroup(title: String, tools: List<PlayerTool>) {
+    if (tools.isEmpty()) return
+    SettingsGroup(title) {
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+        ) {
+            val spacing = 8.dp
+            val columns = ((maxWidth + spacing) / (104.dp + spacing)).toInt().coerceIn(3, 6)
+            Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
+                tools.chunked(columns).forEach { rowTools ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(spacing)
+                    ) {
+                        rowTools.forEach { tool -> PlayerToolTile(tool, Modifier.weight(1f)) }
+                        // 最后一行不满时补等宽空位，保证格子与上一行对齐
+                        repeat(columns - rowTools.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
         }
+    }
+}
+
+/** 工具方块：图标 + 短标签，长按看说明（遥控器仍是 OK 直接执行） */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun PlayerToolTile(tool: PlayerTool, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(14.dp)
+    var hintOpen by remember { mutableStateOf(false) }
+    if (hintOpen) {
+        AlertDialog(
+            onDismissRequest = { hintOpen = false },
+            confirmButton = {
+                TextButton(onClick = { hintOpen = false }) { Text("知道了", fontSize = 14.sp) }
+            },
+            title = { Text(tool.title, fontSize = 16.sp, fontWeight = FontWeight.Medium) },
+            text = { Text(tool.hint, fontSize = 13.sp, lineHeight = 19.sp) }
+        )
+    }
+    Column(
+        modifier = modifier
+            // tvFocusBorder 在 clickable 之前（外层）才能收到焦点事件
+            .tvFocusBorder(cornerRadius = 14)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f), shape)
+            .combinedClickable(
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClick = { tool.onClick() },
+                onLongClick = { hintOpen = true }
+            )
+            .padding(vertical = 10.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = tool.icon,
+                contentDescription = tool.title,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = tool.title,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 12.sp,
+            lineHeight = 15.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
