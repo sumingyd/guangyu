@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -331,6 +332,7 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
             viewModel.preloadEpgForAllChannels()
             viewModel.loadThumbnailPaths()
             viewModel.loadScanResultsCache()
+            viewModel.autoBackfillThumbnails(channels)
             kotlinx.coroutines.delay(3000)
             viewModel.fetchMediaInfoForChannels(channels)
         }
@@ -411,6 +413,9 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
     // 空态与宫格互斥渲染：宫格存在时指向首卡，空态带按钮时指向主按钮，
     // 两者都没有时不注册（交给几何搜索），避免入口指向已被移除的宫格首卡。
     val emptyActionFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    // 搜索框的横向出口：只读搜索框会把 LEFT/RIGHT 吞在输入框里（横向没有几何候选），
+    // 遥控器进去以后只能靠 BACK。给它一个明确的「上层入口」——顶栏分组胶囊。
+    val headerFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     val emptyLoading = iptvStatus?.sourceLoading == true || localSourceLoading
     val emptyHasActions = searchedChannels.isEmpty() && searchQuery.isBlank() && !emptyLoading &&
         (iptvStatus?.sourceWarning.orEmpty().isNotBlank() || listSourceTab == ListSourceTab.SUBSCRIPTION)
@@ -478,6 +483,7 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                         modifier = Modifier
                             // TV 遥控器焦点高亮（clickable 外层，确保收到焦点事件）；小元素用更大倍数
                             .tvFocusBorder(cornerRadius = 10, focusedScale = 1.12f)
+                            .focusRequester(headerFocus)
                             .clickable { showGroupSheet = true }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     )
@@ -563,6 +569,14 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                                 when (e.key) {
                                     Key.DirectionDown -> {
                                         kotlin.runCatching { firstCardFocus.requestFocus() }
+                                        true
+                                    }
+                                    // 只读搜索框横向没有几何候选，LEFT/RIGHT 会被吞在输入框里。
+                                    // 遥控器（无触屏）且未进入输入态时，横向也交给顶栏分组入口，
+                                    // 保证「焦点进去了还能自己出来」；进入输入态后左右留给光标移动。
+                                    Key.DirectionLeft, Key.DirectionRight -> {
+                                        if (!homeRemoteOnly || searchTyping) return@onPreviewKeyEvent false
+                                        kotlin.runCatching { headerFocus.requestFocus() }
                                         true
                                     }
                                     Key.DirectionCenter, Key.Enter -> {
@@ -1284,26 +1298,36 @@ internal object LandscapeSplitDetail {
     class Entry(
         val panel: @Composable () -> Unit,
         /** 关联的 open 状态流（面板内 X → toggle → false → 宿主联动移除）；无则仅 BACK 关闭 */
-        val openFlow: kotlinx.coroutines.flow.StateFlow<Boolean>?
+        val openFlow: kotlinx.coroutines.flow.StateFlow<Boolean>?,
+        /**
+         * 该级被 BACK / 切 tab 关闭时同步收起对应的面板开关（幂等：已经关闭时不动作）。
+         * 缺了它，BACK 只把条目弹出栈、面板开关仍是 true，anyPanelOpen 恒真：
+         * 底栏不再抢焦点、OK 也不再开侧栏，下一次 BACK 还要先关一个看不见的面板。
+         */
+        val close: (() -> Unit)? = null
     )
     val stack = androidx.compose.runtime.mutableStateListOf<Entry>()
 
-    fun push(panel: @Composable () -> Unit, openFlow: kotlinx.coroutines.flow.StateFlow<Boolean>?) {
-        stack.add(Entry(panel, openFlow))
+    fun push(
+        panel: @Composable () -> Unit,
+        openFlow: kotlinx.coroutines.flow.StateFlow<Boolean>?,
+        close: (() -> Unit)? = null
+    ) {
+        stack.add(Entry(panel, openFlow, close))
     }
 
     /** 弹出栈顶（BACK 返回上一级） */
     fun pop() {
-        if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+        if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex).close?.invoke()
     }
 
     /** 移除指定索引及其后的所有条目（面板 X 关闭联动） */
     fun removeFrom(index: Int) {
-        while (stack.size > index) stack.removeAt(stack.lastIndex)
+        while (stack.size > index) stack.removeAt(stack.lastIndex).close?.invoke()
     }
 
     fun clear() {
-        stack.clear()
+        while (stack.isNotEmpty()) stack.removeAt(stack.lastIndex).close?.invoke()
     }
 }
 
@@ -1322,7 +1346,8 @@ internal fun splitDetailOrToggle(
         return
     }
     LandscapeSplitDetail.clear()
-    LandscapeSplitDetail.push(panel, openFlow)
+    // close 用幂等写法：只有当前确实为打开态时才 toggle，宿主联动的重复关闭不会把它又打开
+    LandscapeSplitDetail.push(panel, openFlow) { if (openFlow.value) toggle() }
     if (!openFlow.value) toggle()
 }
 

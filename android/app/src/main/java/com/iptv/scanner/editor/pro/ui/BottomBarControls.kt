@@ -28,7 +28,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.mandatorySystemGestures
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.systemGestures
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -69,6 +73,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -83,6 +88,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -169,6 +175,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -211,6 +218,55 @@ internal object HomeContentFocusEntry {
     }
 }
 
+/**
+ * 内容区 → 底栏 TAB 栏的焦点入口（[HomeContentFocusEntry] 的反方向）。
+ *
+ * 平板 / 强制手机档没有全局换台兜底，方向键交给 Compose 焦点系统；列表最后一行
+ * 再按 DOWN 时焦点搜索没有候选，事件不消费、焦点原地不动，遥控器就被锁在列表里，
+ * 既到不了底栏的「设置」页签，也回不到播放页。Activity 在该情况下调 [request]，
+ * 把焦点交到当前选中页签上，再由底栏自己的按键语义横向选页签。
+ */
+internal object BottomNavFocusEntry {
+    private var requester: FocusRequester? = null
+
+    fun register(value: FocusRequester) {
+        requester = value
+    }
+
+    fun unregister(value: FocusRequester) {
+        if (requester === value) requester = null
+    }
+
+    /** 底栏不可用时返回 false，调用方保持原有兜底（原地保持焦点） */
+    fun request(): Boolean {
+        val target = requester ?: return false
+        return runCatching { target.requestFocus() }.isSuccess
+    }
+}
+
+/**
+ * 底栏 Tab 的选中描边 / TV 焦点环相对「整格」的内缩。
+ * 取 3dp：格子 52dp 高，内缩后框基本填满自己那一格，
+ * 相邻两格之间只剩 6dp 的均匀间距，不会贴死也不会露出大片空白。
+ */
+private val TAB_FRAME_INSET = 3.dp
+
+/**
+ * 竖屏悬浮 TAB 栏（玻璃部分）的高度。
+ * 原 62dp 在 20dp 圆角的胶囊上下留白过多、整条又偏厚；
+ * 压到 52dp 后图标 22dp、文字 10sp/12sp 行高都不变，
+ * 一格仍有 52dp 的可点高度，满足最小点击区。
+ */
+private val TAB_BAR_HEIGHT = 52.dp
+
+/**
+ * 竖屏底栏与屏幕底边之间至少留出的高度（手势条区域）。
+ * 手势导航下部分 ROM 会把 navigationBars / systemGestures 上报成 0，
+ * 这时靠这个下限把底栏抬到手势条上方，保证下方圆角完整、图标文字不落进手势区。
+ * 取 34dp：与常见的系统手势区高度一致；三键导航平台上报的导航栏更高，不会用到它。
+ */
+private val TAB_BAR_BOTTOM_MIN_INSET = 34.dp
+
 @Composable
 internal fun PortraitBottomTabBar(
     viewModel: AppViewModel,
@@ -242,29 +298,35 @@ internal fun PortraitBottomTabBar(
     val tabFocusRequesters = remember(tabItems.size) { List(tabItems.size) { FocusRequester() } }
     var focusedTabIndex by remember { mutableStateOf(-1) }
 
+    // 注册「内容区 → 底栏」入口：指向当前选中页签，列表边缘按 DOWN 时落到这里
+    val selectedTabIndex = remember(portraitTab) {
+        tabItems.indexOfFirst { it.third == portraitTab }.coerceAtLeast(0)
+    }
+    DisposableEffect(selectedTabIndex) {
+        val entry = tabFocusRequesters[selectedTabIndex]
+        BottomNavFocusEntry.register(entry)
+        onDispose { BottomNavFocusEntry.unregister(entry) }
+    }
+
     val tabContent: @Composable RowScope.() -> Unit = {
         tabItems.forEachIndexed { index, (icon, label, tab) ->
             val isSelected = portraitTab == tab
             val tint = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
+            // 每个 TAB 等分整条栏宽：点击区就是它自己那一整格（含上下内边距），
+            // 格子之间不再留归不到任何 TAB 的空白——这种空白会点穿到底下被遮住的频道卡片。
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
                     .focusRequester(tabFocusRequesters[index])
                     .onFocusChanged { if (it.isFocused) focusedTabIndex = index }
-                    .height(54.dp)
                     // TV 焦点放大+白边必须放在 clip 之前（外层）：
-                    // 放在 clip 之后放大超出部分会被裁掉，焦点视觉只剩边框没有放大
-                    .tvFocusBorder(cornerRadius = 10, focusedScale = 1.10f)
+                    // 放在 clip 之后放大超出部分会被裁掉，焦点视觉只剩边框没有放大。
+                    // 焦点环画在整格边界内缩 3dp 处，与选中描边同尺寸：
+                    // 框跟着格子撑开，相邻两格之间只剩均匀的小间距。
+                    .tvFocusBorder(cornerRadius = 10, focusedScale = 1.10f, inset = TAB_FRAME_INSET)
                     .clip(RoundedCornerShape(10.dp))
-                    .then(
-                        if (isSelected) Modifier
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
-                                RoundedCornerShape(10.dp)
-                            )
-                        else Modifier
-                    )
                     // TV 遥控器焦点高亮：必须放在 clickable 之前（外层），否则收不到焦点事件
                     // 底栏横向 tab 的按键语义：RIGHT/DOWN=下一个 tab（端点回绕到首页），
                     // LEFT=上一个 tab（回绕到设置）。按索引精确移动焦点。
@@ -293,38 +355,89 @@ internal fun PortraitBottomTabBar(
                     .clickable {
                         viewModel.setPortraitTab(tab)
                     }
-                    // 5 个 TAB 时水平内边距收到 10dp：窄屏 + 英文标签也能一行放下
-                    .padding(horizontal = 10.dp, vertical = 3.dp)
             ) {
-                Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = label,
-                    color = tint,
-                    fontSize = 10.sp,
-                    lineHeight = 12.sp,
-                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal
-                )
+                // 选中描边按整格绘制（四周内缩 3dp），与 TV 焦点环同尺寸：
+                // 框贴着格子边，相邻两个 Tab 的框之间只剩均匀的小间距，
+                // 不再像原来那样只在图标文字外面套一圈窄条、框外还留一大块空白。
+                if (isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(TAB_FRAME_INSET)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                                RoundedCornerShape(10.dp)
+                            )
+                    )
+                }
+                // 图标与文字尺寸、字重都不变：只是从「按内容收窄」改到整格里居中
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        // 不再写死高度：交给底栏的 TAB_BAR_HEIGHT 决定，内容按图标+文字自然居中
+                        // 5 个 TAB 时水平内边距收到 10dp：窄屏 + 英文标签也能一行放下
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = label,
+                        color = tint,
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal
+                    )
+                }
             }
         }
     }
 
     val useGlass = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()
     // centered=true：TV/横屏首页用——底部居中悬浮胶囊，只包住 5 个按钮，不占整行；
-    // false（默认）：竖屏全宽底栏，含导航栏避让
+    // false（默认）：竖屏全宽底栏，底部避让系统手势区
+    // 底栏连同它自己的呼吸留白一起吃掉触摸：这些留白若穿透到下层，点到的是被玻璃
+    // 遮住的频道卡片，会直接换台并跳进播放页（「点 Tab 之间的空白误点列表」的来源）。
+    // detectTapGestures 只在没有子节点消费时才生效，TAB 自己的点击不受影响。
+    // 竖屏底栏的底部避让：沉浸式下导航栏被隐藏，本机（华为手势导航）会把
+    // navigationBars / systemGestures 一并上报 0，底栏就整条压进底部手势区，
+    // 下方圆角被切、图标文字贴到屏幕最底边。
+    // systemGestures / mandatorySystemGestures 是 API 30 起才有的窗口 inset 类型
+    //（工程 minSdk 26），低版本只取 navigationBars，缺的手势区高度由下面的下限兜底。
+    val density = LocalDensity.current
+    val bottomInsets = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        WindowInsets.systemGestures
+            .union(WindowInsets.mandatorySystemGestures)
+            .union(WindowInsets.navigationBars)
+    } else {
+        WindowInsets.navigationBars
+    }
+    // 平台 inset 与 [TAB_BAR_BOTTOM_MIN_INSET] 取大：三键导航下平台上报的导航栏高度
+    // 本就大于这个下限，行为不变；上报 0 时由下限把底栏抬到手势区上方。
+    val bottomInset = with(density) {
+        bottomInsets.getBottom(density).toDp().coerceAtLeast(TAB_BAR_BOTTOM_MIN_INSET)
+    }
+
     val barModifier = if (centered) {
         // 居中胶囊模式：外层 modifier（含父级 align）由包裹 Box 消费，此处从 Modifier 起步避免重复消费
         Modifier
             .widthIn(max = 520.dp)
+            .pointerInput(Unit) { detectTapGestures { } }
             .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
             .height(62.dp)
     } else {
         modifier
             .fillMaxWidth()
+            // 必须挂在 padding 之外（前面）：padding 自身的区域才算进触摸区，
+            // 挂在 padding 之后只能吃掉玻璃内部，左右 12dp 的呼吸留白仍会穿透。
+            .pointerInput(Unit) { detectTapGestures { } }
             .padding(horizontal = 12.dp, vertical = 4.dp)
-            .navigationBarsPadding()
+            // 不能再用 navigationBarsPadding()：沉浸式下手势导航上报 0，
+            // 底栏会压进手势区，圆角被切、图标文字贴在屏幕最底下
+            .padding(bottom = bottomInset)
             .padding(bottom = 8.dp)
-            .height(62.dp)
+            .height(TAB_BAR_HEIGHT)
     }
     val barContent: @Composable () -> Unit = {
         LiquidGlassSurface(
@@ -336,8 +449,8 @@ internal fun PortraitBottomTabBar(
             modifier = barModifier
         ) {
             Row(
+                // 不设 horizontalArrangement：TAB 用 weight 等分整条栏宽，格子之间没有空隙
                 modifier = Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
                 content = tabContent
             )
@@ -488,7 +601,8 @@ internal fun PortraitInfoBarV2(viewModel: AppViewModel) {
  * - 设备没有 PiP 能力时直接不渲染画中画按钮，不做「点了没反应」的假入口。
  * - 显隐由调用方按控制层可见状态决定：本组件只画按钮，控制层显示时才出现，
  *   收起后一并隐藏，不再作为视频层常驻入口。
- * - 横屏（compact）只保留右侧竖排两个动作，避开右上角时钟组与底部控制条。
+ * - 横屏（compact）只保留右侧竖排动作，避开右上角时钟组与底部控制条；
+ *   这一档本身就是全屏布局，竖排里给「退出全屏」，与底栏「返回分屏」同一出口。
  */
 @Composable
 internal fun VideoQuickActions(
@@ -525,6 +639,11 @@ internal fun VideoQuickActions(
                         viewModel.takeScreenshot()
                         onAction()
                     }
+                }
+                // 已铺满全屏：同一个位置给「退出全屏」，一步回到进入前的分屏/竖屏布局
+                QuickActionButton(Icons.Default.FullscreenExit, "退出全屏") {
+                    viewModel.exitFullscreenOrSplit()
+                    onAction()
                 }
             }
         } else {
@@ -630,12 +749,14 @@ internal fun PortraitControlsV2(viewModel: AppViewModel) {
         fallbackColor = oc.infoBarBg.copy(alpha = 0.80f),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            // 控制条压矮：只收上下留白（4dp→2dp），按钮尺寸 36dp、图标 24dp、
+            // 进度条 24dp 与字号全部不动，点击高度不跟着缩
+            .padding(horizontal = 8.dp, vertical = 2.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 停止按钮（不需要暂停按钮）

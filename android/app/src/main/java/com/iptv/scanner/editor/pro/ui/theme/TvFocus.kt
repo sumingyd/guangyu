@@ -34,6 +34,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.drawWithContent
@@ -104,8 +105,15 @@ private fun GraphicsLayerScope.applyFocusScale(scale: Float) {
  *
  * @param cornerRadius 边框圆角（dp），默认 8
  * @param focusedScale 焦点时放大倍数，默认 1.07
+ * @param inset 焦点环相对节点边界的内缩（dp），默认 0（贴着边界画）。
+ *   底栏这类「整格即点击区」的格子需要 2~4dp 内缩：环贴着格子边画，
+ *   相邻两格都聚焦时两个环之间才是均匀的小间距，而不是直接压在一起。
  */
-fun Modifier.tvFocusBorder(cornerRadius: Int = 8, focusedScale: Float = 1.07f): Modifier = composed {
+fun Modifier.tvFocusBorder(
+    cornerRadius: Int = 8,
+    focusedScale: Float = 1.07f,
+    inset: Dp = 0.dp
+): Modifier = composed {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused) focusedScale else 1f,
@@ -122,13 +130,14 @@ fun Modifier.tvFocusBorder(cornerRadius: Int = 8, focusedScale: Float = 1.07f): 
             drawContent()
             if (isFocused) {
                 val stroke = 2.5.dp.toPx()
+                val ins = inset.toPx()
                 val pal = TvColors.p
                 // 只画聚焦描边，不铺半透明底色：玻璃上的焦点态不能出现色块
                 drawRoundRect(
                     color = pal.focusIndicator,
-                    topLeft = Offset(stroke / 2f, stroke / 2f),
-                    size = Size(size.width - stroke, size.height - stroke),
-                    cornerRadius = CornerRadius(cornerRadius.dp.toPx()),
+                    topLeft = Offset(ins + stroke / 2f, ins + stroke / 2f),
+                    size = Size(size.width - stroke - ins * 2f, size.height - stroke - ins * 2f),
+                    cornerRadius = CornerRadius((cornerRadius.dp.toPx() - ins).coerceAtLeast(0f)),
                     style = Stroke(width = stroke)
                 )
             }
