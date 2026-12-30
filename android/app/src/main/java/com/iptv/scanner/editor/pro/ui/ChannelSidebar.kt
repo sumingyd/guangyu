@@ -242,7 +242,7 @@ private fun channelCardBadges(
         tokens.firstOrNull { it.isNotEmpty() && mediaBadgeKind(it) == kind }
 
     val badges = buildList {
-        if (invalid) add(ChannelBadge("已失效", ChannelBadgeTone.DANGER))
+        if (invalid) add(ChannelBadge(localMediaInvalidLabel(channel.url), ChannelBadgeTone.DANGER))
         if (isFav) add(ChannelBadge("收藏", ChannelBadgeTone.FAVORITE))
         tokenOf(MediaBadgeKind.DYNAMIC_RANGE)?.let { add(ChannelBadge(it, ChannelBadgeTone.ACCENT)) }
         if (showResolution) {
@@ -1618,17 +1618,19 @@ private fun ChannelListPanel(
                                 fontSize = 10.sp
                             )
                         }
-                        // 第2行：当前节目名称（单列表显性标红，便于直接看当前在播什么）
-                        currentProgram?.let { prog ->
-                            Text(
-                                text = if (prog.title.isNotEmpty()) prog.title else "精彩节目",
-                                color = if (prog.title.isNotEmpty()) tvPalette.danger
-                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        } ?: Text("精彩节目", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), fontSize = 11.sp, maxLines = 1)
+                        // 第2行：当前节目名称；本地文件没有节目单，这一行整行跳过
+                        if (isEpgApplicable(channel)) {
+                            currentProgram?.let { prog ->
+                                Text(
+                                    text = if (prog.title.isNotEmpty()) prog.title else "精彩节目",
+                                    color = if (prog.title.isNotEmpty()) tvPalette.danger
+                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } ?: Text("精彩节目", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), fontSize = 11.sp, maxLines = 1)
+                        }
                         // 第3行：选台参考徽章（动态范围/分辨率/码率/帧率；回看天数不再占位）
                         ChannelBadgeRow(
                             badges = channelCardBadges(
@@ -1935,15 +1937,17 @@ internal fun ChannelThumbnailPanel(
                                     )
                                 }
                             }
-                            // 第2行：当前节目名称
-                            currentProgram?.let { prog ->
-                                Text(
-                                    text = if (prog.title.isNotEmpty()) prog.title else "精彩节目",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (prog.title.isNotEmpty()) 1f else 0.6f),
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            // 第2行：当前节目名称；本地文件没有节目单，这一行整行跳过
+                            if (isEpgApplicable(channel)) {
+                                currentProgram?.let { prog ->
+                                    Text(
+                                        text = if (prog.title.isNotEmpty()) prog.title else "精彩节目",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (prog.title.isNotEmpty()) 1f else 0.6f),
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                             // 第3行：选台参考徽章（宫格更窄，最多 3 枚；回看天数不再占位）
                             ChannelBadgeRow(

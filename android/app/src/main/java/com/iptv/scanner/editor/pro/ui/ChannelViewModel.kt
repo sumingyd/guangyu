@@ -1088,6 +1088,13 @@ internal fun AppViewModel.fetchEpgForCurrent() {
         _currentEpgMeta.value = null
         return
     }
+    // 本地条目没有节目单：直接给空态，不发起 EPG 请求（否则会挂「正在加载节目单」）
+    if (!isEpgApplicable(channel)) {
+        _currentEpg.value = emptyList()
+        _currentEpgMeta.value = null
+        _epgLoading.value = false
+        return
+    }
 
     // 优先用缓存（裁剪后给UI，缓存保留完整数据供EPG面板展开用）
     epgCache[idx]?.let { cached ->
@@ -1133,6 +1140,12 @@ internal fun AppViewModel.getFullEpgForCurrent(): List<IptvEpgProgram> {
 
 internal fun AppViewModel.fetchEpgForChannel(idx: Int) {
     val channel = _channels.value.getOrNull(idx) ?: run {
+        _focusedEpg.value = emptyList()
+        _focusedEpgLoading.value = false
+        return
+    }
+    // 本地条目没有节目单：不请求，直接收起加载态
+    if (!isEpgApplicable(channel)) {
         _focusedEpg.value = emptyList()
         _focusedEpgLoading.value = false
         return
@@ -1222,9 +1235,12 @@ internal fun AppViewModel.preloadEpgForAllChannels() {
     val currentIdx = _currentIdx.value
     // 只预加载当前频道附近、尚未缓存的频道：全量预加载会让首屏数分钟内持续
     // 重组、CPU/网络与内存随频道数线性增长（大 M3U 必现）。
-    // 已预热过（epgCache 命中）与已知无节目单的频道不再进队列。
+    // 已预热过（epgCache 命中）与已知无节目单的频道不再进队列；
+    // 本地文件/本地视频没有节目单概念，不参与预载（否则「只有本地条目」时也会挂进度条）
     val uncachedIdxs = channels.indices
-        .filter { !epgCache.containsKey(it) && !isEpgKnownEmpty(it) }
+        .filter {
+            !epgCache.containsKey(it) && !isEpgKnownEmpty(it) && isEpgApplicable(channels[it])
+        }
         .sortedBy { idx -> if (currentIdx >= 0) kotlin.math.abs(idx - currentIdx) else idx }
         .take(EPG_PRELOAD_LIMIT)
     // 先记「这一代已预热」：队列已定，后面再触发的入口一律跳过；
@@ -1245,8 +1261,10 @@ internal fun AppViewModel.preloadEpgForChannels(missingIdxs: List<Int>): Job? {
     val channels = _channels.value
     if (channels.isEmpty()) return null
     val uncachedIdxs = missingIdxs
-        .filter {
-            channels.getOrNull(it) != null && !epgCache.containsKey(it) && !isEpgKnownEmpty(it)
+        .filter { idx ->
+            val channel = channels.getOrNull(idx)
+            channel != null && isEpgApplicable(channel) &&
+                !epgCache.containsKey(idx) && !isEpgKnownEmpty(idx)
         }
         .take(EPG_PRELOAD_LIMIT)
     if (uncachedIdxs.isEmpty()) return null
@@ -1574,7 +1592,11 @@ internal fun AppViewModel.generateMissingThumbnails(channelsToGen: List<IptvChan
     val existingPaths = _thumbnailPaths.value
     // 路径表来自 index.tsv（启动只读一份索引），这里不再逐个 File.exists() 做磁盘 stat：
     // 几千个频道逐条 stat 会直接在打开列表时卡住主线程 I/O。
-    val missing = channelsToGen.filter { ch -> ch.url.isNotEmpty() && existingPaths[ch.url] == null }
+    // 本地 content:// 源没有路径可交探针，已失效的本地条目也读不了：都不排进探针批
+    val missing = channelsToGen.filter { ch ->
+        ch.url.isNotEmpty() && existingPaths[ch.url] == null &&
+            isProbeCandidate(ch.url) && !isLocalMediaInvalid(ch.url)
+    }
     startThumbnailGeneration(channelsToGen, missing, limit)
 }
 
@@ -1760,12 +1782,14 @@ private suspend fun AppViewModel.applyProbeResult(
     result: StreamProbeResult,
 ) {
     val url = ch.url
-    if (result.connectMs > 0) {
+    // 本地条目不记「响应耗时」：本机文件打开耗时不是网络延迟，印成延迟会误导
+    if (result.connectMs > 0 && !isLocalMediaUrl(url)) {
         _liveLatencyMap.value = _liveLatencyMap.value.toMutableMap().apply {
             put(url, result.connectMs.toInt())
         }
     }
-    result.outcome.toChannelHealth()?.let { health ->
+    // 本地条目不印网络结论：探针读的是本机文件，失败只说明文件读不了（见 probeHealthOf）
+    probeHealthOf(url, result.outcome)?.let { health ->
         if (_probeHealth.value[url] != health) {
             _probeHealth.value = _probeHealth.value.toMutableMap().apply { put(url, health) }
         }

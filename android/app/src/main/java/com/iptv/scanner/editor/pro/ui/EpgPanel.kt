@@ -202,6 +202,14 @@ private fun EpgPanelBody(viewModel: AppViewModel) {
                         modifier = Modifier.fillMaxSize()
                     )
                 }
+                // 本地文件/本地视频/本地音乐没有节目单概念：不走「加载中」，也不提示去加 EPG 源
+                currentChannel?.let { isLocalMediaUrl(it.url) } == true -> {
+                    EmptyStateView(
+                        title = "本地文件没有节目单",
+                        subtitle = "本地视频与本地音乐按文件本身播放，不参与 EPG 匹配",
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 loading -> {
                     EmptyStateView(
                         title = "正在加载节目单",

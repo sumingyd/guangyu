@@ -885,11 +885,12 @@ private fun ChannelListItem(
             )
         }
 
-        // 失效标记：文件被删或 SAF 授权被撤销，条目仍在但播不了
+        // 失效标记：文件被删或 SAF 授权被撤销，条目仍在但播不了；
+        // 文案落到本地文件本身（文件不存在 / 无法读取），不借用「连不上」这类网络结论
         if (invalid) {
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "已失效",
+                text = localMediaInvalidLabel(channel.url),
                 color = MaterialTheme.colorScheme.error,
                 fontSize = 11.sp
             )

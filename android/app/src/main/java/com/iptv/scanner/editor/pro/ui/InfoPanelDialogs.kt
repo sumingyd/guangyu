@@ -463,7 +463,8 @@ internal fun ChannelInfoDialog(viewModel: AppViewModel) {
             if (ch.catchupSource.isNotEmpty()) ch.catchupSource else ch.catchup
         } else ""
     }.orEmpty()
-    val isLocalMedia = urlValue.startsWith("file://") || urlValue.startsWith("content://")
+    // 本地条目判定要覆盖 content:// / file:// 与绝对路径（本地视频导入后是绝对路径）
+    val isLocalMedia = isLocalMediaUrl(urlValue)
     val sourceText = currentChannel?.source?.takeIf { it.isNotEmpty() }
         ?: if (isLocalMedia) "本地文件" else "—"
 

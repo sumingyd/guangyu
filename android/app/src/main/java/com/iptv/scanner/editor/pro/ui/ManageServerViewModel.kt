@@ -1139,6 +1139,9 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
         // 已拿到徽章的、以及还在失败退避期内的都不再重探
         val todo = channelsToFetch.filter { ch ->
             ch.url.isNotEmpty() && ch.url != currentPlaybackUrl &&
+                // 本地条目：content:// 没有路径可交给探针，已判定失效的也不必再探。
+                // 这两类探下去只会得到一次假失败（连不上），本地可读性由 LocalMediaValidity 判定
+                isProbeCandidate(ch.url) && !isLocalMediaInvalid(ch.url) &&
                 !_mediaInfoMap.value.containsKey(ch.url) &&
                 (mediaInfoBackoff[ch.url]?.nextAt ?: 0L) <= now &&
                 // 主机正在熔断期：这一批不必把它排进来，等冷却后再在别的批次里补
@@ -1167,13 +1170,15 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
                     probeQuietly(ch.url, wantFrame = false, maxEdge = 0, source = "mediainfo")
                 },
                 handle = { ch, result ->
-                    if (result.connectMs > 0) {
+                    // 本地条目不记「响应耗时」：本机文件打开耗时不是网络延迟
+                    if (result.connectMs > 0 && !isLocalMediaUrl(ch.url)) {
                         _liveLatencyMap.value = _liveLatencyMap.value.toMutableMap().apply {
                             put(ch.url, result.connectMs.toInt())
                         }
                     }
-                    // 健康角标直接消费探针结论：可播放 / 超时 / 连不上 / 无媒体
-                    result.outcome.toChannelHealth()?.let { health ->
+                    // 健康角标直接消费探针结论：可播放 / 超时 / 连不上 / 无媒体；
+                    // 本地条目不印网络结论（见 probeHealthOf）
+                    probeHealthOf(ch.url, result.outcome)?.let { health ->
                         if (_probeHealth.value[ch.url] != health) {
                             _probeHealth.value = _probeHealth.value.toMutableMap().apply { put(ch.url, health) }
                         }

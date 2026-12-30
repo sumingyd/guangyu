@@ -299,6 +299,14 @@ internal fun AppViewModel.skipNextResume() {
 internal fun AppViewModel.getCurrentPlaybackUrl(): String = currentPlaybackUrl
 
 /**
+ * 该条目有没有节目单概念。
+ *
+ * 本地文件 / 本地视频 / 本地音乐不是频道：没有 EPG，也不该参与整表预载、
+ * 当前频道拉取与预热队列。订阅源、内置映射与手动添加的网络 URL 照旧参与。
+ */
+internal fun isEpgApplicable(channel: IptvChannel): Boolean = !isLocalMediaUrl(channel.url)
+
+/**
  * 文件加载完成时尝试恢复位置（由播放器回调触发）。
  * - 跳过标志为 true 时直接消费并返回
  * - 位置 <5s 或距结尾 <3s 不恢复
@@ -640,6 +648,12 @@ internal fun AppViewModel.ensureEpgTimelineRowsLoaded(fromRow: Int, toRow: Int) 
                 continue
             }
             val cacheIdx = channels.indexOf(channel)
+            // 本地文件/本地视频没有节目单：不查 EPG，整行留空并标记已加载
+            if (!isEpgApplicable(channel)) {
+                markEpgTimelineRowLoaded(i, row.channelIdx, row.channelName, emptyList())
+                continue
+            }
+
             // 区分"桥接失败"与"确实无节目"：原来用 getOrDefault 会把超时/异常
             // 当成空列表并置 programsLoaded=true，之后可视窗口不再重试 → 永久空白。
             var programs: List<IptvEpgProgram>? = null

@@ -189,11 +189,17 @@ internal fun MiniPlayerBar(
     val currentIdx by viewModel.currentIdx.collectAsState()
     val epgCacheVersion by viewModel.epgCacheVersion.collectAsState()
 
-    // 获取当前节目
+    // 获取当前节目；本地文件没有节目单，第二行给「本地视频 / 本地音乐」这类本地语义
     val currentProgram = remember(currentIdx, epgCacheVersion) {
         if (currentIdx >= 0) viewModel.getCachedCurrentProgram(currentIdx) else null
     }
-    val progTitle = currentProgram?.title?.ifEmpty { null } ?: "精彩节目"
+    val currentChannelUrl = viewModel.channels.value.getOrNull(currentIdx)?.url.orEmpty()
+    val displayInfo by viewModel.channelDisplayInfo.collectAsState()
+    val progTitle = if (displayInfo.isLocal || isLocalMediaUrl(currentChannelUrl)) {
+        groupName.ifEmpty { "本地文件" }
+    } else {
+        currentProgram?.title?.ifEmpty { null } ?: "精彩节目"
+    }
 
     // Mini 播放条：玻璃底座（磨砂+描边），关闭/降级回落原 surfaceVariant 实底
     // floating=true：横屏首页顶部悬浮胶囊——按内容收缩宽度（上限 460dp），不占整行

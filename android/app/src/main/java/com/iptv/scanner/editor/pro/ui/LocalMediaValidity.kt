@@ -39,6 +39,24 @@ internal fun isLocalMediaUrl(url: String): Boolean =
         url.startsWith("file://") ||
         url.startsWith("/")) && ProgressHelper.isLocalFile(url)
 
+/**
+ * 该 URL 要不要交给离屏探针（MediaExtractor）。
+ *
+ * 网络条目一律要探；本地条目里只有绝对路径 / file:// 能直接打开——content://（SAF）
+ * 没有文件路径可交，探针只会抛一次 IOException，被记成「连不上」这种假失败，
+ * 还会白占一批探针配额与退避名额。这类来源的可读性由 [probeLocalMedia] 判定。
+ */
+internal fun isProbeCandidate(url: String): Boolean =
+    !isLocalMediaUrl(url) || !url.startsWith("content://")
+
+/**
+ * 失效本地条目的角标文案：本地条目不该复用网络角标，文案要落到文件本身。
+ * - 绝对路径 / file://：文件被删、被移动 → 「文件不存在」
+ * - content://：SAF 授权被撤销或文件已不在 → 「无法读取」
+ */
+internal fun localMediaInvalidLabel(url: String): String =
+    if (url.startsWith("content://")) "无法读取" else "文件不存在"
+
 internal fun AppViewModel.isLocalMediaInvalid(url: String): Boolean =
     isLocalMediaMarkedInvalid(url)
 

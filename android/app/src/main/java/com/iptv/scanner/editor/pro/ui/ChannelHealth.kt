@@ -54,6 +54,17 @@ internal fun ProbeOutcome.toChannelHealth(): ChannelHealth? = when (this) {
 }
 
 /**
+ * 按条目来源决定这条探针结论要不要印成健康角标。
+ *
+ * 本地条目（本地视频、本地音乐、列表里的本地路径）不是网络流：探针读的是本机文件，
+ * 失败只说明文件读不了，印成「连不上」「超时」是错的。这类条目的可读性由
+ * [LocalMediaValidity] 单独校验，失效时列表里标「文件不存在 / 无法读取」。
+ * 订阅源与内置映射等网络条目照旧按探针结论印角标。
+ */
+internal fun probeHealthOf(url: String, outcome: ProbeOutcome): ChannelHealth? =
+    if (isLocalMediaUrl(url)) null else outcome.toChannelHealth()
+
+/**
  * 频道卡片健康角标。
  *
  * - 失败态：印「超时」「连不上」「无媒体」，不受「显示延迟」开关影响；
