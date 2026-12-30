@@ -761,6 +761,13 @@ class WindowShellMixin(PlayerContextMixin):
                 return
 
         tr = self.language_manager.tr
+        if not self._has_background_work():
+            # 全新安装：既没有提醒也没有订阅源，最小化到托盘没有任何后台意义，
+            # 不再用「继续接收提醒」的理由拦一次退出，直接按「直接退出」处理。
+            logger.info("没有提醒/订阅等后台任务，关闭窗口直接退出（不提示托盘）")
+            self._exit_app(event)
+            return
+
         msg_box = QMessageBox(self)
         msg_box.setWindowTitle(tr('close_confirm_title', '关闭确认'))
         msg_box.setText(tr('close_confirm_text', '关闭后将无法接收节目提醒。你可以选择最小化到系统托盘，让程序继续在后台运行。'))
@@ -801,6 +808,40 @@ class WindowShellMixin(PlayerContextMixin):
         else:
             super().closeEvent(event)
 
+
+    def _has_background_work(self) -> bool:
+        """是否存在确实需要留在后台的场景：EPG 提醒或已配置的订阅源。
+
+        判断失败时按「有后台任务」处理，宁可多弹一次确认，也不能把用户
+        正在等的提醒悄悄退掉。
+        """
+        try:
+            reminder_ctrl = getattr(self, 'epg_reminder_ctrl', None)
+            if reminder_ctrl is not None and reminder_ctrl.get_reminders():
+                return True
+        except Exception as e:
+            logger.debug(f"读取EPG提醒失败，按有后台任务处理: {e}")
+            return True
+        try:
+            from core.subscription_manager import global_subscription_manager
+            if global_subscription_manager.get_playlist_sources():
+                return True
+        except Exception as e:
+            logger.debug(f"读取订阅源失败，按有后台任务处理: {e}")
+            return True
+        return False
+
+    def _exit_app(self, event):
+        """按「直接退出」处理关闭请求（停止内置服务并走正常收尾）。"""
+        try:
+            from server.app import stop_server
+            stop_server()
+        except Exception as e:
+            logger.warning(f"停止服务器失败: {e}")
+        if hasattr(self, 'event_handler') and self.event_handler:
+            self.event_handler.closeEvent(event)
+        else:
+            super().closeEvent(event)
 
     # ---------------------------------------------------------------
     # 面板可见性、自动隐藏与订阅刷新槽

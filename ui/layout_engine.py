@@ -562,9 +562,13 @@ class LayoutEngine(QObject):
             frame.installEventFilter(self)
 
     def eventFilter(self, obj, event):
+        # 引擎只能有这一个 eventFilter：同名的第二份定义会静默覆盖它，
+        # 覆盖式侧栏就不再跟随视频面尺寸，最大化后右侧会留一条与侧栏等宽的空白。
         if obj is self.window and event.type() == QEvent.Type.WindowStateChange:
             # WindowStateChange 早于状态真正生效，延后一拍再切换侧栏宿主
             self._sidebar_sync_timer.start()
+            # 全屏切换只影响皮肤声明的全屏自动隐藏，窗口模式保持常驻
+            self._sync_control_bar_fullscreen()
             return super().eventFilter(obj, event)
         if event.type() == QEvent.Type.Resize and obj is getattr(self.window, 'video_frame', None):
             sync = getattr(self.window, '_sync_video_surface_geometry', None)
@@ -1198,11 +1202,6 @@ class LayoutEngine(QObject):
     # ------------------------------------------------------------------
     # 主题控制条 / 窗口外壳
     # ------------------------------------------------------------------
-    def eventFilter(self, obj, event):
-        if obj is self.window and event.type() == QEvent.Type.WindowStateChange:
-            self._sync_control_bar_fullscreen()
-        return super().eventFilter(obj, event)
-
     def _sync_control_bar_fullscreen(self):
         if self.control_bar is None:
             return

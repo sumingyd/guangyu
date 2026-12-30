@@ -644,7 +644,12 @@ class UpdateController:
         self._update_available = False
 
     def check_for_updates(self, force=False):
-        """异步检查新版本；force=True 时忽略"本次已检查过"的短路。"""
+        """异步检查新版本；force=True 为手动检查，始终放行。
+
+        「本次会话已检查」在**发起线程前**就置位，不依赖完成回调：
+        完成回调一旦没有投递到窗口（检查期间窗口被重建/关闭、线程先结束），
+        旧写法会让状态回到「未检查」，下一次任何触发都会真的再发一次请求。
+        """
         if force:
             self._update_checked = False
         self._manual_check = bool(force)
@@ -653,6 +658,7 @@ class UpdateController:
         if self._update_checked:
             return
 
+        self._update_checked = True
         self._update_checking = True
         self._update_available = False
         try:
@@ -686,7 +692,8 @@ class UpdateController:
             logger.error(f"启动版本检查失败: {str(e)}")
             self._check_thread = None
             self._update_checking = False
-            # 不能置为 True：否则本次进程内后续点击会被短路，表现仍是"没反应"
+            # 线程根本没起来（没发出请求），不能算「本次会话已检查」，
+            # 否则用户再点一次会被短路，表现仍是"没反应"
             self._update_checked = False
             self._pending_download = False
             self._notify_update_check_failed()
