@@ -85,7 +85,9 @@ internal fun isLiquidGlassSupported(): Boolean = Build.VERSION.SDK_INT >= Build.
 
 /** 播放器/主页根布局使用：把整个子树标记为玻璃模糊的采样源 */
 internal fun Modifier.liquidGlassSource(hazeState: HazeState): Modifier =
-    this.then(Modifier.hazeSource(hazeState))
+    // 采样结果只有玻璃面板（isLiquidGlassSupported）会消费：Android 8.0/8.1/9/10
+    // 一律不挂采样源，既省掉每帧录制一层的开销，也不让 Haze 的录制路径在低版本跑。
+    if (isLiquidGlassSupported()) this.then(Modifier.hazeSource(hazeState)) else this
 
 /**
  * 玻璃容器。
@@ -597,8 +599,8 @@ internal fun GlassSampledBackdrop(
                     scale(scale = sampleScale, pivot = Offset.Zero) {
                         translate(-origin.x, -origin.y) {
                             hazeState.areas.forEach { area ->
-                                val content = area.contentLayer ?: return@forEach
-                                if (content.isReleased) return@forEach
+                                val content = area.contentLayer
+                                if (content == null || content.isReleased) return@forEach
                                 if (content.size.width <= 0 || content.size.height <= 0) return@forEach
                                 translate(area.positionOnScreen.x, area.positionOnScreen.y) {
                                     drawLayer(content)
@@ -607,11 +609,15 @@ internal fun GlassSampledBackdrop(
                         }
                     }
                 }
-                // 模糊在高斯近似下略大于采样像素，静止时用更大半径把低清纹理抹平
+                // 模糊在高斯近似下略大于采样像素，静止时用更大半径把低清纹理抹平。
+                // RenderEffect 是 API 31 才有的：本组件只在 API 31~32 被调用，
+                // 这里仍显式判版本，避免以后被误用到更低版本上直接崩。
                 val blurPx = (if (settled) 16f else 10f) * density * sampleScale
-                layer.renderEffect = android.graphics.RenderEffect
-                    .createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP)
-                    .asComposeRenderEffect()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    layer.renderEffect = android.graphics.RenderEffect
+                        .createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP)
+                        .asComposeRenderEffect()
+                }
                 val inv = 1f / sampleScale
                 scale(scale = inv, pivot = Offset.Zero) { drawLayer(layer) }
                 // 采样路径不逐像素调饱和/亮度：用染色 + 上下渐变近似同一材质

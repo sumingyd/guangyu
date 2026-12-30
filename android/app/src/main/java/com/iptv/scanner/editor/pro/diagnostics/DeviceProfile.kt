@@ -5,6 +5,7 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.os.Build
 import com.iptv.scanner.editor.pro.data.UserPrefs
@@ -81,13 +82,21 @@ object DeviceProfile {
         return "${c.screenWidthDp}x${c.screenHeightDp}@${c.densityDpi}"
     }
 
+    /** 是否硬件解码器：API 29+ 有 isHardwareAccelerated，Android 8.0/9 只能按编解码器名判断 */
+    private fun isHardwareCodec(info: MediaCodecInfo): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return info.isHardwareAccelerated
+        val name = info.name.lowercase()
+        return !name.startsWith("omx.google.") && !name.startsWith("c2.android.") &&
+            !name.contains(".sw.") && !name.contains("software")
+    }
+
     /** 每种常见视频 MIME 的硬件解码器名；none 表示该机型没有硬解（容器里常见） */
     private fun hardwareDecoders(): String = try {
         val infos = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
         VIDEO_MIMES.joinToString(";") { mime ->
             val names = infos
                 .filter { info ->
-                    !info.isEncoder && info.isHardwareAccelerated &&
+                    !info.isEncoder && isHardwareCodec(info) &&
                         info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
                 }
                 .map { it.name }

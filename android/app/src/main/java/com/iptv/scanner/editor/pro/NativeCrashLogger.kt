@@ -245,6 +245,8 @@ object NativeCrashLogger {
 
     /** 读取系统记录的最近一次进程退出信息（API 30+），失败返回 null 由文件证据兜底 */
     private fun lastExit(context: Context, sessionStart: Long): ApplicationExitInfo? {
+        // Android 8.0/9/10 没有该接口；这里自带版本分支，避免任何调用路径上踩到
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         return try {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return null
             val exits = am.getHistoricalProcessExitReasons(context.packageName, 0, 8)
@@ -634,7 +636,14 @@ object NativeCrashLogger {
         return try {
             val pm = context.packageManager
             val info = pm.getPackageInfo(context.packageName, 0)
-            "${info.versionName} (${info.longVersionCode})"
+            // longVersionCode 是 API 28 才有的，Android 8.0/8.1 回退到旧的 int 字段
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            "${info.versionName} ($code)"
         } catch (e: Exception) {
             "unknown"
         }

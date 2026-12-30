@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.iptv.scanner.editor.pro.data.AppStorage
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import kotlinx.coroutines.delay
 import java.io.File
@@ -91,7 +92,9 @@ private val MEDIA_EXTS = MEDIA_FILE_EXTS
 fun FileBrowserPanel(viewModel: AppViewModel) {
     val mode by viewModel.fileBrowserMode.collectAsState()
     val context = LocalContext.current
-    var hasStoragePermission by remember { mutableStateOf(android.os.Environment.isExternalStorageManager()) }
+    // 共享存储权限：Android 11+ 是「所有文件访问」，8.0~10 是旧的写外部存储运行时权限。
+    // 之前直接调 Environment.isExternalStorageManager()（API 30），8.0/9 上是 NoSuchMethodError。
+    var hasStoragePermission by remember { mutableStateOf(AppStorage.hasStoragePermission(context)) }
     // 整目录播放/添加时是否包含子文件夹（默认不递归）
     var includeSubfolders by remember { mutableStateOf(false) }
     var currentPath by remember {
@@ -107,12 +110,29 @@ fun FileBrowserPanel(viewModel: AppViewModel) {
         mutableStateOf(initDir)
     }
 
+    // Android 8.0~10 没有「所有文件访问」设置页，只有旧的写外部存储运行时权限，
+    // 必须走系统权限弹窗；否则「授予权限」按钮在 8.0/8.1 上是死路（两个设置页都不存在）。
+    val legacyStorageLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            hasStoragePermission = true
+            try {
+                currentPath = Environment.getExternalStorageDirectory().absolutePath
+            } catch (e: Exception) {
+                currentPath = "/storage"
+            }
+        } else {
+            viewModel.showOsd("未授予存储权限", "仅可浏览应用目录")
+        }
+    }
+
     // 应用从后台返回时（如从权限设置页面返回）重新检查权限
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                val granted = android.os.Environment.isExternalStorageManager()
+                val granted = AppStorage.hasStoragePermission(context)
                 if (granted && !hasStoragePermission) {
                     // 权限刚授予，切换到外部存储根目录
                     hasStoragePermission = true
@@ -286,26 +306,33 @@ Surface(
                         )
                         Button(
                             onClick = {
-                                // Android TV 上 Composable 的 LocalContext 可能不是 Activity，
-                                // 需要添加 FLAG_ACTIVITY_NEW_TASK 确保能启动系统设置 Activity。
-                                // 某些 Android TV ROM 不支持 ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION，
-                                // 回退到 ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION 通用设置页。
-                                try {
-                                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                                        data = Uri.parse("package:${context.packageName}")
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    context.startActivity(intent)
-                                } catch (e: Exception) {
-                                    Log.w("FileBrowserPanel", "MANAGE_APP_ALL_FILES failed: ${e.message}")
+                                // Android 8.0~10 用运行时权限弹窗；11+ 才跳「所有文件访问」设置页
+                                if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+                                    legacyStorageLauncher.launch(
+                                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                    )
+                                } else {
+                                    // Android TV 上 Composable 的 LocalContext 可能不是 Activity，
+                                    // 需要添加 FLAG_ACTIVITY_NEW_TASK 确保能启动系统设置 Activity。
+                                    // 某些 Android TV ROM 不支持 ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION，
+                                    // 回退到 ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION 通用设置页。
                                     try {
-                                        val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+                                        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                                            data = Uri.parse("package:${context.packageName}")
                                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                         }
                                         context.startActivity(intent)
-                                    } catch (e2: Exception) {
-                                        Log.e("FileBrowserPanel", "MANAGE_ALL_FILES also failed: ${e2.message}")
-                                        viewModel.showOsd("无法打开权限设置", "请手动在系统设置中授予权限")
+                                    } catch (e: Exception) {
+                                        Log.w("FileBrowserPanel", "MANAGE_APP_ALL_FILES failed: ${e.message}")
+                                        try {
+                                            val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            context.startActivity(intent)
+                                        } catch (e2: Exception) {
+                                            Log.e("FileBrowserPanel", "MANAGE_ALL_FILES also failed: ${e2.message}")
+                                            viewModel.showOsd("无法打开权限设置", "请手动在系统设置中授予权限")
+                                        }
                                     }
                                 }
                             },

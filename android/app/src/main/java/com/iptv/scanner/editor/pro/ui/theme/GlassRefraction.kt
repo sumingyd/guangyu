@@ -115,7 +115,9 @@ internal fun GlassRefractionBackdrop(
                     }
                 }
 
-                if (shader != null) {
+                // RuntimeShader 与 createRuntimeShaderEffect 都是 API 33 才有的：
+                // 8.0/9/10/11/12 一律走下面的 Canvas 回流兜底，不能碰这些类。
+                if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     val rim = computeRimPx(size.width, size.height, cornerRadiusPx, density)
                     shader.setFloatUniform("uSize", size.width, size.height)
                     shader.setFloatUniform("uRadius", cornerRadiusPx)

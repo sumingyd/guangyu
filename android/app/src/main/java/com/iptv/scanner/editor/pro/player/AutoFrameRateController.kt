@@ -143,9 +143,12 @@ object AutoFrameRateController {
         mainHandler.post {
             try {
                 val windowManager = activity.windowManager
+                // 本分支只在 API 30 以下执行（API 30+ 走 Surface.setFrameRate）：
+                // Activity.getDisplay() 是 API 30 才有的方法，Android 8.0/9 上调用会
+                // NoSuchMethodError，这里统一用 8.0 起就有的 defaultDisplay。
                 @Suppress("DEPRECATION")
-                val display = activity.display ?: windowManager.defaultDisplay
-                val modes = display?.supportedModes ?: return@post
+                val display = windowManager.defaultDisplay
+                val modes = display.supportedModes ?: return@post
                 val target = modes
                     .filter { it.refreshRate > 0f && refreshMatchesContent(it.refreshRate, targetHz) }
                     .minByOrNull { kotlin.math.abs(it.refreshRate - targetHz) }

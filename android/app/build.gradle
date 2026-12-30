@@ -102,7 +102,7 @@ android {
 
     defaultConfig {
         applicationId "com.iptv.scanner.editor.pro"
-        minSdk 28
+        minSdk 26
         targetSdk 35
         versionCode versionCodeVal
         versionName versionNameStr
