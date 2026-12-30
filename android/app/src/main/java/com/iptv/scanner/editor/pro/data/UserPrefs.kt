@@ -256,6 +256,18 @@ class UserPrefs private constructor() {
     fun setLiquidGlass(enabled: Boolean) = playerSettingsStore.setLiquidGlass(enabled)
     fun getGlassRefraction(): Boolean = playerSettingsStore.getGlassRefraction()
     fun setGlassRefraction(enabled: Boolean) = playerSettingsStore.setGlassRefraction(enabled)
+    fun getGlassOpacity(dark: Boolean): Int = playerSettingsStore.getGlassOpacity(dark)
+    fun setGlassOpacity(dark: Boolean, value: Int) = playerSettingsStore.setGlassOpacity(dark, value)
+    fun getGlassFrost(dark: Boolean): Int = playerSettingsStore.getGlassFrost(dark)
+    fun setGlassFrost(dark: Boolean, value: Int) = playerSettingsStore.setGlassFrost(dark, value)
+    fun getGlassBorder(dark: Boolean): Int = playerSettingsStore.getGlassBorder(dark)
+    fun setGlassBorder(dark: Boolean, value: Int) = playerSettingsStore.setGlassBorder(dark, value)
+    fun getGlassBlur(dark: Boolean): Int = playerSettingsStore.getGlassBlur(dark)
+    fun setGlassBlur(dark: Boolean, value: Int) = playerSettingsStore.setGlassBlur(dark, value)
+    fun getGlassRefractionStrength(dark: Boolean): Int =
+        playerSettingsStore.getGlassRefractionStrength(dark)
+    fun setGlassRefractionStrength(dark: Boolean, value: Int) =
+        playerSettingsStore.setGlassRefractionStrength(dark, value)
     fun getSpeedParams(): String = playerSettingsStore.getSpeedParams()
     fun setSpeedParams(params: String) = playerSettingsStore.setSpeedParams(params)
     fun getSpeedConfig(): SpeedConfig = playerSettingsStore.getSpeedConfig()

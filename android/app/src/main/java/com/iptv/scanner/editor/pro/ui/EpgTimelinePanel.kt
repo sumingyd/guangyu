@@ -327,7 +327,7 @@ private fun EpgTimelinePanelAptv(viewModel: AppViewModel, glassContainer: Boolea
             fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
             modifier = Modifier.fillMaxSize()
         ) {
-            EpgTimelinePanelAptvInner(viewModel, glassContainer = true)
+            EpgTimelinePanelAptvInner(viewModel)
         }
         return
     }
@@ -336,7 +336,7 @@ private fun EpgTimelinePanelAptv(viewModel: AppViewModel, glassContainer: Boolea
 
 /** EPG 面板主体（APTV 分支内容） */
 @Composable
-private fun EpgTimelinePanelAptvInner(viewModel: AppViewModel, glassContainer: Boolean = false) {
+private fun EpgTimelinePanelAptvInner(viewModel: AppViewModel) {
     val rows by viewModel.epgTimelineRows.collectAsState()
     val loading by viewModel.epgTimelineLoading.collectAsState()
     val range by viewModel.epgTimelineRange.collectAsState()
@@ -385,12 +385,10 @@ private fun EpgTimelinePanelAptvInner(viewModel: AppViewModel, glassContainer: B
         }
     }
 
-    // 玻璃容器场景透出磨砂玻璃（外层 LiquidGlassSurface 提供底），否则自持实底
-    Surface(
-        color = if (glassContainer) Color.Transparent
-        else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-        modifier = Modifier.fillMaxSize()
-    ) {
+    // 透出承载容器的玻璃：竖屏 push 页（PortraitPanelDialog）与横屏画布的玻璃底都在外层，
+    // 这里原先自持 0.92 实底，把外层玻璃整块盖平 —— 这是 EPG 时间线看起来没玻璃的原因。
+    // 与 PanelScaffold 的其它面板一致不再自带底色；玻璃关闭/低版本时外层自己降级为实底。
+    Surface(color = Color.Transparent, modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
             // 标题栏 + 工具栏（日期切换 / 刷新 / 关闭）
             AptvPanelHeader(

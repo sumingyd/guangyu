@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import com.iptv.scanner.editor.pro.data.IptvEpgProgram
 import com.iptv.scanner.editor.pro.player.CatchupHelper
 import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
+import com.iptv.scanner.editor.pro.ui.theme.isDarkTheme
 import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
@@ -303,10 +304,13 @@ fun PortraitEpgBottomSheet(viewModel: AppViewModel) {
         label = "epg-sheet-scrim"
     )
 
+    // 遮罩：深色需要 0.55 压住底层白字；浅色压到 0.22，否则透过玻璃看到的是一片灰，
+    // 玻璃的半透感会被这层灰吃掉（与竖屏面板弹层同一档）。
+    val sheetScrimAlpha = if (isDarkTheme()) 0.55f else 0.22f
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.55f * scrimAlpha))
+            .background(Color.Black.copy(alpha = sheetScrimAlpha * scrimAlpha))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null

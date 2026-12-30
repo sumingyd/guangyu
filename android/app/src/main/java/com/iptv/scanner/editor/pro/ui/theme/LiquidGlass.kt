@@ -68,6 +68,12 @@ import kotlin.math.roundToInt
  * - SurfaceView 视频无法被采样，视频上方走静态暗玻璃
  */
 
+/**
+ * 强制某套玻璃材质（设置页预览用）：非 null 时优先于当前界面主题。
+ * 玻璃效果页要在浅色界面下预览深色那套参数，靠它切换。
+ */
+val LocalGlassDarkOverride = androidx.compose.runtime.compositionLocalOf<Boolean?> { null }
+
 /** 背景层 HazeState：由播放器/主页根布局 provide，玻璃面板读取后对背景取景模糊 */
 val LocalHazeState = compositionLocalOf<HazeState?> { null }
 
@@ -111,24 +117,45 @@ fun LiquidGlassSurface(
     val hazeState = LocalHazeState.current
     val radiusPx = with(LocalDensity.current) { cornerRadius.toPx() }
     // 主题自适应：深色主题玻璃为暗色压暗玻璃；浅色主题为薄白玻璃
-    val darkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    // 设置页预览可用 LocalGlassDarkOverride 强制指定要预览的那套材质
+    val darkTheme = LocalGlassDarkOverride.current
+        ?: (MaterialTheme.colorScheme.surface.luminance() < 0.5f)
     val glassBase = when {
         overlayDark && darkTheme -> OverlayGlass
         darkTheme -> DarkGlass
         else -> LightGlass
     }
     val onCanvas = LocalGlassOnCanvas.current
+    // 玻璃效果设置（设置 → 外观 → 玻璃效果）：按当前主题取对应那套参数
+    val tuning = GlassTuning.params(darkTheme)
+    // 霜层与厚霜层的 alpha 按「整体透明度 × 霜层强度」逐层折算：
+    // 透明度 0 时到 1.0（完全不透），100 时到 0（全透），35 时保持调优原值
+    val frostBrush = remember(glassBase, tuning) {
+        Brush.verticalGradient(
+            glassBase.frostColors.map {
+                it.copy(alpha = tuning.scaledFrostAlpha(it.alpha))
+            }
+        )
+    }
+    val noSampleBrush = remember(glassBase, tuning) {
+        Brush.verticalGradient(
+            glassBase.noSampleColors.map {
+                it.copy(alpha = tuning.scaledFrostAlpha(it.alpha))
+            }
+        )
+    }
     // 实时折射只给 API33+：开关打开且可采样时走 AGSL 逐像素折射。
-    // 开关关闭或设备低于 API33 一律回静态玻璃，不再做实时采样。
+    // 折射强度为 0 时关闭实时折射；只要模糊半径 > 0，仍走下面的低清采样模糊。
     val agslAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val useRefraction = enabled && !staticGlass && hazeState != null &&
-        GlassRefractionSettings.enabled && agslAvailable &&
+        tuning.refraction > 0 && GlassRefractionSettings.enabled && agslAvailable &&
         isGlassLayerFallbackSupported()
-    // API31~32 没有 AGSL：把背景栅格化到低分辨率再高斯模糊，保留分档降级。
-    val useSampled = enabled && !staticGlass && hazeState != null &&
-        GlassRefractionSettings.enabled && Build.VERSION.SDK_INT in
-        (Build.VERSION_CODES.S..(Build.VERSION_CODES.TIRAMISU - 1))
-    val tintAlpha = if (onCanvas) glassBase.canvasTintAlpha else glassBase.tintAlpha
+    // API31+：没有 AGSL（或折射已关闭）时把背景栅格化到低分辨率再高斯模糊。
+    val useSampled = enabled && !staticGlass && hazeState != null && !useRefraction &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && tuning.blur > 0
+    val tintAlpha = tuning.scaledAlpha(
+        if (onCanvas) glassBase.canvasTintAlpha else glassBase.tintAlpha
+    )
     // 静态玻璃（开关关闭/低版本/卡片/弹窗）不再画顶/底内阴影与内圈描边：
     // 这些矩形层会在圆角玻璃里勾出一块边缘发方的内底板。
     // 只有真正采样到背景的实时玻璃、以及视频覆盖层保留厚度层。
@@ -155,7 +182,9 @@ fun LiquidGlassSurface(
                     saturation = glassBase.saturation,
                     brightness = glassBase.brightness,
                     fallbackSolid = glassBase.fallbackSolid,
-                    noSampleBrush = glassBase.noSampleBrush,
+                    noSampleBrush = noSampleBrush,
+                    refractionScale = tuning.refractionScale,
+                    blurScale = tuning.blurScale,
                     modifier = Modifier.matchParentSize()
                 )
 
@@ -168,7 +197,8 @@ fun LiquidGlassSurface(
                     saturation = glassBase.saturation,
                     brightness = glassBase.brightness,
                     fallbackSolid = glassBase.fallbackSolid,
-                    noSampleBrush = glassBase.noSampleBrush,
+                    noSampleBrush = noSampleBrush,
+                    blurScale = tuning.blurScale,
                     modifier = Modifier.matchParentSize()
                 )
 
@@ -176,7 +206,7 @@ fun LiquidGlassSurface(
                 else -> Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(glassBase.frostBrush)
+                        .background(frostBrush)
                 )
             }
             // 层 2：顶部光泽（很淡，防止洗白）
@@ -201,7 +231,8 @@ fun LiquidGlassSurface(
                             radiusPx = radiusPx,
                             base = glassBase,
                             borderTint = glassBase.borderTint ?: tvPalette.glassBorder,
-                            innerDepth = showDepth
+                            innerDepth = showDepth,
+                            borderScale = tuning.borderScale
                         )
                     }
             )
@@ -220,12 +251,13 @@ private class GlassBase(
     val tintAlpha: Float,
     /** 画布模式下的染色不透明度（略轻，透出画布光斑） */
     val canvasTintAlpha: Float,
-    /** 采样不到背景时的厚霜层：比 frostBrush 更实，但保持半透，不做死实底 */
-    val noSampleBrush: Brush,
+    /** 采样不到背景时的厚霜层：比霜层更实，但保持半透，不做死实底（alpha 由玻璃调整项缩放） */
+    val noSampleColors: List<Color>,
     val saturation: Float,
     val brightness: Float,
     val fallbackSolid: Color,
-    val frostBrush: Brush,
+    /** 静态玻璃霜层：alpha 由玻璃调整项（整体透明度 × 霜层强度）缩放 */
+    val frostColors: List<Color>,
     val glossBrush: Brush,
     /** 外投影强度：0 表示不画（深色），浅色用适度外投影在浅底上勾出边界 */
     val outerShadowAlpha: Float,
@@ -257,14 +289,15 @@ private val DarkGlass = GlassBase(
     tintAlpha = StaticGlass.TINT_ALPHA,
     canvasTintAlpha = 0.34f,
     // 采样层为空时的厚霜层：压住下层文字又不至于变成实心板
-    noSampleBrush = Brush.verticalGradient(
-        listOf(Color(0xDD1E1E22), Color(0xD914161C), Color(0xDC171B22))
-    ),
+    noSampleColors = listOf(Color(0xDD1E1E22), Color(0xD914161C), Color(0xDC171B22)),
     saturation = 1.6f,
     brightness = 0.82f,
     fallbackSolid = Color(0xFF1E1E22),
     // 与音乐播放页同一套静态玻璃：深色 tint α0.40
-    frostBrush = StaticGlass.tintBrush(),
+    frostColors = listOf(
+        StaticGlass.tintTop.copy(alpha = StaticGlass.TINT_ALPHA),
+        StaticGlass.tintBottom.copy(alpha = StaticGlass.TINT_ALPHA * 0.95f)
+    ),
     // 顶部 gloss 0.12，只在约一半高度内可见
     glossBrush = StaticGlass.glossBrush(),
     outerShadowAlpha = 0f,
@@ -284,18 +317,14 @@ private val OverlayGlass = GlassBase(
     tintColor = Color(0xFF0D1016),
     tintAlpha = 0.62f,
     canvasTintAlpha = 0.62f,
-    noSampleBrush = Brush.verticalGradient(
-        listOf(Color(0xE60D1016), Color(0xE0111922), Color(0xDB131A20))
-    ),
+    noSampleColors = listOf(Color(0xE60D1016), Color(0xE0111922), Color(0xDB131A20)),
     saturation = 1.35f,
     brightness = 0.78f,
     fallbackSolid = Color(0xFF0D1016),
     // 视频是 SurfaceView（硬件合成层）无法被采样做背景模糊 —— 霜层必须足够厚。
     // 电视上菜单面板压在彩条/亮画面上时，原来的 0x66~0x5C 会让文字被画面盖住，
     // 这里抬到约 80%：既压住透上来的画面，又保留一层可辨的玻璃层次。
-    frostBrush = Brush.verticalGradient(
-        listOf(Color(0xCF0D1016), Color(0xC6111922), Color(0xCA131A20))
-    ),
+    frostColors = listOf(Color(0xCF0D1016), Color(0xC6111922), Color(0xCA131A20)),
     glossBrush = Brush.verticalGradient(
         0f to Color.White.copy(alpha = 0.12f),
         0.35f to Color.White.copy(alpha = 0.04f),
@@ -321,29 +350,26 @@ private val LightGlass = GlassBase(
     tintAlpha = 0.14f,
     canvasTintAlpha = 0.10f,
     // 采样层为空时仍保持半透，不铺白底
-    noSampleBrush = Brush.verticalGradient(
-        listOf(Color(0x33FFFFFF), Color(0x2EF2F4F8), Color(0x38FFFFFF))
-    ),
+    noSampleColors = listOf(Color(0x33FFFFFF), Color(0x2EF2F4F8), Color(0x38FFFFFF)),
     saturation = 1.3f,
     brightness = 1.02f,
     fallbackSolid = Color(0xFFE8EAF0),
-    frostBrush = Brush.verticalGradient(
-        listOf(Color(0x24FFFFFF), Color(0x1AF2F4F8), Color(0x1FFFFFFF))
-    ),
+    frostColors = listOf(Color(0x24FFFFFF), Color(0x1AF2F4F8), Color(0x1FFFFFFF)),
     glossBrush = Brush.verticalGradient(
         0f to Color.White.copy(alpha = 0.10f),
         0.35f to Color.White.copy(alpha = 0.03f),
         0.7f to Color.Transparent,
         1f to Color.Black.copy(alpha = 0.02f)
     ),
-    outerShadowAlpha = 0.09f,
-    // 浅色用亮白高光描边，浅底上的边界交给外投影勾出，不再用灰蓝暗线充当高光
-    borderTint = Color.White,
-    borderTop = 0.90f, borderMid = 0.42f, borderBottom = 0.60f,
+    outerShadowAlpha = 0.10f,
+    // 浅色下白色描边等于没有轮廓（白底上看不见白线），玻璃就退化成一块白雾。
+    // 改用深灰蓝细描边：0.30/0.12/0.20 相当于一圈 1dp 的淡墨线，够勾边界又不抢内容。
+    borderTint = Color(0xFF46536B),
+    borderTop = 0.30f, borderMid = 0.12f, borderBottom = 0.20f,
     // 内侧白高光压到最低，避免叠出奶白边
     innerHighlight = 0.10f,
-    innerTopShadow = 0.04f, innerBottomShadow = 0.05f, innerTopSheen = 0.06f,
-    edgeInnerDark = 0.06f
+    innerTopShadow = 0.03f, innerBottomShadow = 0.04f, innerTopSheen = 0f,
+    edgeInnerDark = 0.0f
 )
 
 /**
@@ -450,7 +476,8 @@ private fun DrawScope.drawGlassEdges(
     radiusPx: Float,
     base: GlassBase,
     borderTint: Color,
-    innerDepth: Boolean
+    innerDepth: Boolean,
+    borderScale: Float
 ) {
     if (size.width <= 2f || size.height <= 2f) return
     // palette 里的描边色自带 alpha（如 0x4DFFFFFF），这里先归一化再按位置施加 alpha，
@@ -458,16 +485,32 @@ private fun DrawScope.drawGlassEdges(
     val tint = borderTint.copy(alpha = 1f)
     val radius = CornerRadius(radiusPx, radiusPx)
     val line = 1.dp.toPx()
+    // 描边原来以边界为中心画，外侧那一半会被 clip(shape) 裁掉，实际只剩 1~2px 并被
+    // 抗锯齿稀释，深色主题上把「描边强度」从 100 拖到 0 几乎看不出差别。
+    // 这里把描边整体内缩半个线宽，保证 1dp 全部落在形状内部。
+    val half = line / 2f
+    val edgeTopLeft = Offset(half, half)
+    val edgeSize = Size(size.width - line, size.height - line)
+    val edgeRadius = CornerRadius((radiusPx - half).coerceAtLeast(0f))
+    // 描边强度（设置 → 外观 → 玻璃效果，按当前主题那套）：0 时不画任何外沿/内高光
+    val bs = borderScale
+    val borderTop = (base.borderTop * bs).coerceIn(0f, 1f)
+    val borderMid = (base.borderMid * bs).coerceIn(0f, 1f)
+    val borderBottom = (base.borderBottom * bs).coerceIn(0f, 1f)
+    val innerHighlight = (base.innerHighlight * bs).coerceIn(0f, 1f)
+    val edgeInnerDark = (base.edgeInnerDark * bs).coerceIn(0f, 1f)
 
     // ① 外沿：纵向渐变让左右两侧恒为弱光，上/下沿分别取受光/回光强度
     drawRoundRect(
         brush = Brush.verticalGradient(
-            0f to tint.copy(alpha = base.borderTop),
-            0.22f to tint.copy(alpha = base.borderMid),
-            0.78f to tint.copy(alpha = base.borderMid),
-            1f to tint.copy(alpha = base.borderBottom)
+            0f to tint.copy(alpha = borderTop),
+            0.22f to tint.copy(alpha = borderMid),
+            0.78f to tint.copy(alpha = borderMid),
+            1f to tint.copy(alpha = borderBottom)
         ),
-        cornerRadius = radius,
+        topLeft = edgeTopLeft,
+        size = edgeSize,
+        cornerRadius = edgeRadius,
         style = Stroke(width = line)
     )
 
@@ -476,12 +519,14 @@ private fun DrawScope.drawGlassEdges(
     clipRect(0f, 0f, size.width, edgeBand) {
         drawRoundRect(
             brush = Brush.horizontalGradient(
-                0f to tint.copy(alpha = base.borderTop * 0.5f),
-                0.16f to tint.copy(alpha = base.borderTop),
-                0.84f to tint.copy(alpha = base.borderTop),
-                1f to tint.copy(alpha = base.borderTop * 0.5f)
+                0f to tint.copy(alpha = borderTop * 0.5f),
+                0.16f to tint.copy(alpha = borderTop),
+                0.84f to tint.copy(alpha = borderTop),
+                1f to tint.copy(alpha = borderTop * 0.5f)
             ),
-            cornerRadius = radius,
+            topLeft = edgeTopLeft,
+            size = edgeSize,
+            cornerRadius = edgeRadius,
             style = Stroke(width = line)
         )
     }
@@ -489,12 +534,14 @@ private fun DrawScope.drawGlassEdges(
     clipRect(0f, size.height - edgeBand, size.width, size.height) {
         drawRoundRect(
             brush = Brush.horizontalGradient(
-                0f to tint.copy(alpha = base.borderBottom * 0.6f),
-                0.18f to tint.copy(alpha = base.borderBottom),
-                0.82f to tint.copy(alpha = base.borderBottom),
-                1f to tint.copy(alpha = base.borderBottom * 0.6f)
+                0f to tint.copy(alpha = borderBottom * 0.6f),
+                0.18f to tint.copy(alpha = borderBottom),
+                0.82f to tint.copy(alpha = borderBottom),
+                1f to tint.copy(alpha = borderBottom * 0.6f)
             ),
-            cornerRadius = radius,
+            topLeft = edgeTopLeft,
+            size = edgeSize,
+            cornerRadius = edgeRadius,
             style = Stroke(width = line)
         )
     }
@@ -504,9 +551,9 @@ private fun DrawScope.drawGlassEdges(
     val inset = line
     if (size.width <= inset * 2 || size.height <= inset * 2) return
     // ④ 内圈暗边：断面的"厚度"靠这道内暗线读出来
-    if (base.edgeInnerDark > 0f) {
+    if (edgeInnerDark > 0f) {
         drawRoundRect(
-            color = Color.Black.copy(alpha = base.edgeInnerDark),
+            color = Color.Black.copy(alpha = edgeInnerDark),
             topLeft = Offset(inset, inset),
             size = Size(size.width - inset * 2, size.height - inset * 2),
             cornerRadius = CornerRadius((radiusPx - inset).coerceAtLeast(0f)),
@@ -515,12 +562,12 @@ private fun DrawScope.drawGlassEdges(
     }
     // ⑤ 内侧顶部 1px 高光
     val sheenInset = 2.dp.toPx()
-    if (base.innerHighlight <= 0f) return
+    if (innerHighlight <= 0f) return
     if (size.width <= sheenInset * 2 || size.height <= sheenInset * 2) return
     drawRoundRect(
         brush = Brush.verticalGradient(
-            0f to Color.White.copy(alpha = base.innerHighlight),
-            0.38f to Color.White.copy(alpha = base.innerHighlight * 0.15f),
+            0f to Color.White.copy(alpha = innerHighlight),
+            0.38f to Color.White.copy(alpha = innerHighlight * 0.15f),
             1f to Color.Transparent
         ),
         topLeft = Offset(sheenInset, sheenInset),
@@ -534,8 +581,9 @@ private fun DrawScope.drawGlassEdges(
 private const val SAMPLED_MAX_EDGE = 384f
 
 /**
- * 无 AGSL 设备（电视 API31 / 手机 API31~32）的玻璃底色：
- * 把背景内容层栅格化到低分辨率，套 RenderEffect 高斯模糊，再放大回原尺寸。
+ * 无 AGSL 设备（电视 API31 / 手机 API31~32），以及 API33+ 但折射强度调成 0 时，
+ * 玻璃底色走这条路径：把背景内容层栅格化到低分辨率，套 RenderEffect 高斯模糊，
+ * 再放大回原尺寸。
  *
  * 两个关键修正（对照 MarcoMovie 的缺陷）：
  * 1. 每次绘制都重新录制，内容/页面/分组一变，下一帧就是新图，不会残留上一次的填充；
@@ -552,6 +600,7 @@ internal fun GlassSampledBackdrop(
     brightness: Float,
     fallbackSolid: Color,
     noSampleBrush: Brush,
+    blurScale: Float,
     modifier: Modifier = Modifier
 ) {
     val layer = rememberGraphicsLayer()
@@ -589,7 +638,8 @@ internal fun GlassSampledBackdrop(
                     return@drawBehind
                 }
                 val longest = max(size.width, size.height).coerceAtLeast(1f)
-                val sampleScale = if (settled) 1f else {
+                // 模糊半径为 0 时不做低清采样，否则放大回去是一块像素块
+                val sampleScale = if (settled || blurScale <= 0f) 1f else {
                     min(0.28f, SAMPLED_MAX_EDGE / longest)
                 }
                 val w = (size.width * sampleScale).roundToInt().coerceAtLeast(1)
@@ -612,11 +662,16 @@ internal fun GlassSampledBackdrop(
                 // 模糊在高斯近似下略大于采样像素，静止时用更大半径把低清纹理抹平。
                 // RenderEffect 是 API 31 才有的：本组件只在 API 31~32 被调用，
                 // 这里仍显式判版本，避免以后被误用到更低版本上直接崩。
-                val blurPx = (if (settled) 16f else 10f) * density * sampleScale
+                // 半径再乘「模糊半径」滑块：0 时不套模糊，玻璃只剩染色（最清晰）。
+                val blurPx = (if (settled) 16f else 10f) * density * sampleScale * blurScale
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    layer.renderEffect = android.graphics.RenderEffect
-                        .createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP)
-                        .asComposeRenderEffect()
+                    layer.renderEffect = if (blurPx > 0.05f) {
+                        android.graphics.RenderEffect
+                            .createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP)
+                            .asComposeRenderEffect()
+                    } else {
+                        null
+                    }
                 }
                 val inv = 1f / sampleScale
                 scale(scale = inv, pivot = Offset.Zero) { drawLayer(layer) }

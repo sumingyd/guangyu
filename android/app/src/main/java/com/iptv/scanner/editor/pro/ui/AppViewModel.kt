@@ -1698,6 +1698,49 @@ internal var musicQueueRestored: Boolean = false
 
     init {
         com.iptv.scanner.editor.pro.ui.theme.GlassRefractionSettings.enabled = _glassRefraction.value
+        // 玻璃效果五项：浅色 / 深色各读一套，未改过设置时即调优后的最终取值
+        listOf(false, true).forEach { dark ->
+            com.iptv.scanner.editor.pro.ui.theme.GlassTuning.set(
+                dark,
+                com.iptv.scanner.editor.pro.ui.theme.GlassParams(
+                    opacity = userPrefs.getGlassOpacity(dark),
+                    frost = userPrefs.getGlassFrost(dark),
+                    border = userPrefs.getGlassBorder(dark),
+                    blur = userPrefs.getGlassBlur(dark),
+                    refraction = userPrefs.getGlassRefractionStrength(dark)
+                )
+            )
+        }
+    }
+
+    /**
+     * 写入某主题那套玻璃参数（五项一起存）：调整即重绘所有玻璃层，无需重启或重进页面。
+     * [dark] 是「正在编辑哪一套」，与当前界面主题无关。
+     */
+    fun setGlassParams(dark: Boolean, params: com.iptv.scanner.editor.pro.ui.theme.GlassParams) {
+        com.iptv.scanner.editor.pro.ui.theme.GlassTuning.set(dark, params)
+        userPrefs.setGlassOpacity(dark, params.opacity)
+        userPrefs.setGlassFrost(dark, params.frost)
+        userPrefs.setGlassBorder(dark, params.border)
+        userPrefs.setGlassBlur(dark, params.blur)
+        userPrefs.setGlassRefractionStrength(dark, params.refraction)
+        syncGlassRefractionSwitch()
+    }
+
+    /** 两套里只要有一套折射强度 > 0 就保留实时折射能力，0 视为关闭 */
+    private fun syncGlassRefractionSwitch() {
+        val tuning = com.iptv.scanner.editor.pro.ui.theme.GlassTuning
+        val on = tuning.light.refraction > 0 || tuning.dark.refraction > 0
+        if (_glassRefraction.value != on) {
+            _glassRefraction.value = on
+            com.iptv.scanner.editor.pro.ui.theme.GlassRefractionSettings.enabled = on
+            userPrefs.setGlassRefraction(on)
+        }
+    }
+
+    /** 恢复默认：只还原当前选中的这套（浅色 / 深色） */
+    fun resetGlassTuning(dark: Boolean) {
+        setGlassParams(dark, com.iptv.scanner.editor.pro.ui.theme.GlassParams())
     }
 
     // 侧边栏风格显示设置开关项

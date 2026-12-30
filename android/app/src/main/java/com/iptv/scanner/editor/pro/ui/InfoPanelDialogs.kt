@@ -922,7 +922,19 @@ fun PortraitPanelDialog(
     }
     // 弹层遮罩：必须有 scrim 才能把底层频道列表/徽章压下去。
     // 浅色主题底层更亮，0.42 足够分离；深色主题需要 0.62 才压得住白字。
-    val scrimAlpha = if (com.iptv.scanner.editor.pro.ui.theme.isDarkTheme()) 0.62f else 0.42f
+    val darkTheme = com.iptv.scanner.editor.pro.ui.theme.isDarkTheme()
+    val scrimAlpha = if (darkTheme) 0.62f else 0.42f
+    // 竖屏底部弹层：遮罩后面就是玻璃要「透」的那层内容。
+    // 深色沿用 0.55 压暗；浅色用 0.34 —— 太浅（0.2x）时底下的行文字会直接糊在玻璃上，
+    // 太深（0.55）又会把浅色底压成灰、玻璃看起来是一块发灰的实心板。
+    val portraitScrimAlpha = if (darkTheme) 0.55f else 0.40f
+    // 玻璃面板自身的衬底：深色 0.45 底下还有 40% 的暗霜，浅色霜层只有 10%~14%，
+    // 所以浅色衬底要高出一档才能同档透光。0.60 + 浅色霜层 ≈ 0.65 的不透明度，
+    // 与深色档（0.45 衬底 + 40% 暗霜 ≈ 0.67）基本一致：背后内容的轮廓、色块、
+    // 大字号标题都能透出来，正文仍压在可读范围（实测见发版记录）。
+    val sheetBaseAlpha = com.iptv.scanner.editor.pro.ui.theme.GlassTuning
+        .params(darkTheme)
+        .scaledAlpha(if (darkTheme) 0.45f else 0.65f)
     if (isTv) {
         // TV 端此前是「同窗口覆盖层」：遥控器确认键打开面板时，同一按键序列的 KeyUp
         // 仍落回底栏按钮，一次按键被算成两次 → 面板打开即关闭；改成独立 Dialog 窗口，
@@ -1011,12 +1023,23 @@ fun PortraitPanelDialog(
                 dismissOnClickOutside = false
             )
         ) {
+            // 弹窗是独立窗口：Android 默认给窗口铺了一层底色，圆角卡片之外会露出
+            // 一圈矩形底（浅色主题最明显：白底 + 浅灰圆角卡，四角是方的）。
+            // 显式把窗口背景置透明，圆角外的区域只留下方 scrim。
+            val dialogView = androidx.compose.ui.platform.LocalView.current
+            DisposableEffect(dialogView) {
+                val window = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                window?.setBackgroundDrawable(
+                    android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+                )
+                onDispose { }
+            }
             var pushVisible by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) { pushVisible = true }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.55f))
+                    .background(Color.Black.copy(alpha = portraitScrimAlpha))
                     .clickable { onDismiss() }
             ) {
                 androidx.compose.animation.AnimatedVisibility(
@@ -1054,10 +1077,13 @@ fun PortraitPanelDialog(
                             fallbackColor = MaterialTheme.colorScheme.background,
                             modifier = Modifier
                                 .fillMaxSize()
+                                // 先按同一圆角裁切，再垫底色：原来 background 画在圆角之外，
+                                // 浅色主题下卡片四角会露出方形底色（搜索结果页最明显）
+                                .clip(RoundedCornerShape(24.dp))
                                 // 只垫一层低不透明度的底：抬住文字对比度，
                                 // 又不至于像原来 0.82 那样把玻璃层（染色/光泽/镜面描边）整块盖实
                                 .background(
-                                    if (useGlass) MaterialTheme.colorScheme.background.copy(alpha = 0.45f)
+                                    if (useGlass) MaterialTheme.colorScheme.background.copy(alpha = sheetBaseAlpha)
                                     else MaterialTheme.colorScheme.background
                                 )
                         ) {

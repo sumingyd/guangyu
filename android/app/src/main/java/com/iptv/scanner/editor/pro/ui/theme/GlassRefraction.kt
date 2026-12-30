@@ -67,6 +67,8 @@ internal fun GlassRefractionBackdrop(
     fallbackSolid: androidx.compose.ui.graphics.Color,
     /** 采样层为空时用的静态厚霜层：不能用死实底，也不能薄到让下层文字透出来 */
     noSampleBrush: androidx.compose.ui.graphics.Brush,
+    refractionScale: Float,
+    blurScale: Float,
     modifier: Modifier = Modifier
 ) {
     val layer = rememberGraphicsLayer()
@@ -118,11 +120,13 @@ internal fun GlassRefractionBackdrop(
                 // RuntimeShader 与 createRuntimeShaderEffect 都是 API 33 才有的：
                 // 8.0/9/10/11/12 一律走下面的 Canvas 回流兜底，不能碰这些类。
                 if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val rim = computeRimPx(size.width, size.height, cornerRadiusPx, density)
+                    val rim = computeRimPx(size.width, size.height, cornerRadiusPx, density) *
+                        refractionScale
                     shader.setFloatUniform("uSize", size.width, size.height)
                     shader.setFloatUniform("uRadius", cornerRadiusPx)
                     shader.setFloatUniform("uRim", rim)
-                    shader.setFloatUniform("uBlur", max(1f, 2f * density))
+                    // 模糊半径滑块：0 时着色器内部只留 0.5px 采样，接近不模糊
+                    shader.setFloatUniform("uBlur", max(0f, 2f * density * blurScale))
                     shader.setFloatUniform("uSaturation", saturation)
                     shader.setFloatUniform("uBrightness", brightness)
                     shader.setFloatUniform("uTint", tint.red, tint.green, tint.blue)
@@ -134,9 +138,12 @@ internal fun GlassRefractionBackdrop(
                 } else {
                     // Canvas 回流兜底（API 29~32）：环带内放大，中心保持原样
                     layer.renderEffect = null
-                    val rim = computeRimPx(size.width, size.height, cornerRadiusPx, density)
+                    val rim = computeRimPx(size.width, size.height, cornerRadiusPx, density) *
+                        refractionScale
+                    // 回流没有逐像素弯折，用整体放大近似折射强度：0 时完全不放大
+                    val zoom = 1f + 0.06f * refractionScale
                     clipPath(roundedPath(size.width, size.height, cornerRadiusPx)) {
-                        scale(1.06f, pivot = center) { drawLayer(layer) }
+                        scale(zoom, pivot = center) { drawLayer(layer) }
                         clipPath(innerPath(size.width, size.height, cornerRadiusPx, rim)) {
                             drawLayer(layer)
                         }
@@ -216,7 +223,8 @@ uniform float3 uTint;
 uniform float uTintAlpha;
 
 half4 sampleGlass(float2 p) {
-    float sigma = max(uBlur, 0.5);
+    // 模糊半径为 0 时 sigma 也是 0：所有采样点重合，等于完全不模糊（字面语义）
+    float sigma = max(uBlur, 0.0);
     half4 sum = uContent.eval(p);
     float total = 1.0;
     for (int i = 0; i < 8; i++) {

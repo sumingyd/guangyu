@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -386,5 +387,40 @@ internal fun GlassOverlayCard(
                 content = content
             )
         }
+    }
+}
+
+/**
+ * 弹窗卡片：居中/全屏 Dialog 里的玻璃卡（确认弹窗、输入弹窗、选择弹窗共用）。
+ *
+ * 与其它弹层走同一条渲染路径 [LiquidGlassSurface]（静态玻璃）：Dialog 是独立窗口，
+ * 采不到主窗口背景，只能画霜层 + 光泽 + 镜面描边；Android 8~10 没有 GraphicsLayer 时
+ * 由 fallbackColor 落回实底，不会走采样路径也不会崩。
+ *
+ * 玻璃层是画在内容之下的半透层，压在视频/亮画面上时正文容易发飘，因此再垫一层
+ * 半透明 background（与竖屏 push 页同一档 0.5）：保住文字对比度，又不至于把霜层与
+ * 描边盖成一块实心板。底色挂在 clip 之内，圆角处不会露出方角。
+ */
+@Composable
+internal fun GlassDialogCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 16.dp,
+    contentPadding: PaddingValues = PaddingValues(20.dp),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val enabled = LocalLiquidGlass.current && isLiquidGlassSupported()
+    val shape = RoundedCornerShape(cornerRadius)
+    LiquidGlassSurface(
+        enabled = enabled,
+        cornerRadius = cornerRadius,
+        staticGlass = true,
+        fallbackColor = MaterialTheme.colorScheme.surface,
+        modifier = modifier
+            .clip(shape)
+            .background(
+                MaterialTheme.colorScheme.background.copy(alpha = if (enabled) 0.50f else 0.92f)
+            )
+    ) {
+        Column(modifier = Modifier.padding(contentPadding), content = content)
     }
 }

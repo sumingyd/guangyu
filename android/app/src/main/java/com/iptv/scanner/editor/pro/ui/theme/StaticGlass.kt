@@ -77,13 +77,17 @@ fun Modifier.staticGlass(
  * 玻璃卡片下方的衬底。
  *
  * 深色主题保留原来的半透明压暗，保证视频/文字上的可读性；
- * 浅色主题不再垫 surface 白底，交给玻璃自身的浅色 tint 与细描边，
- * 让页面背景透出来。
+ * 浅色主题按折算系数垫一层薄白衬底：完全不垫时玻璃只剩 10%~14% 的白霜，
+ * 浅底上几乎看不出材质；垫满又会变成死白实底。
  */
 @Composable
-fun glassBaseScrim(alpha: Float, base: Color = MaterialTheme.colorScheme.surface): Color =
-    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) base.copy(alpha = alpha)
-    else Color.Transparent
+fun glassBaseScrim(alpha: Float, base: Color = MaterialTheme.colorScheme.surface): Color {
+    // 先按主题折算调优基准，再由该主题那套「整体透明度」映射：35 不变、0 完全不透、100 全透
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val tuned = if (dark) alpha else alpha * LIGHT_SCRIM_SCALE
+    val scaled = GlassTuning.params(dark).scaledAlpha(tuned)
+    return if (dark) base.copy(alpha = scaled) else Color.White.copy(alpha = scaled)
+}
 
 /**
  * 浮层（底部弹窗/侧栏面板）衬底。
@@ -93,10 +97,26 @@ fun glassBaseScrim(alpha: Float, base: Color = MaterialTheme.colorScheme.surface
  * 调用方必须先把 Modifier 裁成弹窗圆角，否则衬底会画成方角。
  */
 @Composable
-fun glassPanelScrim(alpha: Float): Color =
-    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) {
-        Color(0xFF10131A).copy(alpha = alpha)
+fun glassPanelScrim(alpha: Float): Color {
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val tuned = if (dark) alpha else alpha * LIGHT_SCRIM_SCALE
+    val scaled = GlassTuning.params(dark).scaledAlpha(tuned)
+    return if (dark) {
+        Color(0xFF10131A).copy(alpha = scaled)
     } else {
-        Color.White.copy(alpha = alpha)
+        // 浅色不能按传入 alpha 直接铺白：调用点普遍写 0.78~0.82（为深色调的），
+        // 照搬到浅色就是一块 78% 白的不透明板 —— 用户反馈的「浅色下像实底」正是这里。
+        Color.White.copy(alpha = scaled)
     }
+}
+
+/**
+ * 浅色主题下衬底 alpha 的折算系数。
+ *
+ * 深色玻璃本身就带 40% 暗霜，浅色霜层只有 10%~14%，所以浅色衬底要按这个系数折算，
+ * 才能和深色档的「透光感」对齐：0.78 的深色档位在浅色是 0.61，加上霜层约 0.65，
+ * 与深色档（0.45 衬底 + 40% 暗霜 ≈ 0.67）基本一致，背后内容的轮廓能透出来。
+ * 手机（API29）没有 RenderEffect 模糊，这是不采样玻璃能达到的最接近观感。
+ */
+private const val LIGHT_SCRIM_SCALE = 0.82f
 

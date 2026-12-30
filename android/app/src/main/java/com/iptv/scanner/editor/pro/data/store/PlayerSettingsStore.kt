@@ -745,6 +745,73 @@ class PlayerSettingsStore(
     }
 
     // -----------------------------------------------------------------
+    // 玻璃效果五项（设置 → 外观 → 玻璃效果，0~100 百分比）
+    // 浅色 / 深色各存一套；旧版单一键的值作为两套的初始默认，升级用户不突变
+    // -----------------------------------------------------------------
+
+    /** 读取某主题下的值：优先新键，没有则回落到旧键/默认 */
+    private fun readGlass(themeKey: String, legacyKey: String, default: Int): Int =
+        if (prefs.contains(themeKey)) prefs.getInt(themeKey, default)
+        else prefs.getInt(legacyKey, default)
+
+    private fun writeGlass(themeKey: String, value: Int) {
+        prefs.edit().putInt(themeKey, value).apply()
+    }
+
+    /** 整体透明度：35 = 调优基线，0 完全不透、100 全透 */
+    fun getGlassOpacity(dark: Boolean): Int = readGlass(
+        if (dark) KEY_GLASS_OPACITY_DARK else KEY_GLASS_OPACITY_LIGHT,
+        KEY_GLASS_OPACITY,
+        DEFAULT_GLASS_OPACITY
+    )
+
+    fun setGlassOpacity(dark: Boolean, value: Int) =
+        writeGlass(if (dark) KEY_GLASS_OPACITY_DARK else KEY_GLASS_OPACITY_LIGHT, value)
+
+    /** 霜层强度：100 = 现有霜层 alpha 的 100% */
+    fun getGlassFrost(dark: Boolean): Int = readGlass(
+        if (dark) KEY_GLASS_FROST_DARK else KEY_GLASS_FROST_LIGHT,
+        KEY_GLASS_FROST,
+        DEFAULT_GLASS_FROST
+    )
+
+    fun setGlassFrost(dark: Boolean, value: Int) =
+        writeGlass(if (dark) KEY_GLASS_FROST_DARK else KEY_GLASS_FROST_LIGHT, value)
+
+    /** 描边强度：100 = 1dp 镜面外沿与内高光的 100% */
+    fun getGlassBorder(dark: Boolean): Int = readGlass(
+        if (dark) KEY_GLASS_BORDER_DARK else KEY_GLASS_BORDER_LIGHT,
+        KEY_GLASS_BORDER,
+        DEFAULT_GLASS_BORDER
+    )
+
+    fun setGlassBorder(dark: Boolean, value: Int) =
+        writeGlass(if (dark) KEY_GLASS_BORDER_DARK else KEY_GLASS_BORDER_LIGHT, value)
+
+    /** 模糊半径：100 = 现有高斯半径的 100%（仅 API31+ 有效） */
+    fun getGlassBlur(dark: Boolean): Int = readGlass(
+        if (dark) KEY_GLASS_BLUR_DARK else KEY_GLASS_BLUR_LIGHT,
+        KEY_GLASS_BLUR,
+        DEFAULT_GLASS_BLUR
+    )
+
+    fun setGlassBlur(dark: Boolean, value: Int) =
+        writeGlass(if (dark) KEY_GLASS_BLUR_DARK else KEY_GLASS_BLUR_LIGHT, value)
+
+    /** 折射强度：100 = 现有边缘弯折的 100%，0 关闭实时折射（仅 API33+ 有效） */
+    fun getGlassRefractionStrength(dark: Boolean): Int = readGlass(
+        if (dark) KEY_GLASS_REFRACTION_DARK else KEY_GLASS_REFRACTION_LIGHT,
+        KEY_GLASS_REFRACTION_STRENGTH,
+        // 旧版本只有「折射」开关：关着的用户按 0% 延续原观感
+        if (getGlassRefraction()) DEFAULT_GLASS_REFRACTION else 0
+    )
+
+    fun setGlassRefractionStrength(dark: Boolean, value: Int) = writeGlass(
+        if (dark) KEY_GLASS_REFRACTION_DARK else KEY_GLASS_REFRACTION_LIGHT,
+        value
+    )
+
+    // -----------------------------------------------------------------
     // 倍速双步进参数
     // -----------------------------------------------------------------
 
@@ -936,6 +1003,30 @@ class PlayerSettingsStore(
 
         /** 液态玻璃边缘折射开关（默认开启） */
         private const val KEY_GLASS_REFRACTION = "glass_refraction"
+
+        // 玻璃效果五项：默认值即本轮浅色玻璃调优后的最终取值，不改设置的人观感不变
+        // 旧版单一键（glass_opacity 等）保留为升级回落来源
+        private const val KEY_GLASS_OPACITY = "glass_opacity"
+        private const val KEY_GLASS_FROST = "glass_frost"
+        private const val KEY_GLASS_BORDER = "glass_border"
+        private const val KEY_GLASS_BLUR = "glass_blur"
+        private const val KEY_GLASS_REFRACTION_STRENGTH = "glass_refraction_strength"
+        // 浅色 / 深色各一套
+        private const val KEY_GLASS_OPACITY_LIGHT = "glass_light_opacity"
+        private const val KEY_GLASS_OPACITY_DARK = "glass_dark_opacity"
+        private const val KEY_GLASS_FROST_LIGHT = "glass_light_frost"
+        private const val KEY_GLASS_FROST_DARK = "glass_dark_frost"
+        private const val KEY_GLASS_BORDER_LIGHT = "glass_light_border"
+        private const val KEY_GLASS_BORDER_DARK = "glass_dark_border"
+        private const val KEY_GLASS_BLUR_LIGHT = "glass_light_blur"
+        private const val KEY_GLASS_BLUR_DARK = "glass_dark_blur"
+        private const val KEY_GLASS_REFRACTION_LIGHT = "glass_light_refraction"
+        private const val KEY_GLASS_REFRACTION_DARK = "glass_dark_refraction"
+        private const val DEFAULT_GLASS_OPACITY = 35
+        private const val DEFAULT_GLASS_FROST = 100
+        private const val DEFAULT_GLASS_BORDER = 100
+        private const val DEFAULT_GLASS_BLUR = 100
+        private const val DEFAULT_GLASS_REFRACTION = 100
         private const val KEY_SPEED_PARAMS = "speed_params"
         private const val DEFAULT_SPEED_PARAMS = "0.5,3,0.25,0.5,1,2"
         private const val KEY_RTSP_TRANSPORT = "rtsp_transport"
