@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -267,6 +268,9 @@ private fun SourceRow(
         }
         Text(
             text = label,
+            // 必须显式给色：这里外面没有提供 contentColor 的 Surface（玻璃卡是 Box），
+            // 不写的话 Text 落回 LocalContentColor 的默认黑，深色主题下就是黑字压暗玻璃，看不清。
+            color = MaterialTheme.colorScheme.onSurface,
             fontSize = 13.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -316,6 +320,9 @@ private fun CompactButton(
         onClick = onClick,
         enabled = enabled,
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+        // 按钮文字是 13sp 正文尺寸，用 accentText（≥4.5:1）；
+        // 默认的 primary / accentGraphic 只保证图形 3.0:1，压在玻璃底上偏淡
+        colors = ButtonDefaults.textButtonColors(contentColor = tvPalette.accentText),
         modifier = modifier.height(30.dp),
     ) {
         Text(text, fontSize = 13.sp)
