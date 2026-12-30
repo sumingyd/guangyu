@@ -113,9 +113,13 @@ internal fun ChannelContextMenuHost(viewModel: AppViewModel) {
     }
 
     // 菜单项按现有能力裁剪；订阅频道不允许删除，删除项置灰保留（让用户看到限制在哪）
+    // 「进入批量模式」只属于频道列表页：播放页长按打开时（allowSelection=false）不提供。
+    val allowSelection by viewModel.channelMenuAllowSelection.collectAsState()
     val items = buildList {
         add(ChannelMenuItem("查看频道详情") { viewModel.toggleChannelInfo(menuIdx) })
-        add(ChannelMenuItem("进入批量模式") { viewModel.enterSelection(menuIdx) })
+        if (allowSelection) {
+            add(ChannelMenuItem("进入批量模式") { viewModel.enterSelection(menuIdx) })
+        }
         add(
             ChannelMenuItem(if (isFav) "取消收藏" else "添加到收藏") {
                 viewModel.toggleFavoriteChannel(menuIdx)

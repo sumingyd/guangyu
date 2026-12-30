@@ -91,6 +91,7 @@ import com.iptv.scanner.editor.pro.MainActivityCompose
 import com.iptv.scanner.editor.pro.data.IptvChannel
 import com.iptv.scanner.editor.pro.data.IptvEpgProgram
 import com.iptv.scanner.editor.pro.player.PlayMode
+import com.iptv.scanner.editor.pro.player.probe.resolutionBadgeLabel
 import com.iptv.scanner.editor.pro.player.PlaybackState
 import com.iptv.scanner.editor.pro.player.ProgressHelper
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
@@ -1523,6 +1524,8 @@ private fun tvBadgeFixedWidth(text: String, fontSize: Float): Dp? {
         text.endsWith("FPS") -> 52.dp
         text == "4K" -> 44.dp
         text.endsWith("P") && text.dropLast(1).toIntOrNull() != null -> 56.dp
+        // 非标比例的分辨率徽章写「宽×高」，比档位长，同样固定宽度避免整组徽章重排
+        text.matches(Regex("^\\d{3,4}[×xX]\\d{3,4}$")) -> 80.dp
         text.matches(Regex("^\\d+(\\.\\d+)?[KMG]B?$")) -> 56.dp
         text.endsWith("ch") || text == "立体声" || text == "单声道" -> 58.dp
         text in TV_BADGE_FORMAT_LABELS -> 62.dp
@@ -2983,10 +2986,8 @@ internal fun buildTvMediaBadges(mpv: com.iptv.scanner.editor.pro.player.Player, 
     mediaInfo["videoCodec"]?.takeIf { it.isNotEmpty() && it != "null" }?.let { codec ->
         result.add(codec.removePrefix("video/").removePrefix("audio/").uppercase())
     }
-    // 分辨率
-    if (videoWidth > 0 && videoHeight > 0) {
-        result.add(when { videoWidth >= 3800 -> "4K"; videoWidth >= 1900 -> "1080P"; videoWidth >= 1200 -> "720P"; else -> "${videoHeight}P" })
-    }
+    // 分辨率：标准档只印档位，非标比例才印原始像素
+    resolutionBadgeLabel(videoWidth, videoHeight)?.let { result.add(it) }
     // 视频比特率
     val videoBitrate = try { mpv.getPropertyInt("video-bitrate") } catch (_: Exception) { null }
     if (videoBitrate != null && videoBitrate > 0) {

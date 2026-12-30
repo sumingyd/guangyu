@@ -109,6 +109,9 @@ import com.iptv.scanner.editor.pro.data.IptvChannel
 import com.iptv.scanner.editor.pro.mpv.MPVView
 import com.iptv.scanner.editor.pro.mpv.MPVViewLike
 import com.iptv.scanner.editor.pro.player.PlayerType
+import com.iptv.scanner.editor.pro.player.ColorInferenceState
+import com.iptv.scanner.editor.pro.player.detectColorVerdict
+import com.iptv.scanner.editor.pro.player.probe.resolutionBadgeLabel
 import com.iptv.scanner.editor.pro.player.ProgressHelper
 import com.iptv.scanner.editor.pro.ui.ChannelTab
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
@@ -238,12 +241,15 @@ internal fun PortraitPlayerDynamicContent(viewModel: AppViewModel) {
             cornerRadius = 14.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp)
+                // 上下留白从 4dp 收到 1dp：页签条压矮，视频下方的内容区更高。
+                // 页签自身的点击高度（上下各 8dp）与字号不动，点击区不跟着变小。
+                .pointerInput(Unit) { detectTapGestures { } }
+                .padding(horizontal = 8.dp, vertical = 1.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                    .padding(horizontal = 4.dp)
             ) {
                 tabs.forEachIndexed { index, label ->
                     val isSelected = index == selectedTab
@@ -399,15 +405,8 @@ internal fun PortraitLocalFileInfo(
                             val cleanCodec = codec.removePrefix("video/").removePrefix("audio/").uppercase()
                             MiniBadge(cleanCodec)
                         }
-                        if (videoWidth > 0 && videoHeight > 0) {
-                            val resLabel = if (videoHeight >= 2160) "4K"
-                                else if (videoHeight >= 1080) "1080P"
-                                else if (videoHeight >= 720) "720P"
-                                else if (videoHeight >= 480) "480P"
-                                else "${videoHeight}P"
-                            MiniBadge(resLabel)
-                            MiniBadge("${videoWidth}×${videoHeight}")
-                        }
+                        // 分辨率：标准档只印档位，非标比例才印原始像素——不再同时印两个
+                        resolutionBadgeLabel(videoWidth, videoHeight)?.let { MiniBadge(it) }
                         mediaInfo["audioCodec"]?.takeIf { it.isNotEmpty() && it != "null" }?.let { codec ->
                             MiniBadge(codec.removePrefix("audio/").uppercase())
                         }
@@ -678,7 +677,6 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
     val epgCacheVersion by viewModel.epgCacheVersion.collectAsState()
     val selectionMode by viewModel.selectionMode.collectAsState()
     val selectedChannelIndices by viewModel.selectedChannelIndices.collectAsState()
-    var showClearLocalConfirm by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var pendingDeleteIdx by remember { mutableStateOf<Int?>(null) }
     // 批量选择任意页签可用，切页签不再强制退出（顶栏有「退出」，返回键也先退批量）
@@ -728,7 +726,9 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
             else -> "订阅频道"
         }
         Column(modifier = Modifier.fillMaxSize()) {
-            // 批量选择顶栏：退出 / 当前列表名 / 操作 N 项 / 全选
+            // 播放页的频道列表只用于换台：批量选择/清空等编辑入口只在频道列表页（ChannelsPanel）提供。
+            // 此处仅保留批量状态自身的顶栏——批量态可能由频道列表页带着进来（返回键先退批量），
+            // 不留顶栏的话玩家在播放页就没有退出批量的入口。
             if (selectionMode) {
                 ChannelSelectionTopBar(
                     listName = tabTitle,
@@ -738,34 +738,6 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
                     onSelectAll = { viewModel.selectAllChannels(filteredChannels.map { it.second }) },
                     compact = true
                 )
-            } else if (filteredChannels.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = tabTitle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.sp
-                    )
-                    Spacer(modifier = Modifier.weight(1f))
-                    TextButton(
-                        onClick = { viewModel.enterSelection() },
-                        contentPadding = PaddingValues(horizontal = 6.dp),
-                        modifier = Modifier.tvFocusBorder(cornerRadius = 8)
-                    ) {
-                        Text("批量选择", fontSize = 11.sp)
-                    }
-                    if (localTab) {
-                        TextButton(
-                            onClick = { showClearLocalConfirm = true },
-                            contentPadding = PaddingValues(horizontal = 6.dp),
-                            modifier = Modifier.tvFocusBorder(cornerRadius = 8)
-                        ) {
-                            Text("清空", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
             }
             AptvGroupCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 LazyColumn(
@@ -796,7 +768,8 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
                                 else viewModel.playChannel(idx)
                             },
                             onEpg = { viewModel.playChannelAndShowEpg(idx) },
-                            onLongPress = { viewModel.openChannelMenu(idx) }
+                            // 播放页长按菜单不给「进入批量模式」：批量/编辑属于频道列表页
+                            onLongPress = { viewModel.openChannelMenu(idx, allowSelection = false) }
                         )
                     }
                 }
@@ -821,24 +794,6 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
         }
     }
 
-    if (showClearLocalConfirm) {
-        val localCount = channels.count { it.source.isEmpty() }
-        val fileCount = countLocalFiles(channels)
-        DestructiveConfirmDialog(
-            title = "清空本地频道",
-            text = "将清空 $localCount 个列表条目并从本地列表移除，此操作不可恢复。" +
-                "勾选「同时删除本地文件」会一并删除最多 $fileCount 个属于应用管理目录的文件。",
-            confirmText = "清空",
-            onDismiss = { showClearLocalConfirm = false },
-            onConfirm = {},
-            checkboxLabel = "同时删除本地文件",
-            checkedHint = "仅删除应用管理目录内的文件；超出范围的文件会跳过。",
-            onConfirmChecked = { checked ->
-                showClearLocalConfirm = false
-                viewModel.clearLocalChannels(checked)
-            }
-        )
-    }
     if (showBatchDeleteConfirm) {
         val fileCount = countLocalFiles(channels, selectedChannelIndices)
         DestructiveConfirmDialog(
@@ -963,36 +918,42 @@ internal fun PortraitEpgContent(viewModel: AppViewModel, firstItemFocus: FocusRe
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // APTV 节目单头部：标题 + 正在播放（主色高亮节目与时段）
+        // APTV 节目单头部：压成单行。左侧「节目单」标题照旧，右侧「正在播出：节目名 + 时段」
+        // 挤在同一行里，超出宽度按省略号截断；没有正在播出的节目时右侧整块不渲染，
+        // 整行只剩标题，不会留一条空白高行。行高从原来的两行（约 45dp）降到一行（约 20dp）。
         val nowPlayingProgram = if (catchupProgram != null) catchupProgram
             else epg.firstOrNull { portraitIsCurrentProgram(it, now) }
-        if (nowPlayingProgram != null) {
-            Row(
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.epg_program_title),
+                color = oc.textPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .weight(1f)
+                    .padding(start = 10.dp),
+                contentAlignment = Alignment.CenterEnd
             ) {
-                Text(
-                    text = stringResource(R.string.epg_program_title),
-                    color = oc.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "${stringResource(R.string.epg_now_playing)}：${nowPlayingProgram.title}",
-                        color = AptvAccentText,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                if (nowPlayingProgram != null) {
+                    val stopTime = portraitFormatTime(
+                        nowPlayingProgram.stop.ifEmpty { nowPlayingProgram.end }
                     )
                     Text(
-                        text = "${portraitFormatTime(nowPlayingProgram.start)} - ${portraitFormatTime(nowPlayingProgram.stop.ifEmpty { nowPlayingProgram.end })}",
+                        text = "${stringResource(R.string.epg_now_playing)}：${nowPlayingProgram.title} " +
+                            "${portraitFormatTime(nowPlayingProgram.start)} - $stopTime",
                         color = AptvAccentText,
-                        fontSize = 11.sp
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End
                     )
                 }
             }
@@ -1216,27 +1177,36 @@ internal fun PortraitRecentLocalFiles(viewModel: AppViewModel) {
 }
 
 /**
- * 播放信息「关键指标块」：大字数值在上、小字标签在下（对齐 TiviMini 播放信息面板的层级）。
- * 配色只走现有 token：数值 accentText、标签 textSecondary、底 surfaceVariant、描边 borderSubtle。
- * 数值字号 16sp + 占满块宽居中：码率等数值在窄块里也能完整显示（不会出现 "5.4 …"）。
+ * 播放信息「关键指标块」：数值在上、小字标签在下。
+ * 五格并排时每格只有约 1/5 屏宽：数值 14sp 单行省略、标签 10sp 不折行，
+ * 上下留白压到 6dp——整行高度明显低于原来的四格大块，又不靠缩字号换空间。
+ * 点一下把被省略的长值换成两行展开，再点收起。
  */
 @Composable
-private fun InfoStatChip(label: String, value: String, modifier: Modifier = Modifier) {
+private fun InfoStatChip(
+    label: String,
+    value: String,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .border(1.dp, tvPalette.borderSubtle, RoundedCornerShape(12.dp))
-            .padding(vertical = 10.dp, horizontal = 4.dp),
+            .border(1.dp, tvPalette.borderSubtle, RoundedCornerShape(10.dp))
+            .tvFocusBorder(cornerRadius = 10)
+            .clickable { onClick() }
+            .padding(vertical = 6.dp, horizontal = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
         Text(
             text = value,
             color = tvPalette.accentText,
-            fontSize = 16.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
-            maxLines = 1,
+            maxLines = if (expanded) 3 else 1,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
             overflow = TextOverflow.Ellipsis
@@ -1244,7 +1214,7 @@ private fun InfoStatChip(label: String, value: String, modifier: Modifier = Modi
         Text(
             text = label,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1297,11 +1267,6 @@ internal fun PortraitPlayerInfoPanel(
             }
         }
     }
-    // video-bitrate 是 int64 属性，直接按 int 读；与分屏徽标同一数据源，避免显示不一致
-    val liveBitrate: Int? by produceState<Int?>(initialValue = null, tick) {
-        value = withContext(Dispatchers.Default) { player.getPropertyInt("video-bitrate") }
-    }
-
     // ---- 值格式化 ----
     val fmtBitrate: (String?) -> String? = { v ->
         v?.takeIf { it.isNotEmpty() && it != "null" && it != "0" }?.let {
@@ -1411,12 +1376,27 @@ internal fun PortraitPlayerInfoPanel(
         "mpeg4" -> "MPEG-4"
         else -> c.uppercase()
     }
-    val bitrateValue = (liveBitrate?.takeIf { it > 0 }?.toLong()
-        ?: v("bitrate")?.toLongOrNull()?.takeIf { it > 0 })?.let {
-        // 紧凑写法（5.4M / 640K）：竖屏信息 Tab 的指标块只有约 1/4 屏宽，
-        // 原来的 "5.4 Mbps" 会被省略成 "5.4 …"，这里缩短数值并保留单位，确保完整显示。
-        formatBitrateCompact(it)
-    } ?: "—"
+    // 动态范围：与徽章 / 弹窗同一套判定；完全没有色彩元数据时写「—」，不默认成 SDR
+    val primariesText = mediaInfo["videoPrimaries"].orEmpty()
+    val gammaText = mediaInfo["videoGamma"].orEmpty()
+    val matrixText = mediaInfo["videoColormatrix"].orEmpty()
+    val peakText = mediaInfo["videoSigPeak"]?.toDoubleOrNull() ?: 0.0
+    val hasColorMeta = primariesText.isNotBlank() || gammaText.isNotBlank() || matrixText.isNotBlank()
+    val hdrValue = if (!hasColorMeta) "—" else {
+        val verdict = detectColorVerdict(matrixText, gammaText, peakText, primariesText)
+        when {
+            verdict.hdrType == "DV" -> "DoVi"
+            verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" -> "HDR10"
+            // 推断出来的 HLG 不是片源元数据，必须标出来
+            ColorInferenceState.active -> "HLG 推断"
+            verdict.hdrType == "HLG" -> "HLG"
+            verdict.hdrType == "SDR" -> "SDR"
+            else -> "—"
+        }
+    }
+    // 音频编码：与视频编码同样清理前缀（audio/mp2 → MP2）
+    val audioValue = v("audioCodec")
+        ?.removePrefix("audio/")?.removePrefix("video/")?.uppercase() ?: "—"
     val decodeValue = mediaInfo["hwdec"]
         ?.takeIf { it.isNotEmpty() && it != "null" }
         ?.let { if (it == "no") "软解" else "硬解" }
@@ -1429,15 +1409,30 @@ internal fun PortraitPlayerInfoPanel(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // 顶部四块关键指标（原频谱位置）：大字数值 + 小字标签
+            // 顶部五格关键指标（原四格位置）：动态范围 / 分辨率 / 视频编码 / 音频编码 / 解码方式。
+            // 一格一个值、彼此不重复；360dp 宽下仍是并排一行——靠压缩格内留白，不缩数值字号，
+            // 整行高度明显低于原来那排四格。数值单行省略，点一下可展开看全。
+            var expandedChip by remember { mutableStateOf<String?>(null) }
+            val keyMetrics = listOf(
+                "动态范围" to hdrValue,
+                "分辨率" to resValue,
+                "视频编码" to codecValue,
+                "音频编码" to audioValue,
+                "解码" to decodeValue
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                InfoStatChip("画面", resValue, Modifier.weight(1f))
-                InfoStatChip("编码", codecValue, Modifier.weight(1f))
-                InfoStatChip("码率", bitrateValue, Modifier.weight(1f))
-                InfoStatChip("解码", decodeValue, Modifier.weight(1f))
+                keyMetrics.forEach { (label, value) ->
+                    InfoStatChip(
+                        label = label,
+                        value = value,
+                        expanded = expandedChip == label,
+                        onClick = { expandedChip = if (expandedChip == label) null else label },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
 
             Text(

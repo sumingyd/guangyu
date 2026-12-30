@@ -473,6 +473,10 @@ it.onStalledAudio = {
     // 频道卡片长按上下文菜单的目标下标：-1=未打开
     internal val _channelMenuIdx = MutableStateFlow(-1)
     val channelMenuIdx: StateFlow<Int> = _channelMenuIdx.asStateFlow()
+    // 当前这张菜单是否允许「进入批量模式」：播放页的列表只用来换台，
+    // 批量/编辑属于频道列表页，从播放页长按开菜单时不提供该入口。
+    internal val _channelMenuAllowSelection = MutableStateFlow(true)
+    val channelMenuAllowSelection: StateFlow<Boolean> = _channelMenuAllowSelection.asStateFlow()
 
     internal val _groups = MutableStateFlow<List<String>>(emptyList())
     val groups: StateFlow<List<String>> = _groups.asStateFlow()
@@ -649,6 +653,14 @@ internal var thumbnailTaskOwner: Any? = null
 
     internal val _selectedGroup = MutableStateFlow("")
     val selectedGroup: StateFlow<String> = _selectedGroup.asStateFlow()
+
+    /**
+     * 竖屏频道页标题行的搜索框是否展开。
+     * 放在 ViewModel 里是因为返回键统一走 MainPlayerScreen 的 BackHandler 链：
+     * 频道页自己注册的 BackHandler 在 Crossfade 子组合里优先级低于外层，收不到 BACK。
+     */
+    internal val _channelSearchExpanded = MutableStateFlow(false)
+    val channelSearchExpanded: StateFlow<Boolean> = _channelSearchExpanded.asStateFlow()
 
     // 收藏 / 历史 / 队列
     internal val _favorites = MutableStateFlow<Set<Int>>(emptySet())

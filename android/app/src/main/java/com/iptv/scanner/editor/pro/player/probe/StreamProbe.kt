@@ -90,6 +90,31 @@ enum class ProbeOutcome {
 }
 
 /**
+ * 徽章用分辨率：一个频道只给一种分辨率表达。
+ *
+ * 能归进标准档（4K / 1080P / 720P / 576P / 480P，按短边判定，宽高比在 0.9~1.9 之间）时只给档位；
+ * 归不进标准档（竖屏、超宽、1440P 这类非标短边）时给原始「宽×高」，不硬塞一个不准确的档位。
+ *
+ * 与 [StreamProbeResult.resolutionLabel]（探针写回的数据口径，要跟 PC 端契约保持一致）分开：
+ * 徽章只印一句，频道卡、播放页信息条、分屏与 TV 底栏共用这一份判定，同一个频道不会同时出现
+ * 「1080P」和「1920×1080」两个信息等价的徽章。
+ */
+internal fun resolutionBadgeLabel(width: Int, height: Int): String? {
+    if (width <= 0 || height <= 0) return null
+    val shortEdge = minOf(width, height)
+    val aspect = maxOf(width, height).toFloat() / shortEdge
+    val tier = when {
+        shortEdge >= 2000 -> "4K"
+        shortEdge in 1000..1120 -> "1080P"
+        shortEdge in 700..800 -> "720P"
+        shortEdge in 560..620 -> "576P"
+        shortEdge in 460..520 -> "480P"
+        else -> null
+    }
+    return if (tier != null && aspect in 0.9f..1.9f) tier else "${width}×${height}"
+}
+
+/**
  * 一次探针的完整结果：首帧 + 元数据 + 耗时。
  *
  * 字段口径与播放页徽章一致（分辨率分档、码率紧凑写法），扫描结果与列表徽章共用同一份数据，
@@ -101,6 +126,8 @@ data class StreamProbeResult(
     val width: Int = 0,
     val height: Int = 0,
     val frameRate: Float = 0f,
+    /** 动态范围：HLG / HDR10（PQ）；流里没有色彩元数据时为空，徽章不为此占位 */
+    val dynamicRange: String = "",
     val videoCodec: String = "",
     val audioCodec: String = "",
     val sampleRate: Int = 0,
@@ -145,7 +172,8 @@ data class StreamProbeResult(
     fun mediaInfoBadges(): String {
         if (outcome != ProbeOutcome.OK) return ""
         val parts = mutableListOf<String>()
-        resolutionLabel()?.let { parts.add(it) }
+        resolutionBadgeLabel(width, height)?.let { parts.add(it) }
+        if (dynamicRange.isNotEmpty()) parts.add(dynamicRange)
         if (container.isNotEmpty()) parts.add(container)
         if (frameRate > 0f) parts.add("${frameRate.roundToInt()}FPS")
         if (bitrate > 0) parts.add(formatBitrateCompact(bitrate))
@@ -453,6 +481,13 @@ object StreamProbe {
             val height = videoFormat?.intOrNull(MediaFormat.KEY_HEIGHT) ?: 0
             val fps = videoFormat?.floatOrNull(MediaFormat.KEY_FRAME_RATE)
                 ?: videoFormat?.floatOrNull(KEY_FRAME_RATE_FLOAT) ?: 0f
+            // 动态范围取容器里的传输特性：TS 多数不带这份元数据，取不到就留空，
+            // 由调用方决定「没有就不显示」，不要在这里编一个默认值
+            val dynamicRange = when (videoFormat?.intOrNull(MediaFormat.KEY_COLOR_TRANSFER)) {
+                MediaFormat.COLOR_TRANSFER_HLG -> "HLG"
+                MediaFormat.COLOR_TRANSFER_ST2084 -> "HDR10"
+                else -> ""
+            }
             val videoBitrate = videoFormat?.longOrNull(MediaFormat.KEY_BIT_RATE) ?: 0L
             val audioBitrate = audioFormat?.longOrNull(MediaFormat.KEY_BIT_RATE) ?: 0L
             val bitrate = if (videoBitrate > 0) videoBitrate else audioBitrate
@@ -463,6 +498,7 @@ object StreamProbe {
                 width = width,
                 height = height,
                 frameRate = fps,
+                dynamicRange = dynamicRange,
                 videoCodec = videoFormat?.stringOrNull(MediaFormat.KEY_MIME).orEmpty(),
                 audioCodec = audioFormat?.stringOrNull(MediaFormat.KEY_MIME).orEmpty(),
                 sampleRate = audioFormat?.intOrNull(MediaFormat.KEY_SAMPLE_RATE) ?: 0,
