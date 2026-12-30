@@ -954,6 +954,8 @@ internal fun AppViewModel.refreshUi() {
     viewModelScope.launch {
         showOsd("刷新", "正在重新加载...")
         try {
+            // 用户显式刷新：放行整表预热，允许对同一份频道列表再跑一遍
+            invalidateEpgPreload()
             loadChannels()
             fetchEpgForChannel(_currentIdx.value)
             showOsd("刷新", "已完成")

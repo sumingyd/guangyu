@@ -971,11 +971,117 @@ internal fun AppViewModel.trimEpgNearNow(programs: List<IptvEpgProgram>): List<I
     return result
 }
 
+/**
+ * 「该频道已确认没有节目单」的负缓存有效期。
+ * 过期后允许重新请求：EPG 源补录、匹配表更新后不会永久停在空白。
+ */
+private const val EPG_EMPTY_TTL_MS = 60_000L
+
+/** 去掉画质后缀的频道名：EPG 源里没有 "XXX-4K"，带后缀会匹配不到或错配到别的频道 */
+private fun epgBaseName(channel: IptvChannel): String = channel.name
+    .removeSuffix("-4K").removeSuffix("-HDR").removeSuffix("-8K")
+    .removeSuffix(" 4K").removeSuffix(" HDR").removeSuffix(" 8K")
+
+/** 该频道是否在负缓存有效期内（已知没有节目单，不必再打桥接） */
+internal fun AppViewModel.isEpgKnownEmpty(idx: Int): Boolean {
+    val at = epgEmptyAtMs[idx] ?: return false
+    if (System.currentTimeMillis() - at < EPG_EMPTY_TTL_MS) return true
+    epgEmptyAtMs.remove(idx)
+    return false
+}
+
+/**
+ * 取某频道 EPG 的唯一入口：同一频道只保留一个在途请求，重复调用复用同一份结果。
+ *
+ * 结果统一写入 [AppViewModel.epgCache]（成功且非空时）与 [AppViewModel.epgMetaCache]；
+ * 确认无节目单时写负缓存，桥接失败不写（下次换台仍可重试）。
+ * 调用方只需 join 这个任务，再自行把缓存投影到自己的 StateFlow。
+ */
+private fun AppViewModel.ensureChannelEpgJob(idx: Int, channel: IptvChannel): Job {
+    epgFetchJobs[idx]?.let { return it }
+    // LAZY：先登记再启动，避免任务体里的 finally 移除抢在登记之前完成
+    val job = viewModelScope.launch(
+        context = Dispatchers.IO,
+        start = kotlinx.coroutines.CoroutineStart.LAZY,
+    ) {
+        try {
+            requestAndStoreChannelEpg(idx, channel)
+        } finally {
+            val self = coroutineContext[Job]
+            if (self != null) epgFetchJobs.remove(idx, self)
+        }
+    }
+    val existing = epgFetchJobs.putIfAbsent(idx, job)
+    if (existing != null) {
+        job.cancel()
+        return existing
+    }
+    job.start()
+    return job
+}
+
+/**
+ * 请求某频道节目单并落到共享缓存（在 IO 线程执行）。
+ *
+ * 空结果/失败仍保留一次 3 秒后的重试（EPG 可能还在后台解析），但这套重试只挂在
+ * 这一份共享任务上：同一频道不会并发重试，换台后旧任务会被取消，不再叠请求。
+ */
+private suspend fun AppViewModel.requestAndStoreChannelEpg(idx: Int, channel: IptvChannel) {
+    val baseName = epgBaseName(channel)
+    val first = requestEpgOnce(idx, channel, baseName)
+    var programs = first
+    if (first == null || first.isEmpty()) {
+        delay(3000L)
+        if (!epgCache.containsKey(idx)) {
+            val retry = requestEpgOnce(idx, channel, baseName)
+            if (retry != null) programs = retry
+        } else {
+            programs = epgCache[idx]
+        }
+    }
+    // 确认无节目单（且 EPG 整体已不在下载期）才记负缓存：下载期要留给后续重试
+    if (programs != null && programs.isEmpty() && !_epgDataLoading.value) {
+        epgEmptyAtMs[idx] = System.currentTimeMillis()
+        Log.i(AppViewModel.TAG, "epg: no programs for ${channel.name}, cached as empty")
+    }
+}
+
+/** 打一次桥接取节目单（命中缓存直接返回）。返回 null 表示请求失败，不是"没有节目单" */
+private suspend fun AppViewModel.requestEpgOnce(
+    idx: Int,
+    channel: IptvChannel,
+    baseName: String,
+): List<IptvEpgProgram>? {
+    epgCache[idx]?.let { return it }
+    return repository.getEpg(
+        channelName = baseName,
+        tvgId = channel.tvgId,
+        tvgName = channel.tvgName,
+        commaName = channel.name
+    ).fold(
+        onSuccess = { epgList ->
+            epgMetaCache[idx] = EpgMatchMeta.from(epgList)
+            val programs = epgList.programmes
+            if (programs.isNotEmpty()) {
+                epgCache[idx] = programs
+                epgEmptyAtMs.remove(idx)
+                Log.i(AppViewModel.TAG, "epg: ${programs.size} programs for ${channel.name}")
+            }
+            programs
+        },
+        onFailure = { e ->
+            Log.w(AppViewModel.TAG, "epg request failed for ${channel.name}: ${e.message}")
+            null
+        }
+    )
+}
+
 internal fun AppViewModel.fetchEpgForCurrent() {
     val idx = _currentIdx.value
     if (idx < 0) {
         _currentEpg.value = emptyList()
         _currentEpgMeta.value = null
+        _epgLoading.value = false
         return
     }
     val channel = _channels.value.getOrNull(idx) ?: run {
@@ -987,6 +1093,14 @@ internal fun AppViewModel.fetchEpgForCurrent() {
     epgCache[idx]?.let { cached ->
         _currentEpg.value = trimEpgNearNow(cached)
         _currentEpgMeta.value = epgMetaCache[idx] ?: EpgMatchMeta()
+        _epgLoading.value = false
+        return
+    }
+    // 已知该频道没有节目单：直接给空态，不再每次切到它都重拉一遍桥接 + 重试
+    if (isEpgKnownEmpty(idx)) {
+        _currentEpg.value = emptyList()
+        _currentEpgMeta.value = epgMetaCache[idx] ?: EpgMatchMeta()
+        _epgLoading.value = false
         return
     }
     _epgLoading.value = true
@@ -994,83 +1108,16 @@ internal fun AppViewModel.fetchEpgForCurrent() {
     // 频道的 _currentEpg，EPG 未匹配的台会长时间显示别的频道的节目。
     _currentEpg.value = emptyList()
     _currentEpgMeta.value = null
-    val baseName = channel.name
-        .removeSuffix("-4K").removeSuffix("-HDR").removeSuffix("-8K")
-        .removeSuffix(" 4K").removeSuffix(" HDR").removeSuffix(" 8K")
+    val job = ensureChannelEpgJob(idx, channel)
     viewModelScope.launch {
-        val result = repository.getEpg(
-            channelName = baseName,
-            tvgId = channel.tvgId,
-            tvgName = channel.tvgName,
-            commaName = channel.name
-        )
-        result.fold(
-            onSuccess = { epgList ->
-                epgMetaCache[idx] = EpgMatchMeta.from(epgList)
-                val stillCurrent = idx == _currentIdx.value
-                if (stillCurrent) _currentEpgMeta.value = epgMetaCache[idx]
-                val programs = epgList.programmes
-                if (programs.isEmpty()) {
-                    // EPG 数据可能还在后台加载，3秒后重试一次
-                    Log.w(AppViewModel.TAG, "fetchEpgForCurrent: empty programs, will retry in 3s")
-                    delay(3000)
-                    // 3 秒内用户可能已换台：过期结果只写缓存，不覆盖当前频道节目区。
-                    if (idx != _currentIdx.value) return@fold
-                    val retry = withContext(Dispatchers.IO) {
-                        // 重试同样使用去后缀的 baseName，避免写错 keyed 缓存
-                        repository.getEpg(baseName, channel.tvgId, channel.tvgName, channel.name)
-                    }
-                    retry.getOrNull()?.let { retryEpg ->
-                        epgMetaCache[idx] = EpgMatchMeta.from(retryEpg)
-                        _currentEpgMeta.value = epgMetaCache[idx]
-                    }
-                    val retryPrograms = retry.getOrNull()?.programmes ?: emptyList()
-                    if (retryPrograms.isNotEmpty()) {
-                        epgCache[idx] = retryPrograms
-                        _epgCacheVersion.value++
-                    }
-                    _currentEpg.value = trimEpgNearNow(retryPrograms)
-                    Log.i(AppViewModel.TAG, "fetchEpgForCurrent (retry): ${retryPrograms.size} programs for ${channel.name}")
-                } else {
-                    epgCache[idx] = programs
-                    _epgCacheVersion.value++
-                    if (stillCurrent) _currentEpg.value = trimEpgNearNow(programs)
-                    Log.i(AppViewModel.TAG, "fetchEpgForCurrent: ${programs.size} programs for ${channel.name}")
-                }
-            },
-            onFailure = { e ->
-                Log.w(AppViewModel.TAG, "fetchEpgForCurrent failed: ${e.message}")
-                // EPG 服务器可能还没准备好，3秒后重试
-                delay(3000)
-                if (idx != _currentIdx.value) return@fold
-                try {
-                    val retry = withContext(Dispatchers.IO) {
-                        // 与首次请求一致，使用去掉画质后缀的 baseName
-                        repository.getEpg(baseName, channel.tvgId, channel.tvgName, channel.name)
-                    }
-                    retry.getOrNull()?.let { retryEpg ->
-                        epgMetaCache[idx] = EpgMatchMeta.from(retryEpg)
-                        _currentEpgMeta.value = epgMetaCache[idx]
-                    } ?: run {
-                        epgMetaCache[idx] = EpgMatchMeta()
-                        _currentEpgMeta.value = epgMetaCache[idx]
-                    }
-                    val retryPrograms = retry.getOrNull()?.programmes ?: emptyList()
-                    if (retryPrograms.isNotEmpty()) {
-                        epgCache[idx] = retryPrograms
-                        _epgCacheVersion.value++
-                    }
-                    _currentEpg.value = trimEpgNearNow(retryPrograms)
-                    Log.i(AppViewModel.TAG, "fetchEpgForCurrent (retry after fail): ${retryPrograms.size} programs for ${channel.name}")
-                } catch (e2: Exception) {
-                    _currentEpg.value = emptyList()
-                    epgMetaCache[idx] = EpgMatchMeta()
-                    _currentEpgMeta.value = epgMetaCache[idx]
-                }
-            }
-        )
-        // 过期请求不得关闭新频道的加载态
-        if (idx == _currentIdx.value) _epgLoading.value = false
+        job.join()
+        // 3 秒内用户可能已换台：过期结果不覆盖当前频道节目区与加载态
+        if (idx != _currentIdx.value) return@launch
+        val programs = epgCache[idx]
+        _epgLoading.value = false
+        _currentEpgMeta.value = epgMetaCache[idx] ?: EpgMatchMeta()
+        _currentEpg.value = trimEpgNearNow(programs ?: emptyList())
+        if (programs != null) _epgCacheVersion.value++
     }
 }
 
@@ -1087,54 +1134,26 @@ internal fun AppViewModel.getFullEpgForCurrent(): List<IptvEpgProgram> {
 internal fun AppViewModel.fetchEpgForChannel(idx: Int) {
     val channel = _channels.value.getOrNull(idx) ?: run {
         _focusedEpg.value = emptyList()
+        _focusedEpgLoading.value = false
         return
     }
     // 优先用缓存（裁剪后给UI）
     epgCache[idx]?.let { cached ->
         _focusedEpg.value = trimEpgNearNow(cached)
+        _focusedEpgLoading.value = false
+        return
+    }
+    if (isEpgKnownEmpty(idx)) {
+        _focusedEpg.value = emptyList()
+        _focusedEpgLoading.value = false
         return
     }
     _focusedEpgLoading.value = true
-    val baseName = channel.name
-        .removeSuffix("-4K").removeSuffix("-HDR").removeSuffix("-8K")
-        .removeSuffix(" 4K").removeSuffix(" HDR").removeSuffix(" 8K")
+    // 与当前频道共用同一份在途请求：同一频道不会因为「起播 + 打开面板」被打两次
+    val job = ensureChannelEpgJob(idx, channel)
     viewModelScope.launch {
-        val result = repository.getEpg(
-            channelName = baseName,
-            tvgId = channel.tvgId,
-            tvgName = channel.tvgName,
-            commaName = channel.name
-        )
-        result.fold(
-            onSuccess = { epgList ->
-                epgMetaCache[idx] = EpgMatchMeta.from(epgList)
-                val programs = epgList.programmes
-                if (programs.isNotEmpty()) {
-                    epgCache[idx] = programs
-                    _epgCacheVersion.value++
-                    _focusedEpg.value = trimEpgNearNow(programs)
-                    Log.i(AppViewModel.TAG, "fetchEpgForChannel: ${programs.size} programs for ${channel.name}")
-                } else {
-                    Log.w(AppViewModel.TAG, "fetchEpgForChannel: empty programs, will retry in 3s")
-                    kotlinx.coroutines.delay(3000)
-                    val retry = withContext(Dispatchers.IO) {
-                        repository.getEpg(baseName, channel.tvgId, channel.tvgName, channel.name)
-                    }
-                    retry.getOrNull()?.let { epgMetaCache[idx] = EpgMatchMeta.from(it) }
-                    val retryPrograms = retry.getOrNull()?.programmes ?: emptyList()
-                    if (retryPrograms.isNotEmpty()) {
-                        epgCache[idx] = retryPrograms
-                        _epgCacheVersion.value++
-                    }
-                    _focusedEpg.value = trimEpgNearNow(retryPrograms)
-                    Log.i(AppViewModel.TAG, "fetchEpgForChannel (retry): ${retryPrograms.size} programs for ${channel.name}")
-                }
-            },
-            onFailure = { e ->
-                Log.w(AppViewModel.TAG, "fetchEpgForChannel failed: ${e.message}")
-                _focusedEpg.value = emptyList()
-            }
-        )
+        job.join()
+        _focusedEpg.value = trimEpgNearNow(epgCache[idx] ?: emptyList())
         _focusedEpgLoading.value = false
     }
 }
@@ -1142,37 +1161,102 @@ internal fun AppViewModel.fetchEpgForChannel(idx: Int) {
 /** 单次预加载上限：只补齐当前频道附近的一段，避免上千频道全量请求与无上限缓存。 */
 private const val EPG_PRELOAD_LIMIT = 120
 
+/**
+ * 换台时作废旧频道仍在途的 EPG 请求。
+ *
+ * 旧频道的节目单已经不需要，它的 3 秒重试更不该继续跑：快速连切时这些请求会一起
+ * 压在 Python 桥（GIL + EPG 锁）与主线程反序列化上，表现为换台越来越卡。
+ */
+internal fun AppViewModel.cancelEpgFetch(idx: Int) {
+    if (idx < 0) return
+    epgFetchJobs.remove(idx)?.cancel()
+}
+
+/** EPG 数据换了一份（重载/重建/换时区）：清掉在途请求与负缓存，下次按新数据重取 */
+internal fun AppViewModel.clearEpgRequestState() {
+    epgEmptyAtMs.clear()
+    epgFetchJobs.values.forEach { it.cancel() }
+    epgFetchJobs.clear()
+    epgPreloadJob?.cancel()
+    epgPreloadJob = null
+    // epgCache 已被整表清空：这一代频道列表的预热结果作废，需要重新预热
+    epgPreloadDoneForGeneration = -1
+}
+
+/** 频道列表内容指纹：url + 名称累计哈希，用来识别「新一代列表是否真的变了」 */
+internal fun channelListFingerprint(channels: List<IptvChannel>): Int {
+    var acc = 17
+    for (ch in channels) {
+        acc = acc * 31 + ch.url.hashCode()
+        acc = acc * 31 + ch.name.hashCode()
+    }
+    return acc * 31 + channels.size
+}
+
+/** 手动刷新（用户显式点刷新）：允许对同一份频道列表再整表预热一次 */
+internal fun AppViewModel.invalidateEpgPreload() {
+    epgPreloadDoneForGeneration = -1
+    epgPreloadJob?.cancel()
+    epgPreloadJob = null
+}
+
 internal fun AppViewModel.preloadEpgForAllChannels() {
     val channels = _channels.value
     if (channels.isEmpty()) return
+    // 会话级门禁：同一份频道列表只做一次整表预热。
+    // 切页签/切视图/横竖屏切换会让竖屏列表页、横屏首页、播放页重新进入组合树，
+    // 三个入口的 LaunchedEffect 会再调一次这里——以前只做了「并发单飞」，
+    // 跑完之后再进来就是全新一轮，用户看到的是底部进度条已经跑完、切个 TAB 回来又跑一遍。
+    if (epgPreloadDoneForGeneration == channelListGeneration) {
+        Log.i(
+            AppViewModel.TAG,
+            "preloadEpgForAllChannels: skip, generation=$channelListGeneration already preloaded"
+        )
+        return
+    }
+    // 同一代列表的并发触发仍然合并（三处入口同时进来时只跑一份）
+    if (epgPreloadJob?.isActive == true) {
+        Log.i(AppViewModel.TAG, "preloadEpgForAllChannels: already running, request merged")
+        return
+    }
     val currentIdx = _currentIdx.value
     // 只预加载当前频道附近、尚未缓存的频道：全量预加载会让首屏数分钟内持续
     // 重组、CPU/网络与内存随频道数线性增长（大 M3U 必现）。
+    // 已预热过（epgCache 命中）与已知无节目单的频道不再进队列。
     val uncachedIdxs = channels.indices
-        .filter { !epgCache.containsKey(it) }
+        .filter { !epgCache.containsKey(it) && !isEpgKnownEmpty(it) }
         .sortedBy { idx -> if (currentIdx >= 0) kotlin.math.abs(idx - currentIdx) else idx }
         .take(EPG_PRELOAD_LIMIT)
-    preloadEpgForChannels(uncachedIdxs)
+    // 先记「这一代已预热」：队列已定，后面再触发的入口一律跳过；
+    // 本次失败或超出上限的频道由按需路径（换台/面板/EPG 更新后的增量重建）补。
+    epgPreloadDoneForGeneration = channelListGeneration
+    if (uncachedIdxs.isEmpty()) return
+    epgPreloadJob = preloadEpgForChannels(uncachedIdxs)
 }
 
 /**
  * 预加载指定频道的 EPG（增量重建时只补仍缺节目单的频道）。
  * 单次仍受 [EPG_PRELOAD_LIMIT] 限制，避免一次拉太多。
+ *
+ * 每个频道走 [ensureChannelEpgJob]：与当前频道/聚焦频道的请求共用同一份在途任务，
+ * 不会因为「刚起播的台正好也在预热队列里」被打两次。已知没有节目单的频道跳过。
  */
-internal fun AppViewModel.preloadEpgForChannels(missingIdxs: List<Int>) {
+internal fun AppViewModel.preloadEpgForChannels(missingIdxs: List<Int>): Job? {
     val channels = _channels.value
-    if (channels.isEmpty()) return
+    if (channels.isEmpty()) return null
     val uncachedIdxs = missingIdxs
-        .filter { channels.getOrNull(it) != null && !epgCache.containsKey(it) }
+        .filter {
+            channels.getOrNull(it) != null && !epgCache.containsKey(it) && !isEpgKnownEmpty(it)
+        }
         .take(EPG_PRELOAD_LIMIT)
-    if (uncachedIdxs.isEmpty()) return
+    if (uncachedIdxs.isEmpty()) return null
     Log.i(AppViewModel.TAG, "preloadEpgForChannels: ${uncachedIdxs.size} channels need EPG preload")
-    viewModelScope.launch {
+    return viewModelScope.launch {
         // 底部进度条：「正在加载节目单数据 3/7」——多频道逐批拉取时用户能知道还要等多久
         val progressOwner = Any()
         var loaded = 0
         val total = uncachedIdxs.size
-        publishTaskProgress(progressOwner, "正在加载节目单数据", 0, total)
+        publishTaskProgress(progressOwner, TaskScope.EPG, "正在加载节目单数据", 0, total)
         try {
             // 分批并发，每批 5 个；批次内全部完成后再自增一次版本号，
             // 避免每条成功都触发列表重组。
@@ -1181,35 +1265,15 @@ internal fun AppViewModel.preloadEpgForChannels(missingIdxs: List<Int>) {
                     batch.map { idx ->
                         async {
                             val channel = channels.getOrNull(idx) ?: return@async false
-                            // 与 fetchEpgForChannel/fetchEpgForCurrent 一致：去掉画质后缀再匹配，
-                            // 否则 "XXX-4K" 这类频道名匹配不到/错配到其他频道，
-                            // 导致频道列表下方"当前节目名"与底栏节目名显示错乱
-                            val baseName = channel.name
-                                .removeSuffix("-4K").removeSuffix("-HDR").removeSuffix("-8K")
-                                .removeSuffix(" 4K").removeSuffix(" HDR").removeSuffix(" 8K")
-                            try {
-                                val epgList = repository.getEpg(
-                                    channelName = baseName,
-                                    tvgId = channel.tvgId,
-                                    tvgName = channel.tvgName,
-                                    commaName = channel.name
-                                ).getOrNull() ?: return@async false
-                                epgMetaCache[idx] = EpgMatchMeta.from(epgList)
-                                val programs = epgList.programmes
-                                if (programs.isNotEmpty()) {
-                                    epgCache[idx] = programs
-                                    Log.d(AppViewModel.TAG, "preloadEpg: ${programs.size} programs for ${channel.name}")
-                                    true
-                                } else false
-                            } catch (_: Throwable) {
-                                false
-                            }
+                            val hadCache = epgCache.containsKey(idx)
+                            ensureChannelEpgJob(idx, channel).join()
+                            !hadCache && epgCache.containsKey(idx)
                         }
                     }.awaitAll()
                 }
                 if (loadedAny.any { it }) _epgCacheVersion.value++
                 loaded += batch.size
-                publishTaskProgress(progressOwner, "正在加载节目单数据", loaded, total)
+                publishTaskProgress(progressOwner, TaskScope.EPG, "正在加载节目单数据", loaded, total)
                 kotlinx.coroutines.delay(200)
             }
         } finally {
@@ -1499,17 +1563,41 @@ internal fun AppViewModel.closeAnyPanel(): Boolean {
 
 
 
-internal fun AppViewModel.generateMissingThumbnails(channelsToGen: List<IptvChannel>) {
+internal fun AppViewModel.generateMissingThumbnails(channelsToGen: List<IptvChannel>, limit: Int = Int.MAX_VALUE) {
+    // 单飞：进列表页会自动补图，手动「开始获取预览图」也可能按下；
+    // 已有任务在跑就合并请求，不 cancel 重来（重来会让进度一直停在起点）
+    if (thumbnailJob?.isActive == true) {
+        Log.i(AppViewModel.TAG, "generateMissingThumbnails: 已有任务在跑，本次触发合并")
+        return
+    }
     val existingPaths = _thumbnailPaths.value
     // 路径表来自 index.tsv（启动只读一份索引），这里不再逐个 File.exists() 做磁盘 stat：
     // 几千个频道逐条 stat 会直接在打开列表时卡住主线程 I/O。
     val missing = channelsToGen.filter { ch -> ch.url.isNotEmpty() && existingPaths[ch.url] == null }
-    startThumbnailGeneration(channelsToGen, missing)
+    startThumbnailGeneration(channelsToGen, missing, limit)
 }
+
+/**
+ * 进列表页时自动补齐预览图（不需要用户先点「开始获取预览图」）。
+ *
+ * 只补「索引里没有可用图、且不在失败退避期」的频道，单次最多 [AUTO_THUMBNAIL_BACKFILL_LIMIT] 条：
+ * 一次探完整表要十几分钟（死链每条 12~18s、全局并发 4），分批补能很快看到第一批图，
+ * 也不会让底部进度条长时间挂着。多次进页面（或同一页多次触发）会继续往后补。
+ */
+internal fun AppViewModel.autoBackfillThumbnails(channels: List<IptvChannel>) {
+    // 用户在设置里关掉了「显示预览图」，或点过「停止获取/清除预览图」，就不再自动补
+    if (!_channelShowThumbnail.value || !_thumbnailEnabled.value) return
+    if (thumbnailJob?.isActive == true) return
+    generateMissingThumbnails(channels, AUTO_THUMBNAIL_BACKFILL_LIMIT)
+}
+
+/** 自动补图的单批上限：约 1~3 分钟能跑完，超出的留给下一次进页面 */
+private const val AUTO_THUMBNAIL_BACKFILL_LIMIT = 40
 
 private fun AppViewModel.startThumbnailGeneration(
     channelsToGen: List<IptvChannel>,
     missing: List<IptvChannel>,
+    limit: Int = Int.MAX_VALUE,
 ) {
     if (missing.isEmpty()) {
         Log.i(AppViewModel.TAG, "generateMissingThumbnails: no missing thumbnails")
@@ -1530,7 +1618,6 @@ private fun AppViewModel.startThumbnailGeneration(
     }
 
     // 后台预览图生成：改用离屏探针（一条连接同时拿首帧 + 元数据），WebP 落盘 + index 索引
-    thumbnailJob?.cancel()
     thumbnailJob = viewModelScope.launch {
         val app = getApplication<Application>()
         val dir = ThumbnailStore.dir(app)
@@ -1568,23 +1655,40 @@ private fun AppViewModel.startThumbnailGeneration(
             (missing + channelsToGen.filter { it.url in lostFiles }).distinctBy { it.url }
         }
         val now = System.currentTimeMillis()
-        // 退避期内的失败条目本次不再探测（死链不反复重扫），但仍计入进度
-        val skipped = pending.count { !ThumbnailStore.shouldProbe(index[it.url], now) }
-        var done = skipped
-        _thumbnailGenProgress.value = Pair(done, pending.size)
+        // 退避期内的失败条目本次不再探测（死链不反复重扫），也不计入本轮进度：
+        // 进度按「这一批真正要探的条数」算，否则退避中的死链会把总数永久抬高、进度条永远走不满
+        val todo = pending
+            .filter { ch ->
+                // 正在播放/起播的频道不另开连接：mpv 正在建 FCC 会话，再开一条会抢单播配额；
+                // 这一路的预览图由 captureChannelThumbnail（播放器抓帧）负责。
+                // 主机正在熔断期的也先跳过：否则这一批 40 条会全被跳过、白占一次配额。
+                ch.url != currentPlaybackUrl &&
+                    ThumbnailStore.shouldProbe(index[ch.url], now) &&
+                    !ProbeHostBreaker.isTripped(ch.url)
+            }
+            .take(limit)
+        if (todo.isEmpty()) {
+            // 自愈/清空索引的变化也要落盘，但不必挂底部条
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { ThumbnailStore.save(dir, index) }
+            _thumbnailEpoch.value = _thumbnailEpoch.value + 1
+            _thumbnailGenProgress.value = null
+            Log.i(
+                AppViewModel.TAG,
+                "generateMissingThumbnails: 本轮没有可探的频道（${pending.size} 条待补，全在退避期或正在播放）"
+            )
+            return@launch
+        }
+        var done = 0
+        val total = todo.size
+        _thumbnailGenProgress.value = Pair(done, total)
         // 底部进度条：预览图批量生成可能跑几十秒，OSD 在竖屏不渲染，只能用底部条反馈
         val progressOwner = Any().also { thumbnailTaskOwner = it }
         var taskFailed = false
-        publishTaskProgress(progressOwner, "正在获取预览图", done, pending.size)
+        publishTaskProgress(progressOwner, TaskScope.CHANNEL_LIST, "正在获取预览图", done, total)
         // 暂停日志里的 remaining 由这里提供，便于与恢复时的 remaining 逐次对齐
         val scanOwner = Any()
-        PlaybackScanGate.setRemainingProvider(scanOwner) { (pending.size - done).coerceAtLeast(0) }
+        PlaybackScanGate.setRemainingProvider(scanOwner) { (total - done).coerceAtLeast(0) }
         try {
-            val todo = pending.filter { ch ->
-                // 正在播放/起播的频道不另开连接：mpv 正在建 FCC 会话，再开一条会抢单播配额；
-                // 这一路的预览图由 captureChannelThumbnail（播放器抓帧）负责。
-                ch.url != currentPlaybackUrl && ThumbnailStore.shouldProbe(index[ch.url], now)
-            }
             forEachProbed(
                 items = todo,
                 urlOf = { it.url },
@@ -1600,9 +1704,9 @@ private fun AppViewModel.startThumbnailGeneration(
                 },
                 handle = { ch, result -> applyProbeResult(app, dir, index, ch, result) },
                 onProgress = { progress, _ ->
-                    done = skipped + progress
-                    _thumbnailGenProgress.value = Pair(done, pending.size)
-                    publishTaskProgress(progressOwner, "正在获取预览图", done, pending.size)
+                    done = progress
+                    _thumbnailGenProgress.value = Pair(done, total)
+                    publishTaskProgress(progressOwner, TaskScope.CHANNEL_LIST, "正在获取预览图", done, total)
                     // 每 10 条落一次索引：进程被杀也不会丢掉已生成的图（写盘在 IO 线程）
                     if (progress % 10 == 0) {
                         withContext(Dispatchers.IO) { ThumbnailStore.save(dir, index) }
@@ -1625,9 +1729,10 @@ private fun AppViewModel.startThumbnailGeneration(
             if (taskFailed) {
                 publishTaskProgress(
                     progressOwner,
+                    TaskScope.CHANNEL_LIST,
                     "预览图获取失败",
                     done,
-                    pending.size,
+                    total,
                     failed = true,
                     retry = TaskRetry.THUMBNAIL,
                 )
@@ -1635,7 +1740,7 @@ private fun AppViewModel.startThumbnailGeneration(
                 finishTaskProgress(progressOwner)
             }
             if (thumbnailTaskOwner === progressOwner) thumbnailTaskOwner = null
-            Log.i(AppViewModel.TAG, "generateMissingThumbnails: batch done, $done/${pending.size}")
+            Log.i(AppViewModel.TAG, "generateMissingThumbnails: batch done, $done/$total")
         }
     }
 }
@@ -1957,6 +2062,12 @@ internal fun AppViewModel.captureChannelThumbnail() {
 internal fun AppViewModel.loadThumbnailPaths() {
     val urls = _channels.value.map { it.url }.filter { it.isNotEmpty() }
     if (urls.isEmpty()) return
+    // 同一份频道列表只加载一次：竖屏频道页与横屏首页每次进 composition 都会调这里，
+    // 以前每次都重走「读 index.tsv + 桥调用取服务端路径」并把整张 paths 表重写，
+    // 列表因此整屏重组——这就是「每次切回频道页都像重新加载了一遍」。
+    val signature = "${urls.size}:${urls.first()}:${urls.last()}"
+    if (signature == thumbnailPathsLoadedSignature) return
+    thumbnailPathsLoadedSignature = signature
     viewModelScope.launch {
         try {
             val app = getApplication<Application>()
@@ -2000,6 +2111,12 @@ internal fun AppViewModel.playChannelAndShowEpg(idx: Int) {
 
 internal fun AppViewModel.clearAllThumbnails() {
     viewModelScope.launch {
+        // 先停掉在跑的回填，否则它会在收尾时把索引/图片重新写回来
+        thumbnailJob?.cancel()
+        thumbnailJob = null
+        thumbnailTaskOwner?.let { finishTaskProgress(it) }
+        thumbnailTaskOwner = null
+        _thumbnailGenProgress.value = null
         // 删除缩略图目录（含 index.tsv）是磁盘 I/O，放到 IO 线程
         withContext(Dispatchers.IO) {
             val app = getApplication<Application>()
@@ -2018,6 +2135,12 @@ internal fun AppViewModel.clearAllThumbnails() {
 internal fun AppViewModel.refreshMissingThumbnails() {
     val channels = _channels.value
     viewModelScope.launch {
+        // 显式刷新：先取消在跑的回填，避免它把刚删掉的索引又写回去
+        thumbnailJob?.cancel()
+        thumbnailJob = null
+        thumbnailTaskOwner?.let { finishTaskProgress(it) }
+        thumbnailTaskOwner = null
+        _thumbnailGenProgress.value = null
         // 清除本地缓存的缩略图文件与索引（磁盘 I/O，放 IO 线程）
         withContext(Dispatchers.IO) {
             val app = getApplication<Application>()
@@ -2028,10 +2151,13 @@ internal fun AppViewModel.refreshMissingThumbnails() {
         }
         ThumbnailMemoryCache.clear()
         _thumbnailPaths.value = emptyMap()
-        // 清除媒体信息和延迟缓存，强制重新获取
+        // 清除媒体信息和延迟缓存，强制重新获取（失败退避也一并清掉）
         _mediaInfoMap.value = emptyMap()
         _liveLatencyMap.value = emptyMap()
         _probeHealth.value = emptyMap()
+        mediaInfoBackoff.clear()
+        // 显式刷新要全量补，不受自动补图的单批上限约束
+        _thumbnailEnabled.value = true
         delay(300)
         generateMissingThumbnails(channels)
     }
@@ -2062,6 +2188,9 @@ internal fun AppViewModel.refreshChannelThumbnails(targets: List<IptvChannel>) {
     // 关掉预览图开关时后台任务会被 cancel，这里显式打开，否则「刷新」看起来没反应
     _thumbnailEnabled.value = true
     viewModelScope.launch {
+        // 显式刷新这几条：先停掉在跑的后台回填，避免同一份 index 被两个任务同时改
+        thumbnailJob?.cancel()
+        thumbnailJob = null
         withContext(Dispatchers.IO) {
             val app = getApplication<Application>()
             val dir = ThumbnailStore.dir(app)

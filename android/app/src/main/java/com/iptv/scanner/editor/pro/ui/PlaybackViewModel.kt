@@ -426,6 +426,20 @@ internal fun AppViewModel.loadChannels() {
             // 保存当前播放的 URL，防止频道列表更新后 currentChannel 变 null
             val savedUrl = currentPlaybackUrl
             val savedIdx = _currentIdx.value
+            // 频道列表代次：只有内容真的变了（增删频道、订阅源刷新后数据变化）才推进，
+            // 整表 EPG 预热据此判断「这一代是不是已经预热过」。
+            val fingerprint = channelListFingerprint(loaded)
+            if (fingerprint != lastChannelListFingerprint) {
+                lastChannelListFingerprint = fingerprint
+                channelListGeneration++
+                // 上一代列表的预热队列按下标建的，换代后作废，由下面的预热重新排
+                epgPreloadJob?.cancel()
+                epgPreloadJob = null
+                Log.i(
+                    AppViewModel.TAG,
+                    "loadChannels: channel list changed -> epg preload generation=$channelListGeneration"
+                )
+            }
             _channels.value = loaded
             // 如果当前正在播放，尝试在新列表中找到对应频道
             if (savedIdx >= 0 && savedUrl.isNotEmpty()) {
@@ -483,6 +497,9 @@ internal fun AppViewModel.loadChannels() {
             // 列表数据变化（冷启动/订阅刷新/本地增删）后校正页签：
             // 当前页签实际为空而另一页签有数据时切过去，避免停在空列表上
             reconcileListSourceTab()
+            // 整表预热统一从这里发起（不依赖界面重新进入组合树）：
+            // 首次加载跑一次；列表内容变化推新一代再跑一次；其余情况被代次门禁挡掉。
+            preloadEpgForAllChannels()
         }
     }
 }
@@ -649,9 +666,13 @@ internal fun AppViewModel.exitSelection() {
     _selectedChannelIndices.value = emptySet()
 }
 
-/** 打开频道长按上下文菜单；批量模式下不弹菜单（点击即勾选） */
-internal fun AppViewModel.openChannelMenu(idx: Int) {
+/**
+ * 打开频道长按上下文菜单；批量模式下不弹菜单（点击即勾选）。
+ * [allowSelection] 为 false 时不提供「进入批量模式」（播放页的列表只用于换台）。
+ */
+internal fun AppViewModel.openChannelMenu(idx: Int, allowSelection: Boolean = true) {
     if (idx < 0) return
+    _channelMenuAllowSelection.value = allowSelection
     _channelMenuIdx.value = idx
 }
 
@@ -891,17 +912,22 @@ internal fun AppViewModel.playChannel(
 
     val oldIdx = _currentIdx.value
     if (oldIdx != idx) {
+        // 旧频道的节目单请求（含 3 秒后的重试）随换台作废：快速连切时它们会一起
+        // 压在 Python 桥与主线程上，越切越卡
+        cancelEpgFetch(oldIdx)
         // 切台瞬间把节目区切到"查询中/暂无节目"的中间态：新频道的节目要等 loadfile
         // 完成后 fetchEpgForCurrent 才取，期间若保留上一个频道的 _currentEpg，
-        // EPG 未匹配的台会一直显示别人的节目。缓存命中则直接填充，避免多闪一次空白。
+        // EPG 未匹配的台会一直显示别人的节目。缓存命中则直接填充，避免多闪一次空白；
+        // 已知没有节目单的台也不必再摆出「正在加载」。
         val cachedPrograms = epgCache[idx]
+        val knownEmpty = isEpgKnownEmpty(idx)
         _currentEpg.value = cachedPrograms?.let { trimEpgNearNow(it) } ?: emptyList()
-        _currentEpgMeta.value = if (cachedPrograms != null) {
+        _currentEpgMeta.value = if (cachedPrograms != null || knownEmpty) {
             epgMetaCache[idx] ?: com.iptv.scanner.editor.pro.data.EpgMatchMeta()
         } else {
             null
         }
-        _epgLoading.value = cachedPrograms == null
+        _epgLoading.value = cachedPrograms == null && !knownEmpty
     }
     val displayName = channelDisplayName(channel, duplicateChannelNames(_channels.value))
     _channelDisplayInfo.value = ChannelDisplayInfo(
@@ -1211,6 +1237,7 @@ internal fun AppViewModel.setEpgTimezoneOffset(value: Int) {
     // 清除 EPG 缓存，下次获取时使用新时区
     epgCache.clear()
     epgMetaCache.clear()
+    clearEpgRequestState()
     _currentEpg.value = emptyList()
     _currentEpgMeta.value = null
     fetchEpgForCurrent()

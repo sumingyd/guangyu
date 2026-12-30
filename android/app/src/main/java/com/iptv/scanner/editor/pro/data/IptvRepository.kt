@@ -133,6 +133,10 @@ class IptvRepository private constructor() {
 
     /**
      * 调用并反序列化到指定类型。
+     *
+     * 反序列化显式放到 [Dispatchers.Default]：桥接本身已经在 IO 线程（见 [callPy]），
+     * 但解析发生在调用方上下文——调用方基本都是 viewModelScope 的主线程，
+     * 一条频道节目单/频道页 JSON 有几百条记录，换台时在主线程解析会直接吃掉整帧。
      */
     private suspend inline fun <reified T> callPyTyped(
         funcName: String,
@@ -142,7 +146,9 @@ class IptvRepository private constructor() {
         return result.fold(
             onSuccess = { raw ->
                 try {
-                    Result.success(json.decodeFromString<T>(raw))
+                    Result.success(withContext(Dispatchers.Default) { json.decodeFromString<T>(raw) })
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Throwable) {
                     Log.e(TAG, "decode $funcName response failed: $raw", e)
                     Result.failure(IptvException("反序列化失败: ${e.message}"))

@@ -447,7 +447,7 @@ internal fun AppViewModel.reloadSources(auto: Boolean = false) {
         _sourceLoading.value = true
         // 底部进度条：订阅源重载要等 Python 侧下载+解析，OSD 在竖屏不渲染
         val progressOwner = Any()
-        publishTaskProgress(progressOwner, "正在重载订阅源")
+        publishTaskProgress(progressOwner, TaskScope.CHANNEL_LIST, "正在重载订阅源")
         if (!auto) showOsd("正在重载订阅源...")
         val result = withContext(Dispatchers.IO) { repository.reloadSources() }
         result.onSuccess { started ->
@@ -462,6 +462,7 @@ internal fun AppViewModel.reloadSources(auto: Boolean = false) {
                 if (!auto) showOsd("订阅源重载失败")
                 publishTaskProgress(
                     progressOwner,
+                    TaskScope.CHANNEL_LIST,
                     "订阅源重载失败",
                     failed = true,
                     retry = TaskRetry.SOURCE_RELOAD,
@@ -473,6 +474,7 @@ internal fun AppViewModel.reloadSources(auto: Boolean = false) {
             if (!auto) showOsd("重载失败", it.message ?: "")
             publishTaskProgress(
                 progressOwner,
+                TaskScope.CHANNEL_LIST,
                 "订阅源重载失败",
                 failed = true,
                 retry = TaskRetry.SOURCE_RELOAD,
@@ -491,10 +493,11 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
     epgReloadJob = viewModelScope.launch {
         // 底部进度条：EPG 下载+解析经常几十秒，OSD 在竖屏不渲染，只能在底部条展示
         val progressOwner = Any()
-        if (notify) publishTaskProgress(progressOwner, "正在重载节目单")
+        if (notify) publishTaskProgress(progressOwner, TaskScope.EPG, "正在重载节目单")
         if (notify) showOsd("正在重载 EPG...")
         epgCache.clear()
         epgMetaCache.clear()
+        clearEpgRequestState()
         _epgCacheVersion.value++
         _focusedEpg.value = emptyList()
         _currentEpg.value = emptyList()
@@ -502,7 +505,7 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
         val result = withContext(Dispatchers.IO) { repository.reloadEpg() }
         result.onSuccess {
             if (notify) showOsd("EPG 重载已启动")
-            publishTaskProgress(progressOwner, "正在解析节目单")
+            publishTaskProgress(progressOwner, TaskScope.EPG, "正在解析节目单")
             // 大体积 EPG 解析可能远超 10s，固定延时容易错过刷新 —— 轮询直到 lastUpdate 落盘
             val startTime = System.currentTimeMillis()
             while (isActive) {
@@ -512,6 +515,7 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
                     loadEpgSources()
                     publishTaskProgress(
                         progressOwner,
+                        TaskScope.EPG,
                         "节目单解析超时",
                         failed = true,
                         retry = TaskRetry.EPG_RELOAD,
@@ -520,7 +524,7 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
                 }
                 delay(5000L)
                 // 心跳：解析期间一直不更新进度的话，底部条的静默看门狗会把它当成卡死收掉
-                if (notify) publishTaskProgress(progressOwner, "正在解析节目单")
+                if (notify) publishTaskProgress(progressOwner, TaskScope.EPG, "正在解析节目单")
                 val sources = withContext(Dispatchers.IO) { repository.getEpgSources() }
                     .getOrDefault(emptyList())
                 if (sources.any { !it.lastUpdate.isNullOrBlank() }) {
@@ -536,6 +540,7 @@ internal fun AppViewModel.reloadEpgSources(notify: Boolean = true) {
                 if (notify) showOsd("EPG 重载失败", it.message ?: "")
                 publishTaskProgress(
                     progressOwner,
+                    TaskScope.EPG,
                     "节目单重载失败",
                     failed = true,
                     retry = TaskRetry.EPG_RELOAD,
@@ -567,6 +572,9 @@ internal fun AppViewModel.onEpgDataRefreshed(partial: Boolean = false) {
  * 只把仍为空的频道补上，用户先看到第一个源的节目单。
  */
 internal fun AppViewModel.rebuildEpgStatePartial() {
+    // EPG 又发布了一份（多源逐源合并/启动期下载完成）：之前判定「没有节目单」的
+    // 频道要以新数据重新判定，否则会一直停在空白
+    epgEmptyAtMs.clear()
     val missing = _channels.value.indices.filter { epgCache[it].isNullOrEmpty() }
     _epgCacheVersion.value++
     preloadEpgForChannels(missing)
@@ -579,6 +587,7 @@ internal fun AppViewModel.rebuildEpgStatePartial() {
 internal fun AppViewModel.rebuildEpgState() {
     epgCache.clear()
     epgMetaCache.clear()
+    clearEpgRequestState()
     _epgCacheVersion.value++
     _focusedEpg.value = emptyList()
     _currentEpg.value = emptyList()
@@ -601,7 +610,13 @@ internal fun AppViewModel.pollSourceStatus(auto: Boolean = false, progressOwner:
                 _sourceLoading.value = false
                 if (!auto) showOsd("订阅源加载超时")
                 progressOwner?.let {
-                    publishTaskProgress(it, "订阅源加载超时", failed = true, retry = TaskRetry.SOURCE_RELOAD)
+                    publishTaskProgress(
+                        it,
+                        TaskScope.CHANNEL_LIST,
+                        "订阅源加载超时",
+                        failed = true,
+                        retry = TaskRetry.SOURCE_RELOAD,
+                    )
                 }
                 return@launch
             }

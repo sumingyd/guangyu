@@ -955,32 +955,54 @@ internal fun AppViewModel.loadScanResultsCache() {
     }
 }
 
+/** 媒体信息探测失败退避记录：连续失败次数 + 下次可再探时刻 */
+internal data class MediaInfoBackoff(val attempts: Int, val nextAt: Long)
+
 /**
  * 媒体信息（分辨率/帧率/编码/码率/响应耗时）：改用离屏探针。
  *
  * 改造前每个频道要开三条连接：MMR 取帧（预览图那条）、MMR 读元数据、HEAD 测延迟。
  * 现在一条探针连接一次拿全——建连耗时即响应耗时，不再单独发 HEAD；
  * 同 URL 去重与并发上限由 [forEachProbed] 统一兜住，播放会话期间整体挂起。
+ *
+ * 这个函数会被三个入口在「进页面」时各调一次（竖屏频道页、横屏首页、播放页），
+ * 因此必须满足两条：
+ * 1. **单飞**：已有任务在跑就直接合并，绝不 cancel 重来；
+ * 2. **记住失败**：探测失败的频道不进 [_mediaInfoMap]，若不单独记退避，
+ *    每进一次页面就把同样几百条重新探一遍——一轮十几分钟，进度条在同一段
+ *    数字上反复回退，看起来就是「卡在 N/497 不动」。
  */
 internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvChannel>) {
-    thumbnailJob?.cancel()
-    thumbnailJob = viewModelScope.launch {
+    if (mediaInfoJob?.isActive == true) {
+        Log.i(AppViewModel.TAG, "fetchMediaInfoForChannels: 已有任务在跑，本次触发合并")
+        return
+    }
+    mediaInfoJob = viewModelScope.launch {
+        val now = System.currentTimeMillis()
+        // 正在播放/正在起播的同一 URL 不另开连接：mpv 正在建 FCC 会话，再开一条会抢单播配额；
+        // 已拿到徽章的、以及还在失败退避期内的都不再重探
+        val todo = channelsToFetch.filter { ch ->
+            ch.url.isNotEmpty() && ch.url != currentPlaybackUrl &&
+                !_mediaInfoMap.value.containsKey(ch.url) &&
+                (mediaInfoBackoff[ch.url]?.nextAt ?: 0L) <= now &&
+                // 主机正在熔断期：这一批不必把它排进来，等冷却后再在别的批次里补
+                !ProbeHostBreaker.isTripped(ch.url)
+        }
+        if (todo.isEmpty()) {
+            Log.i(
+                AppViewModel.TAG,
+                "fetchMediaInfoForChannels: 无需探测，${channelsToFetch.size} 条全部命中缓存或在退避期"
+            )
+            return@launch
+        }
         val progressOwner = Any().also { thumbnailTaskOwner = it }
-        _thumbnailGenProgress.value = Pair(0, channelsToFetch.size)
-        publishTaskProgress(progressOwner, "正在读取频道信息", 0, channelsToFetch.size)
-        val total = channelsToFetch.size
         var done = 0
+        val total = todo.size
+        _thumbnailGenProgress.value = Pair(0, total)
+        publishTaskProgress(progressOwner, TaskScope.CHANNEL_LIST, "正在读取频道信息", 0, total)
         val scanOwner = Any()
         PlaybackScanGate.setRemainingProvider(scanOwner) { (total - done).coerceAtLeast(0) }
         try {
-            // 正在播放/正在起播的同一 URL 不另开连接：mpv 正在建 FCC 会话，再开一条会抢单播配额
-            val todo = channelsToFetch.filter { ch ->
-                ch.url.isNotEmpty() && ch.url != currentPlaybackUrl &&
-                    !_mediaInfoMap.value.containsKey(ch.url)
-            }
-            done = total - todo.size
-            _thumbnailGenProgress.value = Pair(done, total)
-            publishTaskProgress(progressOwner, "正在读取频道信息", done, total)
             forEachProbed(
                 items = todo,
                 urlOf = { it.url },
@@ -1005,15 +1027,25 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
                         _mediaInfoMap.value = _mediaInfoMap.value.toMutableMap().apply {
                             put(ch.url, badges)
                         }
-                    } else if (result.outcome != ProbeOutcome.OK) {
-                        // 连不上 / 连上但无媒体：不进徽章缓存，退避由预览图那一轮统一记录
-                        TraceLog.event("mediainfo", "探测无元数据 outcome=${result.outcome}", ch.url)
+                        mediaInfoBackoff.remove(ch.url)
+                    } else if (result.outcome.shouldBackoff()) {
+                        // 连不上 / 连上但无媒体：不进徽章缓存，但要记住这次失败并按次数退避，
+                        // 否则下一次进页面又会把这批死链全量重探一遍
+                        val attempts = (mediaInfoBackoff[ch.url]?.attempts ?: 0) + 1
+                        val waitMs = mediaInfoBackoffMs(attempts)
+                        mediaInfoBackoff[ch.url] = MediaInfoBackoff(attempts, System.currentTimeMillis() + waitMs)
+                        TraceLog.event(
+                            "mediainfo",
+                            "探测无元数据 outcome=${result.outcome} 连续第 ${attempts} 次，" +
+                                "${waitMs / 1000}s 内不再重探",
+                            ch.url
+                        )
                     }
                 },
                 onProgress = { progress, _ ->
-                    done = total - todo.size + progress
+                    done = progress
                     _thumbnailGenProgress.value = Pair(done, total)
-                    publishTaskProgress(progressOwner, "正在读取频道信息", done, total)
+                    publishTaskProgress(progressOwner, TaskScope.CHANNEL_LIST, "正在读取频道信息", done, total)
                 },
             )
         } catch (e: CancellationException) {
@@ -1028,6 +1060,25 @@ internal fun AppViewModel.fetchMediaInfoForChannels(channelsToFetch: List<IptvCh
             Log.i(AppViewModel.TAG, "fetchMediaInfoForAll: done, $done/$total")
         }
     }
+}
+
+/** 媒体信息探测失败退避：1min → 5min → 30min 封顶（同一批死链不必每轮重探） */
+private fun mediaInfoBackoffMs(attempts: Int): Long = when {
+    attempts <= 1 -> 60_000L
+    attempts == 2 -> 300_000L
+    else -> 1_800_000L
+}
+
+/**
+ * 这条结论该不该记进退避。
+ *
+ * CANCELLED（播放抢占/任务收尾/熔断跳过）说明这条频道根本没跑完，不能算失败：
+ * 记进退避会让几百条正常频道被误标成「超时」并在屏幕上挂 60s 不退。
+ * UNSUPPORTED（udp/rtp 无连接协议）重探也不会变好，同样不记。
+ */
+private fun ProbeOutcome.shouldBackoff(): Boolean = when (this) {
+    ProbeOutcome.TIMEOUT, ProbeOutcome.UNREACHABLE, ProbeOutcome.NO_MEDIA -> true
+    else -> false
 }
 
 internal fun AppViewModel.startScanPolling() {

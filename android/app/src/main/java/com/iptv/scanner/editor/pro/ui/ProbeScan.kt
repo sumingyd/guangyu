@@ -23,6 +23,74 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal const val PROBE_ITEM_TIMEOUT_MS = 45_000L
 
 /**
+ * 同主机熔断：同一台服务器连续多条超时/连不上时，本批剩下的同主机频道不再逐条等满超时。
+ *
+ * 现场（497 条订阅源）：216 条频道全在同一个小众 CDN 主机上，每条都要等满
+ * 12s 超时 + 6s 宽限、全局并发 4，一轮要十几分钟，底部进度条在尾部几乎不动——
+ * 这就是「卡在 N/497」的第二半原因（前半原因是每次进页面都从头重跑，见
+ * `fetchMediaInfoForChannels` 的单飞与失败退避）。
+ *
+ * 阈值取 5：单条抖动不会误伤，5 条连着失败已经说明这台主机当前不可用；
+ * 冷却 3 分钟后自动放行重试，不会把一时抽风的主机永久拉黑。
+ */
+internal object ProbeHostBreaker {
+
+    private const val TRIP_THRESHOLD = 5
+    private const val COOLDOWN_MS = 3 * 60_000L
+
+    private val consecutive = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val trippedUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** 这台主机是否处于熔断期（host:port 粒度，不同端口的服务互不影响） */
+    fun isTripped(url: String): Boolean {
+        val key = authorityOf(url) ?: return false
+        val until = trippedUntil[key] ?: return false
+        if (System.currentTimeMillis() < until) return true
+        trippedUntil.remove(key)
+        consecutive.remove(key)
+        return false
+    }
+
+    /** 记录一条结论；返回 true 表示这一条刚刚触发熔断（用于落一条日志） */
+    fun record(url: String, outcome: ProbeOutcome): Boolean {
+        val key = authorityOf(url) ?: return false
+        return when (outcome) {
+            ProbeOutcome.OK, ProbeOutcome.NO_MEDIA -> {
+                // 这台主机是活的：清零，避免「偶发 5 次」慢慢累积成熔断
+                consecutive.remove(key)
+                false
+            }
+            ProbeOutcome.TIMEOUT, ProbeOutcome.UNREACHABLE -> {
+                val n = (consecutive[key] ?: 0) + 1
+                consecutive[key] = n
+                if (n >= TRIP_THRESHOLD && trippedUntil[key] == null) {
+                    trippedUntil[key] = System.currentTimeMillis() + COOLDOWN_MS
+                    true
+                } else {
+                    false
+                }
+            }
+            // 被取消（播放抢占/任务收尾）与「协议不支持」都不是主机故障
+            else -> false
+        }
+    }
+
+    private fun authorityOf(url: String): String? = try {
+        val uri = java.net.URI(url)
+        val host = uri.host ?: return null
+        if (uri.port > 0) "$host:${uri.port}" else host
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** 仅供单测 */
+    internal fun resetForTest() {
+        consecutive.clear()
+        trippedUntil.clear()
+    }
+}
+
+/**
  * 探针批处理：并发 + 播放期降级 + 同 URL 去重 + **单条等待上限**。
  *
  * 1. 并发默认 [ProbeRuntime.IDLE_CONCURRENCY]（4），播放会话期间自动降到
@@ -72,7 +140,26 @@ internal suspend fun <T> forEachProbed(
             cursor += batch.size
             // 同一批共用同一个等待预算：慢的那条不额外挤占后一条的时间
             val deadline = System.nanoTime() + itemTimeoutMs * 1_000_000L
-            val running = batch.map { item -> item to probeScope.async { probe(item) } }
+            // 熔断期内的主机不再开连接：直接按超时记账（调用方照常记退避），批次立刻往前推
+            val running = mutableListOf<Pair<T, kotlinx.coroutines.Deferred<StreamProbeResult>>>()
+            for (item in batch) {
+                if (ProbeHostBreaker.isTripped(urlOf(item))) {
+                    handle(
+                        item,
+                        StreamProbeResult(
+                            url = urlOf(item),
+                            // 记成 CANCELLED 而不是 TIMEOUT：这条根本没跑，不能算这条频道失败。
+                            // 记成失败会把它写进退避，几百条一起被误标成「超时」。
+                            outcome = ProbeOutcome.CANCELLED,
+                            error = "同主机连续失败，本次跳过",
+                        ),
+                    )
+                    done++
+                    onProgress(done, total)
+                    continue
+                }
+                running += item to probeScope.async { probe(item) }
+            }
             for ((item, deferred) in running) {
                 val budgetMs = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
                 val result = withTimeoutOrNull(budgetMs) { deferred.await() }
@@ -81,6 +168,13 @@ internal suspend fun <T> forEachProbed(
                         outcome = ProbeOutcome.TIMEOUT,
                         error = "探针 ${itemTimeoutMs}ms 未返回",
                     )
+                if (ProbeHostBreaker.record(urlOf(item), result.outcome)) {
+                    TraceLog.warn(
+                        "scan",
+                        "同主机连续失败已熔断，本批剩余同主机频道直接跳过（冷却 3 分钟）",
+                        urlOf(item),
+                    )
+                }
                 handle(item, result)
                 done++
                 onProgress(done, total)

@@ -583,8 +583,14 @@ internal fun resetPlayerPanelTabForEntry() {
 
 /** 切换列表视图模式 */
 
-/** 预览图开关：false=显示台标，true=显示实时画面截图 */
-internal val _thumbnailEnabled = MutableStateFlow(false)
+/**
+ * 预览图任务开关。
+ *
+ * 默认 true：进频道页会自动分批补预览图（是否真的显示由 [channelShowThumbnail] 决定）。
+ * 「停止获取预览图」「清除预览图」会把它置 false，本次会话不再自动补图；
+ * 「开始获取预览图」「刷新预览图」重新置 true。
+ */
+internal val _thumbnailEnabled = MutableStateFlow(true)
 val thumbnailEnabled: StateFlow<Boolean> = _thumbnailEnabled.asStateFlow()
 
 /** 频道媒体信息缓存：url -> (width, height, fps, bitrate, audioChannels) */
@@ -804,6 +810,51 @@ internal var switchPlayJob: Job? = null
 
     internal val _focusedEpgLoading = MutableStateFlow(false)
     val focusedEpgLoading: StateFlow<Boolean> = _focusedEpgLoading.asStateFlow()
+
+    // -----------------------------------------------------------------
+    // 单频道 EPG 请求控制（换台去重 / 取消 / 负缓存）
+    // -----------------------------------------------------------------
+
+    /**
+     * key=channel idx，value=该频道在途的 EPG 请求任务。
+     *
+     * 当前频道（起播后 fetchEpgForCurrent）、右侧聚焦频道（fetchEpgForChannel）、
+     * 预热（preloadEpgForChannels）和分屏节目块都会为同一个频道发起查询。以前各自
+     * 独立 launch，同一频道会被并发请求多次，旧频道的请求（含 3 秒后的重试）也不会
+     * 被取消，快速连切时全部叠在 Python 桥和主线程上。现在同一频道只保留一个在途
+     * 任务，其余调用方 join 它复用同一份结果。
+     */
+    internal val epgFetchJobs = java.util.concurrent.ConcurrentHashMap<Int, Job>()
+
+    /** EPG 整表预热的单飞任务：首页/侧栏/播放页会同时触发，只跑一份 */
+    internal var epgPreloadJob: Job? = null
+
+    /**
+     * 频道列表代次：只有列表内容真的变了（增删频道、订阅源刷新后数据变化）才自增。
+     * 与 [epgPreloadDoneForGeneration] 一起构成「整表预热一次会话只跑一次」的判定。
+     */
+    internal var channelListGeneration = 0
+
+    /** 上一代频道列表的内容指纹（见 channelListFingerprint()），用来判断列表是否真的变了 */
+    internal var lastChannelListFingerprint = 0
+
+    /**
+     * 已经为哪一代频道列表做过整表预热；-1 表示本会话还没做过。
+     *
+     * 切页签、切视图、横竖屏切换会让竖屏列表页、横屏首页、播放页重新进入组合树，
+     * 它们的 LaunchedEffect 会再次触发预热——只靠「在途任务单飞」拦不住
+     * （跑完之后再触发就是新的一轮），所以这里再加一道按代次的会话级门禁。
+     */
+    internal var epgPreloadDoneForGeneration = -1
+
+    /**
+     * key=channel idx，value=记录时间：已确认「该频道没有节目单」。
+     *
+     * 没有匹配到 EPG 的频道以前每切到它就重走一次桥接 + 3 秒后的重试，来回切十次
+     * 就是二十次请求。EPG 数据更新/重载/换时区时整表清空，过期后也允许重试，
+     * 不会为了省请求把节目单永久留白。
+     */
+    internal val epgEmptyAtMs = java.util.concurrent.ConcurrentHashMap<Int, Long>()
 
     // 播放状态（catchup/timeshift 状态机）
     internal val _playbackState = MutableStateFlow(PlaybackState())
@@ -2424,6 +2475,27 @@ internal var musicQueueRestored: Boolean = false
     // EPG
 
     internal var thumbnailJob: Job? = null
+
+    /**
+     * 媒体信息（分辨率/帧率/编码/码率）探测任务。
+     *
+     * 与 [thumbnailJob] 分开：两者都从「进列表页」这条路径触发，共用一个 Job 引用时
+     * 后触发的会 cancel 前一个，预览图永远跑不完（现场：每次切回频道页都会把正在
+     * 补图的批次掐掉，重开一轮媒体信息探测）。
+     */
+    internal var mediaInfoJob: Job? = null
+
+    /**
+     * 媒体信息探测的失败退避：url -> 连续失败次数 / 下次可再探时刻。
+     *
+     * 探测失败的频道不会进 [_mediaInfoMap]，以前每进一次列表页就把这些频道全量重探
+     * 一遍（497 条里实测 216 条超时，每条 12~18s、全局并发 4，一轮要十几分钟），
+     * 进度条就在同一段数字上反复回退。
+     */
+    internal val mediaInfoBackoff = mutableMapOf<String, MediaInfoBackoff>()
+
+    /** [loadThumbnailPaths] 上次加载对应的频道集合签名：同一份列表不重复走桥调用 */
+    internal var thumbnailPathsLoadedSignature: String? = null
 
     /**
      * 当前频道的 mpv 抓帧任务（截图走已建立的播放连接，不新开 HTTP）。
