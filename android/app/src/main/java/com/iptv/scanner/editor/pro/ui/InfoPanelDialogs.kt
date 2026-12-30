@@ -109,7 +109,6 @@ import com.iptv.scanner.editor.pro.data.IptvChannel
 import com.iptv.scanner.editor.pro.mpv.MPVView
 import com.iptv.scanner.editor.pro.mpv.MPVViewLike
 import com.iptv.scanner.editor.pro.player.PlayerType
-import com.iptv.scanner.editor.pro.player.detectColorVerdict
 import com.iptv.scanner.editor.pro.player.ProgressHelper
 import com.iptv.scanner.editor.pro.ui.ChannelTab
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
@@ -376,12 +375,15 @@ internal fun ReminderPopup(
 // 在视频控制层中提供常用功能的快捷入口，避免每次都要打开主菜单。
 // 图标颜色随深色/浅色主题自适应。
 /**
- * 频道信息详情对话框
+ * 频道信息弹窗（播放页信息按钮 / 频道列表长按「查看频道详情」）。
  *
- * 竖屏：保持窄卡片、单列字段。
- * 横屏分屏 / TV：Dialog 默认宽度只有手机尺寸，加上一列十几行字段，在 2000px 宽的
- * 分屏右半屏里又窄又长、两侧大片留白，就是用户说的「竖屏的感觉」。这里改成
- * usePlatformDefaultWidth=false + 居中宽卡片，字段按上下两半左右分列。
+ * 播放页下方「信息」页签已经完整列出播放与媒体参数（动态范围 / 分辨率 / 编码 / 解码 /
+ * 码率 / 缓冲 / 丢帧…），弹窗不再重复那套网格，只留两类内容：
+ *  1. 播放中不离开画面就要盯的几个实时值：帧率、码率、播放器、缓冲时长；
+ *  2. 页签里没有的频道元数据：来源、URL、回看地址、EPG 匹配来源、分类 / 频道号。
+ * 条目固定、不按「有没有值」增删，两秒刷新只换文字不换行数，不会上下跳动；
+ * 长值（URL / 回看地址 / EPG 明细）默认单行省略，点一下展开看全。
+ * 竖屏是窄卡片；横屏分屏 / TV 用宽卡片（Dialog 默认宽度在 2000px 宽的屏上又窄又长）。
  */
 @Composable
 internal fun ChannelInfoDialog(viewModel: AppViewModel) {
@@ -393,14 +395,12 @@ internal fun ChannelInfoDialog(viewModel: AppViewModel) {
     val allChannels by viewModel.channels.collectAsState()
     val targetIdx = if (infoIdx >= 0) infoIdx else playingIdx
     val currentChannel = if (infoIdx >= 0) allChannels.getOrNull(infoIdx) else playingChannel
-    // 播放中频道才拿得到实时视频尺寸/EPG 匹配来源，其它频道按缓存展示
+    // 播放中频道才拿得到实时数值与 EPG 匹配来源，查看其它频道时按缓存展示
     val isPlayingTarget = targetIdx >= 0 && targetIdx == playingIdx
     val displayInfo by viewModel.channelDisplayInfo.collectAsState()
     // 本地条目失效（文件被删 / SAF 授权被撤销）时在详情里显式提示
     val invalidLocalMedia by viewModel.localMediaInvalid.collectAsState()
     val mpv = viewModel.mpv
-    val videoWidth by mpv.videoWidth.collectAsState()
-    val videoHeight by mpv.videoHeight.collectAsState()
     val fileLoaded by mpv.fileLoaded.collectAsState()
     val playerType by viewModel.playerType.collectAsState()
     val currentVo by viewModel.currentVo.collectAsState()
@@ -408,17 +408,12 @@ internal fun ChannelInfoDialog(viewModel: AppViewModel) {
         else if (targetIdx >= 0) viewModel.getCachedCurrentProgram(targetIdx) else null
     val playingEpgMeta by viewModel.currentEpgMeta.collectAsState()
     val epgMeta = if (isPlayingTarget) playingEpgMeta else viewModel.epgMetaCache[targetIdx]
-    val oc = rememberPlayerOverlayColors()
     val config = LocalConfiguration.current
-    val isAptv = config.orientation == Configuration.ORIENTATION_PORTRAIT
-    val wide = !isAptv && config.screenWidthDp >= 600
-    val accentColor = tvPalette.accentText
-
-    // ---------------- 实时流信息（面板上半部分）----------------
-    // 只有「看的就是当前播放频道」时才有实时数据；查看其它频道详情时全部显示「—」，
-    // 不拿当前播放流的数值冒充，也不凭频道列表里的分辨率标签臆测。
+    val wide = config.orientation != Configuration.ORIENTATION_PORTRAIT && config.screenWidthDp >= 600
     val hasLive = isPlayingTarget && fileLoaded
-    // 弹窗打开期间每 2 秒刷新一次：切到 4K / HLG 频道后分辨率与动态范围要跟着变
+
+    // 弹窗打开期间每 2 秒刷新一次：切到 4K / HLG 频道后帧率与码率要跟着变。
+    // 行数与列宽固定、数值单行省略，刷新只换文字，不会引起重排跳动。
     var mediaTick by remember { mutableStateOf(0L) }
     LaunchedEffect(hasLive) {
         if (!hasLive) return@LaunchedEffect
@@ -428,13 +423,10 @@ internal fun ChannelInfoDialog(viewModel: AppViewModel) {
         }
     }
     // 取数放后台线程：getMediaInfo 单次 2~40ms，4K 解码期会更久，不能占组合主线程
-    val mediaInfo by produceState(
-        initialValue = emptyMap<String, String?>(),
-        mediaTick, hasLive, videoWidth, videoHeight
-    ) {
+    val mediaInfo by produceState(initialValue = emptyMap<String, String?>(), mediaTick, hasLive) {
         value = if (hasLive) withContext(Dispatchers.Default) { mpv.getMediaInfo() } else emptyMap()
     }
-    // video-bitrate 是 int64 属性，按 int 读；与信息 Tab / 底栏徽章同一数据源
+    // video-bitrate 是 int64 属性，按 int 读；与信息页签 / 底栏徽章同一数据源
     val liveBitrate by produceState<Int?>(initialValue = null, mediaTick, hasLive) {
         value = if (hasLive) withContext(Dispatchers.Default) { mpv.getPropertyInt("video-bitrate") } else null
     }
@@ -442,19 +434,6 @@ internal fun ChannelInfoDialog(viewModel: AppViewModel) {
     fun infoValue(key: String): String? =
         mediaInfo[key]?.takeIf { it.isNotEmpty() && it != "null" && it != "0" && it != "0.000" }
 
-    val resolutionText = if (hasLive && videoWidth > 0 && videoHeight > 0) {
-        "${videoWidth}×${videoHeight}"
-    } else "—"
-    val videoCodecText = when (val c = infoValue("videoCodec")?.lowercase()) {
-        null -> "—"
-        "h264", "avc1" -> "H.264"
-        "hevc", "h265" -> "H.265"
-        "mpeg2video" -> "MPEG-2"
-        "mpeg4" -> "MPEG-4"
-        "av1" -> "AV1"
-        "vp9" -> "VP9"
-        else -> c.uppercase()
-    }
     val fpsText = infoValue("fps")?.let { raw ->
         raw.toFloatOrNull()?.let { f ->
             if (f == f.toInt().toFloat()) f.toInt().toString() else String.format("%.2f", f)
@@ -463,120 +442,79 @@ internal fun ChannelInfoDialog(viewModel: AppViewModel) {
     val bitrateText = (liveBitrate?.takeIf { it > 0 }?.toLong()
         ?: infoValue("bitrate")?.toLongOrNull()?.takeIf { it > 0 })
         ?.let { formatBitrateCompact(it) } ?: "—"
-    // 动态范围与徽章 / PC 端同一套判定；完全没有色彩元数据时显示「—」，不默认成 SDR
-    val primaries = mediaInfo["videoPrimaries"].orEmpty()
-    val gamma = mediaInfo["videoGamma"].orEmpty()
-    val colormatrix = mediaInfo["videoColormatrix"].orEmpty()
-    val sigPeak = mediaInfo["videoSigPeak"]?.toDoubleOrNull() ?: 0.0
-    val hasColorMeta = primaries.isNotBlank() || gamma.isNotBlank() || colormatrix.isNotBlank()
-    val colorVerdict = detectColorVerdict(colormatrix, gamma, sigPeak, primaries)
-    val hdrText = when {
-        !hasColorMeta -> "—"
-        colorVerdict.hdrType == "DV" -> "DoVi"
-        colorVerdict.hdrType == "HDR10" || colorVerdict.hdrType == "HDR10+" -> "HDR10"
-        com.iptv.scanner.editor.pro.player.ColorInferenceState.active -> "HLG 推断"
-        colorVerdict.hdrType == "HLG" -> "HLG"
-        colorVerdict.hdrType == "SDR" -> "SDR"
-        else -> "—"
-    }
-    val audioCodecText = infoValue("audioCodec")
-        ?.removePrefix("audio/")?.removePrefix("video/")?.uppercase() ?: "—"
-    val sampleRateText = infoValue("audioSampleRate")?.let { raw ->
-        raw.toDoubleOrNull()?.let { hz -> String.format("%.1f kHz", hz / 1000) } ?: raw
-    } ?: "—"
-    val audioChannelsText = infoValue("audioChannels")?.let { raw ->
-        when (raw.lowercase()) {
-            "stereo" -> "立体声"
-            "mono" -> "单声道"
-            "5.1", "5.1(side)" -> "5.1 环绕"
-            "7.1" -> "7.1 环绕"
-            else -> raw
-        }
-    } ?: "—"
-    val hwdecRaw = mediaInfo["hwdec"]?.takeIf { it.isNotEmpty() && it != "null" }
-    val decodeText = when {
-        hwdecRaw == null -> "—"
-        hwdecRaw == "no" -> "软解"
-        else -> "硬解"
-    }
     val voText = infoValue("vo") ?: currentVo.takeIf { it.isNotBlank() }
     val playerPathText = if (!hasLive) "—"
         else listOfNotNull(playerType.name, voText).joinToString(" · ").ifEmpty { "—" }
-    val liveBadges = listOf(
-        "分辨率" to resolutionText,
+    val cacheText = infoValue("cacheDuration")?.let { raw ->
+        raw.toDoubleOrNull()?.let { seconds -> String.format("%.1f s", seconds) } ?: raw
+    } ?: "—"
+    // 实时区固定四格：都只在这里出现一次，页签五格（动态范围/分辨率/编码/音频/解码）不重复
+    val liveCells = listOf(
         "帧率" to fpsText,
-        "动态范围" to hdrText,
-        "音频声道" to audioChannelsText,
-        "解码" to decodeText,
-        "播放器" to playerPathText
-    )
-    val videoInfoRows = listOf(
-        "分辨率" to resolutionText,
-        "编码" to videoCodecText,
         "码率" to bitrateText,
-        "帧率" to fpsText,
-        "动态范围" to hdrText
-    )
-    val audioInfoRows = listOf(
-        "音频编码" to audioCodecText,
-        "采样率" to sampleRateText,
-        "声道" to audioChannelsText
+        "播放器" to playerPathText,
+        "缓冲" to cacheText
     )
 
-    // 字段清单：URL 太长，单独整行；其余短字段宽屏时按上下两半左右分列
-    val fields = buildList {
-        currentChannel?.let { ch ->
-            add("频道名" to ch.name)
-            if (ch.group.isNotEmpty()) add("分类" to ch.group)
-            if (ch.url in invalidLocalMedia) add("本地文件" to "已失效，请重新选择")
-            // EPG 匹配来源：这个频道的节目单来自哪个 EPG 源、哪个 epg 频道、走哪一级命中。
-            // 未匹配的频道明确显示"未匹配"，不留空。
-            val meta = epgMeta
-            when {
-                meta == null -> add("EPG 源" to "查询中…")
-                meta.matched -> {
-                    add("EPG 源" to meta.sourceName.ifEmpty {
-                        meta.sourceUrl.ifEmpty { "未知源" }
-                    })
-                    add("EPG 频道" to meta.epgName.ifEmpty { meta.epgId })
-                    if (meta.epgId.isNotEmpty()) add("EPG ID" to meta.epgId)
-                    add("匹配方式" to meta.tier.ifEmpty { "已匹配" })
-                }
-                else -> {
-                    add("EPG 源" to "未匹配")
-                    add("EPG 频道" to "—")
-                    add("匹配方式" to "—")
-                }
-            }
-            if (ch.tvgId.isNotEmpty()) add("TVG-ID" to ch.tvgId)
-            if (ch.tvgName.isNotEmpty()) add("TVG-Name" to ch.tvgName)
-            if (ch.tvgChno.isNotEmpty()) add("频道号" to ch.tvgChno)
-            // 实时分辨率/视频尺寸已在上面的「视频信息」卡里，这里只保留频道列表里标的标签
-            if (ch.resolution.isNotEmpty()) add("列表分辨率" to ch.resolution)
-            if (ch.catchup.isNotEmpty() && ch.catchup != "none" && ch.catchupDays.isNotEmpty()) {
-                add("回看天数" to ch.catchupDays)
-            }
-            if (ch.source.isNotEmpty()) add("来源" to ch.source)
-            // 三档有效性：validity 优先，老缓存只有 valid 布尔值
-            val validityText = when {
-                ch.validity == "valid" -> "有效"
-                ch.validity == "suspected" -> "疑似"
-                ch.validity == "invalid" -> "不可用"
-                ch.validity.isNullOrEmpty() && ch.valid == true -> "有效"
-                ch.validity.isNullOrEmpty() && ch.valid == false -> "不可用"
-                else -> ""
-            }
-            if (validityText.isNotEmpty()) add("有效性" to validityText)
-            // 状态字段仅在有实际状态时显示（去掉“待检测”）
-            if (ch.status.isNotEmpty() && ch.status != "待检测") add("状态" to ch.status)
-        }
-    }
+    // 当前源：订阅源名 + 实际播放地址；长地址单行省略，点一下展开
     val urlValue = currentChannel?.url.orEmpty()
     val catchupUrlValue = currentChannel?.let { ch ->
         if (ch.catchup.isNotEmpty() && ch.catchup != "none") {
             if (ch.catchupSource.isNotEmpty()) ch.catchupSource else ch.catchup
         } else ""
     }.orEmpty()
+    val isLocalMedia = urlValue.startsWith("file://") || urlValue.startsWith("content://")
+    val sourceText = currentChannel?.source?.takeIf { it.isNotEmpty() }
+        ?: if (isLocalMedia) "本地文件" else "—"
+
+    // EPG 匹配来源：展开后补上频道名 / epgId / 命中层级，省掉三行固定字段
+    val channelEpgMeta = epgMeta
+    val epgSourceText: String = when {
+        currentChannel == null || isLocalMedia -> "—"
+        channelEpgMeta == null -> "查询中…"
+        channelEpgMeta.matched -> channelEpgMeta.sourceName.ifEmpty {
+            channelEpgMeta.sourceUrl.ifEmpty { "未知源" }
+        }
+        else -> "未匹配"
+    }
+    val epgDetail = channelEpgMeta?.takeIf { it.matched }?.let { meta ->
+        listOfNotNull(
+            meta.epgName.ifEmpty { meta.epgId }.takeIf { it.isNotEmpty() }?.let { "频道 $it" },
+            meta.epgId.takeIf { it.isNotEmpty() }?.let { "ID $it" },
+            meta.tier.takeIf { it.isNotEmpty() }?.let { "命中 $it" }
+        ).joinToString(" · ")
+    }.orEmpty()
+
+    val sourceFields = buildList {
+        add(ChannelInfoField("来源", sourceText))
+        if (urlValue.isNotEmpty()) add(ChannelInfoField("URL", urlValue, expandable = true))
+        if (catchupUrlValue.isNotEmpty()) {
+            add(ChannelInfoField("回看URL", catchupUrlValue, expandable = true))
+        }
+    }
+    val channelFields = buildList {
+        currentChannel?.let { ch ->
+            if (ch.group.isNotEmpty()) add(ChannelInfoField("分类", ch.group))
+            if (ch.tvgChno.isNotEmpty()) add(ChannelInfoField("频道号", ch.tvgChno))
+            if (ch.catchup.isNotEmpty() && ch.catchup != "none" && ch.catchupDays.isNotEmpty()) {
+                add(ChannelInfoField("回看天数", ch.catchupDays))
+            }
+            if (ch.url in invalidLocalMedia) add(ChannelInfoField("本地文件", "已失效，请重新选择"))
+            if (ch.tvgId.isNotEmpty()) add(ChannelInfoField("TVG-ID", ch.tvgId, expandable = true))
+            // 只报异常档：有效是常态，不再单独占一行
+            val validityText = when {
+                ch.validity == "suspected" -> "疑似"
+                ch.validity == "invalid" -> "不可用"
+                ch.validity.isNullOrEmpty() && ch.valid == false -> "不可用"
+                else -> ""
+            }
+            if (validityText.isNotEmpty()) add(ChannelInfoField("有效性", validityText))
+            add(ChannelInfoField("EPG 源", epgSourceText, epgDetail, expandable = epgDetail.isNotEmpty()))
+        }
+    }
+
+    // 长值展开状态：同一频道内只展开一项，点第二项自动收起上一项
+    var expandedLabel by remember(currentChannel?.url) { mutableStateOf<String?>(null) }
 
     // 玻璃化弹窗（与退出确认弹窗同模式）：独立 window 走静态玻璃，
     // 非玻璃态由 fallbackColor 提供圆角实底，不叠加 background 防黑直角
@@ -593,108 +531,110 @@ internal fun ChannelInfoDialog(viewModel: AppViewModel) {
         }
     }
 
-    // 卡片是玻璃/主题色底，不是播放器暗色蒙层，统一用主题色文字保证对比度
-    val labelWidth = if (wide) 82.dp else 60.dp
-
-    val metaContent: @Composable () -> Unit = {
-        if (wide) {
-            val half = (fields.size + 1) / 2
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(24.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    fields.take(half).forEach { (label, value) ->
-                        InfoRow(label, value, oc, true, labelWidth)
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    fields.drop(half).forEach { (label, value) ->
-                        InfoRow(label, value, oc, true, labelWidth)
-                    }
-                }
-            }
-            if (urlValue.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                InfoRow("URL", urlValue, oc, true, labelWidth, maxLines = 6)
-            }
-            if (catchupUrlValue.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                InfoRow("回看URL", catchupUrlValue, oc, true, labelWidth, maxLines = 6)
-            }
-        } else {
-            fields.forEach { (label, value) -> InfoRow(label, value, oc, true) }
-            if (urlValue.isNotEmpty()) InfoRow("URL", urlValue, oc, true)
-            if (catchupUrlValue.isNotEmpty()) InfoRow("回看URL", catchupUrlValue, oc, true)
-        }
-    }
-
-    // 两段式：上半徽章行 + 视频/音频两张分组卡，下半保留原有频道元数据（EPG 源 / URL / 回看）
-    val fieldsContent: @Composable () -> Unit = {
-        InfoBadgeFlow(liveBadges)
-        Spacer(modifier = Modifier.height(8.dp))
-        if (wide) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                MediaInfoGroupCard("视频信息", videoInfoRows, Modifier.weight(1f))
-                MediaInfoGroupCard("音频信息", audioInfoRows, Modifier.weight(1f))
-            }
-        } else {
-            MediaInfoGroupCard("视频信息", videoInfoRows)
-            Spacer(modifier = Modifier.height(8.dp))
-            MediaInfoGroupCard("音频信息", audioInfoRows)
-        }
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(
-            text = "频道信息",
-            color = accentColor,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        metaContent()
-        // 当前节目
-        if (currentProgram != null && currentProgram.title.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "当前节目",
-                color = accentColor,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Text(
-                text = currentProgram.title,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(top = 2.dp)
-            )
-        }
-    }
+    val labelWidth = if (wide) 76.dp else 60.dp
 
     val header: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (currentChannel != null && currentChannel!!.logo.isNotEmpty()) {
+            val logo = currentChannel?.logo.orEmpty()
+            if (logo.isNotEmpty()) {
                 AsyncImage(
-                    model = currentChannel!!.logo,
+                    model = logo,
                     contentDescription = null,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(40.dp)
                         .clip(RoundedCornerShape(4.dp)),
                     contentScale = ContentScale.Fit
                 )
                 Spacer(modifier = Modifier.width(8.dp))
             }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    // 标题用带分辨率后缀的显示名：同名多路流在标题就能区分；
+                    // 查看非播放频道的详情时 displayInfo 属于当前播放频道，改用频道名
+                    text = (if (isPlayingTarget) displayInfo.name else "")
+                        .ifEmpty { currentChannel?.name ?: "频道信息" },
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                // 当前节目只占标题下一行：页签「节目」里有完整节目单，不再单独开一段
+                val programTitle = currentProgram?.title.orEmpty()
+                if (programTitle.isNotEmpty()) {
+                    Text(
+                        text = programTitle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+
+    val content: @Composable () -> Unit = {
+        if (currentChannel == null) {
             Text(
-                // 标题用带分辨率后缀的显示名：同名多路流在弹窗标题也能区分；
-                // 查看非播放频道的详情时 displayInfo 属于当前播放频道，改用频道名
-                text = (if (isPlayingTarget) displayInfo.name else "")
-                    .ifEmpty { currentChannel?.name ?: "频道信息" },
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium
+                text = "未选择频道",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 14.sp
             )
+        } else {
+            // 实时值：只在看当前播放频道时出现，数值取不到也占位写「—」，行数不随刷新变化
+            if (isPlayingTarget) {
+                ChannelInfoSectionTitle("实时")
+                Spacer(modifier = Modifier.height(4.dp))
+                // 两列排布：与下方「当前源 / 频道」两组同宽对齐，播放器路径这类较长数值也不会被截
+                val columns = 2
+                liveCells.chunked(columns).forEach { rowCells ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowCells.forEach { (label, value) ->
+                            LiveMetricCell(label, value, wide, Modifier.weight(1f))
+                        }
+                        repeat(columns - rowCells.size) { Spacer(modifier = Modifier.weight(1f)) }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+            // 源与频道两组：窄屏上下排，宽屏（横屏分屏 / TV）左右并排——
+            // 并排后整块不用滚动就能看全，遥控器也不会因为「只能看一半」而读不到频道字段
+            val toggleField: (String) -> Unit = { label ->
+                expandedLabel = if (expandedLabel == label) null else label
+            }
+            if (wide) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        ChannelInfoSectionTitle("当前源")
+                        Spacer(modifier = Modifier.height(2.dp))
+                        ChannelInfoFieldList(sourceFields, expandedLabel, true, labelWidth, toggleField)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (channelFields.isNotEmpty()) {
+                            ChannelInfoSectionTitle("频道")
+                            Spacer(modifier = Modifier.height(2.dp))
+                            ChannelInfoFieldList(channelFields, expandedLabel, true, labelWidth, toggleField)
+                        }
+                    }
+                }
+            } else {
+                ChannelInfoSectionTitle("当前源")
+                Spacer(modifier = Modifier.height(2.dp))
+                ChannelInfoFieldList(sourceFields, expandedLabel, false, labelWidth, toggleField)
+                if (channelFields.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ChannelInfoSectionTitle("频道")
+                    Spacer(modifier = Modifier.height(2.dp))
+                    ChannelInfoFieldList(channelFields, expandedLabel, false, labelWidth, toggleField)
+                }
+            }
         }
     }
 
@@ -720,50 +660,34 @@ internal fun ChannelInfoDialog(viewModel: AppViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = (config.screenHeightDp * 0.80f).dp)
-                    .padding(24.dp)
+                    .heightIn(max = (config.screenHeightDp * 0.86f).dp)
+                    .padding(16.dp)
                     .focusGroup()
             ) {
                 header()
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Column(
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
                 ) {
-                    if (currentChannel == null) {
-                        Text(
-                            text = "未选择频道",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 14.sp
-                        )
-                    } else {
-                        fieldsContent()
-                    }
+                    content()
                 }
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 closeRow()
             }
         } else {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp)
+                    .padding(16.dp)
                     .verticalScroll(rememberScrollState())
                     .focusGroup()
             ) {
                 header()
+                Spacer(modifier = Modifier.height(10.dp))
+                content()
                 Spacer(modifier = Modifier.height(12.dp))
-                if (currentChannel == null) {
-                    Text(
-                        text = "未选择频道",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 14.sp
-                    )
-                } else {
-                    fieldsContent()
-                }
-                Spacer(modifier = Modifier.height(16.dp))
                 closeRow()
             }
         }
@@ -794,7 +718,7 @@ internal fun ChannelInfoDialog(viewModel: AppViewModel) {
                     staticGlass = true,
                     fallbackColor = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
-                        .widthIn(max = 760.dp)
+                        .widthIn(max = 900.dp)
                         .fillMaxWidth()
                 ) {
                     body()
@@ -815,312 +739,147 @@ internal fun ChannelInfoDialog(viewModel: AppViewModel) {
         }
     }
 }
+
+/** 弹窗分组标题：小字 + 强调色，替代原来一层层的填充卡片 */
 @Composable
-internal fun InfoRow(
+private fun ChannelInfoSectionTitle(text: String) {
+    Text(
+        text = text,
+        color = tvPalette.accentText,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium
+    )
+}
+
+/**
+ * 实时诊断单元格：数值在上单行省略、标签在下不折行。
+ * 两行高固定，2 秒刷新只换文字，不会让整块面板跳动。
+ */
+@Composable
+private fun LiveMetricCell(
     label: String,
     value: String,
-    oc: PlayerOverlayColors,
-    isAptv: Boolean = false,
-    labelWidth: androidx.compose.ui.unit.Dp = 60.dp,
-    maxLines: Int = 5
+    wide: Boolean,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        verticalAlignment = Alignment.Top
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
         Text(
-            text = "$label:",
-            color = if (isAptv) MaterialTheme.colorScheme.onSurfaceVariant else oc.textSecondary,
-            fontSize = 12.sp,
-            modifier = Modifier.width(labelWidth)
+            text = label,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 10.sp,
+            maxLines = 1
         )
         Text(
             text = value,
-            color = if (isAptv) MaterialTheme.colorScheme.onSurface else oc.textPrimary,
-            fontSize = 12.sp,
-            modifier = Modifier.weight(1f),
-            maxLines = maxLines,
+            color = tvPalette.accentText,
+            fontSize = if (wide) 14.sp else 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
     }
 }
 
-/**
- * 徽章行：小药丸列出实时关键参数（分辨率 / 帧率 / 动态范围 / 声道 / 解码 / 播放器）。
- * 值取不到时显示「—」，不省略条目，保证面板字段位置稳定、可对照。
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun InfoBadgeFlow(items: List<Pair<String, String>>) {
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        items.forEach { (label, value) ->
-            val fg = tvPalette.accentText
-            Surface(
-                color = tvPalette.borderSubtle,
-                shape = RoundedCornerShape(4.dp),
-                border = BorderStroke(1.dp, fg.copy(alpha = 0.28f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = label,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 10.sp,
-                        maxLines = 1
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = value,
-                        color = fg,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-    }
-}
+/** 弹窗里的一行元数据：值与明细都长，默认单行省略，展开才换行 */
+private data class ChannelInfoField(
+    val label: String,
+    val value: String,
+    val detail: String = "",
+    val expandable: Boolean = false
+)
 
-/** 信息分组卡：标题 + 左标签右值，宽度由调用方给（宽屏时两张并排） */
+/**
+ * 一组元数据行：宽屏「当前源 / 频道」两列并排时共用同一套行渲染。
+ */
 @Composable
-private fun MediaInfoGroupCard(
-    title: String,
-    rows: List<Pair<String, String>>,
-    modifier: Modifier = Modifier
+private fun ChannelInfoFieldList(
+    fields: List<ChannelInfoField>,
+    expandedLabel: String?,
+    wide: Boolean,
+    labelWidth: androidx.compose.ui.unit.Dp,
+    onToggle: (String) -> Unit
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Text(
-                text = title,
-                color = tvPalette.accentText,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            rows.forEach { (label, value) ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = label,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        modifier = Modifier.width(64.dp),
-                        maxLines = 1
-                    )
-                    Text(
-                        text = value,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+    fields.forEach { field ->
+        ChannelInfoFieldRow(
+            field = field,
+            expanded = expandedLabel == field.label,
+            wide = wide,
+            labelWidth = labelWidth
+        ) {
+            onToggle(field.label)
         }
     }
 }
 
 /**
- * 视频参数信息行：显示视频编码、分辨率、音频编码、HDR 信息
+ * 元数据行：左标签右值，值单行省略；可展开的行点一下看全（URL / 回看地址 / EPG 明细）。
+ * 展开只加高这一行，列宽与其它行位置不变。
  */
 @Composable
-internal fun PortraitMediaInfoBar(viewModel: AppViewModel) {
-    val player = viewModel.mpv
-    val fileLoaded by player.fileLoaded.collectAsState()
-    val videoWidth by player.videoWidth.collectAsState()
-    val videoHeight by player.videoHeight.collectAsState()
-    val playerType by viewModel.playerType.collectAsState()
-    val oc = rememberPlayerOverlayColors()
-
-    // 1秒刷新媒体信息
-    var tick by remember { mutableStateOf(0L) }
-    LaunchedEffect(fileLoaded) {
-        if (fileLoaded) {
-            while (true) {
-                tick = System.currentTimeMillis()
-                delay(2000L)
-            }
-        }
-    }
-
-    val mediaInfo by produceState(
-        initialValue = emptyMap<String, String?>(),
-        tick, fileLoaded, videoWidth, videoHeight
-    ) {
-        // 只有在文件已加载且视频尺寸有效时才获取媒体信息
-        // 停止状态（fileLoaded=false）不显示任何媒体信息
-        // 读取放后台线程：切台瞬间 video-format 首次读取要 20-30ms，不能占组合线程
-        value = if (fileLoaded && (videoWidth > 0 || videoHeight > 0)) {
-            withContext(Dispatchers.Default) { player.getMediaInfo() }
-        } else emptyMap()
-    }
-
-    // 停止状态（未加载文件）不显示媒体信息内容，但保留与信息条一致的高度占位：
-    // 换台时 fileLoaded 会短暂为 false，若在此塌成 0dp，下方控制条/Tab/列表会整体
-    // 上移再回落，产生可见抖动。
-    if (!fileLoaded) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-                .height(28.dp)
-        )
-        return
-    }
-
-    // 媒体信息行：玻璃条（亮磨砂），降级为原实底
-    val liquidGlass by viewModel.liquidGlass.collectAsState()
-    com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-        enabled = liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
-        cornerRadius = 12.dp,
-        staticGlass = true,
-        fallbackColor = oc.infoBarBg,
+private fun ChannelInfoFieldRow(
+    field: ChannelInfoField,
+    expanded: Boolean,
+    wide: Boolean,
+    labelWidth: androidx.compose.ui.unit.Dp,
+    onToggle: () -> Unit
+) {
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .then(
+                if (field.expandable) {
+                    Modifier
+                        .then(if (wide) Modifier.tvFocusBorder(cornerRadius = 8) else Modifier)
+                        .clickable { onToggle() }
+                } else Modifier
+            )
+            .padding(horizontal = 4.dp, vertical = 2.dp)
     ) {
-        if (mediaInfo.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(28.dp)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                // 视频编码（清理前缀：video/hevc → HEVC）
-                mediaInfo["videoCodec"]?.takeIf { it.isNotEmpty() && it != "null" }?.let { codec ->
-                    val cleanCodec = codec.removePrefix("video/").removePrefix("audio/").uppercase()
-                    MediaBadge(label = cleanCodec, oc = oc)
-                }
-                // 分辨率
-                if (videoWidth > 0 && videoHeight > 0) {
-                    val resLabel = if (videoHeight >= 2160) "4K"
-                        else if (videoHeight >= 1080) "1080P"
-                        else if (videoHeight >= 720) "720P"
-                        else if (videoHeight >= 480) "480P"
-                        else "${videoHeight}P"
-                    MediaBadge(label = resLabel, oc = oc)
-                    MediaBadge(label = "${videoWidth}×${videoHeight}", oc = oc, isAccent = false)
-                }
-                // FPS
-                mediaInfo["fps"]?.takeIf { it.isNotEmpty() && it != "null" && it != "0" && it != "0.000" }?.let { fps ->
-                    val fpsVal = fps.toFloatOrNull()
-                    val fpsLabel = if (fpsVal != null) "${fpsVal.toInt()}FPS" else "${fps}FPS"
-                    MediaBadge(label = fpsLabel, oc = oc)
-                }
-                // 音频编码（清理前缀：audio/aac → AAC）
-                mediaInfo["audioCodec"]?.takeIf { it.isNotEmpty() && it != "null" }?.let { codec ->
-                    val cleanCodec = codec.removePrefix("audio/").removePrefix("video/").uppercase()
-                    MediaBadge(label = cleanCodec, oc = oc, isAccent = false)
-                }
-                // HDR / HLG 检测（与 PC 端 detect_hdr_info 同一套规则）
-                val primaries = mediaInfo["videoPrimaries"] ?: ""
-                val gamma = mediaInfo["videoGamma"] ?: ""
-                val colormatrix = mediaInfo["videoColormatrix"] ?: ""
-                val sigPeak = mediaInfo["videoSigPeak"]?.toDoubleOrNull() ?: 0.0
-                val verdict = detectColorVerdict(colormatrix, gamma, sigPeak, primaries)
-                // 触摸布局此前没有任何 HLG 徽章埋点：用户看到的徽章就在这里渲染，
-                // 必须区分是片源元数据「HLG」还是推断「HLG 推断」。
-                val hlgBadgeLabel = when {
-                    verdict.hdrType == "DV" || verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" -> null
-                    com.iptv.scanner.editor.pro.player.ColorInferenceState.active -> "HLG 推断"
-                    verdict.hdrType == "HLG" -> "HLG"
-                    else -> null
-                }
-                com.iptv.scanner.editor.pro.diagnostics.HlgBadgeTrace.onBadgeShown(
-                    "touch",
-                    hlgBadgeLabel,
-                    gamma,
-                    com.iptv.scanner.editor.pro.player.ColorInferenceState.active,
-                )
-                when {
-                    verdict.hdrType == "DV" -> MediaBadge(label = "DV", oc = oc, isHighlight = true)
-                    verdict.hdrType == "HDR10" || verdict.hdrType == "HDR10+" ->
-                        MediaBadge(label = "HDR10", oc = oc, isHighlight = true)
-                    // 推断出来的 HLG 不是片源元数据，必须标出来
-                    com.iptv.scanner.editor.pro.player.ColorInferenceState.active ->
-                        MediaBadge(label = "HLG 推断", oc = oc, isHighlight = true)
-                    verdict.hdrType == "HLG" -> MediaBadge(label = "HLG", oc = oc, isHighlight = true)
-                }
-                if (verdict.suspicious) {
-                    MediaBadge(label = "色彩标签可疑", oc = oc, isAccent = false)
-                }
-                // 硬件解码
-                mediaInfo["hwdec"]?.takeIf { it.isNotEmpty() && it != "null" && it != "no" }?.let { hwdec ->
-                    MediaBadge(label = "HW", oc = oc, isAccent = false)
-                }
-                // 首帧耗时：排障时区分「源慢」与「渲染慢」
-                mediaInfo["firstFrameMs"]?.takeIf { it.isNotEmpty() && it != "null" && it != "0" }?.let { ms ->
-                    MediaBadge(label = "首帧 ${ms}ms", oc = oc, isAccent = false)
-                }
-            }
-        } else {
-            // 文件已加载但视频尺寸未知（纯音频流 / 换台瞬间 videoWidth 还没回来），
-            // 显示播放器类型。高度必须和有徽章时一致（28dp），否则换台这一瞬会矮 6dp，
-            // 下方控制条与面板整体上移再回落，就是竖屏切台那一下抖动。
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(28.dp)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "内核: ${playerType.name}",
-                    color = oc.textSecondary,
-                    fontSize = 10.sp
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = field.label,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+                maxLines = 1,
+                modifier = Modifier.width(labelWidth)
+            )
+            Text(
+                text = field.value,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = if (wide) 13.sp else 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = if (expanded) 6 else 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (field.expandable) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(14.dp)
+                        .rotate(if (expanded) 180f else 0f)
                 )
             }
         }
+        if (expanded && field.detail.isNotEmpty()) {
+            Text(
+                text = field.detail,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = labelWidth, top = 2.dp)
+            )
+        }
     }
 }
-@Composable
-private fun MediaBadge(
-    label: String,
-    oc: PlayerOverlayColors,
-    isAccent: Boolean = true,
-    isHighlight: Boolean = false
-) {
-    // 统一颜色：所有 badge 用「强调色当文字」token（浅色 #1746D0 / 深色 #8FB4FF），
-    // HDR/HLG 高亮用 warningText；直接用 accentBase(#4A7EFF) 在浅玻璃上只有 3.9~4.2:1
-    val fg = if (isHighlight) tvPalette.warningText
-             else tvPalette.accentText
-    // 徽章：轻玻璃小卡（随主题的浅描边底 + 语义色文字）
-    Surface(
-        color = tvPalette.borderSubtle,
-        shape = RoundedCornerShape(4.dp),
-        border = BorderStroke(1.dp, fg.copy(alpha = 0.28f))
-    ) {
-        Text(
-            text = label.uppercase(),
-            color = fg,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-            maxLines = 1
-        )
-    }
-}
+
 /**
  * 竖屏模式面板弹窗包装器：将全屏面板包装为居中弹窗
  * 半透明背景 + 圆角 + 边框，点击外部关闭
@@ -1131,7 +890,10 @@ fun PortraitPanelDialog(
     content: @Composable () -> Unit
 ) {
     val oc = rememberPlayerOverlayColors()
-    val isAndroid12Plus = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    // 玻璃门槛与工程其它弹层一致：API29+ 有 GraphicsLayer 就能画静态玻璃。
+    // 此前这里用 API31 门槛，Android 10/11 的弹窗整块退化成实底，
+    // 与底栏、退出确认弹窗、频道菜单的玻璃观感不一致。
+    val glassSupported = com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()
     val dialogShape = RoundedCornerShape(20.dp)
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -1186,7 +948,7 @@ fun PortraitPanelDialog(
             ) {
                 // TV 模式同样玻璃化：静态玻璃（独立 overlay 无法跨窗口采样，用静态光泽玻璃）
                 com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-                    enabled = LocalLiquidGlass.current && isAndroid12Plus,
+                    enabled = LocalLiquidGlass.current && glassSupported,
                     cornerRadius = 20.dp,
                     staticGlass = true,
                     overlayDark = true,
@@ -1226,7 +988,7 @@ fun PortraitPanelDialog(
                 ) {
                     // Dialog 为独立窗口，无法采样主窗口背景 —— 静态光泽玻璃降级
                     com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-                        enabled = LocalLiquidGlass.current && isAndroid12Plus,
+                        enabled = LocalLiquidGlass.current && glassSupported,
                         cornerRadius = 20.dp,
                         staticGlass = true,
                         overlayDark = true,
@@ -1275,7 +1037,7 @@ fun PortraitPanelDialog(
                     // 底部弹出的 sheet（iOS detents 风格）：从底部滑入，占屏最多 76%，
                     // 全圆角悬浮卡片 —— 静态磨砂+光斑+描边，底层界面透出朦胧可见
                     val liquidGlass = LocalLiquidGlass.current
-                    val useGlass = liquidGlass && isAndroid12Plus
+                    val useGlass = liquidGlass && glassSupported
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1292,8 +1054,10 @@ fun PortraitPanelDialog(
                             fallbackColor = MaterialTheme.colorScheme.background,
                             modifier = Modifier
                                 .fillMaxSize()
+                                // 只垫一层低不透明度的底：抬住文字对比度，
+                                // 又不至于像原来 0.82 那样把玻璃层（染色/光泽/镜面描边）整块盖实
                                 .background(
-                                    if (useGlass) MaterialTheme.colorScheme.background.copy(alpha = 0.82f)
+                                    if (useGlass) MaterialTheme.colorScheme.background.copy(alpha = 0.45f)
                                     else MaterialTheme.colorScheme.background
                                 )
                         ) {
@@ -1315,17 +1079,8 @@ fun PortraitPanelDialog(
                             }
                         }
                     }
-                    // 顶部 grabber：sheet 拖拽指示条
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 6.dp)
-                            .size(width = 36.dp, height = 4.dp)
-                            .background(
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                                RoundedCornerShape(2.dp)
-                            )
-                    )
+                    // 顶部 grabber 已去掉：这条指示条既不能拖也不能下滑关闭，
+                    // 留着只会让人以为可以下拉。关闭统一走顶部关闭按钮 / BACK / 点空白处。
                 }
             }
         }

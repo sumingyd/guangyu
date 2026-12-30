@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -521,6 +523,45 @@ internal fun AptvMiniSwitch(
 }
 
 /**
+ * 设置项的说明入口：行尾一个小信息图标，点一下、长按或遥控器按 OK 都弹出全文。
+ * 播放设置面板把原先常驻在每行之下的解释句收进这里，默认视图只留标签。
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun SettingsHintIcon(title: String, hint: String) {
+    var open by remember { mutableStateOf(false) }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            confirmButton = {
+                TextButton(onClick = { open = false }) { Text("知道了", fontSize = 14.sp) }
+            },
+            title = { Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium) },
+            text = { Text(hint, fontSize = 13.sp, lineHeight = 19.sp) }
+        )
+    }
+    Box(
+        modifier = Modifier
+            .size(20.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .tvFocusBorder(cornerRadius = 6)
+            .combinedClickable(
+                onClickLabel = "查看说明",
+                onClick = { open = true },
+                onLongClick = { open = true }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            Icons.Default.Info,
+            contentDescription = "说明",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+            modifier = Modifier.size(14.dp)
+        )
+    }
+}
+
+/**
  * 双模式选择组：APTV 模式下渲染为 iOS 风格选择行（标题+当前值+管头，点击弹底部列表），
  * 非 APTV 模式下保持 FilterChip 平铺不变。
  *
@@ -529,6 +570,7 @@ internal fun AptvMiniSwitch(
  * @param selectedKey 当前选中的 key
  * @param onSelect 选中回调
  * @param disabled 是否禁用
+ * @param hint 可选的说明全文：非空时行尾显示信息图标，点开才看到，不再常驻一行解释
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -537,7 +579,8 @@ internal fun SelectionGroup(
     options: List<Pair<String, String>>,
     selectedKey: String,
     onSelect: (String) -> Unit,
-    disabled: Boolean = false
+    disabled: Boolean = false,
+    hint: String? = null
 ) {
     if (LocalAptvStyle.current) {
         var showSheet by remember { mutableStateOf(false) }
@@ -556,13 +599,23 @@ internal fun SelectionGroup(
                 text = title,
                 color = if (disabled) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f) else MaterialTheme.colorScheme.onSurface,
                 fontSize = 15.sp,
+                // 标题优先占位且不折行：右值太长时宁可把右值省略，也不把标题挤成两行
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             Text(
                 text = selectedLabel,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 14.sp
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 190.dp)
             )
+            if (hint != null) {
+                Spacer(modifier = Modifier.width(4.dp))
+                SettingsHintIcon(title = title, hint = hint)
+            }
             Spacer(modifier = Modifier.width(6.dp))
             Icon(
                 Icons.Default.ChevronRight,
@@ -659,6 +712,32 @@ internal fun SelectionGroup(
 }
 
 /**
+ * 紧凑开关：去掉 Material3 默认 48dp 最小触控尺寸，避免把整行撑高，
+ * 让开关行与普通设置行（标题 + 右值）行高一致。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun CompactSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    colors: androidx.compose.material3.SwitchColors = androidx.compose.material3.SwitchDefaults.colors()
+) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
+    ) {
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            modifier = modifier,
+            colors = colors
+        )
+    }
+}
+
+/**
  * 双模式开关行：APTV 模式下渲染为 iOS 风格开关行（标题左+Switch右），
  * 非 APTV 模式下保持传入的 content 不变。
  */
@@ -667,22 +746,31 @@ internal fun SwitchRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    disabled: Boolean = false
+    disabled: Boolean = false,
+    hint: String? = null
 ) {
     if (LocalAptvStyle.current) {
+        // 行高与 SelectionGroup 普通行对齐（开关 32dp + 上下 6dp = 44dp），不再被 48dp 触控尺寸撑高
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 10.dp),
+                .heightIn(min = 44.dp)
+                .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = title,
                 color = if (disabled) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f) else MaterialTheme.colorScheme.onSurface,
                 fontSize = 15.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            androidx.compose.material3.Switch(
+            if (hint != null) {
+                SettingsHintIcon(title = title, hint = hint)
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            CompactSwitch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
                 enabled = !disabled,
@@ -700,6 +788,10 @@ internal fun SwitchRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            if (hint != null) {
+                SettingsHintIcon(title = title, hint = hint)
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             androidx.compose.material3.Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
@@ -718,31 +810,22 @@ internal fun AptvPanelHeader(
     modifier: Modifier = Modifier,
     actions: @Composable () -> Unit = {}
 ) {
-    Row(
+    // 标题行单独一行：关闭按钮与标题同一水平线（此前和「标题+副标题」整块居中对齐，
+    // 按钮会悬在标题与副标题之间），副标题放到标题行下面独占一行
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = title,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1
+                maxLines = 1,
+                modifier = Modifier.weight(1f)
             )
-            if (subtitle.isNotEmpty()) {
-                Text(
-                    text = subtitle,
-                    color = tvPalette.accentText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
             actions()
             Icon(
                 Icons.Default.Close,
@@ -751,6 +834,14 @@ internal fun AptvPanelHeader(
                 modifier = Modifier
                     .size(24.dp)
                     .clickable(onClick = onClose)
+            )
+        }
+        if (subtitle.isNotEmpty()) {
+            Text(
+                text = subtitle,
+                color = tvPalette.accentText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
             )
         }
     }

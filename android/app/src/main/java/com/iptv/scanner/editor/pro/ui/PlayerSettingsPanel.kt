@@ -33,7 +33,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -193,9 +192,11 @@ private fun PlayerSettingsCoreSection(viewModel: AppViewModel) {
         }
     }
 
-    SectionTitle("播放器内核")
-    Spacer(modifier = Modifier.height(4.dp))
-    SectionDesc("切换播放器内核。MPV 功能最完整，ExoPlayer 兼容性好。两者都支持硬解/软解切换")
+    SectionTitle(
+        "播放器内核",
+        hint = "MPV 功能最完整（EQ、AB 循环、逐帧、截图、HDR）；ExoPlayer 对 HLS/DASH/RTSP 兼容性更好。" +
+            "两者都能切硬解与软解。"
+    )
     Spacer(modifier = Modifier.height(8.dp))
     FlowRow(
         modifier = Modifier
@@ -227,22 +228,16 @@ private fun PlayerSettingsCoreSection(viewModel: AppViewModel) {
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.50f))
         )
     }
-    Spacer(modifier = Modifier.height(6.dp))
-    Text(
-        text = currentPlayerType.description,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 12.sp,
-        modifier = Modifier.padding(horizontal = 4.dp)
-    )
     Spacer(modifier = Modifier.height(20.dp))
 
 
     // ExoPlayer 视频渲染视图切换（SurfaceView 兼容性更好；TextureView 部分设备 GPU 渲染异常）
     if (currentPlayerType == PlayerType.EXO) {
         val exoSurfaceView by viewModel.exoSurfaceView.collectAsState()
-        SectionTitle("视频渲染（ExoPlayer）")
-        Spacer(modifier = Modifier.height(4.dp))
-        SectionDesc("画面黑屏或停在第一帧时切换渲染视图。SurfaceView 兼容性最好")
+        SectionTitle(
+            "视频渲染（ExoPlayer）",
+            hint = "画面黑屏或停在第一帧时换一个视图试试。SurfaceView 兼容性最好，TextureView 在部分设备上 GPU 渲染异常。"
+        )
         Spacer(modifier = Modifier.height(8.dp))
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -266,9 +261,14 @@ private fun PlayerSettingsCoreSection(viewModel: AppViewModel) {
     }
 
     if (currentPlayerType == PlayerType.MPV) {
-        SectionTitle("视频输出（VO）")
-        Spacer(modifier = Modifier.height(4.dp))
-        SectionDesc("决定画面如何渲染到屏幕。电视/盒子默认用 MediaCodec 直写 Surface，手机默认走 GPU；黑屏有声音时可切换另一种（重启播放器后生效）")
+        SectionTitle(
+            "视频输出（VO）",
+            hint = "GPU：经典 EGL 后端，兼容大多数 GPU，个别机型（如 Mali-G76）可能黑屏。\n" +
+                "GPU-Next：新一代 EGL 后端，GPU 黑屏时可优先试它。\n" +
+                "MediaCodec：直写 Surface（零拷贝），电视/盒子默认；重启播放器后生效，字幕、截图与视频滤镜不可用。\n\n" +
+                voActualText(actualVo, currentVo, voAutoFallback) +
+                (renderPathText(actualVo, renderPathReason)?.let { "\n$it" } ?: "")
+        )
         Spacer(modifier = Modifier.height(8.dp))
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -279,36 +279,16 @@ private fun PlayerSettingsCoreSection(viewModel: AppViewModel) {
             FilterChip(selected = currentVo == "gpu-next", onClick = { viewModel.setPlayerVo("gpu-next") }, label = { Text("GPU-Next（EGL）") }, modifier = Modifier.tvFocusBorder())
             FilterChip(selected = currentVo == "mediacodec_embed", onClick = { viewModel.setPlayerVo("mediacodec_embed") }, label = { Text("MediaCodec（实验）") }, modifier = Modifier.rowEndFocus().tvFocusBorder())
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        val voDesc = when (currentVo) {
-            "gpu" -> "GPU 渲染：经典 EGL 后端，支持 HDR/OSD/shader，兼容大多数 GPU。部分 GPU（如 Mali-G76）可能黑屏"
-            "gpu-next" -> "GPU-Next 渲染：新一代 EGL 后端（render API），渲染路径与 GPU 不同。支持 HDR/OSD/shader，GPU 黑屏时可尝试此选项"
-            "mediacodec_embed" -> "电视/盒子的默认路径：MediaCodec 直接写 Surface（零拷贝，不占 GPU 滤镜），重启播放器后生效。硬解初始化失败时会自动回退 GPU + 软解。App 侧弹窗与 OSD 正常；mpv 画面层不可用：字幕不显示、截图失败、翻转/裁剪等视频滤镜无效。"
-            else -> "未知 vo: $currentVo"
-        }
-        Text(text = voDesc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = voActualText(actualVo, currentVo, voAutoFallback),
-            color = if (voAutoFallback) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
-        renderPathText(actualVo, renderPathReason)?.let { pathText ->
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = pathText,
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
-        }
         Spacer(modifier = Modifier.height(20.dp))
 
-        SectionTitle("硬件解码（HWDEC）")
-        Spacer(modifier = Modifier.height(4.dp))
-        SectionDesc("决定视频解码方式。必须与 vo 匹配")
+        SectionTitle(
+            "硬件解码（HWDEC）",
+            hint = "必须与视频输出匹配。mediacodec：硬解，配合直写 Surface 时零拷贝。\n" +
+                "auto：优先直出（零拷贝），4K HDR 更流畅。\n" +
+                "auto-copy：解码后拷回内存再上传 GPU，兼容性更好，翻转/裁剪等滤镜可用。\n" +
+                "no：纯软件解码，兼容性最好但更耗电。\n\n" +
+                hwdecActualText(actualHwdec, hwdecBlacklisted)
+        )
         Spacer(modifier = Modifier.height(8.dp))
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -343,30 +323,15 @@ private fun PlayerSettingsCoreSection(viewModel: AppViewModel) {
                 modifier = Modifier.rowOnlyFocus().tvFocusBorder()
             )
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        val hwdecDesc = when (currentHwdec) {
-            "auto-copy" -> "自动选择硬件解码器，解码后拷贝到 CPU 内存再上传 GPU。兼容性好，支持视频滤镜（翻转/裁剪/360°）。4K HDR 可能卡顿"
-            "auto" -> "自动选择最佳硬解，优先直接输出（零拷贝）。4K HDR 流畅，但视频翻转/裁剪/360° 滤镜可能不可用"
-            "mediacodec" -> "MediaCodec 硬件解码：与 vo=mediacodec_embed 配合时解码器直接写 Surface（电视/盒子默认路径）；vo=gpu/gpu-next 时经 AImageReader 直通（手机默认路径）"
-            "no" -> "纯软件解码。兼容性最好但耗电，CPU 解码可能慢"
-            else -> "未知 hwdec: $currentHwdec"
-        }
-        Text(text = hwdecDesc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = hwdecActualText(actualHwdec, hwdecBlacklisted),
-            color = if (actualHwdec == "no" && currentHwdec != "no") MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
         Spacer(modifier = Modifier.height(20.dp))
     }
 
     if (currentPlayerType == PlayerType.EXO) {
-        SectionTitle("解码模式")
-        Spacer(modifier = Modifier.height(4.dp))
-        SectionDesc("硬解使用 GPU MediaCodec 加速，软解使用 CPU 软件编解码器。软解兼容性更好但更耗电")
+        SectionTitle(
+            "解码模式",
+            hint = "硬解用 MediaCodec 加速，功耗低、速度快，部分 4K/HDR 流可能不兼容；" +
+                "软解兼容性更好、不依赖 GPU，但 CPU 负载高、可能发热。花屏或卡顿时可试软解。"
+        )
         Spacer(modifier = Modifier.height(8.dp))
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -376,11 +341,6 @@ private fun PlayerSettingsCoreSection(viewModel: AppViewModel) {
             FilterChip(selected = hardwareDecode, onClick = { viewModel.setHardwareDecode(true) }, label = { Text("硬件解码（推荐）") }, modifier = Modifier.rowStartFocus().tvFocusBorder())
             FilterChip(selected = !hardwareDecode, onClick = { viewModel.setHardwareDecode(false) }, label = { Text("软件解码") }, modifier = Modifier.rowEndFocus().tvFocusBorder())
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = if (hardwareDecode) "硬件解码：使用 Android MediaCodec 硬件加速解码。功耗低、速度快，但部分 4K/HDR 流可能不兼容。遇到花屏/卡顿时可尝试软解" else "软件解码：使用 Android 系统自带的软件编解码器（如 OMX.google.*）。兼容性更好，不依赖 GPU，但 CPU 负载高、可能发热。适合硬解不兼容的流",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp)
-        )
         Spacer(modifier = Modifier.height(20.dp))
     }
 }
@@ -436,14 +396,23 @@ private fun PlayerSettingsPlaybackSection(viewModel: AppViewModel) {
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth().tvFocusBorder().focusable().padding(vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().tvFocusBorder().focusable(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(text = "画面锁定（换源不黑屏）", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text(text = "切换频道时保持上一帧画面，避免黑屏闪烁", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                    Text(
+                        text = "画面锁定（换源不黑屏）",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
-                Switch(checked = screenLocked, onCheckedChange = { viewModel.setScreenLock(it) })
+                SettingsHintIcon(
+                    title = "画面锁定",
+                    hint = "开启后切换频道时保留上一帧画面，减少换源时的黑屏闪烁。"
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                CompactSwitch(checked = screenLocked, onCheckedChange = { viewModel.setScreenLock(it) })
             }
 
         }
@@ -459,16 +428,20 @@ private fun PlayerSettingsPlaybackSection(viewModel: AppViewModel) {
             modifier = Modifier.fillMaxWidth().tvFocusBorder().focusable().padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = "频道记忆", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "开启后，每个频道会自动记忆各自的输出/解码/HDR 设置。切换频道时自动应用，无需手动保存。在主菜单「清除频道专属设置」可重置当前频道。",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 15.sp
-                )
-            }
+            Text(
+                text = "频道记忆",
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+            SettingsHintIcon(
+                title = "频道记忆",
+                hint = "开启后每个频道自动记住各自的输出、解码与 HDR 设置，换台时自动应用；" +
+                    "在主菜单「清除频道专属设置」可重置当前频道。"
+            )
             Spacer(modifier = Modifier.width(8.dp))
-            Switch(checked = perChannelEnabled, onCheckedChange = { viewModel.setPerChannelSettingsEnabled(it) })
+            CompactSwitch(checked = perChannelEnabled, onCheckedChange = { viewModel.setPerChannelSettingsEnabled(it) })
         }
     }
     Spacer(modifier = Modifier.height(20.dp))
@@ -483,9 +456,11 @@ private fun PlayerSettingsPictureSection(viewModel: AppViewModel) {
     val colorCompatMode by viewModel.colorCompatMode.collectAsState()
     val hlgInferMode by viewModel.hlgInferMode.collectAsState()
 
-    SectionTitle("反交错（Deinterlace）")
-    Spacer(modifier = Modifier.height(4.dp))
-    SectionDesc("消除隔行扫描视频（如 1080i TV 流）的横线梳齿。自动模式由 mpv 检测隔行内容")
+    SectionTitle(
+        "反交错",
+        hint = "1080i 这类隔行片源出现横向梳齿时选「自动」，mpv 检测到隔行帧才插入滤镜；" +
+            "与硬解 auto（直出）不兼容，需配合 auto-copy 或软解。逐行片源不需要开。"
+    )
     Spacer(modifier = Modifier.height(8.dp))
     val surfaceDirect = actualVo == "mediacodec_embed"
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -501,24 +476,19 @@ private fun PlayerSettingsPictureSection(viewModel: AppViewModel) {
     if (surfaceDirect) {
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "当前为直写 Surface 播放，反交错不可用；下次换台会自动切到 GPU 路径并恢复",
+            text = "直写 Surface 播放时反交错不可用，换台后自动恢复",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 12.sp,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
     }
-    Spacer(modifier = Modifier.height(6.dp))
-    val deinterlaceDesc = when (currentDeinterlace) {
-        "no" -> "关闭反交错：逐行视频不受影响，隔行视频可能出现梳齿。适合所有逐行视频源（大部分网络流均为逐行）"
-        "auto" -> "自动反交错：mpv 检测到隔行帧后才插入反交错滤镜。逐行视频不受影响，隔行视频（1080i TV）消除梳齿。与 hwdec=auto（直接输出）模式可能不兼容，需用 auto-copy 或 no"
-        else -> "未知设置: $currentDeinterlace"
-    }
-    Text(text = deinterlaceDesc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
     Spacer(modifier = Modifier.height(20.dp))
 
-    SectionTitle("HDR 输出模式")
-    Spacer(modifier = Modifier.height(4.dp))
-    SectionDesc("HDR 视频的色彩处理方式。仅对 HDR 视频生效，非 HDR 视频不受影响")
+    SectionTitle(
+        "HDR 输出模式",
+        hint = "只对 HDR 片源生效。直通：按片源元数据输出，需要电视开启 HDR，杜比视界按 HDR10 基础层处理。" +
+            "色调映射：把 HDR 高光压到 SDR 范围。强制 SDR：按 bt.709 输出，不压缩高光，高亮区域可能过曝。"
+    )
     Spacer(modifier = Modifier.height(8.dp))
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -529,29 +499,23 @@ private fun PlayerSettingsPictureSection(viewModel: AppViewModel) {
         FilterChip(selected = hdrMode == HdrMode.TONEMAP, onClick = { viewModel.setHdrMode(HdrMode.TONEMAP) }, label = { Text("色调映射") }, modifier = Modifier.tvFocusBorder())
         FilterChip(selected = hdrMode == HdrMode.PASSTHROUGH, onClick = { viewModel.setHdrMode(HdrMode.PASSTHROUGH) }, label = { Text("直通") }, modifier = Modifier.rowEndFocus().tvFocusBorder())
     }
-    Spacer(modifier = Modifier.height(6.dp))
-    val hdrDesc = when (hdrMode) {
-        HdrMode.DISABLE -> "强制 SDR：关闭 HDR 直通，按 bt.709/bt.1886 输出。不压缩高光，高亮区域可能过曝"
-        HdrMode.TONEMAP -> "色调映射到 SDR：关闭 HDR 直通，把 HDR 高光压缩到 SDR 范围，目标是 bt.709"
-        HdrMode.PASSTHROUGH -> "直通：按片源元数据输出 HDR，需要电视开启 HDR；杜比视界按 HDR10 基础层处理"
-    }
-    Text(text = hdrDesc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
     Spacer(modifier = Modifier.height(20.dp))
 
-    SectionTitle("色彩兼容模式")
-    Spacer(modifier = Modifier.height(4.dp))
-    SectionDesc("个别设备出现 HDR 过曝/发灰/偏色时开启。默认关闭，不改变现有正常画面；仅对 gpu / gpu-next 生效")
+    SectionTitle(
+        "色彩兼容模式",
+        hint = "只在个别设备 HDR 过曝、发灰或偏色时开启，会固定按 bt.709 输出，正常画面下不需要开。" +
+            "仅对 GPU / GPU-Next 生效。"
+    )
     Spacer(modifier = Modifier.height(8.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Switch(
+        CompactSwitch(
             checked = colorCompatMode,
             onCheckedChange = { viewModel.setColorCompatMode(it) },
             modifier = Modifier.rowOnlyFocus().tvFocusBorder()
         )
         Spacer(modifier = Modifier.width(12.dp))
         Text(
-            text = if (colorCompatMode) "已开启（clip 映射 + bt.709 + 关闭 HDR hint）"
-            else "已关闭（按 HDR 模式自动选择）",
+            text = if (colorCompatMode) "已开启" else "已关闭",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 12.sp
         )
@@ -559,12 +523,13 @@ private fun PlayerSettingsPictureSection(viewModel: AppViewModel) {
     Spacer(modifier = Modifier.height(20.dp))
 
     // HLG 自动推断（默认自动）：只在“传递函数缺失 + BT.2020 原色/矩阵 + 位深足够”时生效
-    SectionTitle("HLG 推断")
-    Spacer(modifier = Modifier.height(4.dp))
-    SectionDesc("部分 IPTV 4K 组播流没有声明传递函数，会被当成 SDR 解码导致整片发白。" +
-        "默认仅在“传递函数缺失 + BT.2020 原色 + BT.2020 NCL 矩阵 + 位深大于 8”同时成立时按 HLG 处理，" +
-        "并标注“HLG（IPTV 推断）”。“8 位近似”也接受运营商转成 NV12/YUV420P 的流（只是近似、暗部可能轻微色带）；" +
-        "“不推断”只用于排障")
+    SectionTitle(
+        "HLG 推断",
+        hint = "部分 IPTV 4K 组播流没声明传递函数，会被当成 SDR 解码，整片发白。" +
+            "默认只在传递函数缺失、BT.2020 原色与矩阵、位深大于 8 位同时成立时按 HLG 处理，并标注「HLG（IPTV 推断）」。" +
+            "「8 位近似」也接受运营商转成 NV12/YUV420P 的流，只是近似、暗部可能轻微色带；" +
+            "「不推断」只用于排障。"
+    )
     Spacer(modifier = Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(
@@ -593,17 +558,16 @@ private fun PlayerSettingsPictureSection(viewModel: AppViewModel) {
 @Composable
 private fun PlayerSettingsNetworkSection(viewModel: AppViewModel) {
     val currentRtspTransport by viewModel.currentRtspTransport.collectAsState()
-    val logLevel by viewModel.logLevel.collectAsState()
     val colorCompatMode by viewModel.colorCompatMode.collectAsState()
     val actualVo by viewModel.actualVo.collectAsState()
     val packetLossSkipNonkey by viewModel.packetLossSkipNonkey.collectAsState()
 
     // 坏包后只解关键帧（默认关闭）：切换会重建解码器，误触发本身就是卡顿
-    SectionTitle("网络容错")
-    Spacer(modifier = Modifier.height(4.dp))
-    SectionDesc("开启后只有视频解码出现宏块级真失败时才临时只解关键帧等恢复，" +
-        "5 秒等不到干净关键帧会自动继续解码，避免永久黑屏。" +
-        "该选项会让 mpv 重建解码器，可能带来一次短暂卡顿，故默认关闭")
+    SectionTitle(
+        "网络容错",
+        hint = "只在视频解码出现宏块级失败时，临时只解关键帧等画面恢复，5 秒等不到干净关键帧会继续常规解码，避免永久黑屏。" +
+            "开启后 mpv 会重建解码器，可能卡一下，故默认关闭。"
+    )
     Spacer(modifier = Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(
@@ -621,9 +585,11 @@ private fun PlayerSettingsNetworkSection(viewModel: AppViewModel) {
     }
     Spacer(modifier = Modifier.height(20.dp))
 
-    SectionTitle("RTSP 传输协议")
-    Spacer(modifier = Modifier.height(4.dp))
-    SectionDesc("RTSP 流的传输方式。自动会先按 TCP 起播，取不到画面时自动换 UDP 再试一次")
+    SectionTitle(
+        "RTSP 传输协议",
+        hint = "自动：先按 TCP 起播，取不到画面时自动换 UDP 再试一次。" +
+            "TCP 更稳定、防火墙穿透好，延迟略高；UDP 延迟更低，网络差时容易丢包花屏。"
+    )
     Spacer(modifier = Modifier.height(8.dp))
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -634,39 +600,6 @@ private fun PlayerSettingsNetworkSection(viewModel: AppViewModel) {
         FilterChip(selected = currentRtspTransport == "tcp", onClick = { viewModel.setRtspTransport("tcp") }, label = { Text("TCP") }, modifier = Modifier.tvFocusBorder())
         FilterChip(selected = currentRtspTransport == "udp", onClick = { viewModel.setRtspTransport("udp") }, label = { Text("UDP（低延迟）") }, modifier = Modifier.rowEndFocus().tvFocusBorder())
     }
-    Spacer(modifier = Modifier.height(6.dp))
-    val rtspDesc = when (currentRtspTransport) {
-        "auto" -> "自动传输：先按 TCP 起播（穿透性好），取不到画面时自动换 UDP 再试一次，失败也不会把硬解组合拉黑。记住同一台服务器可用的方式用于下一个频道"
-        "tcp" -> "TCP 传输：RTSP over TCP，数据通过 TCP 通道传输。更稳定，防火墙穿透好，适合网络不稳定的环境。延迟略高"
-        "udp" -> "UDP 传输：RTSP over UDP，数据通过 UDP 通道传输。延迟更低，但网络不稳定时可能丢包导致花屏。需要良好的网络环境"
-        else -> "未知传输协议: $currentRtspTransport"
-    }
-    Text(text = rtspDesc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
-    Spacer(modifier = Modifier.height(20.dp))
-
-    SectionTitle("日志等级")
-    Spacer(modifier = Modifier.height(4.dp))
-    SectionDesc("只过滤应用内日志查看的显示等级（同步影响 logcat）。app.log 始终记录全部等级，立即生效")
-    Spacer(modifier = Modifier.height(8.dp))
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        FilterChip(selected = logLevel == "error", onClick = { viewModel.setLogLevel("error") }, label = { Text("错误") }, modifier = Modifier.rowStartFocus().tvFocusBorder())
-        FilterChip(selected = logLevel == "warn", onClick = { viewModel.setLogLevel("warn") }, label = { Text("警告") }, modifier = Modifier.tvFocusBorder())
-        FilterChip(selected = logLevel == "info", onClick = { viewModel.setLogLevel("info") }, label = { Text("信息") }, modifier = Modifier.tvFocusBorder())
-        FilterChip(selected = logLevel == "debug", onClick = { viewModel.setLogLevel("debug") }, label = { Text("调试") }, modifier = Modifier.rowEndFocus().tvFocusBorder())
-    }
-    Spacer(modifier = Modifier.height(6.dp))
-    val logLevelDesc = when (logLevel) {
-        "error" -> "仅输出错误信息。适合正式使用，日志量最小"
-        "warn" -> "输出警告和错误。适合日常使用"
-        "info" -> "输出信息、警告和错误（默认）。适合一般调试"
-        "debug" -> "输出全部日志（含 trace）。适合深度调试，日志量很大"
-        else -> "未知等级: $logLevel"
-    }
-    Text(text = logLevelDesc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
     Spacer(modifier = Modifier.height(20.dp))
 
     // 颜色管线诊断：用户反馈过曝/发灰时直接看这行对号（不依赖信息弹窗里新增字段）
@@ -710,7 +643,6 @@ private fun PlayerSettingsNetworkSection(viewModel: AppViewModel) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlayerSettingsOtherSection(viewModel: AppViewModel) {
-    val visualizerStyle by viewModel.visualizerStyle.collectAsState()
     val epgTz by viewModel.epgTimezoneOffset.collectAsState()
     val epgCache by viewModel.epgCacheSchedule.collectAsState()
     val groupMd by viewModel.groupMode.collectAsState()
@@ -743,38 +675,6 @@ private fun PlayerSettingsOtherSection(viewModel: AppViewModel) {
     }
     Spacer(modifier = Modifier.height(20.dp))
 
-    SectionTitle("可视化风格")
-    Spacer(modifier = Modifier.height(4.dp))
-    SectionDesc("音乐播放页的全屏背景可视化。切换后立即生效并保存，竖屏、横屏、TV 全屏与分屏共用")
-    Spacer(modifier = Modifier.height(8.dp))
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        MusicVisualizerStyle.entries.forEachIndexed { index, style ->
-            val focusModifier = when (index) {
-                0 -> Modifier.rowStartFocus()
-                MusicVisualizerStyle.entries.lastIndex -> Modifier.rowEndFocus()
-                else -> Modifier
-            }
-            FilterChip(
-                selected = visualizerStyle == style.ordinal,
-                onClick = { viewModel.setVisualizerStyle(style.ordinal) },
-                label = { Text(style.label) },
-                modifier = focusModifier.tvFocusBorder()
-            )
-        }
-    }
-    Spacer(modifier = Modifier.height(6.dp))
-    Text(
-        text = "当前：${MusicVisualizerStyle.of(visualizerStyle).label}。TV / 低端设备会自动降采样并限制到 24fps",
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 12.sp,
-        modifier = Modifier.padding(horizontal = 4.dp)
-    )
-    Spacer(modifier = Modifier.height(20.dp))
-
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
         shape = RoundedCornerShape(8.dp),
@@ -784,30 +684,33 @@ private fun PlayerSettingsOtherSection(viewModel: AppViewModel) {
             Text(text = "使用说明", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "1. MPV 功能最完整（EQ/AB循环/逐帧/截图/HDR）\n2. 黑屏有声音时切换 vo 到 mediacodec_embed\n3. 切换 vo 后会自动重新加载当前频道\n4. 点击右上角重置按钮可恢复默认值",
+                text = "1. 黑屏有声音时把「视频输出」切到 MediaCodec\n" +
+                    "2. 切换视频输出后会自动重新加载当前频道\n" +
+                    "3. 点右上角重置可恢复默认值",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 18.sp
             )
         }
     }
 }
 
+/**
+ * 段内小标题。说明只在确实需要时给 [hint]：行尾一个信息图标，点开/长按才显示全文，
+ * 不再常驻一行解释句，默认视图只留能看懂的短标签。
+ */
 @Composable
-private fun SectionTitle(text: String) {
-    Text(
-        text = text,
-        color = MaterialTheme.colorScheme.primary,
-        fontSize = 14.sp,
-        fontWeight = FontWeight.SemiBold
-    )
-}
-
-@Composable
-private fun SectionDesc(text: String) {
-    Text(
-        text = text,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 12.sp
-    )
+private fun SectionTitle(text: String, hint: String? = null) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = text,
+            color = MaterialTheme.colorScheme.primary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        if (hint != null) {
+            Spacer(modifier = Modifier.width(6.dp))
+            SettingsHintIcon(title = text, hint = hint)
+        }
+    }
 }
 // -----------------------------------------------------------------
 // 分段折叠：条目按用途归入少数几段，段标题行即折叠开关
@@ -953,7 +856,6 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel, collapseState: Play
     val hwdecBlacklisted by viewModel.hwdecBlacklisted.collectAsState()
     val currentRtspTransport by viewModel.currentRtspTransport.collectAsState()
     val currentDeinterlace by viewModel.currentDeinterlace.collectAsState()
-    val logLevel by viewModel.logLevel.collectAsState()
     val hdrMode by viewModel.hdrMode.collectAsState()
     val hardwareDecode by viewModel.hardwareDecode.collectAsState()
     val timeoutSwitch by viewModel.timeoutSwitchSource.collectAsState()
@@ -963,6 +865,7 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel, collapseState: Play
     val screenLocked by viewModel.screenLock.collectAsState()
     val actualVo by viewModel.actualVo.collectAsState()
     val renderPathReason by viewModel.renderPathReason.collectAsState()
+    val voAutoFallback by viewModel.voAutoFallback.collectAsState()
     val autoFrameRateLive by viewModel.autoFrameRateLive.collectAsState()
     val autoFrameRateVod by viewModel.autoFrameRateVod.collectAsState()
 
@@ -971,7 +874,6 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel, collapseState: Play
     val epgCache by viewModel.epgCacheSchedule.collectAsState()
     val groupMd by viewModel.groupMode.collectAsState()
     val perChannelEnabled by viewModel.perChannelSettingsEnabled.collectAsState()
-    val visualizerStyle by viewModel.visualizerStyle.collectAsState()
 
     // 全屏覆盖页（竖屏弹窗）：Dialog 独立窗口无法采样主窗口背景 —— 静态光泽玻璃，可模糊透出下层界面观感。
     // 分屏详情宿主内（LocalSplitDetailEmbedded）：不包整块玻璃底座，让 SettingsGroup 分组卡片一块一块呈现
@@ -992,61 +894,40 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel, collapseState: Play
             )
 
             AptvCollapsibleSection(PlayerSettingsSection.CORE, collapseState) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                SelectionGroup(
+                    title = "内核",
+                    options = listOf("MPV" to "MPV（推荐）", "EXO" to "ExoPlayer"),
+                    selectedKey = currentPlayerType.name,
+                    onSelect = { key ->
+                        if (key == "MPV") viewModel.switchPlayerType(PlayerType.MPV)
+                        else viewModel.switchPlayerType(PlayerType.EXO)
+                    },
+                    hint = "MPV 功能最完整（EQ、AB 循环、逐帧、截图、HDR）；ExoPlayer 对 HLS/DASH/RTSP 兼容性更好。" +
+                        "两者都能切硬解与软解。"
+                )
+
+                if (currentPlayerType == PlayerType.EXO) {
+                    AptvRowDivider()
                     SelectionGroup(
-                        title = "内核",
-                        options = listOf("MPV" to "MPV（推荐）", "EXO" to "ExoPlayer"),
-                        selectedKey = currentPlayerType.name,
-                        onSelect = { key ->
-                            if (key == "MPV") viewModel.switchPlayerType(PlayerType.MPV)
-                            else viewModel.switchPlayerType(PlayerType.EXO)
-                        }
-                    )
-                    AptvRowDivider()
-                    Text(
-                        text = currentPlayerType.description,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(vertical = 8.dp)
+                        title = "渲染视图",
+                        options = listOf("true" to "SurfaceView（推荐）", "false" to "TextureView"),
+                        selectedKey = exoSurfaceView.toString(),
+                        onSelect = { viewModel.setExoSurfaceView(it.toBoolean()) },
+                        hint = "画面黑屏或停在第一帧时换一个视图试试。SurfaceView 兼容性最好，" +
+                            "TextureView 在部分设备上 GPU 渲染异常。"
                     )
                 }
 
                 if (currentPlayerType == PlayerType.EXO) {
                     AptvRowDivider()
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        SelectionGroup(
-                            title = "渲染视图",
-                            options = listOf("true" to "SurfaceView（推荐）", "false" to "TextureView"),
-                            selectedKey = exoSurfaceView.toString(),
-                            onSelect = { viewModel.setExoSurfaceView(it.toBoolean()) }
-                        )
-                        AptvRowDivider()
-                        Text(
-                            text = "画面黑屏或停在第一帧时切换渲染视图。SurfaceView 兼容性最好",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
-                    }
-                }
-
-                if (currentPlayerType == PlayerType.EXO) {
-                    AptvRowDivider()
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        SelectionGroup(
-                            title = "模式",
-                            options = listOf("true" to "硬件解码（推荐）", "false" to "软件解码"),
-                            selectedKey = hardwareDecode.toString(),
-                            onSelect = { viewModel.setHardwareDecode(it.toBoolean()) }
-                        )
-                        AptvRowDivider()
-                        Text(
-                            text = if (hardwareDecode) "硬件解码：使用 Android MediaCodec 硬件加速解码。功耗低、速度快，但部分 4K/HDR 流可能不兼容。遇到花屏/卡顿时可尝试软解" else "软件解码：使用 Android 系统自带的软件编解码器（如 OMX.google.*）。兼容性更好，不依赖 GPU，但 CPU 负载高、可能发热。适合硬解不兼容的流",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
-                    }
+                    SelectionGroup(
+                        title = "模式",
+                        options = listOf("true" to "硬件解码（推荐）", "false" to "软件解码"),
+                        selectedKey = hardwareDecode.toString(),
+                        onSelect = { viewModel.setHardwareDecode(it.toBoolean()) },
+                        hint = "硬解用 MediaCodec 加速，功耗低、速度快，部分 4K/HDR 流可能不兼容；" +
+                            "软解兼容性更好、不依赖 GPU，但 CPU 负载高、可能发热。花屏或卡顿时可试软解。"
+                    )
                 }
 
                 if (currentPlayerType == PlayerType.MPV) {
@@ -1060,29 +941,14 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel, collapseState: Play
                                 "mediacodec_embed" to "MediaCodec（实验）"
                             ),
                             selectedKey = currentVo,
-                            onSelect = { viewModel.setPlayerVo(it) }
+                            onSelect = { viewModel.setPlayerVo(it) },
+                            hint = "GPU：经典 EGL 后端，兼容大多数 GPU，个别机型（如 Mali-G76）可能黑屏。\n" +
+                                "GPU-Next：新一代 EGL 后端，GPU 黑屏时可优先试它。\n" +
+                                "MediaCodec：直写 Surface（零拷贝），电视/盒子默认；重启播放器后生效，" +
+                                "字幕、截图与视频滤镜不可用。\n\n" +
+                                voActualText(actualVo, currentVo, voAutoFallback) +
+                                (renderPathText(actualVo, renderPathReason)?.let { "\n$it" } ?: "")
                         )
-                        AptvRowDivider()
-                        val voDesc = when (currentVo) {
-                            "gpu" -> "GPU 渲染：经典 EGL 后端，支持 HDR/OSD/shader，兼容大多数 GPU。部分 GPU（如 Mali-G76）可能黑屏"
-                            "gpu-next" -> "GPU-Next 渲染：新一代 EGL 后端（render API），渲染路径与 GPU 不同。支持 HDR/OSD/shader，GPU 黑屏时可尝试此选项"
-                            "mediacodec_embed" -> "电视/盒子的默认路径：MediaCodec 直接写 Surface（零拷贝，不占 GPU 滤镜），重启播放器后生效。硬解初始化失败时会自动回退 GPU + 软解。App 侧弹窗与 OSD 正常；mpv 画面层不可用：字幕不显示、截图失败、翻转/裁剪等视频滤镜无效。"
-                            else -> "未知 vo: $currentVo"
-                        }
-                        Text(
-                            text = voDesc,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
-                        renderPathText(actualVo, renderPathReason)?.let { pathText ->
-                            Text(
-                                text = pathText,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(bottom = 8.dp)
-                            )
-                        }
                     }
 
                     AptvRowDivider()
@@ -1094,8 +960,9 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel, collapseState: Play
                                 listOf("no" to "no（软解）")
                             } else if (viewModel.isHandheldDevice) {
                                 // 手机/平板：mediacodec 经 AImageReader 直通，不回落 CPU
+                                // 右值列宽有限，「直通」等细节放在行尾说明里，标题不被挤成两行
                                 listOf(
-                                    "mediacodec" to "mediacodec（直通，推荐）",
+                                    "mediacodec" to "mediacodec（推荐）",
                                     "auto-copy" to "auto-copy（兼容）",
                                     "no" to "no（软解）"
                                 )
@@ -1109,7 +976,12 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel, collapseState: Play
                             title = "HWDEC",
                             options = hwdecOptions,
                             selectedKey = currentHwdec,
-                            onSelect = { viewModel.setPlayerHwdec(it) }
+                            onSelect = { viewModel.setPlayerHwdec(it) },
+                            hint = "必须与视频输出匹配。mediacodec：硬解，配合直写 Surface 时零拷贝。\n" +
+                                "auto：优先直出（零拷贝），4K HDR 更流畅。\n" +
+                                "auto-copy：解码后拷回内存再上传 GPU，兼容性更好，翻转/裁剪等滤镜可用。\n" +
+                                "no：纯软件解码，兼容性最好但更耗电。\n\n" +
+                                hwdecActualText(actualHwdec, hwdecBlacklisted)
                         )
                         // 与经典设置面板的「重试硬件解码」同一入口：只在有证据的黑名单生效时出现，
                         // 点击同走 setPlayerHwdec，由 confirmHardwareDecodeSelection 清黑名单 + 清会话降级
@@ -1137,27 +1009,6 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel, collapseState: Play
                                 )
                             }
                         }
-                        AptvRowDivider()
-                        val hwdecDesc = when (currentHwdec) {
-                            "auto-copy" -> "自动选择硬件解码器，解码后拷贝到 CPU 内存再上传 GPU。兼容性好，支持视频滤镜（翻转/裁剪/360°）。4K HDR 可能卡顿"
-                            "auto" -> "自动选择最佳硬解，优先直接输出（零拷贝）。4K HDR 流畅，但视频翻转/裁剪/360° 滤镜可能不可用"
-                            "mediacodec" -> "MediaCodec 硬件解码：vo=mediacodec_embed 时直接写 Surface（电视/盒子默认）；vo=gpu/gpu-next 时经 AImageReader 直通，不回落 CPU"
-                            "no" -> "纯软件解码。兼容性最好但耗电，CPU 解码可能慢"
-                            else -> "未知 hwdec: $currentHwdec"
-                        }
-                        Text(
-                            text = hwdecDesc,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
-                        Text(
-                            text = hwdecActualText(actualHwdec, hwdecBlacklisted),
-                            color = if (actualHwdec == "no" && currentHwdec != "no") MaterialTheme.colorScheme.error
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
                     }
 
                     AptvRowDivider()
@@ -1165,22 +1016,19 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel, collapseState: Play
                         SwitchRow(
                             title = "直播跟随片源帧率",
                             checked = autoFrameRateLive,
-                            onCheckedChange = { viewModel.setAutoFrameRate(live = true, enabled = it) }
+                            onCheckedChange = { viewModel.setAutoFrameRate(live = true, enabled = it) },
+                            hint = "按片源帧率匹配屏幕刷新率，50Hz 片源在 50Hz 面板上不再 3:2 抖动。\n" +
+                                "默认关闭：切换显示模式会让 HDMI 重新握手，个别电视/功放会黑屏一下；" +
+                                "Android 10 及以下改走窗口显示模式切换，效果取决于电视是否提供对应刷新率。"
                         )
                         AptvRowDivider()
                         SwitchRow(
                             title = "点播跟随片源帧率",
                             checked = autoFrameRateVod,
-                            onCheckedChange = { viewModel.setAutoFrameRate(live = false, enabled = it) }
-                        )
-                        AptvRowDivider()
-                        Text(
-                            text = "开启后按片源帧率匹配屏幕刷新率：50Hz 片源在 50Hz 面板上不再 3:2 抖动。" +
-                                "默认关闭——切换显示模式会让 HDMI 重新握手，个别电视/功放会黑屏一下；" +
-                                "老设备（Android 10 及以下）改走窗口显示模式切换，效果取决于电视是否提供对应刷新率。",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(vertical = 8.dp)
+                            onCheckedChange = { viewModel.setAutoFrameRate(live = false, enabled = it) },
+                            hint = "按片源帧率匹配屏幕刷新率，50Hz 片源在 50Hz 面板上不再 3:2 抖动。\n" +
+                                "默认关闭：切换显示模式会让 HDMI 重新握手，个别电视/功放会黑屏一下；" +
+                                "Android 10 及以下改走窗口显示模式切换，效果取决于电视是否提供对应刷新率。"
                         )
                     }
                 }
@@ -1236,127 +1084,53 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel, collapseState: Play
                 }
 
                 AptvRowDivider()
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    SwitchRow(
-                        title = "启用频道专属设置",
-                        checked = perChannelEnabled,
-                        onCheckedChange = { viewModel.setPerChannelSettingsEnabled(it) }
-                    )
-                    AptvRowDivider()
-                    Text(
-                        text = "开启后，每个频道会自动记忆各自的输出/解码/HDR 设置。切换频道时自动应用，无需手动保存。在主菜单「清除频道专属设置」可重置当前频道。",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                }
+                SwitchRow(
+                    title = "启用频道专属设置",
+                    checked = perChannelEnabled,
+                    onCheckedChange = { viewModel.setPerChannelSettingsEnabled(it) },
+                    hint = "开启后每个频道自动记住各自的输出、解码与 HDR 设置，换台时自动应用；" +
+                        "在主菜单「清除频道专属设置」可重置当前频道。"
+                )
             }
 
             AptvCollapsibleSection(PlayerSettingsSection.PICTURE, collapseState) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    SelectionGroup(
-                        title = "反交错",
-                        options = listOf("no" to "关闭", "auto" to "自动"),
-                        selectedKey = currentDeinterlace,
-                        onSelect = { viewModel.setDeinterlace(it) }
-                    )
-                    AptvRowDivider()
-                    val deinterlaceDesc = when (currentDeinterlace) {
-                        "no" -> "关闭反交错：逐行视频不受影响，隔行视频可能出现梳齿。适合所有逐行视频源（大部分网络流均为逐行）"
-                        "auto" -> "自动反交错：mpv 检测到隔行帧后才插入反交错滤镜。逐行视频不受影响，隔行视频（1080i TV）消除梳齿。与 hwdec=auto（直接输出）模式可能不兼容，需用 auto-copy 或 no"
-                        else -> "未知设置: $currentDeinterlace"
-                    }
-                    Text(
-                        text = deinterlaceDesc,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                }
+                SelectionGroup(
+                    title = "反交错",
+                    options = listOf("no" to "关闭", "auto" to "自动"),
+                    selectedKey = currentDeinterlace,
+                    onSelect = { viewModel.setDeinterlace(it) },
+                    hint = "1080i 这类隔行片源出现横向梳齿时选「自动」，mpv 检测到隔行帧才插入滤镜；" +
+                        "与硬解 auto（直出）不兼容，需配合 auto-copy 或软解。逐行片源不需要开。"
+                )
 
                 AptvRowDivider()
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    SelectionGroup(
-                        title = "HDR 输出模式",
-                        options = listOf(
-                            "DISABLE" to "强制 SDR",
-                            "TONEMAP" to "色调映射",
-                            "PASSTHROUGH" to "直通"
-                        ),
-                        selectedKey = hdrMode.name,
-                        onSelect = { key -> viewModel.setHdrMode(HdrMode.valueOf(key)) }
-                    )
-                    AptvRowDivider()
-                    val hdrDesc = when (hdrMode) {
-                        HdrMode.DISABLE -> "强制 SDR：关闭 HDR 直通，按 bt.709/bt.1886 输出。不压缩高光，高亮区域可能过曝"
-                        HdrMode.TONEMAP -> "色调映射到 SDR：关闭 HDR 直通，把 HDR 高光压缩到 SDR 范围，目标是 bt.709"
-                        HdrMode.PASSTHROUGH -> "直通：按片源元数据输出 HDR，需要电视开启 HDR；杜比视界按 HDR10 基础层处理"
-                    }
-                    Text(
-                        text = hdrDesc,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                }
+                SelectionGroup(
+                    title = "HDR 输出模式",
+                    options = listOf(
+                        "DISABLE" to "强制 SDR",
+                        "TONEMAP" to "色调映射",
+                        "PASSTHROUGH" to "直通"
+                    ),
+                    selectedKey = hdrMode.name,
+                    onSelect = { key -> viewModel.setHdrMode(HdrMode.valueOf(key)) },
+                    hint = "只对 HDR 片源生效。直通：按片源元数据输出，需要电视开启 HDR，杜比视界按 HDR10 基础层处理。" +
+                        "色调映射：把 HDR 高光压到 SDR 范围。强制 SDR：按 bt.709 输出，不压缩高光，高亮区域可能过曝。"
+                )
             }
 
             AptvCollapsibleSection(PlayerSettingsSection.NETWORK, collapseState) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    SelectionGroup(
-                        title = "RTSP 传输协议",
-                        options = listOf(
-                            "auto" to "自动（推荐）",
-                            "tcp" to "TCP",
-                            "udp" to "UDP（低延迟）"
-                        ),
-                        selectedKey = currentRtspTransport,
-                        onSelect = { viewModel.setRtspTransport(it) }
-                    )
-                    AptvRowDivider()
-                    val rtspDesc = when (currentRtspTransport) {
-                        "auto" -> "自动传输：先按 TCP 起播（穿透性好），取不到画面时自动换 UDP 再试一次，失败也不会把硬解组合拉黑。记住同一台服务器可用的方式用于下一个频道"
-                        "tcp" -> "TCP 传输：RTSP over TCP，数据通过 TCP 通道传输。更稳定，防火墙穿透好，适合网络不稳定的环境。延迟略高"
-                        "udp" -> "UDP 传输：RTSP over UDP，数据通过 UDP 通道传输。延迟更低，但网络不稳定时可能丢包导致花屏。需要良好的网络环境"
-                        else -> "未知传输协议: $currentRtspTransport"
-                    }
-                    Text(
-                        text = rtspDesc,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                }
-
-                AptvRowDivider()
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    SelectionGroup(
-                        title = "日志等级",
-                        options = listOf(
-                            "error" to "错误",
-                            "warn" to "警告",
-                            "info" to "信息",
-                            "debug" to "调试"
-                        ),
-                        selectedKey = logLevel,
-                        onSelect = { viewModel.setLogLevel(it) }
-                    )
-                    AptvRowDivider()
-                    val logLevelDesc = when (logLevel) {
-                        "error" -> "仅输出错误信息。适合正式使用，日志量最小"
-                        "warn" -> "输出警告和错误。适合日常使用"
-                        "info" -> "输出信息、警告和错误（默认）。适合一般调试"
-                        "debug" -> "输出全部日志（含 trace）。适合深度调试，日志量很大"
-                        else -> "未知等级: $logLevel"
-                    }
-                    Text(
-                        text = logLevelDesc,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                }
+                SelectionGroup(
+                    title = "RTSP 传输协议",
+                    options = listOf(
+                        "auto" to "自动（推荐）",
+                        "tcp" to "TCP",
+                        "udp" to "UDP（低延迟）"
+                    ),
+                    selectedKey = currentRtspTransport,
+                    onSelect = { viewModel.setRtspTransport(it) },
+                    hint = "自动：先按 TCP 起播，取不到画面时自动换 UDP 再试一次。" +
+                        "TCP 更稳定、防火墙穿透好，延迟略高；UDP 延迟更低，网络差时容易丢包花屏。"
+                )
             }
 
             AptvCollapsibleSection(PlayerSettingsSection.OTHER, collapseState) {
@@ -1389,23 +1163,6 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel, collapseState: Play
                         options = groupOptions,
                         selectedKey = groupMd.toString(),
                         onSelect = { viewModel.setGroupMode(it.toInt()) }
-                    )
-                }
-
-                AptvRowDivider()
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    SelectionGroup(
-                        title = "背景风格",
-                        options = MusicVisualizerStyle.entries.map { it.ordinal.toString() to it.label },
-                        selectedKey = visualizerStyle.toString(),
-                        onSelect = { viewModel.setVisualizerStyle(it.toInt()) }
-                    )
-                    AptvRowDivider()
-                    Text(
-                        text = "音乐播放页全屏背景可视化，切换立即生效并保存；竖屏、横屏、TV 全屏与分屏共用。TV / 低端设备自动降采样并限制帧率",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }
             }

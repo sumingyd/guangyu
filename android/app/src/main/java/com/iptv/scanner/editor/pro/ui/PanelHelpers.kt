@@ -227,35 +227,36 @@ val aptvStyle = LocalAptvStyle.current
                     modifier = Modifier.focusRequester(closeFocusRequester)
                 ) { actions() }
             } else {
-            // 标题栏
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+            // 标题栏：关闭按钮与标题同一水平线（放在标题行里），副标题另起一行，
+            // 避免按钮按「标题+副标题」整块居中后悬在两者之间
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         text = title,
                         style = MaterialTheme.typography.headlineSmall,
                         color = oc.textPrimary,
-                        maxLines = 1
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f)
                     )
-                    if (subtitle.isNotEmpty()) {
-                        Text(
-                            text = subtitle,
-                            color = oc.textSecondary,
-                            fontSize = 12.sp
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        actions()
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.tvFocusBorder().focusRequester(closeFocusRequester)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "关闭", tint = oc.iconTint)
+                        }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    actions()
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.tvFocusBorder().focusRequester(closeFocusRequester)
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "关闭", tint = oc.iconTint)
-                    }
+                if (subtitle.isNotEmpty()) {
+                    Text(
+                        text = subtitle,
+                        color = oc.textSecondary,
+                        fontSize = 12.sp
+                    )
                 }
             }
             }
