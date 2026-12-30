@@ -14,6 +14,13 @@ data class TvBackInput(
     val exitConfirmOpen: Boolean = false,
     /** 底栏样式选择弹窗已打开 */
     val stylePickerOpen: Boolean = false,
+    /**
+     * 整页二级页 / 横屏首页右侧详情栈在最上层（页面层，不是面板弹层）。
+     *
+     * 这类层不在 [panelOpen] 里：由页面本地状态承载的那批整页连任一面板布尔都不置位，
+     * 所以必须单独建模，否则 BACK 会跳过它们直接关面板 / 弹退出确认。
+     */
+    val pageLayerOpen: Boolean = false,
     /** 任意面板打开（含统一面板 / 侧边栏 / 设置 / EPG 时间轴等） */
     val panelOpen: Boolean = false,
     /** 底栏控制层可见 */
@@ -49,6 +56,8 @@ sealed interface BackAction {
     data object ExitAppNow : BackAction
     /** 关闭底栏样式选择弹窗，保留主菜单 */
     data object CloseStylePicker : BackAction
+    /** 页面层回退一级：二级页出栈 → 关整页，落回它下面的层级 */
+    data object PopPageLayer : BackAction
     /** 关闭当前面板（统一面板 / 侧边栏 / 设置 / EPG 等） */
     data object ClosePanel : BackAction
     /** 收起底栏控制层 */
@@ -80,11 +89,12 @@ object TvKeyPolicy {
 
     /**
      * 按"最上层先关"的顺序决策。顺序与现有实现完全一致：
-     * 退出确认 → 样式弹窗 → 面板 → 底栏 → 多画面 → 回看 → 竖屏全屏 → 首页/分屏。
+     * 退出确认 → 样式弹窗 → 页面层 → 面板 → 底栏 → 多画面 → 回看 → 竖屏全屏 → 首页/分屏。
      */
     fun decideBack(input: TvBackInput): BackAction = when {
         input.exitConfirmOpen -> BackAction.ExitAppNow
         input.stylePickerOpen -> BackAction.CloseStylePicker
+        input.pageLayerOpen -> BackAction.PopPageLayer
         input.panelOpen -> BackAction.ClosePanel
         input.controlsVisible -> BackAction.CloseControls
         input.multiViewActive -> BackAction.ExitMultiView

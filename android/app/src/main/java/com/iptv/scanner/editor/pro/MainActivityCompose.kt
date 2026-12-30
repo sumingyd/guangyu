@@ -163,8 +163,9 @@ class MainActivityCompose : ComponentActivity() {
     private fun tvBackInput(): TvBackInput = TvBackInput(
         exitConfirmOpen = viewModel.exitConfirmOpen.value,
         stylePickerOpen = viewModel.stylePickerOpen.value,
+        pageLayerOpen = isPageLayerOpen(),
         panelOpen = viewModel.anyPanelOpen,
-        controlsVisible = viewModel.controlsVisible.value,
+        controlsVisible = isControlsLayerVisible(),
         multiViewActive = viewModel.multiViewState.value.active,
         catchupOrTimeshift = viewModel.playbackState.value.mode.isCatchupOrTimeshift,
         portraitFullscreen = viewModel.portraitFullscreen.value,
@@ -173,6 +174,37 @@ class MainActivityCompose : ComponentActivity() {
         tvMode = isTvMode(),
         landscape = isLandscapeMode()
     )
+
+    /**
+     * 底栏控制层是否真的可收起：只在播放页存在（悬浮底栏是播放页的覆盖层）。
+     *
+     * 首页关闭设置类面板时 [AppViewModel.showControlsAutoHide] 同样会置位 controlsVisible，
+     * 但首页根本没有这条底栏；不排除的话 BACK 会在一个看不见的层上白按一次
+     * （二级页 → 设置页 → 空按 → 退出确认），与「回一级、再回设置页、之后才退出确认」不符。
+     */
+    private fun isControlsLayerVisible(): Boolean =
+        !viewModel.showHome.value && viewModel.controlsVisible.value
+
+    /**
+     * 按键分发路径上是否有「页面层」压在最上面：整页二级页（[SettingsFullPage]）与
+     * 横屏首页右侧详情栈。这两类层都不在 anyPanelOpen 那份面板布尔里。
+     */
+    private fun isPageLayerOpen(): Boolean =
+        SettingsFullPageLayer.isOpen || LandscapeSplitDetail.stack.isNotEmpty()
+
+    /**
+     * 把 BACK 交回 Compose 的返回链（onBackPressedDispatcher），与滑动返回手势走同一条链路。
+     *
+     * 按键分发不经过 Compose 的 BackHandler，页面层又不在面板布尔里：不显式转交的话，
+     * 同一个 BACK 在手势下逐级回退、在返回键/遥控器下却直接关面板或弹退出确认。
+     * 只有在确实有页面层可退时才转交，其余层级仍走下面原有的 if 链。
+     */
+    private fun tryPushBackToComposePages(): Boolean {
+        if (!isPageLayerOpen()) return false
+        if (!onBackPressedDispatcher.hasEnabledCallbacks()) return false
+        onBackPressedDispatcher.onBackPressed()
+        return true
+    }
 
     /**
      * TvKeyPolicy 影子运行：只比对"策略决定"与"现有实现实际走的层"，不改任何行为。
@@ -1098,12 +1130,19 @@ class MainActivityCompose : ComponentActivity() {
                 viewModel.exitSelection()
                 return true
             }
+            // 整页二级页 / 横屏首页右侧详情栈：BACK 先由当前页接住、逐级回退一级
+            // （第二层选项页 → 整页 → 设置页），不在这里一步关掉整页或弹退出确认
+            if (tryPushBackToComposePages()) {
+                shadowBackDecision(policyAction, BackAction.PopPageLayer)
+                return true
+            }
             if (viewModel.closeAnyPanel()) {
                 shadowBackDecision(policyAction, BackAction.ClosePanel)
                 return true
             }
             // 仅底栏控制条打开时，BACK 收起底栏（遥控器/触屏一致：悬浮窗打开时 BACK=关闭）
-            if (viewModel.controlsVisible.value) {
+            // 首页没有这条底栏：面板关闭时残留的 controlsVisible 不能白吃一次 BACK
+            if (!viewModel.showHome.value && viewModel.controlsVisible.value) {
                 shadowBackDecision(policyAction, BackAction.CloseControls)
                 viewModel.toggleControls()
                 return true

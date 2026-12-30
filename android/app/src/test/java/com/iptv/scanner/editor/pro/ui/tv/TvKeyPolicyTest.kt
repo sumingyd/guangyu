@@ -35,6 +35,12 @@ class TvKeyPolicyTest {
     }
 
     @Test
+    fun `page layer pops before panels`() {
+        val input = base().copy(pageLayerOpen = true, panelOpen = true, controlsVisible = true)
+        assertEquals(BackAction.PopPageLayer, TvKeyPolicy.decideBack(input))
+    }
+
+    @Test
     fun `panel closes before controls`() {
         val input = base().copy(panelOpen = true, controlsVisible = true, multiViewActive = true)
         assertEquals(BackAction.ClosePanel, TvKeyPolicy.decideBack(input))
@@ -106,22 +112,23 @@ class TvKeyPolicyTest {
             BackAction.ExitAppNow, BackAction.CloseStylePicker, BackAction.ClosePanel,
             BackAction.CloseControls, BackAction.ExitMultiView, BackAction.ExitCatchup,
             BackAction.ExitPortraitFullscreen, BackAction.LeaveSplit, BackAction.EnterSplit,
-            BackAction.ShowExitConfirm, BackAction.ReturnHome
+            BackAction.PopPageLayer, BackAction.ShowExitConfirm, BackAction.ReturnHome
         )
         actions.forEach { assertTrue("${it::class.simpleName} must consume the key", it.alwaysConsumed()) }
     }
 
     /**
-     * 穷举 2^9 组合：策略必须永远返回一个具体动作（不存在"放行"分支），
+     * 穷举 2^10 组合：策略必须永远返回一个具体动作（不存在"放行"分支），
      * 这是"BACK 不会落到系统 finish()"的机器化证明。
      */
     @Test
     fun `decide never returns null across all flag combinations`() {
-        val bools = 9
+        val bools = 10
         for (mask in 0 until (1 shl bools)) {
             val input = TvBackInput(
                 exitConfirmOpen = mask and 1 != 0,
                 stylePickerOpen = mask and 2 != 0,
+                pageLayerOpen = mask and 512 != 0,
                 panelOpen = mask and 4 != 0,
                 controlsVisible = mask and 8 != 0,
                 multiViewActive = mask and 16 != 0,

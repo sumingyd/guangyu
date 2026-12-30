@@ -32,6 +32,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
@@ -579,6 +580,31 @@ internal fun SettingsNavRow(
 
 
 /**
+ * 当前打开着的整页二级页层数。
+ *
+ * BACK 的「按键分发」路径（[android.app.Activity.dispatchKeyEvent] → onKeyDown）不经过
+ * Compose 的 BackHandler，只认 ViewModel 里那份面板布尔；而整页二级页里有一批是用页面
+ * 本地状态承载的（界面模式 / 屏保等待 / 日志等级 / 台标来源 / 玻璃效果），压根不在那份
+ * 布尔里。结果是同一个 BACK 在滑动返回手势下逐级回退、在遥控器/返回键下直接弹退出确认。
+ *
+ * 这里只记「有没有这类页面在最上层」，不含界面逻辑：Activity 侧据此把 BACK 交回
+ * onBackPressedDispatcher，与手势返回走同一条链路（先出栈、再关页、最后才是退出确认）。
+ */
+internal object SettingsFullPageLayer {
+    private val depth = java.util.concurrent.atomic.AtomicInteger(0)
+
+    val isOpen: Boolean get() = depth.get() > 0
+
+    fun enter() {
+        depth.incrementAndGet()
+    }
+
+    fun exit() {
+        depth.updateAndGet { if (it > 0) it - 1 else 0 }
+    }
+}
+
+/**
  * 设置类面板 / 二级页的整页容器。
  *
  * 与 [PortraitPanelDialog]（底部弹层：76% 高、圆角悬浮卡、遮罩）刻意区分：
@@ -630,6 +656,12 @@ internal fun SettingsFullPage(
         }
     }
     BackHandler(enabled = true) { requestClose() }
+    // 登记「整页二级页在最上层」：Activity 的按键路径据此把 BACK 交回 Compose 返回链，
+    // 否则这类页面在返回键下会被当成"没开任何层"，直接落到全局退出确认。
+    DisposableEffect(Unit) {
+        SettingsFullPageLayer.enter()
+        onDispose { SettingsFullPageLayer.exit() }
+    }
     androidx.compose.animation.AnimatedVisibility(
         visible = visible,
         enter = androidx.compose.animation.slideInHorizontally(
