@@ -177,10 +177,12 @@ class LanguageManager(Singleton):
                     btn = getattr(window_ctrl, attr, None)
                     if btn:
                         btn.setToolTip(self.tr(key, btn.toolTip()))
-            for empty_attr in ['sub_empty_label', 'local_empty_label']:
+            for empty_attr, empty_key in (
+                    ('sub_empty_label', 'no_channels'),
+                    ('local_empty_label', 'no_local_channels')):
                 el = getattr(main_window, empty_attr, None)
                 if el:
-                    el.setText(self.tr('no_channels', 'No channels'))
+                    el.setText(self.tr(empty_key, 'No channels'))
 
             # 分组下拉框首项"全部频道"需随语言刷新（复用已有的重建逻辑，
             # 缓存列表中仍为旧语言文本，会触发重建并保留真实分组）

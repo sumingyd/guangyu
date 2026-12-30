@@ -117,6 +117,9 @@ class ChannelBrowserMixin(PlayerContextMixin):
 
         if hasattr(self, '_update_playlist_tab_counts'):
             self._update_playlist_tab_counts()
+        sync_tip = getattr(self, '_sync_playlist_empty_tip', None)
+        if callable(sync_tip):
+            sync_tip()
 
     def _rebuild_channel_aggregation(self):
         """重建聚合表：本地块在前、订阅块在后，按归一化播放地址去重。
@@ -825,8 +828,8 @@ class ChannelBrowserMixin(PlayerContextMixin):
             logger.error(f"应用M3U内容失败: {str(ex)}")
             self.status_bar.showMessage(f"{tr('file_open_failed', 'Failed to open file')}: {str(ex)}")
 
-    def open_playlist(self):
-        self.settings_ops.open_playlist()
+    def open_playlist(self, file_filter: str | None = None):
+        self.settings_ops.open_playlist(file_filter)
 
     def _open_stream(self):
         self.settings_ops._open_stream()

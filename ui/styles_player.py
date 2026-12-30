@@ -413,6 +413,34 @@ class StylesPlayer(StylesBase):
         """
 
     @staticmethod
+    def player_empty_state_card_style() -> str:
+        """空态卡片与首启提示条：两者共用同一套面板观感。"""
+        colors = AppStyles._get_colors()
+        return f"""
+            QFrame#emptyStateCard, QFrame#playlistEmptyTip {{
+                background-color: {colors['player_panel']};
+                border: 1px solid {colors['player_line']};
+                border-radius: {AppStyles._get_scaled_radius('tab')}px;
+            }}
+            QFrame#emptyStateCard QLabel, QFrame#playlistEmptyTip QLabel {{
+                color: {colors['player_panel_hint']};
+                background-color: transparent;
+            }}
+        """
+
+    @staticmethod
+    def player_empty_state_hint_style() -> str:
+        """空态卡片下方的一行引导小字。"""
+        colors = AppStyles._get_colors()
+        return f"""
+            QLabel {{
+                color: {colors['player_panel_hint']};
+                font-size: {AppStyles.fs('caption')}px;
+                background-color: transparent;
+            }}
+        """
+
+    @staticmethod
     def player_list_style() -> str:
         colors = AppStyles._get_colors()
         return f"""

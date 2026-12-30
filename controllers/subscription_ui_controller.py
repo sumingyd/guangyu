@@ -134,6 +134,22 @@ class SubscriptionUIController:
     def add_or_update_playlist_source(self):
         self._add_or_update_source('playlist')
 
+    def add_playlist_source_url(self, url: str) -> bool:
+        """把一条订阅地址加入直播源并刷新列表（空态卡片与剪贴板入口共用）。"""
+        url = (url or '').strip()
+        if not url:
+            return False
+        try:
+            from core.subscription_manager import SubscriptionManager
+            SubscriptionManager().add_playlist_source(url, None)
+        except Exception as e:
+            from core.log_manager import global_logger as logger
+            logger.error(f"添加订阅源失败: {e}")
+            return False
+        if hasattr(self.window, 'reload_subscription'):
+            self.window.reload_subscription()
+        return True
+
     def add_playlist_source_from_clipboard(self):
         """空态主操作：自动读取剪贴板里的订阅地址并一键添加。"""
         tr = self._tr
@@ -148,15 +164,7 @@ class SubscriptionUIController:
         url = (url or '').strip()
         if not ok or not url:
             return
-        try:
-            from core.subscription_manager import SubscriptionManager
-            SubscriptionManager().add_playlist_source(url, None)
-        except Exception as e:
-            from core.log_manager import global_logger as logger
-            logger.error(f"从剪贴板添加直播源失败: {e}")
-            return
-        if hasattr(self.window, 'reload_subscription'):
-            self.window.reload_subscription()
+        self.add_playlist_source_url(url)
 
     def edit_playlist_source(self, item):
         self._edit_source('playlist', item)

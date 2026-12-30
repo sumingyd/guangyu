@@ -470,6 +470,11 @@ class SettingsFileOperations(
 
             QTimer.singleShot(0, _reveal_target)
 
+        elif focus == 'sync':
+            # 「从其它端同步」等入口直接定位到「同步」分类（配对与立即同步都在这里）
+            ensure_tab('sync')
+            select_category('sync')
+
         # 先套主题再量内容高度：说明文字/控件的样式会改变 sizeHint，
         # 量早了会把网络页算矮 70 多像素。
         try:

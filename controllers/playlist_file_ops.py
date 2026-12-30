@@ -85,12 +85,12 @@ class _AutoOpenPlaylistThread(QThread):
 class PlaylistFileOpsMixin:
     """播放列表与单流文件的打开/保存，由 SettingsFileOperations 继承。"""
 
-    def open_playlist(self):
+    def open_playlist(self, file_filter: str | None = None):
         file_path, _ = QFileDialog.getOpenFileName(
             self.window,
             self._tr("open_playlist", "Open Channel List"),
             "",
-            "M3U Files (*.m3u *.m3u8);;Text Files (*.txt);;All Files (*)"
+            file_filter or "M3U Files (*.m3u *.m3u8);;Text Files (*.txt);;All Files (*)"
         )
         if file_path:
             self._load_playlist_file(file_path)

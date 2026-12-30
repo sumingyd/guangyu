@@ -852,6 +852,7 @@ class DockPanelMixin(PlayerContextMixin):
         self.playlist_title.setStyleSheet(AppStyles.player_playlist_title_style())
         self.playlist_layout.addWidget(self.playlist_title)
 
+        self._create_playlist_empty_tip(tr)
         self._create_playlist_tab_buttons(tr)
         playlist_container.setMinimumWidth(self._playlist_panel_content_min_width())
         self.playlist_tab = QTabWidget()
@@ -910,6 +911,81 @@ class DockPanelMixin(PlayerContextMixin):
             self.playlist_dock.hide()
 
         logger.debug("_create_playlist_panel: 完成")
+
+    def _create_playlist_empty_tip(self, tr):
+        """列表顶部的首次启动提示条：点它聚焦订阅地址输入框，关掉后不再出现。"""
+        tip = QFrame()
+        tip.setObjectName('playlistEmptyTip')
+        tip.setStyleSheet(AppStyles.player_empty_state_card_style())
+        row = QHBoxLayout(tip)
+        row.setContentsMargins(10, 8, 8, 8)
+        row.setSpacing(6)
+
+        label = QLabel(tr(
+            "channel_empty_tip",
+            "还没有频道，粘贴订阅地址或打开本地列表文件即可开始，也可以在浏览器里管理"))
+        label.setWordWrap(True)
+        label.setStyleSheet(AppStyles.player_empty_state_hint_style())
+        label.setCursor(Qt.CursorShape.PointingHandCursor)
+        label.setToolTip(tr("channel_empty_tip_action", "点击输入订阅地址"))
+
+        def _on_tip_clicked(event):
+            if event.button() == Qt.MouseButton.LeftButton:
+                event.accept()
+                self._focus_subscription_url_input()
+
+        label.mousePressEvent = _on_tip_clicked
+        row.addWidget(label, 1)
+
+        close_btn = QToolButton(tip)
+        close_btn.setText("×")
+        close_btn.setAutoRaise(True)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.setToolTip(tr("dismiss", "关闭"))
+        close_btn.setStyleSheet(AppStyles.player_button_style())
+        close_btn.clicked.connect(self._dismiss_playlist_empty_tip)
+        row.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignTop)
+
+        self._playlist_empty_tip = tip
+        self.playlist_layout.addWidget(tip)
+        self._sync_playlist_empty_tip()
+
+    def _playlist_empty_tip_dismissed(self):
+        """提示条是否已被用户关掉（关掉一次后写进配置，不再出现）。"""
+        try:
+            value = self.config.get_value('UI', 'channel_empty_tip_dismissed', 'false')
+        except Exception as e:
+            logger.debug(f"读取空列表提示条状态失败: {e}")
+            return True
+        return str(value).strip().lower() in ('1', 'true', 'yes', 'on')
+
+    def _sync_playlist_empty_tip(self):
+        """没有频道且用户没关过提示条时才显示（有关联频道后自动收起）。"""
+        tip = getattr(self, '_playlist_empty_tip', None)
+        if tip is None:
+            return
+        empty = not (getattr(self, '_sub_channels', None) or getattr(self, '_local_channels', None))
+        try:
+            tip.setVisible(empty and not self._playlist_empty_tip_dismissed())
+        except RuntimeError:
+            pass
+
+    def _dismiss_playlist_empty_tip(self):
+        tip = getattr(self, '_playlist_empty_tip', None)
+        if tip is not None:
+            tip.hide()
+        try:
+            self.config.set_value('UI', 'channel_empty_tip_dismissed', 'true')
+            self.config.save_config()
+        except Exception as e:
+            logger.debug(f"保存空列表提示条状态失败: {e}")
+
+    def _focus_subscription_url_input(self):
+        """提示条点击：切回订阅页签并把焦点落到空态卡片的地址输入框。"""
+        self._switch_playlist_tab(0)
+        label = getattr(self, 'sub_empty_label', None)
+        if label is not None:
+            label.focus_url_input()
 
     def _create_playlist_tab_buttons(self, tr):
         tab_switch_row = QHBoxLayout()
@@ -1176,19 +1252,45 @@ class DockPanelMixin(PlayerContextMixin):
         self.sub_empty_label = EmptyStateLabel(
             self.sub_channel_list, tr("no_channels", "No channels")
         )
-
-        def _paste_subscription(_=None):
-            ctrl = getattr(self, 'subscription_ui_ctrl', None)
-            if ctrl is not None:
-                ctrl.add_playlist_source_from_clipboard()
-
+        # 空态卡片：地址输入在最前，主操作与引导小字跟在后面，三处共用同一张卡片
+        self.sub_empty_label.set_url_form(
+            tr("subscription_url_placeholder", "粘贴订阅地址"),
+            tr("add_subscription", "添加"),
+            self._on_empty_state_add_subscription,
+        )
         self.sub_empty_label.set_actions([
-            (tr("open_playlist_file", "Open file"), self.open_playlist),
-            (tr("paste_subscription", "Paste address"), _paste_subscription),
+            (tr("open_local_playlist_file", "打开本地列表文件"),
+             lambda: self.open_playlist()),
+            (tr("open_channel_file_m3u", "打开频道文件（m3u）"),
+             lambda: self.open_playlist("M3U Files (*.m3u *.m3u8)")),
         ])
+        # 次级入口：一行小字链接，权重低于上面的主操作，面板变窄时自动换行
+        self.sub_empty_label.set_links([
+            (tr("empty_state_local_music", "本地音乐"),
+             lambda: self.media_ctrl._show_music_library_dialog()),
+            (tr("empty_state_local_video", "本地视频"), self._open_video_file),
+            (tr("empty_state_sync_peer", "设备同步"),
+             lambda: self.player_settings('sync')),
+            (tr("empty_state_web_admin", "网页管理"), self._open_server_api),
+        ])
+        self.sub_empty_label.set_hint(
+            tr("empty_state_hint", "订阅地址添加后会自动下载并刷新频道列表"),
+        )
 
         self._restore_channel_view_mode('sub')
         return sub_tab
+
+    def _on_empty_state_add_subscription(self, url):
+        """空态卡片里提交订阅地址：复用订阅控制器已有的添加逻辑。"""
+        url = (url or '').strip()
+        if not url:
+            return
+        ctrl = getattr(self, 'subscription_ui_ctrl', None)
+        add = getattr(ctrl, 'add_playlist_source_url', None)
+        if callable(add):
+            add(url)
+        else:
+            logger.warning("空态添加订阅源失败：subscription_ui_ctrl 不可用")
 
     def _create_local_tab(self, tr):
         local_tab = QWidget()
@@ -1221,10 +1323,11 @@ class DockPanelMixin(PlayerContextMixin):
         local_layout.addWidget(self.local_channel_list, 1)
 
         self.local_empty_label = EmptyStateLabel(
-            self.local_channel_list, tr("no_channels", "No channels")
+            self.local_channel_list, tr("no_local_channels", "本地列表还没有频道")
         )
         self.local_empty_label.set_actions([
-            (tr("open_playlist_file", "Open file"), self.open_playlist),
+            (tr("open_local_playlist_file", "打开本地列表文件"),
+             lambda: self.open_playlist()),
         ])
 
         self._restore_channel_view_mode('local')
@@ -1327,6 +1430,33 @@ class DockPanelMixin(PlayerContextMixin):
         if self.channel_list.viewMode() == QListWidget.ViewMode.IconMode:
             tab = 'sub' if index == 0 else 'local'
             QTimer.singleShot(DelayMs.STYLE_REAPPLY, lambda: None if (_shiboken_isvalid and not _shiboken_isvalid(self)) else self._capture_visible_thumbnails(tab))
+
+        # 每个页签的空态各自按本页签数据判断，不能只换引用
+        self._sync_channel_empty_state(index)
+
+    def _sync_channel_empty_state(self, index):
+        """按目标页签自己的列表内容重新判断空态显隐。
+
+        空态标签各自挂在自己的列表上：切页签只是换了 ``channel_empty_label``
+        的引用，不会触发新页签的显隐判断，「本地」页签因此整块空白。
+        这里按当前页签的列表条目数同步，并顺带同步顶部提示条。
+        """
+        attr = {0: 'sub_empty_label', 1: 'local_empty_label'}.get(index)
+        if not attr:
+            return
+        label = getattr(self, attr, None)
+        if label is None:
+            return
+        try:
+            has_items = int(self.channel_list.count()) > 0
+            if has_items:
+                label.hide()
+            else:
+                label.show()
+                label.relayout()
+        except (TypeError, ValueError, RuntimeError) as e:
+            logger.debug(f"同步频道页签空态失败: {e}")
+        self._sync_playlist_empty_tip()
 
     def on_sub_group_changed(self, group_name):
         """订阅标签分组切换"""
