@@ -1497,6 +1497,7 @@ internal fun AppViewModel.resetAllPanelStates() {
         _screenshotPanelOpen.value = false
         _viewSettingsOpen.value = false
         _aboutPanelOpen.value = false
+        _bottomBarStylePickerOpen.value = false
         _updateDialogOpen.value = false
         _exitConfirmOpen.value = false
         _dlnaPanelOpen.value = false

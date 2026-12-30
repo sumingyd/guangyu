@@ -107,6 +107,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
 import com.iptv.scanner.editor.pro.data.MappingEntry
+import com.iptv.scanner.editor.pro.ui.theme.GlassDialogCard
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
@@ -152,14 +153,20 @@ fun FilterSupportDialog(viewModel: AppViewModel) {
     androidx.compose.ui.window.Dialog(
         onDismissRequest = { viewModel.dismissFilterSupportPrompt() }
     ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 8.dp,
+        // 与确认弹窗同一套玻璃卡（原为 Surface 实底）
+        GlassDialogCard(
+            cornerRadius = 18.dp,
+            contentPadding = PaddingValues(22.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(22.dp).focusGroup()) {
-                Text("滤镜未生效", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Column(modifier = Modifier.fillMaxWidth().focusGroup()) {
+                Text(
+                    "滤镜未生效",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    // 玻璃卡不再有 Surface 提供的 contentColor，必须显式给色
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Spacer(Modifier.height(10.dp))
                 Text(
                     text = current.message,
@@ -265,10 +272,12 @@ fun VideoSettingsPanel(viewModel: AppViewModel) {
     var srDetail by remember { mutableStateOf(viewModel.userPrefs.getVideoSrDetail()) }
     var shaderPreset by remember { mutableStateOf(viewModel.userPrefs.getVideoShaderPreset()) }
     val filterIssue by viewModel.filterEnhancementIssue.collectAsState()
+    // 段折叠：只有「图像调整」进来就展开，画面方向与画质增强是低频调整，默认收起
+    val collapse = rememberSettingsCollapseState("画面方向", "画质增强")
 
     PanelScaffold(
         title = "视频设置",
-        subtitle = "图像调整 / 旋转 / 翻转 / 3D 360",
+        subtitle = "图像 / 方向 / 画质增强",
         onClose = { viewModel.toggleVideoSettings() },
         actions = {
             TextButton(
@@ -304,361 +313,427 @@ fun VideoSettingsPanel(viewModel: AppViewModel) {
             )
         }
 
-        SettingsGroup("图像调整") {
-            LabeledSlider(
+        SettingsCollapsibleSection(
+            title = "图像调整",
+            state = collapse,
+            hint = "亮度、对比度、饱和度、色调、Gamma 直接写入播放器，拖动即生效；" +
+                "「重置」只把该项恢复默认值。"
+        ) {
+            CompactSlider(
                 label = "亮度", value = brightness.toFloat(), range = -100f..100f,
                 valueText = brightness.toString(),
                 onValueChange = { brightness = it.toInt(); mpv.setBrightness(brightness) },
                 onReset = { brightness = 0; mpv.setBrightness(0) }
             )
-            LabeledSlider(
+            CompactSlider(
                 label = "对比度", value = contrast.toFloat(), range = -100f..100f,
                 valueText = contrast.toString(),
                 onValueChange = { contrast = it.toInt(); mpv.setContrast(contrast) },
                 onReset = { contrast = 0; mpv.setContrast(0) }
             )
-            LabeledSlider(
+            CompactSlider(
                 label = "饱和度", value = saturation.toFloat(), range = -100f..100f,
                 valueText = saturation.toString(),
                 onValueChange = { saturation = it.toInt(); mpv.setSaturation(saturation) },
                 onReset = { saturation = 0; mpv.setSaturation(0) }
             )
-            LabeledSlider(
+            CompactSlider(
                 label = "色调", value = hue.toFloat(), range = -100f..100f,
                 valueText = hue.toString(),
                 onValueChange = { hue = it.toInt(); mpv.setHue(hue) },
                 onReset = { hue = 0; mpv.setHue(0) }
             )
-            LabeledSlider(
+            CompactSlider(
                 label = "Gamma", value = gamma.toFloat(), range = -100f..100f,
                 valueText = gamma.toString(),
+                hint = "gamma 调整中间调亮度，不影响高光与纯黑。",
                 onValueChange = { gamma = it.toInt(); mpv.setGamma(gamma) },
                 onReset = { gamma = 0; mpv.setGamma(0) }
             )
         }
 
-        SettingsGroup("旋转") {
-            SelectionGroup(
-                title = "角度",
+        // 画面方向与 360° 视角：一项一行，点进去再选/再调，不在面板里平铺一堆选项
+        SettingsCollapsibleSection(
+            title = "画面方向",
+            state = collapse,
+            hint = "旋转与翻转立即作用于画面；3D 立体模式用于左右或上下分屏的片源；" +
+                "360° 视角需要全景片源，且依赖 ffmpeg panorama 滤镜。"
+        ) {
+            SettingsChoiceRow(
+                title = "旋转",
                 options = listOf("0" to "0°", "90" to "90°", "180" to "180°", "270" to "270°"),
                 selectedKey = rotate.toString(),
-                onSelect = { deg -> rotate = deg.toInt(); mpv.setVideoRotate(deg.toInt()) }
+                onSelect = { deg ->
+                    rotate = deg.toInt().coerceIn(0, 270)
+                    mpv.setVideoRotate(rotate)
+                }
             )
-        }
-
-        SettingsGroup("翻转") {
-            SelectionGroup(
-                title = "模式",
-                options = listOf("none" to "无", "horizontal" to "水平", "vertical" to "垂直", "both" to "both"),
+            SettingsChoiceRow(
+                title = "翻转",
+                options = listOf("none" to "无", "horizontal" to "水平", "vertical" to "垂直", "both" to "水平+垂直"),
                 selectedKey = flipMode,
                 onSelect = { mode -> flipMode = mode; mpv.setVideoFlip(mode) }
             )
-        }
-
-        // -----------------------------------------------------------------
-        // 3D 立体模式（与 PC 端 _STEREO_MODES / Web 端 stereoMode 对齐）
-        // 实时切换：点击即生效
-        // -----------------------------------------------------------------
-        SettingsGroup("3D 立体模式") {
-            SelectionGroup(
-                title = "模式",
+            SettingsChoiceRow(
+                title = "3D 立体模式",
                 options = listOf(
                     "mono" to "2D", "sbs" to "左右(左)", "sbs2" to "左右(右)",
                     "ab" to "上下(上)", "ab2" to "上下(下)"
                 ),
                 selectedKey = stereoMode,
+                pageSubtitle = "左右/上下分屏片源选对应排布，普通片源保持 2D",
                 onSelect = { mode -> stereoMode = mode; mpv.setVideoStereoMode(mode) }
             )
-        }
-
-        // -----------------------------------------------------------------
-        // 360° 视角控制（与 PC 端 set_360_view / Web 端 apply360 对齐）
-        // 调整滑块后点击"应用"才生效，避免拖动时频繁添加/移除滤镜
-        // 注意：panorama 滤镜需 ffmpeg 编译时启用，部分设备可能不可用
-        // -----------------------------------------------------------------
-        SettingsGroup("360° 视角") {
-            DescText("调整后点击「应用」生效。需 ffmpeg panorama 滤镜支持，部分设备不可用")
-
-            SelectionGroup(
-                title = "投影",
-                options = listOf("flat" to "平面", "equirect" to "等距柱状", "cubemap" to "立方体贴图"),
-                selectedKey = projection,
-                onSelect = { p -> projection = p }
-            )
-
-            LabeledSlider(
-                label = "Yaw 偏航", value = yaw.toFloat(), range = -180f..180f,
-                valueText = "${yaw.toInt()}°",
-                onValueChange = { yaw = it.toDouble() },
-                onReset = { yaw = 0.0 }
-            )
-            LabeledSlider(
-                label = "Pitch 俯仰", value = pitch.toFloat(), range = -90f..90f,
-                valueText = "${pitch.toInt()}°",
-                onValueChange = { pitch = it.toDouble() },
-                onReset = { pitch = 0.0 }
-            )
-            LabeledSlider(
-                label = "Roll 滚转", value = roll.toFloat(), range = -180f..180f,
-                valueText = "${roll.toInt()}°",
-                onValueChange = { roll = it.toDouble() },
-                onReset = { roll = 0.0 }
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        mpv.set360View(yaw, pitch, roll, projection)
-                        viewModel.showOsd("360° 视角", "已应用")
-                    },
-                    modifier = Modifier.rowStartFocus().tvFocusBorder()
-                ) { Text("应用 360°") }
-                OutlinedButton(
-                    onClick = {
-                        mpv.clear360Filter()
-                        yaw = 0.0; pitch = 0.0; roll = 0.0
-                        viewModel.showOsd("360° 视角", "已清除")
-                    },
-                    modifier = Modifier.rowEndFocus().tvFocusBorder()
-                ) { Text("清除 360°") }
-            }
-        }
-
-        // -----------------------------------------------------------------
-        // 运动补偿（与 PC 端 set_motion_compensation 对齐）
-        // 使用 FFmpeg minterpolate 滤镜，需 copy-back 硬解或软解
-        // -----------------------------------------------------------------
-        SettingsGroup(if (filterIssue?.motionCompensation == true) "运动补偿（未生效）" else "运动补偿") {
-            DescText("需 copy-back 硬解或软解。高强度会增加 CPU 负载；4K 视频会先降到 1080p 再处理")
-
-            if (filterIssue?.motionCompensation == true) {
-                FilterIssueWarning(
-                    text = "当前解码方式不支持运动补偿，实际未生效。",
-                    switchable = filterIssue?.switchable == true,
-                    onSwitch = { viewModel.showFilterSupportPromptAgain() }
-                )
-            }
-
-            SelectionGroup(
-                title = "强度",
-                options = listOf(
-                    "off" to "关闭", "low" to "轻度",
-                    "medium" to "中度", "high" to "强力"
-                ),
-                selectedKey = mcStrength,
-                onSelect = { mode ->
-                    mcStrength = mode
-                    viewModel.userPrefs.setVideoMcStrength(mode)
-                    mpv.setMotionCompensation(mode, mcFps)
-                    val label = when (mode) {
-                        "off" -> "关闭"; "low" -> "轻度"; "medium" -> "中度"; "high" -> "强力"; else -> mode
+            SettingsNavRow(
+                title = "360° 视角",
+                value = if (yaw == 0.0 && pitch == 0.0 && roll == 0.0) "未调整" else "已调整",
+                hint = "先选投影方式，再调朝向，点「应用」才真正挂上滤镜；「清除」摘掉滤镜并归零。"
+            ) { onBack ->
+                PanelScaffold(
+                    title = "360° 视角",
+                    subtitle = "投影 / 朝向 / 应用",
+                    onClose = onBack
+                ) {
+                    SettingsGroup("投影") {
+                        SettingsChoiceRow(
+                            title = "投影方式",
+                            options = listOf("flat" to "平面", "equirect" to "等距柱状", "cubemap" to "立方体贴图"),
+                            selectedKey = projection,
+                            onSelect = { p -> projection = p }
+                        )
                     }
-                    viewModel.showOsd("运动补偿", if (mode == "off") "已关闭" else "已设置 $label ${mcFps}fps")
-                }
-            )
-
-            SelectionGroup(
-                title = "帧率",
-                options = listOf("50" to "50", "60" to "60", "90" to "90", "120" to "120", "144" to "144"),
-                selectedKey = mcFps.toString(),
-                onSelect = { fps ->
-                    mcFps = fps.toInt()
-                    viewModel.userPrefs.setVideoMcFps(mcFps)
-                    if (mcStrength != "off") {
-                        mpv.setMotionCompensation(mcStrength, fps.toInt())
-                        viewModel.showOsd("运动补偿", "${mcFps}fps")
+                    SettingsGroup("朝向") {
+                        CompactSlider(
+                            label = "偏航 Yaw", value = yaw.toFloat(), range = -180f..180f,
+                            valueText = "${yaw.toInt()}°",
+                            onValueChange = { yaw = it.toDouble() },
+                            onReset = { yaw = 0.0 }
+                        )
+                        CompactSlider(
+                            label = "俯仰 Pitch", value = pitch.toFloat(), range = -90f..90f,
+                            valueText = "${pitch.toInt()}°",
+                            onValueChange = { pitch = it.toDouble() },
+                            onReset = { pitch = 0.0 }
+                        )
+                        CompactSlider(
+                            label = "滚转 Roll", value = roll.toFloat(), range = -180f..180f,
+                            valueText = "${roll.toInt()}°",
+                            onValueChange = { roll = it.toDouble() },
+                            onReset = { roll = 0.0 }
+                        )
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                mpv.set360View(yaw, pitch, roll, projection)
+                                viewModel.showOsd("360° 视角", "已应用")
+                            },
+                            modifier = Modifier.rowStartFocus().tvFocusBorder()
+                        ) { Text("应用 360°") }
+                        OutlinedButton(
+                            onClick = {
+                                mpv.clear360Filter()
+                                yaw = 0.0; pitch = 0.0; roll = 0.0
+                                viewModel.showOsd("360° 视角", "已清除")
+                            },
+                            modifier = Modifier.rowEndFocus().tvFocusBorder()
+                        ) { Text("清除 360°") }
+                    }
+                    Spacer(modifier = Modifier.height(24.dp))
                 }
-            )
+            }
         }
 
         // -----------------------------------------------------------------
-        // 分辨率提升（与 PC 端 set_super_resolution 对齐）
-        // 缩放算法全局生效；细节增强需 copy-back 硬解或软解
+        // 画质增强：运动补偿 / 分辨率提升 / 着色器 / 智能预设，各自进二级页
         // -----------------------------------------------------------------
-        SettingsGroup(if (filterIssue?.detailEnhance == true) "分辨率提升（细节未生效）" else "分辨率提升") {
-            DescText("缩放算法全局生效；细节增强需 copy-back 硬解或软解，4K 视频会先降到 1080p 再处理")
-
-            if (filterIssue?.detailEnhance == true) {
-                FilterIssueWarning(
-                    text = "当前解码方式不支持细节增强，实际未生效。",
-                    switchable = filterIssue?.switchable == true,
-                    onSwitch = { viewModel.showFilterSupportPromptAgain() }
-                )
+        SettingsCollapsibleSection(
+            title = "画质增强",
+            state = collapse,
+            hint = "运动补偿与细节增强需要 copy-back 硬解或软解，4K 片源会先降到 1080p 再处理；" +
+                "着色器在 GPU 运行，不占 CPU。"
+        ) {
+            SettingsNavRow(
+                title = "运动补偿",
+                value = when {
+                    filterIssue?.motionCompensation == true -> "未生效"
+                    mcStrength == "off" -> "关闭"
+                    else -> "$mcFps fps"
+                },
+                hint = "FFmpeg minterpolate 插帧，强度越高越吃 CPU。"
+            ) { onBack ->
+                PanelScaffold(
+                    title = "运动补偿",
+                    subtitle = "插帧强度 / 目标帧率",
+                    onClose = onBack
+                ) {
+                    if (filterIssue?.motionCompensation == true) {
+                        FilterIssueWarning(
+                            text = "当前解码方式不支持运动补偿，实际未生效。",
+                            switchable = filterIssue?.switchable == true,
+                            onSwitch = { viewModel.showFilterSupportPromptAgain() }
+                        )
+                    }
+                    SettingsGroup("强度") {
+                        SettingsChoiceRow(
+                            title = "强度",
+                            options = listOf(
+                                "off" to "关闭", "low" to "轻度",
+                                "medium" to "中度", "high" to "强力"
+                            ),
+                            selectedKey = mcStrength,
+                            onSelect = { mode ->
+                                mcStrength = mode
+                                viewModel.userPrefs.setVideoMcStrength(mode)
+                                mpv.setMotionCompensation(mode, mcFps)
+                                val label = when (mode) {
+                                    "off" -> "已关闭"; "low" -> "轻度"; "medium" -> "中度"; "high" -> "强力"; else -> mode
+                                }
+                                viewModel.showOsd("运动补偿", if (mode == "off") "已关闭" else "已设置 $label ${mcFps}fps")
+                            }
+                        )
+                    }
+                    SettingsGroup("目标帧率") {
+                        SettingsChoiceRow(
+                            title = "帧率",
+                            options = listOf("50" to "50", "60" to "60", "90" to "90", "120" to "120", "144" to "144"),
+                            selectedKey = mcFps.toString(),
+                            onSelect = { fps ->
+                                mcFps = fps.toInt()
+                                viewModel.userPrefs.setVideoMcFps(mcFps)
+                                if (mcStrength != "off") {
+                                    mpv.setMotionCompensation(mcStrength, fps.toInt())
+                                    viewModel.showOsd("运动补偿", "${mcFps}fps")
+                                }
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(24.dp))
+                }
             }
-
-            SelectionGroup(
-                title = "算法",
-                options = listOf(
-                    "off" to "关闭", "bilinear" to "双线性",
-                    "bicubic" to "双三次", "lanczos" to "Lanczos",
-                    "spline" to "样条", "ewa_lanczos" to "EWA",
-                    "ewa_lanczossharp" to "EWA Sharp"
-                ),
-                selectedKey = srScale,
-                onSelect = { algo ->
-                    srScale = algo
-                    viewModel.userPrefs.setVideoSrScale(algo)
-                    mpv.setSuperResolution(algo, srDetail)
-                    val label = listOf(
+            SettingsNavRow(
+                title = "分辨率提升",
+                value = when {
+                    filterIssue?.detailEnhance == true -> "细节未生效"
+                    srScale == "off" -> "关闭"
+                    else -> listOf(
                         "off" to "关闭", "bilinear" to "双线性",
                         "bicubic" to "双三次", "lanczos" to "Lanczos",
                         "spline" to "样条", "ewa_lanczos" to "EWA",
                         "ewa_lanczossharp" to "EWA Sharp"
-                    ).firstOrNull { it.first == algo }?.second ?: algo
-                    viewModel.showOsd("分辨率提升", label)
-                }
-            )
-
-            LabeledSlider(
-                label = "细节增强", value = srDetail.toFloat(), range = 0f..100f,
-                valueText = srDetail.toString(),
-                onValueChange = {
-                    srDetail = it.toInt()
-                    viewModel.userPrefs.setVideoSrDetail(srDetail)
-                    mpv.setSuperResolution(srScale, srDetail)
+                    ).firstOrNull { it.first == srScale }?.second ?: srScale
                 },
-                onReset = {
-                    srDetail = 0
-                    viewModel.userPrefs.setVideoSrDetail(0)
-                    mpv.setSuperResolution(srScale, 0)
-                }
-            )
-        }
-
-        // -----------------------------------------------------------------
-        // AI 超分辨率着色器（GLSL Shader，GPU 加速）
-        // 着色器文件放在 app filesDir/shaders/ 目录下
-        // -----------------------------------------------------------------
-        SettingsGroup("AI 超分辨率着色器") {
-            DescText("GLSL 着色器在 GPU 运行，不影响 CPU。请将 .glsl/.hook 文件放在 shaders/ 目录")
-
-            SelectionGroup(
-                title = "预设",
-                options = listOf(
-                    "off" to "关闭",
-                    "ravu" to "RAVU",
-                    "fsrcnnx" to "FSRCNNX",
-                    "anime4k" to "Anime4K",
-                    "krig" to "KrigBilateral",
-                    "ssim" to "SSim",
-                    "esrgan" to "ESRGAN",
-                    "adaptive_sharpen" to "锐化"
-                ),
-                selectedKey = shaderPreset,
-                onSelect = { preset ->
-                    shaderPreset = preset
-                    viewModel.userPrefs.setVideoShaderPreset(preset)
-                    mpv.setUserShader(preset)
-                    val label = listOf(
-                        "off" to "关闭", "ravu" to "RAVU", "fsrcnnx" to "FSRCNNX",
-                        "anime4k" to "Anime4K", "krig" to "KrigBilateral", "ssim" to "SSim",
-                        "esrgan" to "ESRGAN", "adaptive_sharpen" to "锐化"
-                    ).firstOrNull { it.first == preset }?.second ?: preset
-                    viewModel.showOsd("着色器", label)
-                }
-            )
-        }
-
-        // -----------------------------------------------------------------
-        // 智能预设（一键优化）
-        // -----------------------------------------------------------------
-        SettingsGroup("智能预设") {
-            SelectionGroup(
-                title = "预设",
-                options = listOf(
-                    "auto" to "智能推荐",
-                    "performance" to "性能优先",
-                    "quality" to "画质优先",
-                    "anime" to "动画优化",
-                    "sports" to "体育直播",
-                    "movie" to "电影模式"
-                ),
-                selectedKey = "",
-                onSelect = { preset ->
-                    val label = listOf(
-                        "auto" to "智能推荐", "performance" to "性能优先",
-                        "quality" to "画质优先", "anime" to "动画优化",
-                        "sports" to "体育直播", "movie" to "电影模式"
-                    ).firstOrNull { it.first == preset }?.second ?: preset
-                    when (preset) {
-                        "auto" -> {
-                            // 根据硬件自动选择
-                            val cores = Runtime.getRuntime().availableProcessors()
-                            val maxMem = Runtime.getRuntime().maxMemory()
-                            if (cores >= 8 && maxMem > 512L * 1024 * 1024) {
-                                mcStrength = "medium"; mcFps = 60
-                                srScale = "ewa_lanczossharp"; srDetail = 40
-                                shaderPreset = "fsrcnnx"
-                                mpv.setMotionCompensation("medium", 60)
-                                mpv.setSuperResolution("ewa_lanczossharp", 40)
-                                mpv.setUserShader("fsrcnnx")
-                            } else if (cores >= 4) {
-                                mcStrength = "low"; mcFps = 60
-                                srScale = "lanczos"; srDetail = 20
-                                shaderPreset = "off"
-                                mpv.setMotionCompensation("low", 60)
-                                mpv.setSuperResolution("lanczos", 20)
-                                mpv.clearUserShader()
-                            } else {
-                                mcStrength = "off"; mcFps = 60
-                                srScale = "off"; srDetail = 0
-                                shaderPreset = "off"
-                                mpv.clearMotionCompensation()
-                                mpv.setSuperResolution("off", 0)
-                                mpv.clearUserShader()
-                            }
-                        }
-                        "performance" -> {
-                            mcStrength = "off"; mcFps = 60
-                            srScale = "off"; srDetail = 0
-                            shaderPreset = "off"
-                            mpv.clearMotionCompensation()
-                            mpv.setSuperResolution("off", 0)
-                            mpv.clearUserShader()
-                        }
-                        "quality" -> {
-                            mcStrength = "medium"; mcFps = 60
-                            srScale = "ewa_lanczossharp"; srDetail = 40
-                            shaderPreset = "fsrcnnx"
-                            mpv.setMotionCompensation("medium", 60)
-                            mpv.setSuperResolution("ewa_lanczossharp", 40)
-                            mpv.setUserShader("fsrcnnx")
-                        }
-                        "anime" -> {
-                            mcStrength = "low"; mcFps = 60
-                            srScale = "ewa_lanczos"; srDetail = 20
-                            shaderPreset = "anime4k"
-                            mpv.setMotionCompensation("low", 60)
-                            mpv.setSuperResolution("ewa_lanczos", 20)
-                            mpv.setUserShader("anime4k")
-                        }
-                        "sports" -> {
-                            mcStrength = "high"; mcFps = 60
-                            srScale = "lanczos"; srDetail = 30
-                            shaderPreset = "off"
-                            mpv.setMotionCompensation("high", 60)
-                            mpv.setSuperResolution("lanczos", 30)
-                            mpv.clearUserShader()
-                        }
-                        "movie" -> {
-                            mcStrength = "medium"; mcFps = 60
-                            srScale = "ewa_lanczossharp"; srDetail = 40
-                            shaderPreset = "off"
-                            mpv.setMotionCompensation("medium", 60)
-                            mpv.setSuperResolution("ewa_lanczossharp", 40)
-                            mpv.clearUserShader()
-                        }
+                hint = "缩放算法全局生效；细节增强需要 copy-back 硬解或软解。"
+            ) { onBack ->
+                PanelScaffold(
+                    title = "分辨率提升",
+                    subtitle = "缩放算法 / 细节增强",
+                    onClose = onBack
+                ) {
+                    if (filterIssue?.detailEnhance == true) {
+                        FilterIssueWarning(
+                            text = "当前解码方式不支持细节增强，实际未生效。",
+                            switchable = filterIssue?.switchable == true,
+                            onSwitch = { viewModel.showFilterSupportPromptAgain() }
+                        )
                     }
-                    // 智能预设写回配置：切台、重开面板、重启后仍然生效
-                    viewModel.userPrefs.setVideoMcStrength(mcStrength)
-                    viewModel.userPrefs.setVideoMcFps(mcFps)
-                    viewModel.userPrefs.setVideoSrScale(srScale)
-                    viewModel.userPrefs.setVideoSrDetail(srDetail)
-                    viewModel.userPrefs.setVideoShaderPreset(shaderPreset)
-                    viewModel.showOsd("智能预设", label)
+                    SettingsGroup("缩放算法") {
+                        SettingsChoiceRow(
+                            title = "算法",
+                            options = listOf(
+                                "off" to "关闭", "bilinear" to "双线性",
+                                "bicubic" to "双三次", "lanczos" to "Lanczos",
+                                "spline" to "样条", "ewa_lanczos" to "EWA",
+                                "ewa_lanczossharp" to "EWA Sharp"
+                            ),
+                            selectedKey = srScale,
+                            onSelect = { algo ->
+                                srScale = algo
+                                viewModel.userPrefs.setVideoSrScale(algo)
+                                mpv.setSuperResolution(algo, srDetail)
+                                val label = listOf(
+                                    "off" to "关闭", "bilinear" to "双线性",
+                                    "bicubic" to "双三次", "lanczos" to "Lanczos",
+                                    "spline" to "样条", "ewa_lanczos" to "EWA",
+                                    "ewa_lanczossharp" to "EWA Sharp"
+                                ).firstOrNull { it.first == algo }?.second ?: algo
+                                viewModel.showOsd("分辨率提升", label)
+                            }
+                        )
+                    }
+                    SettingsGroup("细节增强") {
+                        CompactSlider(
+                            label = "强度", value = srDetail.toFloat(), range = 0f..100f,
+                            valueText = srDetail.toString(),
+                            onValueChange = {
+                                srDetail = it.toInt()
+                                viewModel.userPrefs.setVideoSrDetail(srDetail)
+                                mpv.setSuperResolution(srScale, srDetail)
+                            },
+                            onReset = {
+                                srDetail = 0
+                                viewModel.userPrefs.setVideoSrDetail(0)
+                                mpv.setSuperResolution(srScale, 0)
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(24.dp))
                 }
-            )
+            }
+            SettingsNavRow(
+                title = "AI 超分辨率着色器",
+                value = listOf(
+                    "off" to "关闭", "ravu" to "RAVU", "fsrcnnx" to "FSRCNNX",
+                    "anime4k" to "Anime4K", "krig" to "KrigBilateral", "ssim" to "SSim",
+                    "esrgan" to "ESRGAN", "adaptive_sharpen" to "锐化"
+                ).firstOrNull { it.first == shaderPreset }?.second ?: shaderPreset,
+                hint = "GLSL 着色器在 GPU 运行；自定义文件放 shaders/ 目录。"
+            ) { onBack ->
+                PanelScaffold(
+                    title = "AI 超分辨率着色器",
+                    subtitle = "GPU 着色器预设",
+                    onClose = onBack
+                ) {
+                    SettingsGroup("预设") {
+                        SettingsChoiceRow(
+                            title = "预设",
+                            options = listOf(
+                                "off" to "关闭",
+                                "ravu" to "RAVU",
+                                "fsrcnnx" to "FSRCNNX",
+                                "anime4k" to "Anime4K",
+                                "krig" to "KrigBilateral",
+                                "ssim" to "SSim",
+                                "esrgan" to "ESRGAN",
+                                "adaptive_sharpen" to "锐化"
+                            ),
+                            selectedKey = shaderPreset,
+                            onSelect = { preset ->
+                                shaderPreset = preset
+                                viewModel.userPrefs.setVideoShaderPreset(preset)
+                                mpv.setUserShader(preset)
+                                val label = listOf(
+                                    "off" to "关闭", "ravu" to "RAVU", "fsrcnnx" to "FSRCNNX",
+                                    "anime4k" to "Anime4K", "krig" to "KrigBilateral", "ssim" to "SSim",
+                                    "esrgan" to "ESRGAN", "adaptive_sharpen" to "锐化"
+                                ).firstOrNull { it.first == preset }?.second ?: preset
+                                viewModel.showOsd("着色器", label)
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(24.dp))
+                }
+            }
+            SettingsNavRow(
+                title = "智能预设",
+                value = "一键设定",
+                hint = "按设备核心数与可用内存一次设定运动补偿、分辨率提升与着色器，可再逐项微调。"
+            ) { onBack ->
+                PanelScaffold(
+                    title = "智能预设",
+                    subtitle = "按硬件一键设定",
+                    onClose = onBack
+                ) {
+                    SettingsGroup("预设") {
+                        SettingsChoiceRow(
+                            title = "预设",
+                            options = listOf(
+                                "auto" to "智能推荐",
+                                "performance" to "性能优先",
+                                "quality" to "画质优先",
+                                "anime" to "动画优化",
+                                "sports" to "体育直播",
+                                "movie" to "电影模式"
+                            ),
+                            selectedKey = "",
+                            onSelect = { preset ->
+                                val label = listOf(
+                                    "auto" to "智能推荐", "performance" to "性能优先",
+                                    "quality" to "画质优先", "anime" to "动画优化",
+                                    "sports" to "体育直播", "movie" to "电影模式"
+                                ).firstOrNull { it.first == preset }?.second ?: preset
+                                when (preset) {
+                                    "auto" -> {
+                                        // 根据硬件自动选择
+                                        val cores = Runtime.getRuntime().availableProcessors()
+                                        val maxMem = Runtime.getRuntime().maxMemory()
+                                        if (cores >= 8 && maxMem > 512L * 1024 * 1024) {
+                                            mcStrength = "medium"; mcFps = 60
+                                            srScale = "ewa_lanczossharp"; srDetail = 40
+                                            shaderPreset = "fsrcnnx"
+                                            mpv.setMotionCompensation("medium", 60)
+                                            mpv.setSuperResolution("ewa_lanczossharp", 40)
+                                            mpv.setUserShader("fsrcnnx")
+                                        } else if (cores >= 4) {
+                                            mcStrength = "low"; mcFps = 60
+                                            srScale = "lanczos"; srDetail = 20
+                                            shaderPreset = "off"
+                                            mpv.setMotionCompensation("low", 60)
+                                            mpv.setSuperResolution("lanczos", 20)
+                                            mpv.clearUserShader()
+                                        } else {
+                                            mcStrength = "off"; mcFps = 60
+                                            srScale = "off"; srDetail = 0
+                                            shaderPreset = "off"
+                                            mpv.clearMotionCompensation()
+                                            mpv.setSuperResolution("off", 0)
+                                            mpv.clearUserShader()
+                                        }
+                                    }
+                                    "performance" -> {
+                                        mcStrength = "off"; mcFps = 60
+                                        srScale = "off"; srDetail = 0
+                                        shaderPreset = "off"
+                                        mpv.clearMotionCompensation()
+                                        mpv.setSuperResolution("off", 0)
+                                        mpv.clearUserShader()
+                                    }
+                                    "quality" -> {
+                                        mcStrength = "medium"; mcFps = 60
+                                        srScale = "ewa_lanczossharp"; srDetail = 40
+                                        shaderPreset = "fsrcnnx"
+                                        mpv.setMotionCompensation("medium", 60)
+                                        mpv.setSuperResolution("ewa_lanczossharp", 40)
+                                        mpv.setUserShader("fsrcnnx")
+                                    }
+                                    "anime" -> {
+                                        mcStrength = "low"; mcFps = 60
+                                        srScale = "ewa_lanczos"; srDetail = 20
+                                        shaderPreset = "anime4k"
+                                        mpv.setMotionCompensation("low", 60)
+                                        mpv.setSuperResolution("ewa_lanczos", 20)
+                                        mpv.setUserShader("anime4k")
+                                    }
+                                    "sports" -> {
+                                        mcStrength = "high"; mcFps = 60
+                                        srScale = "lanczos"; srDetail = 30
+                                        shaderPreset = "off"
+                                        mpv.setMotionCompensation("high", 60)
+                                        mpv.setSuperResolution("lanczos", 30)
+                                        mpv.clearUserShader()
+                                    }
+                                    "movie" -> {
+                                        mcStrength = "medium"; mcFps = 60
+                                        srScale = "ewa_lanczossharp"; srDetail = 40
+                                        shaderPreset = "off"
+                                        mpv.setMotionCompensation("medium", 60)
+                                        mpv.setSuperResolution("ewa_lanczossharp", 40)
+                                        mpv.clearUserShader()
+                                    }
+                                }
+                                // 智能预设写回配置：切台、重开面板、重启后仍然生效
+                                viewModel.userPrefs.setVideoMcStrength(mcStrength)
+                                viewModel.userPrefs.setVideoMcFps(mcFps)
+                                viewModel.userPrefs.setVideoSrScale(srScale)
+                                viewModel.userPrefs.setVideoSrDetail(srDetail)
+                                viewModel.userPrefs.setVideoShaderPreset(shaderPreset)
+                                viewModel.showOsd("智能预设", label)
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(24.dp))
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(32.dp))
@@ -727,7 +802,7 @@ fun AudioSettingsPanel(viewModel: AppViewModel) {
 
     PanelScaffold(
         title = "音频设置",
-        subtitle = "音轨 / 延迟 / EQ / 音调",
+        subtitle = "音轨 / 同步 / 均衡 / 音调",
         onClose = { viewModel.toggleAudioSettings() },
         actions = {
             TextButton(
@@ -745,56 +820,54 @@ fun AudioSettingsPanel(viewModel: AppViewModel) {
             Text("未在播放", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         }
 
-        SettingsGroup("音轨") {
-            if (audioTracks.isEmpty()) {
-                DescText("无可用音轨（单音频流）")
-            } else {
-                SelectionGroup(
-                    title = "音轨",
-                    options = audioTracks.map { (id, title) -> id.toString() to title },
-                    selectedKey = currentAid.toString(),
-                    onSelect = { id -> currentAid = id.toInt(); mpv.setAudioTrack(id.toInt()) }
-                )
-            }
+        // 音轨：多个音轨才值得单开一页选，单音轨不占行
+        if (audioTracks.size > 1) {
+            SettingsChoiceRow(
+                title = "音轨",
+                options = audioTracks.map { (id, title) -> id.toString() to title },
+                selectedKey = currentAid.toString(),
+                onSelect = { id -> currentAid = id.toInt(); mpv.setAudioTrack(id.toInt()) }
+            )
         }
 
-        SettingsGroup("音频延迟") {
-            LabeledSlider(
-                label = "延迟（秒）",
+        SettingsGroup("同步与音调") {
+            CompactSlider(
+                label = "音频延迟",
                 value = audioDelay.toFloat(),
                 range = -10f..10f,
                 valueText = "${"%.1f".format(audioDelay)}s",
+                hint = "正值声音延后，负值声音提前；与画面不同步时先查这里。",
                 onValueChange = { audioDelay = it.toDouble(); mpv.setAudioDelay(audioDelay) },
                 onReset = { audioDelay = 0.0; mpv.setAudioDelay(0.0) }
             )
-        }
-
-        SettingsGroup("均衡器预设") {
-            SelectionGroup(
-                title = "预设",
-                options = listOf("normal" to "正常", "bass" to "低音", "treble" to "高音",
-                    "vocal" to "人声", "pop" to "流行", "classic" to "古典"),
-                selectedKey = eqPreset,
-                onSelect = { key ->
-                    eqPreset = key
-                    mpv.setAudioEq(eqPresets[key] ?: emptyList())
-                    val label = listOf("normal" to "正常", "bass" to "低音", "treble" to "高音",
-                        "vocal" to "人声", "pop" to "流行", "classic" to "古典"
-                    ).firstOrNull { it.first == key }?.second ?: key
-                    viewModel.showOsd("EQ", label)
-                }
-            )
-        }
-
-        SettingsGroup("音调（变调不变速）") {
-            DescText("0.5–2.0 倍，1.0 为原调；音频直通（SPDIF）时滤镜不生效")
-            LabeledSlider(
+            CompactSlider(
                 label = "音调",
                 value = audioPitch.toFloat(),
                 range = 0.5f..2.0f,
                 valueText = "${"%.2f".format(audioPitch)}x",
+                hint = "变调不变速，1.0 为原调；音频直通（SPDIF）时滤镜不生效。",
                 onValueChange = { audioPitch = it.toDouble(); mpv.setAudioPitch(audioPitch) },
                 onReset = { audioPitch = 1.0; mpv.setAudioPitch(1.0) }
+            )
+        }
+
+        SettingsGroup("均衡器") {
+            SettingsChoiceRow(
+                title = "预设",
+                options = listOf(
+                    "normal" to "正常", "bass" to "低音", "treble" to "高音",
+                    "vocal" to "人声", "pop" to "流行", "classic" to "古典"
+                ),
+                selectedKey = eqPreset,
+                onSelect = { key ->
+                    eqPreset = key
+                    mpv.setAudioEq(eqPresets[key] ?: emptyList())
+                    val label = listOf(
+                        "normal" to "正常", "bass" to "低音", "treble" to "高音",
+                        "vocal" to "人声", "pop" to "流行", "classic" to "古典"
+                    ).firstOrNull { it.first == key }?.second ?: key
+                    viewModel.showOsd("EQ", label)
+                }
             )
         }
 
@@ -828,10 +901,12 @@ fun PlaybackPanel(viewModel: AppViewModel) {
     var loopPlaylist by remember { mutableStateOf("no") }
     var abLoopA by remember { mutableStateOf<Double?>(null) }
     var abLoopB by remember { mutableStateOf<Double?>(null) }
+    // 速度与循环是常用项，进来就展开；AB 与逐帧是偶尔用的排障项，默认收起
+    val collapse = rememberSettingsCollapseState("逐帧与章节")
 
     PanelScaffold(
         title = "播放设置",
-        subtitle = "循环 / 随机 / AB / 逐帧 / 速度",
+        subtitle = "速度 / 循环 / 随机 / AB / 逐帧",
         onClose = { viewModel.togglePlaybackPanel() },
         actions = {
             TextButton(
@@ -851,9 +926,9 @@ fun PlaybackPanel(viewModel: AppViewModel) {
             Text("未在播放", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         }
 
-        SettingsGroup("播放速度") {
-            LabeledSlider(
-                label = "速度",
+        SettingsCollapsibleSection(title = "速度", state = collapse) {
+            CompactSlider(
+                label = "播放速度",
                 value = speed.toFloat(),
                 range = 0.25f..4.0f,
                 valueText = "${"%.2f".format(speed)}x",
@@ -862,111 +937,114 @@ fun PlaybackPanel(viewModel: AppViewModel) {
             )
         }
 
-        SettingsGroup("循环模式") {
-            SelectionGroup(
-                title = "单文件",
+        SettingsCollapsibleSection(
+            title = "循环与随机",
+            state = collapse,
+            hint = "单文件循环只影响当前这一条；列表循环影响播放列表推进；随机在可见频道范围内挑选，上一频道可回退。"
+        ) {
+            SettingsChoiceRow(
+                title = "单文件循环",
                 options = listOf("no" to "不循环", "inf" to "单曲循环", "yes" to "循环一次"),
                 selectedKey = loopFile,
                 onSelect = { mode -> loopFile = mode; mpv.setLoopFile(mode) }
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            SelectionGroup(
-                title = "列表",
+            SettingsChoiceRow(
+                title = "列表循环",
                 options = listOf("no" to "列表不循环", "inf" to "列表循环", "force" to "强制列表循环"),
                 selectedKey = loopPlaylist,
                 onSelect = { mode -> loopPlaylist = mode; mpv.setLoopPlaylist(mode) }
             )
-        }
-
-        SettingsGroup("随机播放") {
-            DescText("开启后，切换下一频道时在当前可见频道范围内随机选择（避免短期重复）。上一频道可回退到上一个随机频道。")
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Switch(
-                    checked = shuffleMode,
-                    onCheckedChange = { viewModel.toggleShuffleMode() },
-                    modifier = Modifier.tvFocusBorder()
-                )
                 Text(
-                    text = if (shuffleMode) "随机播放：开" else "随机播放：关",
-                    color = if (shuffleMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp
-                )
-            }
-        }
-
-        SettingsGroup("A/B 循环") {
-            DescText("设置 A 点和 B 点后，在该区间内循环播放")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        abLoopA = mpv.timePos.value
-                        mpv.setAbLoopA()
-                        viewModel.showOsd("AB 循环", "A 点: ${"%.1f".format(abLoopA)}s")
-                    },
-                    modifier = Modifier.rowStartFocus().tvFocusBorder()
-                ) { Text("设置 A 点") }
-                OutlinedButton(
-                    onClick = {
-                        abLoopB = mpv.timePos.value
-                        mpv.setAbLoopB()
-                        viewModel.showOsd("AB 循环", "B 点: ${"%.1f".format(abLoopB)}s")
-                    },
-                    modifier = Modifier.tvFocusBorder()
-                ) { Text("设置 B 点") }
-                OutlinedButton(
-                    onClick = {
-                        abLoopA = null; abLoopB = null
-                        mpv.clearAbLoop()
-                        viewModel.showOsd("AB 循环", "已清除")
-                    },
-                    modifier = Modifier.rowEndFocus().tvFocusBorder()
-                ) { Text("清除") }
-            }
-            if (abLoopA != null || abLoopB != null) {
-                Text(
-                    "A: ${abLoopA?.let { "%.1f".format(it) + "s" } ?: "未设置"}  " +
-                        "B: ${abLoopB?.let { "%.1f".format(it) + "s" } ?: "未设置"}",
-                    color = MaterialTheme.colorScheme.primary,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-        }
-
-        SettingsGroup("逐帧") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { mpv.frameBackStep() },
-                    modifier = Modifier.rowStartFocus().tvFocusBorder()
-                ) { Text("◀ 上一帧") }
-                OutlinedButton(
-                    onClick = { mpv.frameStep() },
-                    modifier = Modifier.rowEndFocus().tvFocusBorder()
-                ) { Text("下一帧 ▶") }
-            }
-        }
-
-        // 章节（如果有）
-        if (chapterCount > 0) {
-            SettingsGroup("章节（${chapterCount} 个）") {
-                Text(
-                    "当前: 第 ${currentChapter + 1} 章",
+                    text = "随机播放",
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 13.sp
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f)
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                CompactSwitch(
+                    checked = shuffleMode,
+                    onCheckedChange = { viewModel.toggleShuffleMode() }
+                )
+            }
+        }
+
+        SettingsCollapsibleSection(
+            title = "逐帧与章节",
+            state = collapse,
+            hint = "逐帧按 mpv 帧步进，需要暂停时才有意义；章节按钮仅在片源带章节时出现。"
+        ) {
+            SettingsGroup("A/B 循环") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            abLoopA = mpv.timePos.value
+                            mpv.setAbLoopA()
+                            viewModel.showOsd("AB 循环", "A 点: ${"%.1f".format(abLoopA)}s")
+                        },
+                        modifier = Modifier.rowStartFocus().tvFocusBorder()
+                    ) { Text("设置 A 点") }
+                    OutlinedButton(
+                        onClick = {
+                            abLoopB = mpv.timePos.value
+                            mpv.setAbLoopB()
+                            viewModel.showOsd("AB 循环", "B 点: ${"%.1f".format(abLoopB)}s")
+                        },
+                        modifier = Modifier.tvFocusBorder()
+                    ) { Text("设置 B 点") }
+                    OutlinedButton(
+                        onClick = {
+                            abLoopA = null; abLoopB = null
+                            mpv.clearAbLoop()
+                            viewModel.showOsd("AB 循环", "已清除")
+                        },
+                        modifier = Modifier.rowEndFocus().tvFocusBorder()
+                    ) { Text("清除") }
+                }
+                if (abLoopA != null || abLoopB != null) {
+                    Text(
+                        "A: ${abLoopA?.let { "%.1f".format(it) + "s" } ?: "未设置"}  " +
+                            "B: ${abLoopB?.let { "%.1f".format(it) + "s" } ?: "未设置"}",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+
+            SettingsGroup("逐帧") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = { mpv.chapterPrev() },
+                        onClick = { mpv.frameBackStep() },
                         modifier = Modifier.rowStartFocus().tvFocusBorder()
-                    ) { Text("◀ 上一章") }
+                    ) { Text("◀ 上一帧") }
                     OutlinedButton(
-                        onClick = { mpv.chapterNext() },
+                        onClick = { mpv.frameStep() },
                         modifier = Modifier.rowEndFocus().tvFocusBorder()
-                    ) { Text("下一章 ▶") }
+                    ) { Text("下一帧 ▶") }
+                }
+            }
+
+            if (chapterCount > 0) {
+                SettingsGroup("章节（$chapterCount 个）") {
+                    Text(
+                        "当前: 第 ${currentChapter + 1} 章",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 13.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { mpv.chapterPrev() },
+                            modifier = Modifier.rowStartFocus().tvFocusBorder()
+                        ) { Text("◀ 上一章") }
+                        OutlinedButton(
+                            onClick = { mpv.chapterNext() },
+                            modifier = Modifier.rowEndFocus().tvFocusBorder()
+                        ) { Text("下一章 ▶") }
+                    }
                 }
             }
         }
@@ -996,7 +1074,7 @@ fun ViewSettingsPanel(viewModel: AppViewModel) {
         onClose = { viewModel.toggleViewSettings() }
     ) {
         SettingsGroup("视频比例") {
-            SelectionGroup(
+            SettingsChoiceRow(
                 title = "比例",
                 options = listOf("auto" to "自适应", "16:9" to "16:9", "4:3" to "4:3", "stretch" to "拉伸"),
                 selectedKey = aspectMode,
@@ -1117,7 +1195,7 @@ fun AvSyncPanel(viewModel: AppViewModel) {
 
         if (capabilities.supportsAudioDelay) {
             SettingsGroup("音频延迟调整") {
-                LabeledSlider(
+                CompactSlider(
                     label = "音频延迟",
                     value = audioDelay.toFloat(),
                     range = -10f..10f,
@@ -1154,10 +1232,9 @@ fun AvSyncPanel(viewModel: AppViewModel) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("启用自动同步", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
-                Switch(
+                CompactSwitch(
                     checked = subSyncEnabled,
-                    onCheckedChange = { viewModel.toggleSubSync() },
-                    modifier = Modifier.tvFocusBorder()
+                    onCheckedChange = { viewModel.toggleSubSync() }
                 )
             }
         }

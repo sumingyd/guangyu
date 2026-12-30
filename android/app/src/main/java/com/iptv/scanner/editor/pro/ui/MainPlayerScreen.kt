@@ -318,7 +318,7 @@ internal fun VideoSurfaceHost(
 
 /** 竖屏播放页的环境画布（渐变底 + 三色光斑）：只做绘制，画在视频层下面。 */
 @Composable
-private fun PortraitCanvasBackdrop() {
+internal fun PortraitCanvasBackdrop() {
     val canvasDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Box(
         modifier = Modifier
@@ -421,6 +421,8 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     val playbackPanelOpen by viewModel.playbackPanelOpen.collectAsState()
     val screenshotPanelOpen by viewModel.screenshotPanelOpen.collectAsState()
     val viewSettingsOpen by viewModel.viewSettingsOpen.collectAsState()
+    // 设置页「全屏底栏样式」独立选择页（横竖屏同一套弹窗，遥控器可逐项选择）
+    val bottomBarStylePickerOpen by viewModel.bottomBarStylePickerOpen.collectAsState()
     val aboutPanelOpen by viewModel.aboutPanelOpen.collectAsState()
     val mappingPanelOpen by viewModel.mappingPanelOpen.collectAsState()
     val avSyncPanelOpen by viewModel.avSyncPanelOpen.collectAsState()
@@ -526,6 +528,7 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
             fileBrowserOpen || sourceManagerOpen || playerSettingsOpen || videoSettingsOpen ||
             audioSettingsOpen || subtitleSettingsOpen || subtitleSearchOpen || playbackPanelOpen ||
             screenshotPanelOpen || viewSettingsOpen || aboutPanelOpen || mappingPanelOpen ||
+            bottomBarStylePickerOpen ||
             avSyncPanelOpen || networkPanelOpen || lanSyncPanelOpen || githubProxyPanelOpen || toolsPanelOpen || playerToolsOpen || scanPanelOpen ||
             reminderPanelOpen || resumePanelOpen || bookmarkPanelOpen || epgTimelineOpen ||
             searchPanelOpen || streamQualityPanelOpen || recentPanelOpen || clipExportPanelOpen ||
@@ -621,6 +624,21 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
         }
     }
 
+    // 空态引导等深层页面的「导入播放列表 / 播放本地音乐 / 打开本地视频」：
+    // 通过 ViewModel 请求，由这里统一的 launcher 拉起系统选择器（与菜单里的入口同一套）
+    val playlistPickerRequest by viewModel.playlistPickerRequest.collectAsState()
+    LaunchedEffect(playlistPickerRequest) {
+        val mimes = playlistPickerRequest ?: return@LaunchedEffect
+        viewModel.consumePlaylistPickerRequest()
+        playlistLauncher.launch(mimes)
+    }
+    val mediaPickerRequest by viewModel.mediaPickerRequest.collectAsState()
+    LaunchedEffect(mediaPickerRequest) {
+        val mimes = mediaPickerRequest ?: return@LaunchedEffect
+        viewModel.consumeMediaPickerRequest()
+        videoLauncher.launch(mimes)
+    }
+
     // 主题自适应覆盖颜色
     val oc = rememberPlayerOverlayColors()
 
@@ -700,6 +718,7 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
             menuPanelOpen || sourceManagerOpen || playerSettingsOpen ||
                     videoSettingsOpen || audioSettingsOpen || subtitleSettingsOpen || subtitleSearchOpen ||
                     playbackPanelOpen || screenshotPanelOpen || viewSettingsOpen || aboutPanelOpen ||
+                    bottomBarStylePickerOpen ||
                     mappingPanelOpen || avSyncPanelOpen || networkPanelOpen || lanSyncPanelOpen || githubProxyPanelOpen || toolsPanelOpen || playerToolsOpen || scanPanelOpen ||
                     reminderPanelOpen || resumePanelOpen || bookmarkPanelOpen ||
                     epgTimelineOpen || searchPanelOpen || streamQualityPanelOpen ||
@@ -1460,8 +1479,15 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
         // 必须放在下面的「横屏首页走右侧详情区」守卫之外，否则首页空态的「添加订阅源」
         // 与菜单里的「订阅源管理」只切了状态、界面上什么都不出现（表现为点击没反应）。
         if (sourceManagerOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.toggleSourceManager() }) {
+            SettingsFullPage(onDismiss = { viewModel.toggleSourceManager() }) {
                 SourceManagerPanel(viewModel = viewModel, focusUrlInput = sourceManagerFocusUrl)
+            }
+        }
+
+        // 全屏底栏样式选择页（设置 → 常规）
+        if (bottomBarStylePickerOpen) {
+            SettingsFullPage(onDismiss = { viewModel.toggleBottomBarStylePicker() }) {
+                BottomBarStylePanel(viewModel = viewModel)
             }
         }
 
@@ -1470,28 +1496,28 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
         if (!(isLandscape && showHome)) {
         // 播放器设置
         if (playerSettingsOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.togglePlayerSettings() }) {
+            SettingsFullPage(onDismiss = { viewModel.togglePlayerSettings() }) {
                 PlayerSettingsPanel(viewModel = viewModel)
             }
         }
 
         // 视频设置
         if (videoSettingsOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.toggleVideoSettings() }) {
+            SettingsFullPage(onDismiss = { viewModel.toggleVideoSettings() }) {
                 VideoSettingsPanel(viewModel = viewModel)
             }
         }
 
         // 音频设置
         if (audioSettingsOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.toggleAudioSettings() }) {
+            SettingsFullPage(onDismiss = { viewModel.toggleAudioSettings() }) {
                 AudioSettingsPanel(viewModel = viewModel)
             }
         }
 
         // 字幕设置
         if (subtitleSettingsOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.toggleSubtitleSettings() }) {
+            SettingsFullPage(onDismiss = { viewModel.toggleSubtitleSettings() }) {
                 SubtitleSettingsPanel(viewModel = viewModel)
             }
         }
@@ -1503,63 +1529,63 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
 
         // 播放设置
         if (playbackPanelOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.togglePlaybackPanel() }) {
+            SettingsFullPage(onDismiss = { viewModel.togglePlaybackPanel() }) {
                 PlaybackPanel(viewModel = viewModel)
             }
         }
 
         // 截图
         if (screenshotPanelOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.toggleScreenshotPanel() }) {
+            SettingsFullPage(onDismiss = { viewModel.toggleScreenshotPanel() }) {
                 ScreenshotPanel(viewModel = viewModel)
             }
         }
 
         // 视图设置
         if (viewSettingsOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.toggleViewSettings() }) {
+            SettingsFullPage(onDismiss = { viewModel.toggleViewSettings() }) {
                 ViewSettingsPanel(viewModel = viewModel)
             }
         }
 
         // 关于
         if (aboutPanelOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.toggleAboutPanel() }) {
+            SettingsFullPage(onDismiss = { viewModel.toggleAboutPanel() }) {
                 AboutPanel(viewModel = viewModel)
             }
         }
 
         // 频道映射
         if (mappingPanelOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.toggleMappingPanel() }) {
+            SettingsFullPage(onDismiss = { viewModel.toggleMappingPanel() }) {
                 MappingPanel(viewModel = viewModel)
             }
         }
 
         // A/V 同步监控
         if (avSyncPanelOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.toggleAvSyncPanel() }) {
+            SettingsFullPage(onDismiss = { viewModel.toggleAvSyncPanel() }) {
                 AvSyncPanel(viewModel = viewModel)
             }
         }
 
         // 网络增强
         if (networkPanelOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.toggleNetworkPanel() }) {
+            SettingsFullPage(onDismiss = { viewModel.toggleNetworkPanel() }) {
                 NetworkPanel(viewModel = viewModel)
             }
         }
 
         // 局域网同步（独立入口：主菜单 / 设置 → 网络 → 局域网同步）
         if (lanSyncPanelOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.toggleLanSyncPanel() }) {
+            SettingsFullPage(onDismiss = { viewModel.toggleLanSyncPanel() }) {
                 LanSyncPanel(viewModel = viewModel)
             }
         }
 
         // GitHub 加速代理（设置 → 网络）
         if (githubProxyPanelOpen) {
-            PortraitPanelDialog(onDismiss = { viewModel.toggleGithubProxyPanel() }) {
+            SettingsFullPage(onDismiss = { viewModel.toggleGithubProxyPanel() }) {
                 GithubProxyPanel(viewModel = viewModel)
             }
         }
@@ -1636,21 +1662,21 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
 
 // 切片导出
 if (clipExportPanelOpen) {
-    PortraitPanelDialog(onDismiss = { viewModel.toggleClipExportPanel() }) {
+    SettingsFullPage(onDismiss = { viewModel.toggleClipExportPanel() }) {
         ClipExportPanel(viewModel = viewModel)
     }
 }
 
 // 音频可视化
 if (audioVisualizerOpen) {
-    PortraitPanelDialog(onDismiss = { viewModel.toggleAudioVisualizer() }) {
+    SettingsFullPage(onDismiss = { viewModel.toggleAudioVisualizer() }) {
         AudioVisualizerPanel(viewModel = viewModel)
     }
 }
 
 // 歌词
 if (lyricsOpen) {
-    PortraitPanelDialog(onDismiss = { viewModel.toggleLyricsPanel() }) {
+    SettingsFullPage(onDismiss = { viewModel.toggleLyricsPanel() }) {
         LyricsPanel(viewModel = viewModel)
     }
 }

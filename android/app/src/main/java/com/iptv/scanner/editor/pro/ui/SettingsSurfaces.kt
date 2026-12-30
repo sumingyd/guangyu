@@ -1,0 +1,658 @@
+package com.iptv.scanner.editor.pro.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
+import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
+import kotlinx.coroutines.delay
+
+// =================================================================
+// 设置面板的通用呈现件（视频 / 音频 / 字幕 / 播放设置共用）
+//
+// 与 PlayerSettingsPanel 已经落地的那套一致：
+// 1. 条目按用途归入少数几段，段标题行点击即可折叠，常用段默认展开；
+// 2. 长解释句不再常驻，只有确需说明的才收进段标题/行尾的信息图标；
+// 3. 一项有多个可选值时不再「点击循环 / 弹层平铺」，统一进二级页从列表里选；
+// 4. 滑块收成一行标签 + 一条矮滑条，遥控器左右键照旧可调。
+// =================================================================
+
+/** 二级页的键：段标题即折叠段的 id（同一面板内标题唯一）。 */
+private typealias SettingsSectionId = String
+
+/**
+ * 折叠段状态：只记「哪些段被收起」，不写偏好、不新增持久化键。
+ * 面板存活期间（含旋屏/窗口重建）保留，重新打开面板回到默认展开策略。
+ */
+@Stable
+internal class SettingsCollapseState(initiallyCollapsed: List<SettingsSectionId>) {
+    private val collapsed = mutableStateListOf<SettingsSectionId>().apply { addAll(initiallyCollapsed) }
+
+    fun isExpanded(id: SettingsSectionId): Boolean = id !in collapsed
+
+    fun toggle(id: SettingsSectionId) {
+        if (!collapsed.remove(id)) collapsed.add(id)
+    }
+
+    val collapsedIds: List<SettingsSectionId> get() = collapsed.toList()
+}
+
+private val settingsCollapseSaver: Saver<SettingsCollapseState, Any> = listSaver(
+    save = { ArrayList(it.collapsedIds) },
+    restore = { SettingsCollapseState(it) }
+)
+
+/**
+ * 记住折叠状态。[collapsedByDefault] 传默认收起的段标题：
+ * 常用的段不传（进来就展开），低频段传进来。
+ */
+@Composable
+internal fun rememberSettingsCollapseState(
+    vararg collapsedByDefault: SettingsSectionId
+): SettingsCollapseState = rememberSaveable(saver = settingsCollapseSaver) {
+    SettingsCollapseState(collapsedByDefault.toList())
+}
+
+/**
+ * 可折叠的设置段。段标题行是一个遥控器停靠点（tvFocusBorder + clickable，OK 键切换）；
+ * 展开后的内容不再套 focusGroup，否则「下」会被困在本段里回不到下一段标题。
+ *
+ * [hint] 非空时段标题行尾显示信息图标，点开才看到说明全文（替代常驻解释句）。
+ */
+@Composable
+internal fun SettingsCollapsibleSection(
+    title: String,
+    state: SettingsCollapseState,
+    hint: String? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val expanded = state.isExpanded(title)
+    if (LocalAptvStyle.current) {
+        // 竖屏（APTV）：沿用分组卡片，段标题在卡片之上
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 6.dp)
+                .tvFocusBorder(cornerRadius = 10)
+                .clickable { state.toggle(title) }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                modifier = Modifier.weight(1f)
+            )
+            if (hint != null) {
+                SettingsHintIcon(title = title, hint = hint)
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            androidx.compose.material3.Icon(
+                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = if (expanded) "折叠" else "展开",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        if (expanded) {
+            AptvGroupCard {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    content = content
+                )
+            }
+        }
+    } else {
+        // 横屏 / TV：段标题行 + 扁平内容
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvFocusBorder(cornerRadius = 10)
+                    .clickable { state.toggle(title) }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (hint != null) {
+                    SettingsHintIcon(title = title, hint = hint)
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                androidx.compose.material3.Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "折叠" else "展开",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            if (expanded) {
+                Spacer(modifier = Modifier.height(6.dp))
+                content()
+            } else {
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------
+// 紧凑滑块
+// -----------------------------------------------------------------
+
+/**
+ * 紧凑滑块：标签、当前值、重置挤在同一行，滑条本身只占 24dp 高。
+ *
+ * 与旧的那套 LabeledSlider 的差别只在「占多少地方」：
+ * - 旧版每块 48dp 触摸区 + 独立重置按钮行，一屏放不下几条；
+ * - 这里去掉 Material3 默认 48dp 最小触摸尺寸，滑条压到 24dp，重置收成小号文字；
+ * - 拖动与遥控器左右键逻辑不变（Slider 自带），焦点框照旧走 tvFocusBorder。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun CompactSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    valueText: String,
+    onValueChange: (Float) -> Unit,
+    onReset: (() -> Unit)? = null,
+    hint: String? = null,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val oc = rememberPlayerOverlayColors()
+    val labelColor = if (enabled) MaterialTheme.colorScheme.onSurface
+    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+    val valueColor = if (enabled) MaterialTheme.colorScheme.primary
+    else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+    Column(modifier = modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                color = labelColor,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (hint != null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                SettingsHintIcon(title = label, hint = hint)
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = valueText,
+                color = valueColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+            if (onReset != null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .then(if (enabled) Modifier.tvFocusBorder(cornerRadius = 6) else Modifier)
+                        .clickable(enabled = enabled, onClick = onReset)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "重置",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            val sliderColors = SliderDefaults.colors(
+                thumbColor = oc.accent,
+                activeTrackColor = oc.accent,
+                inactiveTrackColor = oc.trackInactive,
+                disabledThumbColor = oc.accent.copy(alpha = 0.5f),
+                disabledActiveTrackColor = oc.accent.copy(alpha = 0.5f),
+                disabledInactiveTrackColor = oc.trackInactive
+            )
+            Slider(
+                value = value,
+                onValueChange = onValueChange,
+                valueRange = range,
+                enabled = enabled,
+                modifier = Modifier.fillMaxWidth().height(24.dp).tvFocusBorder(cornerRadius = 8),
+                thumb = {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .background(oc.accent, CircleShape)
+                    )
+                },
+                // 去掉 M3 1.3 在轨道末端画的那个小圆点（track stop indicator）：
+                // 它用 activeTrackColor 上色，在矮滑条上看起来像多出来一颗拇指。
+                track = { sliderState ->
+                    SliderDefaults.Track(
+                        sliderState = sliderState,
+                        enabled = enabled,
+                        colors = sliderColors,
+                        drawStopIndicator = {}
+                    )
+                },
+                colors = sliderColors
+            )
+        }
+    }
+}
+
+// -----------------------------------------------------------------
+// 二级页（选项列表页）
+// -----------------------------------------------------------------
+
+/**
+ * 二级页栈：面板内点击「进去选」的条目，把一页压到这个栈上。
+ *
+ * 呈现位置与面板本身一致，因此横屏/分屏/TV 推入右侧详情区、竖屏推入整页，
+ * 不需要另起一套弹窗；同一时刻只有栈顶这一页参与组合，方向键不会穿到上一页。
+ */
+@Stable
+internal class SettingsPageController {
+    internal val stack = mutableStateListOf<@Composable () -> Unit>()
+
+    /** 打开二级页的那一行：返回后把焦点还给它 */
+    internal var returnFocus: FocusRequester? = null
+
+    val isOpen: Boolean get() = stack.isNotEmpty()
+
+    fun push(page: @Composable () -> Unit) {
+        stack.add(page)
+    }
+
+    fun pop() {
+        if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+    }
+
+    fun clear() {
+        stack.clear()
+    }
+}
+
+internal val LocalSettingsPage = compositionLocalOf<SettingsPageController?> { null }
+
+/**
+ * 当前是否处于「整页推进」的二级页。
+ * 标题栏据此把关闭图标换成返回箭头（只作用于竖屏 APTV 形态；横屏/TV 详情区保持原样）。
+ */
+internal val LocalSettingsPushedPage = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/**
+ * 整页的「关闭」入口：由 [SettingsFullPage] 提供，PanelScaffold 的标题栏关闭/返回
+ * 优先走它，这样退出动画能播完再真正关闭（直接调调用方的 onClose 会立刻摘掉组合）。
+ * 二级页栈里推入的页（onBack 是出栈）不受影响。
+ */
+internal val LocalSettingsPageDismiss = compositionLocalOf<(() -> Unit)?> { null }
+
+@Composable
+internal fun rememberSettingsPageController(): SettingsPageController = remember { SettingsPageController() }
+
+/**
+ * 二级页宿主：把面板内容与推入页放在同一块区域、共用同一套容器与玻璃。
+ *
+ * - 有页时只组合栈顶页，下层内容退出组合（避免两层同时可聚焦、方向键穿透）；
+ * - BACK 先关二级页，再交给外层（面板自己的关闭逻辑）；
+ * - 关闭后把焦点还给打开它的那一行（PanelScaffold 会在 220ms 后抢关闭按钮，这里等它抢完）。
+ */
+@Composable
+internal fun SettingsPageHost(
+    controller: SettingsPageController,
+    content: @Composable () -> Unit
+) {
+    CompositionLocalProvider(LocalSettingsPage provides controller) {
+        val page = controller.stack.lastOrNull()
+        if (page == null) {
+            content()
+        } else {
+            // 面板内推入的页同样是「二级页」：标题栏给返回箭头
+            CompositionLocalProvider(LocalSettingsPushedPage provides true) { page() }
+        }
+    }
+    BackHandler(enabled = controller.stack.isNotEmpty()) { controller.pop() }
+    LaunchedEffect(controller.stack.size) {
+        if (controller.stack.isEmpty()) {
+            val requester = controller.returnFocus ?: return@LaunchedEffect
+            delay(320)
+            runCatching { requester.requestFocus() }
+        }
+    }
+}
+
+/**
+ * 选项列表二级页：一行一个可选值，当前生效项带实心单选点 + 「当前」标记。
+ * 点选即生效并返回上一页（只有确认类操作才需要弹窗，多选值不再弹窗）。
+ */
+@Composable
+internal fun SettingsOptionPage(
+    title: String,
+    options: List<Pair<String, String>>,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+    onBack: () -> Unit,
+    subtitle: String = ""
+) {
+    val rowFocuses = remember(options) { List(options.size) { FocusRequester() } }
+    val currentIndex = options.indexOfFirst { it.first == selectedKey }.coerceAtLeast(0)
+    // 打开后焦点直接落在当前选项上：遥控器一进来就能上下逐项比较，不用先找路
+    LaunchedEffect(Unit) {
+        delay(320)
+        runCatching { rowFocuses[currentIndex].requestFocus() }
+    }
+    PanelScaffold(
+        title = title,
+        subtitle = subtitle.ifEmpty { "共 ${options.size} 项 · 选中即生效" },
+        onClose = onBack
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            options.forEachIndexed { index, (key, label) ->
+                val isCurrent = key == selectedKey
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(rowFocuses[index])
+                        .tvFocusBorder(cornerRadius = 8)
+                        .clickable {
+                            if (!isCurrent) onSelect(key)
+                            onBack()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .then(
+                                if (isCurrent) Modifier.background(MaterialTheme.colorScheme.primary)
+                                else Modifier.border(
+                                    1.5.dp,
+                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                    CircleShape
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isCurrent) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.onPrimary)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = label,
+                        color = if (isCurrent) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 15.sp,
+                        fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isCurrent) {
+                        Text(
+                            text = "当前",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                if (index != options.lastIndex) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+/**
+ * 多值设置行：只显示「标题 + 当前值」，点一下进二级页从列表里选。
+ * 取代原来 TV 端平铺 FilterChip / 竖屏弹底部列表的两种写法（同一处只留一套）。
+ */
+@Composable
+internal fun SettingsChoiceRow(
+    title: String,
+    options: List<Pair<String, String>>,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+    disabled: Boolean = false,
+    hint: String? = null,
+    pageSubtitle: String = ""
+) {
+    SettingsNavRow(
+        title = title,
+        value = options.firstOrNull { it.first == selectedKey }?.second ?: "",
+        hint = hint,
+        enabled = !disabled
+    ) { onBack ->
+        SettingsOptionPage(
+            title = title,
+            subtitle = pageSubtitle,
+            options = options,
+            selectedKey = selectedKey,
+            onSelect = onSelect,
+            onBack = onBack
+        )
+    }
+}
+
+/**
+ * 二级入口行：标题 + 当前值 + 箭头，点一下把 [page] 推入二级页。
+ * 页内容由调用方给（选项列表页 / 带滑块的调整页都用它），保证只有一套行样式。
+ */
+@Composable
+internal fun SettingsNavRow(
+    title: String,
+    value: String = "",
+    hint: String? = null,
+    enabled: Boolean = true,
+    page: @Composable (onBack: () -> Unit) -> Unit
+) {
+    val controller = LocalSettingsPage.current
+    val requester = remember { FocusRequester() }
+    val aptv = LocalAptvStyle.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = if (aptv) 44.dp else 40.dp)
+            .then(if (enabled) Modifier.tvFocusBorder(cornerRadius = 8) else Modifier)
+            .then(
+                if (!enabled || controller == null) Modifier
+                else Modifier
+                    .focusRequester(requester)
+                    .clickable {
+                        controller.returnFocus = requester
+                        controller.push {
+                            // 在页内再点开更细的选项时，压到本页自己的控制器上（PanelScaffold 每页一个）
+                            page { controller.pop() }
+                        }
+                    }
+            )
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+            fontSize = if (aptv) 15.sp else 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (hint != null) {
+            Spacer(modifier = Modifier.width(4.dp))
+            SettingsHintIcon(title = title, hint = hint)
+        }
+        if (value.isNotEmpty()) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = value,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (enabled) {
+            Spacer(modifier = Modifier.width(4.dp))
+            androidx.compose.material3.Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+
+/**
+ * 设置类面板 / 二级页的整页容器。
+ *
+ * 与 [PortraitPanelDialog]（底部弹层：76% 高、圆角悬浮卡、遮罩）刻意区分：
+ * - 铺满可用区域，没有遮罩、没有底部圆角、没有顶部把手 —— 一眼是「页面」而不是「弹层」；
+ * - 与一级界面同一个 Activity 窗口内的页面层：状态栏/导航栏的外观、edge-to-edge、
+ *   深浅主题都跟一级完全一致（此前用独立 Dialog 窗口，浅色模式下顶部状态栏仍是深色，
+ *   一眼就被认出是弹窗）；
+ * - 进入/返回走页面级横向转场；BACK 直接回上一级（onDismiss）；
+ * - 下层内容不销毁，返回后滚动位置与焦点天然保留；
+ * - 面板按竖屏 APTV 形态渲染（大标题 + 分组卡片），与设置页同一套视觉。
+ *
+ * 只用于设置类页面；频道列表、播放工具等本来就该是弹层的内容面板仍走
+ * [PortraitPanelDialog]，不受这里影响。
+ */
+@Composable
+internal fun SettingsFullPage(
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    // 与弹层容器一致：横屏/电视按屏高缩放，避免大屏上字号偏小
+    val origDensity = androidx.compose.ui.platform.LocalDensity.current
+    val dpiScale = if (isLandscape) (configuration.screenHeightDp / 720f).coerceIn(0.55f, 1f) else 1f
+    val scaledDensity = androidx.compose.ui.unit.Density(origDensity.density * dpiScale, origDensity.fontScale)
+    val aptvScheme = MaterialTheme.colorScheme.copy(
+        primary = tvPalette.accentGraphic,
+        onPrimary = tvPalette.accentOn,
+        primaryContainer = tvPalette.accentFill.copy(alpha = 0.15f),
+        onPrimaryContainer = tvPalette.accentText,
+        onSurfaceVariant = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+    )
+    // 页面级转场：从右侧推进、向右退出（不是弹层的从下往上）
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+    // 关闭要先播完退出动画再真正切状态：请求关闭 → visible=false → 210ms 后 onDismiss。
+    // 直接调 onDismiss 会让父层立刻把本页从组合里摘掉，退出动画永远看不到。
+    var closing by remember { mutableStateOf(false) }
+    val requestClose: () -> Unit = {
+        if (!closing) {
+            closing = true
+            visible = false
+        }
+    }
+    LaunchedEffect(closing) {
+        if (closing) {
+            delay(210)
+            onDismiss()
+        }
+    }
+    BackHandler(enabled = true) { requestClose() }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = visible,
+        enter = androidx.compose.animation.slideInHorizontally(
+            initialOffsetX = { it },
+            animationSpec = androidx.compose.animation.core.tween(240)
+        ),
+        exit = androidx.compose.animation.slideOutHorizontally(
+            targetOffsetX = { it },
+            animationSpec = androidx.compose.animation.core.tween(200)
+        )
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // 延续一级界面的环境画布（渐变底 + 三色光斑），而不是一块纯黑底；
+            // 内容卡片仍然是玻璃面，落在同一层背景上
+            PortraitCanvasBackdrop()
+            CompositionLocalProvider(
+                LocalAptvStyle provides true,
+                LocalSettingsPushedPage provides true,
+                LocalSettingsPageDismiss provides requestClose,
+                androidx.compose.ui.platform.LocalDensity provides scaledDensity
+            ) {
+                MaterialTheme(colorScheme = aptvScheme) { content() }
+            }
+        }
+    }
+}

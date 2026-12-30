@@ -411,59 +411,24 @@ fun ScanPanel(viewModel: AppViewModel) {
             Spacer(modifier = Modifier.height(4.dp))
             DescText(stringResource(R.string.scan_address_scope_hint))
 
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val oc2 = rememberPlayerOverlayColors()
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("超时: ${timeout}s", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
-                    Slider(
-                        value = timeout.toFloat(),
-                        onValueChange = { timeout = it.toInt().coerceIn(3, 30) },
-                        valueRange = 3f..30f,
-                        enabled = !running,
-                        modifier = Modifier.fillMaxWidth().tvFocusBorder(),
-                        thumb = {
-                            Box(
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .background(oc2.accent, androidx.compose.foundation.shape.CircleShape)
-                                    .then(Modifier.border(2.dp, oc2.accent.copy(alpha = 0.3f), androidx.compose.foundation.shape.CircleShape))
-                            )
-                        },
-                        colors = SliderDefaults.colors(
-                            thumbColor = oc2.accent,
-                            activeTrackColor = oc2.accent,
-                            inactiveTrackColor = oc2.trackInactive
-                        )
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("线程: ${threads}", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
-                    Slider(
-                        value = threads.toFloat(),
-                        onValueChange = { threads = it.toInt().coerceIn(1, 16) },
-                        valueRange = 1f..16f,
-                        enabled = !running,
-                        modifier = Modifier.fillMaxWidth().tvFocusBorder(),
-                        thumb = {
-                            Box(
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .background(oc2.accent, androidx.compose.foundation.shape.CircleShape)
-                                    .then(Modifier.border(2.dp, oc2.accent.copy(alpha = 0.3f), androidx.compose.foundation.shape.CircleShape))
-                            )
-                        },
-                        colors = SliderDefaults.colors(
-                            thumbColor = oc2.accent,
-                            activeTrackColor = oc2.accent,
-                            inactiveTrackColor = oc2.trackInactive
-                        )
-                    )
-                }
-            }
+            // 超时与并发线程：与其它设置面板同一套紧凑滑块（标签/值同一行、24dp 滑条），
+            // 不再并排两条默认尺寸滑块（16dp 拇指、48dp 触摸区）
+            CompactSlider(
+                label = "超时",
+                value = timeout.toFloat(),
+                range = 3f..30f,
+                valueText = "${timeout}s",
+                enabled = !running,
+                onValueChange = { timeout = it.toInt().coerceIn(3, 30) }
+            )
+            CompactSlider(
+                label = "线程",
+                value = threads.toFloat(),
+                range = 1f..16f,
+                valueText = "$threads",
+                enabled = !running,
+                onValueChange = { threads = it.toInt().coerceIn(1, 16) }
+            )
 
             // 探测深度：候选量大用快速嗅探，量小或需要确证时用真实拉流
             Row(

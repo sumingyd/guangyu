@@ -91,7 +91,17 @@ fun PlayerSettingsPanel(viewModel: AppViewModel) {
     val collapseState = rememberSaveable(saver = playerSettingsCollapseSaver) {
         PlayerSettingsCollapseState(PlayerSettingsSection.defaultCollapsedIds)
     }
+    // 多值项（内核/解码/帧率跟随等）统一进二级页：本面板自绘布局，同样补一个页宿主
+    SettingsPageHost(rememberSettingsPageController()) {
+        PlayerSettingsPanelContent(viewModel, collapseState)
+    }
+}
 
+@Composable
+private fun PlayerSettingsPanelContent(
+    viewModel: AppViewModel,
+    collapseState: PlayerSettingsCollapseState
+) {
     if (LocalAptvStyle.current) {
         PlayerSettingsPanelAptv(viewModel, collapseState)
         return

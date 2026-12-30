@@ -258,6 +258,12 @@ internal fun AppViewModel.toggleViewSettings() {
     if (!_viewSettingsOpen.value) showControlsAutoHide()
 }
 
+/** 设置页「全屏底栏样式」选择页开关（点选样式后由选择页自己调用关闭） */
+internal fun AppViewModel.toggleBottomBarStylePicker() {
+    _bottomBarStylePickerOpen.value = !_bottomBarStylePickerOpen.value
+    if (!_bottomBarStylePickerOpen.value) showControlsAutoHide()
+}
+
 internal fun AppViewModel.toggleAboutPanel() {
     _aboutPanelOpen.value = !_aboutPanelOpen.value
     if (_aboutPanelOpen.value) refreshStorageInfo() else showControlsAutoHide()

@@ -1337,6 +1337,10 @@ internal var _channelInputJob: kotlinx.coroutines.Job? = null
     internal val _aboutPanelOpen = MutableStateFlow(false)
     val aboutPanelOpen: StateFlow<Boolean> = _aboutPanelOpen.asStateFlow()
 
+    /** 设置页「全屏底栏样式」独立选择页（横竖屏同一套弹窗），点选即生效并返回 */
+    internal val _bottomBarStylePickerOpen = MutableStateFlow(false)
+    val bottomBarStylePickerOpen: StateFlow<Boolean> = _bottomBarStylePickerOpen.asStateFlow()
+
     /** 当前实际使用的数据目录（由 Python get_storage_info 返回，路径以真实结果为准） */
     internal val _storageInfo = MutableStateFlow<com.iptv.scanner.editor.pro.data.StorageInfo?>(null)
     val storageInfo: StateFlow<com.iptv.scanner.editor.pro.data.StorageInfo?> =
@@ -1973,7 +1977,7 @@ internal var musicQueueRestored: Boolean = false
         _reminderPanelOpen, _resumePanelOpen, _bookmarkPanelOpen, _epgTimelineOpen,
         _searchPanelOpen, _streamQualityPanelOpen, _recentPanelOpen, _clipExportPanelOpen,
         _audioVisualizerOpen, _lyricsOpen, _exitConfirmOpen, _channelInfoOpen,
-        _dlnaPanelOpen,
+        _dlnaPanelOpen, _bottomBarStylePickerOpen,
         _openUrlDialogOpen, _updateDialogOpen, _landscapeSidebarVisible, _playerToolsOpen
     ) { arr -> arr.any { it } }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
@@ -2606,6 +2610,7 @@ internal var musicQueueRestored: Boolean = false
                 _streamQualityPanelOpen.value ||
                 _recentPanelOpen.value || _clipExportPanelOpen.value ||
                 _audioVisualizerOpen.value || _lyricsOpen.value ||
+                _bottomBarStylePickerOpen.value ||
                 _stylePickerOpen.value
 
     /**

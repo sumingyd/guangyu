@@ -198,9 +198,12 @@ fun SubtitleSettingsPanel(viewModel: AppViewModel) {
         currentSid = withContext(Dispatchers.Default) { mpv.getPropertyInt("sid") ?: 0 }
     }
 
+    // 两段默认都展开：字幕面板条目本来就不多，收起反而多一次操作
+    val collapse = rememberSettingsCollapseState()
+
     PanelScaffold(
         title = "字幕设置",
-        subtitle = "轨道 / 延迟 / 缩放 / 位置 / 样式 / 加载",
+        subtitle = "轨道 / 同步 / 样式",
         onClose = { viewModel.toggleSubtitleSettings() },
         actions = {
             // 在线搜索字幕按钮
@@ -250,129 +253,61 @@ fun SubtitleSettingsPanel(viewModel: AppViewModel) {
             Text("未在播放", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         }
 
-        // 字幕显示开关
-        SettingsGroup("字幕显示") {
+        // 显示 / 轨道 / 样式入口收进一段：常用开关留在表面，样式细节进二级页
+        SettingsCollapsibleSection(
+            title = "字幕与轨道",
+            state = collapse,
+            hint = "字幕样式含字号、颜色、边框、阴影与粗细，点「样式」进二级页调；" +
+                "没有内置字幕轨时可用右上角图标加载外挂字幕或在线搜索。"
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("显示字幕", color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
-                Switch(
+                Text(
+                    text = "显示字幕",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                CompactSwitch(
                     checked = subVisible,
-                    onCheckedChange = { subVisible = it; mpv.setSubVisibility(it) },
-                    modifier = Modifier.tvFocusBorder()
+                    onCheckedChange = { subVisible = it; mpv.setSubVisibility(it) }
                 )
             }
-        }
-
-        SettingsGroup("字幕轨") {
-            if (subTracks.isEmpty()) {
-                DescText("无内置字幕轨，可点击右上角图标加载外挂字幕")
-            } else {
-                SelectionGroup(
+            if (subTracks.size > 1) {
+                SettingsChoiceRow(
                     title = "字幕轨",
                     options = subTracks.map { (id, title) -> id.toString() to title },
                     selectedKey = currentSid.toString(),
                     onSelect = { key -> currentSid = key.toInt(); mpv.setSubTrack(key.toInt()) }
                 )
             }
-        }
-
-        SettingsGroup("字幕延迟") {
-            LabeledSlider(
-                label = "延迟（秒）",
-                value = subDelay.toFloat(),
-                range = -10f..10f,
-                valueText = "${"%.1f".format(subDelay)}s",
-                onValueChange = { subDelay = it.toDouble(); mpv.setSubDelay(subDelay) },
-                onReset = { subDelay = 0.0; mpv.setSubDelay(0.0) }
-            )
-        }
-
-        SettingsGroup("字幕缩放") {
-            LabeledSlider(
-                label = "缩放",
-                value = subScale.toFloat(),
-                range = 0.5f..3.0f,
-                valueText = "${"%.1f".format(subScale)}x",
-                onValueChange = { subScale = it.toDouble(); mpv.setSubScale(subScale) },
-                onReset = { subScale = 1.0; mpv.setSubScale(1.0) }
-            )
-        }
-
-        SettingsGroup("字幕位置（距底部 %）") {
-            LabeledSlider(
-                label = "位置",
-                value = subPos.toFloat(),
-                range = 0f..100f,
-                valueText = "$subPos%",
-                onValueChange = { subPos = it.toInt(); mpv.setSubPos(subPos) },
-                onReset = { subPos = 0; mpv.setSubPos(0) }
-            )
-        }
-
-        // -----------------------------------------------------------------
-        // 字幕样式（与 PC 端 SubtitleStyleDialog 对齐）
-        // -----------------------------------------------------------------
-        SettingsGroup("字幕样式") {
-            DescText("颜色/字体/边框/阴影高级设置")
-
-            // 实时预览：调字号/颜色/边框时不用退出面板回看画面
-            val previewColor = runCatching {
-                Color(android.graphics.Color.parseColor(subColor))
-            }.getOrDefault(Color.White)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp)
-                    .background(Color(0x55000000), RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "字幕预览 Subtitle Preview",
-                    color = previewColor,
-                    fontSize = (subFontSize * 0.5f).coerceAtLeast(10f).sp,
-                    fontWeight = if (subBold) FontWeight.Bold else FontWeight.Normal,
-                    fontStyle = if (subItalic) FontStyle.Italic else FontStyle.Normal,
-                    style = TextStyle(
-                        shadow = Shadow(
-                            color = Color.Black,
-                            offset = Offset(subShadowOffset.toFloat(), subShadowOffset.toFloat()),
-                            blurRadius = subBorderSize.toFloat()
-                        )
-                    )
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // 快速预设
-            val presets = listOf(
-                "默认" to mapOf(
-                    "font-size" to "55", "color" to "#FFFFFFFF",
-                    "border-color" to "#FF000000", "border-size" to "2.5",
-                    "bold" to "1", "italic" to "0", "shadow-offset" to "0"
-                ),
-                "黄字黑边" to mapOf(
-                    "font-size" to "55", "color" to "#FFFFFF00",
-                    "border-color" to "#FF000000", "border-size" to "2.5",
-                    "bold" to "1", "italic" to "0", "shadow-offset" to "0"
-                ),
-                "白字大号" to mapOf(
-                    "font-size" to "72", "color" to "#FFFFFFFF",
-                    "border-color" to "#FF000000", "border-size" to "3",
-                    "bold" to "1", "italic" to "0", "shadow-offset" to "0"
-                ),
-                "无边框带阴影" to mapOf(
-                    "font-size" to "55", "color" to "#FFFFFFFF",
-                    "border-color" to "#FF000000", "border-size" to "0",
-                    "bold" to "1", "italic" to "0", "shadow-offset" to "2"
-                )
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                presets.forEachIndexed { index, (name, style) ->
-                    OutlinedButton(
-                        onClick = {
+            SettingsNavRow(
+                title = "样式",
+                value = 字幕样式摘要(subColor, subFontSize)
+            ) { onBack ->
+                PanelScaffold(
+                    title = "字幕样式",
+                    subtitle = "预设 / 字号 / 颜色 / 边框",
+                    onClose = onBack
+                ) {
+                    SubtitleStyleControls(
+                        subFontSize = subFontSize,
+                        onFontSize = { subFontSize = it; mpv.setPropertyString("sub-font-size", it.toString()) },
+                        subColor = subColor,
+                        onColor = { subColor = it; mpv.setPropertyString("sub-color", it) },
+                        subBorderColor = subBorderColor,
+                        onBorderColor = { subBorderColor = it; mpv.setPropertyString("sub-border-color", it) },
+                        subBorderSize = subBorderSize,
+                        onBorderSize = { subBorderSize = it; mpv.setPropertyString("sub-border-size", "%.1f".format(it)) },
+                        subShadowOffset = subShadowOffset,
+                        onShadowOffset = { subShadowOffset = it; mpv.setPropertyString("sub-shadow-offset", "%.1f".format(it)) },
+                        subBold = subBold,
+                        onBold = { subBold = it; mpv.setPropertyString("sub-bold", if (it) "1" else "0") },
+                        subItalic = subItalic,
+                        onItalic = { subItalic = it; mpv.setPropertyString("sub-italic", if (it) "1" else "0") },
+                        onPreset = { name, style ->
                             subFontSize = style["font-size"]?.toIntOrNull() ?: 55
                             subColor = style["color"] ?: "#FFFFFFFF"
                             subBorderColor = style["border-color"] ?: "#FF000000"
@@ -382,147 +317,207 @@ fun SubtitleSettingsPanel(viewModel: AppViewModel) {
                             subItalic = style["italic"] == "1"
                             style.forEach { (k, v) -> mpv.setPropertyString("sub-$k", v) }
                             viewModel.showOsd("字幕样式", name)
-                        },
-                        modifier = (if (index == 0) Modifier.rowStartFocus()
-                            else if (index == presets.lastIndex) Modifier.rowEndFocus()
-                            else Modifier).tvFocusBorder()
-                    ) { Text(name, fontSize = 11.sp) }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // 字体大小
-            LabeledSlider(
-                label = "字体大小",
-                value = subFontSize.toFloat(),
-                range = 10f..100f,
-                valueText = subFontSize.toString(),
-                onValueChange = { subFontSize = it.toInt(); mpv.setPropertyString("sub-font-size", subFontSize.toString()) },
-                onReset = { subFontSize = 55; mpv.setPropertyString("sub-font-size", "55") }
-            )
-
-            // 边框粗细
-            LabeledSlider(
-                label = "边框粗细",
-                value = subBorderSize.toFloat(),
-                range = 0f..10f,
-                valueText = "${"%.1f".format(subBorderSize)}",
-                onValueChange = { subBorderSize = it.toDouble(); mpv.setPropertyString("sub-border-size", "%.1f".format(subBorderSize)) },
-                onReset = { subBorderSize = 2.5; mpv.setPropertyString("sub-border-size", "2.5") }
-            )
-
-            // 阴影偏移
-            LabeledSlider(
-                label = "阴影偏移",
-                value = subShadowOffset.toFloat(),
-                range = 0f..10f,
-                valueText = "${"%.1f".format(subShadowOffset)}",
-                onValueChange = { subShadowOffset = it.toDouble(); mpv.setPropertyString("sub-shadow-offset", "%.1f".format(subShadowOffset)) },
-                onReset = { subShadowOffset = 0.0; mpv.setPropertyString("sub-shadow-offset", "0") }
-            )
-
-            // 字幕颜色选择（预设色块）
-            Text("字幕颜色", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-            val subColorPresets = listOf(
-                "#FFFFFFFF" to MaterialTheme.colorScheme.onSurface, "#FFFFFF00" to Color.Yellow,
-                "#FFFF0000" to Color.Red, "#FF00FF00" to Color.Green,
-                "#FF00FFFF" to Color.Cyan, "#FF000000" to Color.Black
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
-                subColorPresets.forEachIndexed { index, (hex, color) ->
-                    Surface(
-                        color = color,
-                        shape = RoundedCornerShape(4.dp),
-                        modifier = Modifier
-                            .size(28.dp)
-                            // 焦点修饰符必须在 clickable 之前：否则 tvFocusBorder 收不到焦点事件、
-                            // rowStart/rowEnd 的 FocusRequester 也绑不上（表现为色块有焦点但无框、按右会跳到上方样式）。
-                            .tvFocusBorder(cornerRadius = 4)
-                            .then(if (index == 0) Modifier.rowStartFocus()
-                                else if (index == subColorPresets.lastIndex) Modifier.rowEndFocus()
-                                else Modifier)
-                            .clickable {
-                                subColor = hex
-                                mpv.setPropertyString("sub-color", hex)
-                            }
-                    ) {
-                        if (subColor.equals(hex, ignoreCase = true)) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("✓", color = if (color == Color.Black) MaterialTheme.colorScheme.onSurface else Color.Black, fontSize = 14.sp)
-                            }
                         }
-                    }
-                }
-            }
-
-            // 边框颜色选择（预设色块）
-            Text("边框颜色", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-            val subBorderColorPresets = listOf(
-                "#FF000000" to Color.Black, "#FFFFFFFF" to MaterialTheme.colorScheme.onSurface,
-                "#FFFF0000" to Color.Red, "#FF0000FF" to Color.Blue,
-                "#FF00FF00" to Color.Green, "#00000000" to Color.Transparent
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
-                subBorderColorPresets.forEachIndexed { index, (hex, color) ->
-                    Surface(
-                        color = color,
-                        shape = RoundedCornerShape(4.dp),
-                        modifier = Modifier
-                            .size(28.dp)
-                            .tvFocusBorder(cornerRadius = 4)
-                            .then(if (index == 0) Modifier.rowStartFocus()
-                                else if (index == subBorderColorPresets.lastIndex) Modifier.rowEndFocus()
-                                else Modifier)
-                            .clickable {
-                                subBorderColor = hex
-                                mpv.setPropertyString("sub-border-color", hex)
-                            }
-                    ) {
-                        if (subBorderColor.equals(hex, ignoreCase = true)) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("✓", color = if (color == Color.Black) MaterialTheme.colorScheme.onSurface else Color.Black, fontSize = 14.sp)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 加粗 / 斜体开关
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("加粗", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Switch(
-                        checked = subBold,
-                        onCheckedChange = { subBold = it; mpv.setPropertyString("sub-bold", if (it) "1" else "0") },
-                        modifier = Modifier.tvFocusBorder().rowStartFocus()
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("斜体", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Switch(
-                        checked = subItalic,
-                        onCheckedChange = { subItalic = it; mpv.setPropertyString("sub-italic", if (it) "1" else "0") },
-                        modifier = Modifier.tvFocusBorder().rowEndFocus()
                     )
                 }
             }
         }
 
+        // 同步：延迟 / 缩放 / 位置三项都是滑条，收成紧凑形态放进同一段
+        SettingsCollapsibleSection(
+            title = "同步与位置",
+            state = collapse,
+            hint = "延迟正值字幕变慢；缩放与位置只影响本机显示，不改变片源。"
+        ) {
+            CompactSlider(
+                label = "延迟",
+                value = subDelay.toFloat(),
+                range = -10f..10f,
+                valueText = "${"%.1f".format(subDelay)}s",
+                onValueChange = { subDelay = it.toDouble(); mpv.setSubDelay(subDelay) },
+                onReset = { subDelay = 0.0; mpv.setSubDelay(0.0) }
+            )
+            CompactSlider(
+                label = "缩放",
+                value = subScale.toFloat(),
+                range = 0.5f..3.0f,
+                valueText = "${"%.1f".format(subScale)}x",
+                onValueChange = { subScale = it.toDouble(); mpv.setSubScale(subScale) },
+                onReset = { subScale = 1.0; mpv.setSubScale(1.0) }
+            )
+            CompactSlider(
+                label = "距底部",
+                value = subPos.toFloat(),
+                range = 0f..100f,
+                valueText = "$subPos%",
+                onValueChange = { subPos = it.toInt(); mpv.setSubPos(subPos) },
+                onReset = { subPos = 0; mpv.setSubPos(0) }
+            )
+        }
+
         Spacer(modifier = Modifier.height(32.dp))
     }
 }
+
+/** 样式行右侧的摘要：颜色名 + 字号，避免进页前不知道当前是什么样 */
+private fun 字幕样式摘要(color: String, fontSize: Int): String {
+    val name = when (color.uppercase()) {
+        "#FFFFFFFF" -> "白色"
+        "#FFFFFF00" -> "黄色"
+        "#FFFF0000" -> "红色"
+        "#FF00FF00" -> "绿色"
+        "#FF00FFFF" -> "青色"
+        "#FF000000" -> "黑色"
+        else -> "自定义"
+    }
+    return "$name · $fontSize"
+}
+
+/**
+ * 字幕样式的实际控件（在二级页里用）：预览 + 预设 + 字号/边框/阴影 + 颜色 + 粗细。
+ * 预设与颜色块一律走选项页/单行，不再在面板主列表里铺一屏。
+ */
+@Composable
+private fun SubtitleStyleControls(
+    subFontSize: Int,
+    onFontSize: (Int) -> Unit,
+    subColor: String,
+    onColor: (String) -> Unit,
+    subBorderColor: String,
+    onBorderColor: (String) -> Unit,
+    subBorderSize: Double,
+    onBorderSize: (Double) -> Unit,
+    subShadowOffset: Double,
+    onShadowOffset: (Double) -> Unit,
+    subBold: Boolean,
+    onBold: (Boolean) -> Unit,
+    subItalic: Boolean,
+    onItalic: (Boolean) -> Unit,
+    onPreset: (String, Map<String, String>) -> Unit
+) {
+    val presets = listOf(
+        "默认" to mapOf(
+            "font-size" to "55", "color" to "#FFFFFFFF",
+            "border-color" to "#FF000000", "border-size" to "2.5",
+            "bold" to "1", "italic" to "0", "shadow-offset" to "0"
+        ),
+        "黄字黑边" to mapOf(
+            "font-size" to "55", "color" to "#FFFFFF00",
+            "border-color" to "#FF000000", "border-size" to "2.5",
+            "bold" to "1", "italic" to "0", "shadow-offset" to "0"
+        ),
+        "白字大号" to mapOf(
+            "font-size" to "72", "color" to "#FFFFFFFF",
+            "border-color" to "#FF000000", "border-size" to "3",
+            "bold" to "1", "italic" to "0", "shadow-offset" to "0"
+        ),
+        "无边框带阴影" to mapOf(
+            "font-size" to "55", "color" to "#FFFFFFFF",
+            "border-color" to "#FF000000", "border-size" to "0",
+            "bold" to "1", "italic" to "0", "shadow-offset" to "2"
+        )
+    )
+    val colorPresets = listOf(
+        "#FFFFFFFF" to "白色", "#FFFFFF00" to "黄色", "#FFFF0000" to "红色",
+        "#FF00FF00" to "绿色", "#FF00FFFF" to "青色", "#FF000000" to "黑色"
+    )
+    val borderColorPresets = listOf(
+        "#FF000000" to "黑色", "#FFFFFFFF" to "白色", "#FFFF0000" to "红色",
+        "#FF0000FF" to "蓝色", "#FF00FF00" to "绿色", "#00000000" to "无边框"
+    )
+
+    // 实时预览：调字号/颜色/边框时不用退出面板回看画面
+    val previewColor = runCatching {
+        Color(android.graphics.Color.parseColor(subColor))
+    }.getOrDefault(Color.White)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .background(Color(0x55000000), RoundedCornerShape(8.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "字幕预览 Subtitle Preview",
+            color = previewColor,
+            fontSize = (subFontSize * 0.5f).coerceAtLeast(10f).sp,
+            fontWeight = if (subBold) FontWeight.Bold else FontWeight.Normal,
+            fontStyle = if (subItalic) FontStyle.Italic else FontStyle.Normal,
+            style = TextStyle(
+                shadow = Shadow(
+                    color = Color.Black,
+                    offset = Offset(subShadowOffset.toFloat(), subShadowOffset.toFloat()),
+                    blurRadius = subBorderSize.toFloat()
+                )
+            )
+        )
+    }
+
+    SettingsGroup("预设") {
+        SettingsChoiceRow(
+            title = "快速预设",
+            options = presets.map { it.first to it.first },
+            selectedKey = "",
+            pageSubtitle = "选中即套用字号、颜色、边框与阴影",
+            onSelect = { name -> presets.firstOrNull { it.first == name }?.let { onPreset(it.first, it.second) } }
+        )
+        SettingsChoiceRow(
+            title = "字幕颜色",
+            options = colorPresets,
+            selectedKey = subColor.uppercase(),
+            onSelect = { hex -> onColor(hex) }
+        )
+        SettingsChoiceRow(
+            title = "边框颜色",
+            options = borderColorPresets,
+            selectedKey = subBorderColor.uppercase(),
+            onSelect = { hex -> onBorderColor(hex) }
+        )
+    }
+
+    SettingsGroup("细节") {
+        CompactSlider(
+            label = "字体大小",
+            value = subFontSize.toFloat(),
+            range = 10f..100f,
+            valueText = subFontSize.toString(),
+            onValueChange = { onFontSize(it.toInt()) },
+            onReset = { onFontSize(55) }
+        )
+        CompactSlider(
+            label = "边框粗细",
+            value = subBorderSize.toFloat(),
+            range = 0f..10f,
+            valueText = "${"%.1f".format(subBorderSize)}",
+            onValueChange = { onBorderSize(it.toDouble()) },
+            onReset = { onBorderSize(2.5) }
+        )
+        CompactSlider(
+            label = "阴影偏移",
+            value = subShadowOffset.toFloat(),
+            range = 0f..10f,
+            valueText = "${"%.1f".format(subShadowOffset)}",
+            onValueChange = { onShadowOffset(it.toDouble()) },
+            onReset = { onShadowOffset(0.0) }
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("加粗", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            CompactSwitch(checked = subBold, onCheckedChange = { onBold(it) })
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("斜体", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            CompactSwitch(checked = subItalic, onCheckedChange = { onItalic(it) })
+        }
+    }
+    Spacer(modifier = Modifier.height(24.dp))
+}
+
 // -----------------------------------------------------------------
 // 字幕在线搜索面板
 // 与 PC 端 subtitle_download_service.py 对齐：SubHD / SubtitleCat / OpenSubtitles 三源

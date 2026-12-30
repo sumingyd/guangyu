@@ -180,6 +180,38 @@ actions: @Composable (() -> Unit) = {},
 scrollable: Boolean = true,
 content: @Composable () -> Unit
 ) {
+    // 二级页宿主：面板内「进去选」的条目把页压到同一块区域（横屏进右侧详情区、竖屏进整页），
+    // 与会话内其它面板共用同一个容器，不再另起弹窗。
+    val pages = rememberSettingsPageController()
+    // 整页容器提供的关闭入口优先：让它先播完页面退出动画再真正关闭；
+    // 二级页栈里推入的页（onClose 是出栈）仍用各自传进来的 onClose。
+    val pageDismiss = LocalSettingsPageDismiss.current
+    val effectiveClose = if (pageDismiss != null && !pages.isOpen) pageDismiss else onClose
+    // 滚动状态提到宿主层：二级页返回后回到原来的滚动位置，不会被重置到顶部
+    val scrollState = rememberScrollState()
+    SettingsPageHost(pages) {
+        PanelScaffoldBody(
+            title = title,
+            subtitle = subtitle,
+            onClose = effectiveClose,
+            actions = actions,
+            scrollable = scrollable,
+            scrollState = scrollState,
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun PanelScaffoldBody(
+title: String,
+subtitle: String,
+onClose: () -> Unit,
+actions: @Composable (() -> Unit),
+scrollable: Boolean,
+scrollState: androidx.compose.foundation.ScrollState,
+content: @Composable () -> Unit
+) {
 val oc = rememberPlayerOverlayColors()
 val aptvStyle = LocalAptvStyle.current
     // 面板打开时主动抢焦点，避免焦点回落到下层统一面板的菜单项导致无法操作子面板。
@@ -219,12 +251,14 @@ val aptvStyle = LocalAptvStyle.current
                     .padding(16.dp)
             ) {
             if (aptvStyle) {
-                // 竖屏 APTV 样式标题栏：大标题 + 主色副标题 + 关闭图标
+                // 竖屏 APTV 样式标题栏：大标题 + 主色副标题 + 关闭图标；
+                // 整页推进的二级页把关闭图标换成标题左侧的返回箭头（等同 BACK）
                 AptvPanelHeader(
                     title = title,
                     subtitle = subtitle,
                     onClose = onClose,
-                    modifier = Modifier.focusRequester(closeFocusRequester)
+                    modifier = Modifier.focusRequester(closeFocusRequester),
+                    showBack = LocalSettingsPushedPage.current
                 ) { actions() }
             } else {
             // 标题栏：关闭按钮与标题同一水平线（放在标题行里），副标题另起一行，
@@ -266,7 +300,7 @@ val aptvStyle = LocalAptvStyle.current
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                    .then(if (scrollable) Modifier.verticalScroll(scrollState) else Modifier)
             ) {
                 content()
             }
@@ -334,61 +368,8 @@ internal fun AptvRowDivider() {
 /**
  * 带标签和重置按钮的滑块。
  */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-internal fun LabeledSlider(
-    label: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    valueText: String,
-    onValueChange: (Float) -> Unit,
-    onReset: () -> Unit
-) {
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(text = label, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = valueText,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontSize = 13.sp,
-                    modifier = Modifier.width(60.dp),
-                    fontWeight = FontWeight.Medium
-                )
-                TextButton(onClick = onReset, modifier = Modifier.padding(start = 0.dp).tvFocusBorder()) {
-                    Text("重置", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        val oc = rememberPlayerOverlayColors()
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = range,
-            modifier = Modifier.fillMaxWidth().tvFocusBorder(),
-            thumb = {
-                Box(
-                    modifier = Modifier
-                        .size(16.dp)
-                        .background(oc.accent, androidx.compose.foundation.shape.CircleShape)
-                        .then(Modifier.border(2.dp, oc.accent.copy(alpha = 0.3f), androidx.compose.foundation.shape.CircleShape))
-                )
-            },
-            colors = SliderDefaults.colors(
-                thumbColor = oc.accent,
-                activeTrackColor = oc.accent,
-                inactiveTrackColor = oc.trackInactive,
-                disabledThumbColor = oc.accent.copy(alpha = 0.5f),
-                disabledActiveTrackColor = oc.accent.copy(alpha = 0.5f),
-                disabledInactiveTrackColor = oc.trackInactive
-            )
-        )
-    }
-}
+// 旧的 LabeledSlider（48dp 触摸区 + 独立重置行）已删除：
+// 全应用滑块统一走 SettingsSurfaces.kt 的 CompactSlider，避免两套尺寸并存。
 // -----------------------------------------------------------------
 
 /** 解析 mpv track-list JSON，提取指定类型的轨道 */

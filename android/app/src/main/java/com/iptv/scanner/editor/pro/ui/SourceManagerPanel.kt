@@ -91,6 +91,14 @@ import com.iptv.scanner.editor.pro.ui.theme.tvTextField
  */
 @Composable
 fun SourceManagerPanel(viewModel: AppViewModel, focusUrlInput: Boolean = false) {
+    // 源类型等多值项走二级页：本面板自带标题栏，这里补一个页宿主
+    SettingsPageHost(rememberSettingsPageController()) {
+        SourceManagerPanelBody(viewModel, focusUrlInput)
+    }
+}
+
+@Composable
+private fun SourceManagerPanelBody(viewModel: AppViewModel, focusUrlInput: Boolean = false) {
     if (LocalAptvStyle.current) {
         SourceManagerPanelAptv(viewModel)
         return
@@ -494,7 +502,7 @@ private fun SourceItem(
                     }
                 }
                 // 行首/行尾锁左右：整行最右是删除按钮，按右会斜跳到标题栏关闭按钮
-                Switch(checked = source.enabled, onCheckedChange = onToggle, modifier = Modifier.tvFocusBorder().rowStartFocus())
+                CompactSwitch(checked = source.enabled, onCheckedChange = onToggle, modifier = Modifier.rowStartFocus())
                 Spacer(modifier = Modifier.width(4.dp))
                 IconButton(onClick = { editing = !editing; editUrl = source.url; editName = source.name }, modifier = Modifier.tvFocusBorder()) {
                     Icon(Icons.Default.Edit, contentDescription = "编辑", tint = MaterialTheme.colorScheme.primary)
@@ -646,13 +654,12 @@ private fun AdminAutoStopToggle(viewModel: AppViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f)
         )
-        Switch(
+        CompactSwitch(
             checked = autoStop,
             onCheckedChange = {
                 autoStop = it
                 viewModel.setAdminAutoStop(it)
-            },
-            modifier = Modifier.tvFocusBorder()
+            }
         )
     }
 }
@@ -974,10 +981,9 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel) {
         autoStop = viewModel.getAdminAutoStop()
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-        modifier = Modifier.fillMaxSize()
-    ) {
+    // 与搜索 / EPG 时间线同一处理：承载容器（竖屏 push 页 / 横屏画布）已给玻璃底，
+    // 这里再铺 0.92 实底会把玻璃盖平，看起来是一块不透明的板
+    Surface(color = Color.Transparent, modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1468,10 +1474,9 @@ internal fun SourceEditFormPanel(
                                 fontSize = 12.sp
                             )
                         }
-                        Switch(
+                        CompactSwitch(
                             checked = autoRefresh,
-                            onCheckedChange = { autoRefresh = it },
-                            modifier = Modifier.tvFocusBorder()
+                            onCheckedChange = { autoRefresh = it }
                         )
                     }
                     AptvRowDivider()
@@ -1532,10 +1537,9 @@ internal fun SourceEditFormPanel(
                                 fontSize = 12.sp
                             )
                         }
-                        Switch(
+                        CompactSwitch(
                             checked = thumbnailDisabled,
-                            onCheckedChange = { thumbnailDisabled = it },
-                            modifier = Modifier.tvFocusBorder()
+                            onCheckedChange = { thumbnailDisabled = it }
                         )
                     }
                     AptvRowDivider()
@@ -1551,10 +1555,9 @@ internal fun SourceEditFormPanel(
                                 fontSize = 12.sp
                             )
                         }
-                        Switch(
+                        CompactSwitch(
                             checked = latencyDisabled,
-                            onCheckedChange = { latencyDisabled = it },
-                            modifier = Modifier.tvFocusBorder()
+                            onCheckedChange = { latencyDisabled = it }
                         )
                     }
                 }

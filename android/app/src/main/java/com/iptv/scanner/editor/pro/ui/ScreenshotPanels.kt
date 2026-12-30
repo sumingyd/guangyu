@@ -192,7 +192,7 @@ fun ScreenshotPanel(viewModel: AppViewModel) {
             // -----------------------------------------------------------------
             DescText("按设定间隔自动截图，适合捕捉精彩瞬间")
 
-            LabeledSlider(
+            CompactSlider(
                 label = "间隔（秒）",
                 value = burstInterval.toFloat(),
                 range = 0.5f..60f,
@@ -201,7 +201,7 @@ fun ScreenshotPanel(viewModel: AppViewModel) {
                 onReset = { burstInterval = 2.0 }
             )
 
-            LabeledSlider(
+            CompactSlider(
                 label = "总数（张）",
                 value = burstTotalInput.toFloat(),
                 range = 1f..999f,

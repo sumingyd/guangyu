@@ -4,7 +4,7 @@ package com.iptv.scanner.editor.pro.ui
  * 更多功能面板集合（门面文件）。
  *
  * 原各面板 Composable 已按职责拆分到独立文件（同包）：
- * - [PanelHelpers]：通用组件（PanelScaffold/SectionLabel/DescText/LabeledSlider 等）
+ * - [PanelHelpers]：通用组件（PanelScaffold/SectionLabel/DescText 等）
  * - PlayerSettingsPanels.kt：VideoSettingsPanel/AudioSettingsPanel/PlaybackPanel/ViewSettingsPanel/AvSyncPanel/ClipExportPanel
  * - SubtitlePanels.kt：SubtitleSettingsPanel/SubtitleSearchPanel
  * - ScreenshotPanels.kt：ScreenshotPanel

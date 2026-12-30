@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
@@ -38,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
+import com.iptv.scanner.editor.pro.ui.theme.GlassDialogCard
 import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvGlassSelected
@@ -327,13 +329,14 @@ internal fun AptvRow(
     // 副标题限一行后会被省略号截断，长按整行弹出全文，避免说明读不全
     var subtitleTipOpen by remember { mutableStateOf(false) }
     if (subtitleTipOpen) {
-        AlertDialog(
-            onDismissRequest = { subtitleTipOpen = false },
-            confirmButton = {
-                TextButton(onClick = { subtitleTipOpen = false }) { Text("知道了", fontSize = 14.sp) }
-            },
-            title = { Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium) },
-            text = { Text(subtitle, fontSize = 13.sp, lineHeight = 19.sp) }
+        // 纯告知类提示：与确认弹窗共用玻璃卡，只留一个「知道了」
+        AptvAlertDialog(
+            title = title,
+            message = subtitle,
+            confirmText = "知道了",
+            dismissText = "",
+            onConfirm = { subtitleTipOpen = false },
+            onDismiss = { subtitleTipOpen = false }
         )
     }
     Row(
@@ -562,8 +565,11 @@ internal fun SettingsHintIcon(title: String, hint: String) {
 }
 
 /**
- * 双模式选择组：APTV 模式下渲染为 iOS 风格选择行（标题+当前值+管头，点击弹底部列表），
- * 非 APTV 模式下保持 FilterChip 平铺不变。
+ * 双模式选择组：多值设置统一走二级页（横屏/分屏/TV 推进右侧详情区，竖屏推进整页），
+ * 行上只显示「标题 + 当前值」，点进去从列表里选、带当前选中标记。
+ *
+ * 这里不再保留「TV 平铺 FilterChip / 竖屏弹底部列表」两种旧写法：
+ * 同一处只留一套实现（[SettingsChoiceRow]），避免同一设置项在不同形态下行为不一致。
  *
  * @param title 行标题（如"旋转"、"翻转"）
  * @param options 选项列表 (key, label)，如 listOf(0 to "0°", 90 to "90°")
@@ -572,7 +578,6 @@ internal fun SettingsHintIcon(title: String, hint: String) {
  * @param disabled 是否禁用
  * @param hint 可选的说明全文：非空时行尾显示信息图标，点开才看到，不再常驻一行解释
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SelectionGroup(
     title: String,
@@ -582,158 +587,41 @@ internal fun SelectionGroup(
     disabled: Boolean = false,
     hint: String? = null
 ) {
-    if (LocalAptvStyle.current) {
-        var showSheet by remember { mutableStateOf(false) }
-        val selectedLabel = options.find { it.first == selectedKey }?.second ?: ""
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                // TV 遥控器焦点高亮（clickable 外层）
-                .then(if (disabled) Modifier else Modifier.tvFocusBorder())
-                .then(if (disabled) Modifier else Modifier.clickable { showSheet = true })
-                .padding(vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                color = if (disabled) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f) else MaterialTheme.colorScheme.onSurface,
-                fontSize = 15.sp,
-                // 标题优先占位且不折行：右值太长时宁可把右值省略，也不把标题挤成两行
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = selectedLabel,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 14.sp,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 190.dp)
-            )
-            if (hint != null) {
-                Spacer(modifier = Modifier.width(4.dp))
-                SettingsHintIcon(title = title, hint = hint)
-            }
-            Spacer(modifier = Modifier.width(6.dp))
-            Icon(
-                Icons.Default.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.size(18.dp)
-            )
-        }
-
-        if (showSheet) {
-            androidx.compose.ui.window.Popup(
-                onDismissRequest = { showSheet = false },
-                properties = androidx.compose.ui.window.PopupProperties(focusable = true)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(tvPalette.overlay)
-                        .clickable { showSheet = false }
-                ) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.BottomCenter),
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-                        tonalElevation = 6.dp
-                    ) {
-                        Column {
-                            Text(
-                                text = title,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)
-                            )
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                            )
-                            options.forEach { (key, label) ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onSelect(key); showSheet = false }
-                                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = label,
-                                        fontSize = 16.sp,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (key == selectedKey) {
-                                        Icon(
-                                            Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = tvPalette.accentGraphic,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(20.dp))
-                        }
-                    }
-                }
-            }
-        }
-    } else {
-        // 电视上给横向 chip 行加显式左右映射：左/右只在本行内移动，
-        // 最左/最右再按同方向时保持原地，不再靠几何搜索跳到页头按钮
-        // （播放设置里最右 chip 按右会落到右上「重置」）。
-        // 上下不设映射，保留默认搜索，焦点能正常离开本行到下一区块。
-        val chipRequesters = remember(options) { List(options.size) { FocusRequester() } }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            options.forEachIndexed { index, (key, label) ->
-                FilterChip(
-                    selected = selectedKey == key,
-                    onClick = { onSelect(key) },
-                    label = { Text(label) },
-                    modifier = Modifier
-                        .focusRequester(chipRequesters[index])
-                        .focusProperties {
-                            // 行首按左 / 行尾按右时指向自身，焦点原地不动，
-                            // 不再越出本行跳到页头按钮（避免使用实验性的 Cancel）。
-                            left = chipRequesters[(index - 1).coerceAtLeast(0)]
-                            right = chipRequesters[(index + 1).coerceAtMost(options.lastIndex)]
-                        }
-                )
-            }
-        }
-    }
+    SettingsChoiceRow(
+        title = title,
+        options = options,
+        selectedKey = selectedKey,
+        onSelect = onSelect,
+        disabled = disabled,
+        hint = hint
+    )
 }
 
 /**
- * 紧凑开关：去掉 Material3 默认 48dp 最小触控尺寸，避免把整行撑高，
- * 让开关行与普通设置行（标题 + 右值）行高一致。
+ * 紧凑开关：全应用设置类界面共用的一种开关尺寸。
+ *
+ * 轨道固定 40×22dp（[AptvMiniSwitch]），不再出现 Material3 默认 48dp 触控目标
+ * 把行撑到 68dp、与普通设置行（标题 + 右值）不等高的问题。
+ * 点击与焦点挂在开关自身的 22dp 命中区上，行本身不需要再整行 clickable。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CompactSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
-    modifier: Modifier = Modifier,
-    colors: androidx.compose.material3.SwitchColors = androidx.compose.material3.SwitchDefaults.colors()
+    modifier: Modifier = Modifier
 ) {
-    androidx.compose.runtime.CompositionLocalProvider(
-        androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(11.dp))
+            .then(if (enabled) Modifier.tvFocusBorder(cornerRadius = 11) else Modifier)
+            .then(
+                if (enabled) Modifier.clickable { onCheckedChange(!checked) }
+                else Modifier
+            ),
+        contentAlignment = Alignment.Center
     ) {
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled,
-            modifier = modifier,
-            colors = colors
-        )
+        AptvMiniSwitch(checked = checked, enabled = enabled)
     }
 }
 
@@ -750,7 +638,7 @@ internal fun SwitchRow(
     hint: String? = null
 ) {
     if (LocalAptvStyle.current) {
-        // 行高与 SelectionGroup 普通行对齐（开关 32dp + 上下 6dp = 44dp），不再被 48dp 触控尺寸撑高
+        // 行高与普通设置行对齐（开关 22dp + 上下内边距），不再被 48dp 触控尺寸撑高
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -773,13 +661,7 @@ internal fun SwitchRow(
             CompactSwitch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
-                enabled = !disabled,
-                colors = androidx.compose.material3.SwitchDefaults.colors(
-                    checkedThumbColor = tvPalette.accentOn,
-                    checkedTrackColor = tvPalette.accentFill,
-                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant
-                )
+                enabled = !disabled
             )
         }
     } else {
@@ -792,7 +674,9 @@ internal fun SwitchRow(
                 SettingsHintIcon(title = title, hint = hint)
                 Spacer(modifier = Modifier.width(6.dp))
             }
-            androidx.compose.material3.Switch(
+            // 横屏/TV 与竖屏同一套紧凑开关：此前这里是 Material3 默认 Switch，
+            // 48dp 触控目标会把这一行撑得比相邻普通行高出一截
+            CompactSwitch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
                 enabled = !disabled
@@ -808,6 +692,7 @@ internal fun AptvPanelHeader(
     subtitle: String = "",
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    showBack: Boolean = false,
     actions: @Composable () -> Unit = {}
 ) {
     // 标题行单独一行：关闭按钮与标题同一水平线（此前和「标题+副标题」整块居中对齐，
@@ -818,6 +703,29 @@ internal fun AptvPanelHeader(
             .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // 整页推进的二级页：标题左侧给明确的返回箭头，点它等同系统 BACK。
+            // 箭头带玻璃圆底（与标题栏其它控件同一套视觉），不再是一个裸图标：
+            // 裸图标既看不出可点，也和右侧关闭按钮不成对。
+            if (showBack) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(tvPalette.glassFillSoft)
+                        .border(1.dp, tvPalette.glassBorder, CircleShape)
+                        .tvFocusBorder(cornerRadius = 18)
+                        .clickable(onClick = onClose),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.ArrowBack,
+                        contentDescription = "返回",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+            }
             Text(
                 text = title,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -827,14 +735,16 @@ internal fun AptvPanelHeader(
                 modifier = Modifier.weight(1f)
             )
             actions()
-            Icon(
-                Icons.Default.Close,
-                contentDescription = "关闭",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .size(24.dp)
-                    .clickable(onClick = onClose)
-            )
+            if (!showBack) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "关闭",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clickable(onClick = onClose)
+                )
+            }
         }
         if (subtitle.isNotEmpty()) {
             Text(
@@ -849,6 +759,10 @@ internal fun AptvPanelHeader(
 /**
  * iOS 风格居中卡片弹窗：圆角 + 标题 + 消息 + 横排按钮（取消左/确认右）。
  * APTV 模式下确认按钮用 AptvAccent，非 APTV 用 primary。
+ *
+ * 卡片走 [GlassDialogCard]（静态玻璃 + 半透底）：Dialog 独立窗口采样不到背景，
+ * 原先的实心 Surface 是这里唯一没玻璃化的弹层类型。
+ * [dismissText] 留空时只渲染一个确认按钮（纯告知类提示用）。
  */
 @Composable
 internal fun AptvAlertDialog(
@@ -864,13 +778,11 @@ internal fun AptvAlertDialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 40.dp)
+        GlassDialogCard(
+            cornerRadius = 16.dp,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(24.dp),
+            modifier = Modifier.fillMaxWidth(0.86f).widthIn(max = 420.dp)
         ) {
-            Column(modifier = Modifier.padding(24.dp)) {
                 Text(
                     text = title,
                     fontSize = 17.sp,
@@ -894,15 +806,17 @@ internal fun AptvAlertDialog(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = dismissText,
-                        fontSize = 16.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .clickable(onClick = onDismiss)
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    if (dismissText.isNotEmpty()) {
+                        Text(
+                            text = dismissText,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .clickable(onClick = onDismiss)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
                     Text(
                         text = confirmText,
                         fontSize = 16.sp,
@@ -913,7 +827,6 @@ internal fun AptvAlertDialog(
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
-            }
         }
     }
 }
@@ -931,13 +844,8 @@ internal fun UiModePickerDialog(
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(current) { runCatching { focusRequester.requestFocus() } }
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            modifier = Modifier.width(340.dp)
-        ) {
-            Column(modifier = Modifier.padding(20.dp)) {
+        // 与确认弹窗同一套玻璃卡：此前是 Surface 实底，在设置页上方是一块不透明的板
+        GlassDialogCard(modifier = Modifier.width(340.dp)) {
                 Text(
                     text = "界面模式",
                     fontSize = 17.sp,
@@ -993,7 +901,6 @@ internal fun UiModePickerDialog(
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = androidx.compose.ui.text.style.TextAlign.End
                 )
-            }
         }
     }
 }

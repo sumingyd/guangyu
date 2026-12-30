@@ -365,12 +365,15 @@ class UserPrefs private constructor() {
     }
 
     // -----------------------------------------------------------------
-    // 全屏播放页 TV 底栏布局样式（0..11，名称与结构见 TvLayout.TV_BOTTOM_BAR_STYLES）
+    // 全屏播放页 TV 底栏布局样式（编号与名称见 TvLayout.TV_BOTTOM_BAR_STYLES）
     // -----------------------------------------------------------------
 
     fun getBottomBarStyle(): Int = prefs.getInt(KEY_BOTTOM_BAR_STYLE, 0)
     fun setBottomBarStyle(value: Int) {
-        prefs.edit().putInt(KEY_BOTTOM_BAR_STYLE, value.coerceIn(0, 11)).apply()
+        // 上界由 AppViewModel.setBottomBarStyle 按 TV_BOTTOM_BAR_STYLES.size 收口；
+        // 这里若再写死一个较小的上界，样式清单扩到 12 项以后，选 12..17 会被截断成 11，
+        // 重启后又变回别的样式（表现为「选了不生效」）
+        prefs.edit().putInt(KEY_BOTTOM_BAR_STYLE, value.coerceAtLeast(0)).apply()
     }
 
     // -----------------------------------------------------------------

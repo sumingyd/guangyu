@@ -193,6 +193,13 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.luminance
+import dev.chrisbanes.haze.HazeState
+import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
+import com.iptv.scanner.editor.pro.ui.theme.LocalHazeState
+import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
+import com.iptv.scanner.editor.pro.ui.theme.liquidGlassSource
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import com.iptv.scanner.editor.pro.player.CatchupHelper
@@ -620,12 +627,10 @@ internal fun PortraitConfigScreen(
                                 }
                                 if (!editMode) {
                                     // 启停开关：关掉后该条目的频道不出现在本地列表里，数据保留
-                                    androidx.compose.material3.Switch(
+                                    CompactSwitch(
                                         checked = src.enabled,
                                         onCheckedChange = { viewModel.setLocalSourceEnabled(src.localSourceId, it) },
-                                        modifier = Modifier
-                                            .tvFocusBorder(cornerRadius = 14, focusedScale = 1.2f)
-                                            .padding(end = 4.dp)
+                                        modifier = Modifier.padding(end = 4.dp)
                                     )
                                     SourceMoreButton(
                                         expanded = menuOpen,
@@ -822,12 +827,10 @@ internal fun PortraitConfigScreen(
                                 }
                                 if (!editMode) {
                                     // 启停开关（APTV 配置的启停语义）
-                                    androidx.compose.material3.Switch(
+                                    CompactSwitch(
                                         checked = s.enabled,
                                         onCheckedChange = { viewModel.toggleSourceEnabled(idx, it) },
-                                        modifier = Modifier
-                                            .tvFocusBorder(cornerRadius = 14, focusedScale = 1.2f)
-                                            .padding(end = 4.dp)
+                                        modifier = Modifier.padding(end = 4.dp)
                                     )
                                     SourceMoreButton(
                                         expanded = menuOpen,
@@ -1604,7 +1607,6 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
     val autoResume by viewModel.autoResume.collectAsState()
     val playerType by viewModel.playerType.collectAsState()
     val liquidGlass by viewModel.liquidGlass.collectAsState()
-    val glassRefraction by viewModel.glassRefraction.collectAsState()
     val bootStart by viewModel.bootStart.collectAsState()
     val bottomBarStyle by viewModel.bottomBarStyle.collectAsState()
     val screenSaverEnabled by viewModel.screenSaverEnabled.collectAsState()
@@ -1635,12 +1637,19 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
     val rowFocuses = remember { List(29) { FocusRequester() } }
     val rowBrings = remember { List(29) { BringIntoViewRequester() } }
     var showLogoSourcePanel by remember { mutableStateOf(false) }
+    // 竖屏二级页状态：必须提到滚动列之外，整页页层才能铺满内容区；
+    // 放在设置行内部时会被设置卡片的布局约束裁住（整页只占一行高度）。
+    var showUiModePage by remember { mutableStateOf(false) }
+    var showScreenSaverPage by remember { mutableStateOf(false) }
+    var showLogLevelPage by remember { mutableStateOf(false) }
+    var showGlassPage by remember { mutableStateOf(false) }
     // 恢复所有设置：二次确认（只重置播放相关偏好，不动频道/订阅源/收藏）
     var showResetSettingsConfirm by remember { mutableStateOf(false) }
     var lastFocusedRow by remember { mutableStateOf(0) }
     val scrollScope = rememberCoroutineScope()
     // 行序号与 PC 端三页签对齐：
-    // 0-10 常规（主题/界面模式/续播/底栏样式/玻璃/玻璃折射/自启/屏保/屏保等待/日志等级/关于），
+    // 0-4 外观（主题/界面模式/全屏底栏样式/液态玻璃/玻璃效果），
+    // 5-10 通用（续播/自启/屏保/屏保等待/日志等级/关于），
     // 11-14 频道显示（延迟/分辨率帧率/分组角标/预览图），
     // 15-21 播放设置（播放器/视频/音频/字幕/播放设置/截图/视图），
     // 22-24 网络（网络增强/局域网同步/GitHub 加速代理），
@@ -1727,8 +1736,8 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
         )
 
-        // ===== 常规：应用级设置（与 PC「常规」页签一致）=====
-        AptvSectionHeader(stringResource(R.string.settings_group_general))
+        // ===== 外观：主题、界面形态与玻璃材质 =====
+        AptvSectionHeader("外观")
         AptvGroupCard {
                 val themeLabel = when (themeMode) { "light" -> stringResource(R.string.settings_theme_light); "system" -> stringResource(R.string.settings_theme_system); else -> stringResource(R.string.settings_theme_dark) }
                 AptvRow(
@@ -1740,18 +1749,7 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
                     val next = when (themeMode) { "dark" -> "light"; "light" -> "system"; else -> "dark" }
                     viewModel.setThemeMode(next)
                 }
-                // 界面模式：自动沿用设备判定，或强制按手机/平板/TV 形态渲染
-                var showUiModePicker by remember { mutableStateOf(false) }
-                if (showUiModePicker) {
-                    UiModePickerDialog(
-                        current = uiModePref,
-                        onPick = { pref ->
-                            showUiModePicker = false
-                            if (pref != uiModePref) viewModel.setUiModePreference(pref)
-                        },
-                        onDismiss = { showUiModePicker = false }
-                    )
-                }
+                // 界面模式：点开进二级页选「自动 / 手机 / 平板 / TV」，不再弹小窗
                 AptvRow(
                     Icons.Default.Devices,
                     "界面模式",
@@ -1760,29 +1758,47 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
                     else "手动 · 强制${uiModePref.label.removePrefix("强制")}",
                     modifier = rowModifier(1)
                 ) {
-                    showUiModePicker = true
+                    openSettingsSecondaryPage(isLandscape, { showUiModePage = it }) { onBack ->
+                        UiModePage(viewModel = viewModel, current = uiModePref, onBack = onBack)
+                    }
                 }
-                AptvRow(Icons.Default.Replay, stringResource(R.string.settings_auto_resume), value = if (autoResume) stringResource(R.string.settings_enabled) else stringResource(R.string.settings_disabled), modifier = rowModifier(2)) {
+                // 横屏全屏播放页底栏布局样式：本行只显示当前样式名，
+                // 点击进选择页（横屏推右侧详情区、竖屏整页，与其它设置面板同一套路由）
+                AptvRow(
+                    Icons.Default.AspectRatio,
+                    "全屏底栏样式",
+                    value = TV_BOTTOM_BAR_STYLES.firstOrNull { it.first == bottomBarStyle }?.second
+                        ?: "信息详情式",
+                    modifier = rowModifier(2)
+                ) {
+                    splitDetailOrToggle(
+                        isLandscape,
+                        viewModel.bottomBarStylePickerOpen,
+                        { BottomBarStylePanel(viewModel = viewModel) }
+                    ) { viewModel.toggleBottomBarStylePicker() }
+                }
+                AptvSwitchRow(Icons.Default.AutoAwesome, "液态玻璃", checked = liquidGlass, onCheckedChange = { viewModel.setLiquidGlass(it) }, modifier = rowModifier(3))
+                // 玻璃效果：五项材质参数（透明度/霜层/描边/模糊/折射）的二级页入口
+                AptvRow(
+                    Icons.Default.BlurOn,
+                    "玻璃效果",
+                    value = if (com.iptv.scanner.editor.pro.ui.theme.GlassTuning.light.isDefault &&
+                        com.iptv.scanner.editor.pro.ui.theme.GlassTuning.dark.isDefault
+                    ) "默认" else "已调整",
+                    modifier = rowModifier(4)
+                ) {
+                    openSettingsSecondaryPage(isLandscape, { showGlassPage = it }) { onBack ->
+                        GlassEffectPage(viewModel = viewModel, onBack = onBack)
+                    }
+                }
+            }
+
+        // ===== 通用：启动、屏保与日志（与 PC「常规」页签一致）=====
+        AptvSectionHeader("通用")
+        AptvGroupCard {
+                AptvRow(Icons.Default.Replay, stringResource(R.string.settings_auto_resume), value = if (autoResume) stringResource(R.string.settings_enabled) else stringResource(R.string.settings_disabled), modifier = rowModifier(5)) {
                     viewModel.setAutoResume(!autoResume)
                 }
-                // 横屏全屏播放页底栏布局样式（点击循环切换，右侧迷你预览当前样式结构）
-                AptvRow(Icons.Default.AspectRatio, "全屏底栏样式", trailing = {
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = TV_BOTTOM_BAR_STYLES.firstOrNull { it.first == bottomBarStyle }?.second
-                                ?: "信息详情式",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.sp
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        BottomBarStyleMiniPreview(bottomBarStyle, modifier = Modifier.width(88.dp))
-                    }
-                }, modifier = rowModifier(3)) {
-                    viewModel.setBottomBarStyle((bottomBarStyle + 1) % TV_BOTTOM_BAR_STYLES.size)
-                }
-                AptvSwitchRow(Icons.Default.AutoAwesome, "液态玻璃", checked = liquidGlass, onCheckedChange = { viewModel.setLiquidGlass(it) }, modifier = rowModifier(4))
-                // 边缘折射：液态玻璃的「厚度」来源，默认开启；不支持 AGSL 的设备走回流兜底
-                AptvSwitchRow(Icons.Default.BlurOn, "液态玻璃折射", checked = glassRefraction, onCheckedChange = { viewModel.setGlassRefraction(it) }, modifier = rowModifier(5))
                 AptvSwitchRow(Icons.Default.PowerSettingsNew, "开机自启动", checked = bootStart, onCheckedChange = { viewModel.setBootStart(it) }, modifier = rowModifier(6))
                 AptvSwitchRow(
                     Icons.Default.Bedtime,
@@ -1791,6 +1807,7 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
                     onCheckedChange = { viewModel.setScreenSaverEnabled(it) },
                     modifier = rowModifier(7)
                 )
+                // 屏保等待：多个候选取值，进二级页按列表选（不再点击循环）
                 AptvRow(
                     Icons.Default.Schedule,
                     "屏保等待",
@@ -1798,28 +1815,28 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
                     disabled = !screenSaverEnabled,
                     modifier = rowModifier(8)
                 ) {
-                    val next = when (screenSaverTimeout) {
-                        1 -> 5
-                        5 -> 10
-                        10 -> 30
-                        30 -> 60
-                        else -> 1
+                    openSettingsSecondaryPage(isLandscape, { showScreenSaverPage = it }) { onBack ->
+                        ScreenSaverTimeoutPage(
+                            current = screenSaverTimeout,
+                            onPick = { viewModel.setScreenSaverTimeoutMinutes(it) },
+                            onBack = onBack
+                        )
                     }
-                    viewModel.setScreenSaverTimeoutMinutes(next)
                 }
+                // 日志等级：同样进二级页选
                 AptvRow(Icons.Default.Tune, stringResource(R.string.settings_log_level), value = when (logLevel) {
                     "debug" -> "调试"
                     "warn" -> "警告"
                     "error" -> "错误"
                     else -> "信息"
                 }, modifier = rowModifier(9)) {
-                    val next = when (logLevel) {
-                        "debug" -> "info"
-                        "info" -> "warn"
-                        "warn" -> "error"
-                        else -> "debug"
+                    openSettingsSecondaryPage(isLandscape, { showLogLevelPage = it }) { onBack ->
+                        LogLevelPage(
+                            current = logLevel,
+                            onPick = { viewModel.setLogLevel(it) },
+                            onBack = onBack
+                        )
                     }
-                    viewModel.setLogLevel(next)
                 }
                 AptvRow(
                     Icons.Default.Info,
@@ -1931,7 +1948,9 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
                 value = "本地 / M3U / EPG / 规则",
                 modifier = rowModifier(25)
             ) {
-                showLogoSourcePanel = true
+                openSettingsSecondaryPage(isLandscape, { showLogoSourcePanel = it }) { onBack ->
+                    LogoSourcePanel(viewModel = viewModel, onClose = onBack)
+                }
             }
         }
 
@@ -2029,11 +2048,550 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
         )
     }
 
+    // 竖屏二级页：渲染在滚动列之外，整页铺满内容区（与一级界面同一窗口、状态栏沿用一级外观）
+    if (showUiModePage) {
+        SettingsFullPage(onDismiss = { showUiModePage = false }) {
+            UiModePage(viewModel = viewModel, current = uiModePref, onBack = { showUiModePage = false })
+        }
+    }
+    if (showScreenSaverPage) {
+        SettingsFullPage(onDismiss = { showScreenSaverPage = false }) {
+            ScreenSaverTimeoutPage(
+                current = screenSaverTimeout,
+                onPick = { viewModel.setScreenSaverTimeoutMinutes(it) },
+                onBack = { showScreenSaverPage = false }
+            )
+        }
+    }
+    if (showLogLevelPage) {
+        SettingsFullPage(onDismiss = { showLogLevelPage = false }) {
+            LogLevelPage(
+                current = logLevel,
+                onPick = { viewModel.setLogLevel(it) },
+                onBack = { showLogLevelPage = false }
+            )
+        }
+    }
+    if (showGlassPage) {
+        SettingsFullPage(onDismiss = { showGlassPage = false }) {
+            GlassEffectPage(viewModel = viewModel, onBack = { showGlassPage = false })
+        }
+    }
+
     if (showLogoSourcePanel) {
-        PortraitPanelDialog(onDismiss = { showLogoSourcePanel = false }) {
+        SettingsFullPage(onDismiss = { showLogoSourcePanel = false }) {
             LogoSourcePanel(viewModel = viewModel, onClose = { showLogoSourcePanel = false })
         }
     }
+}
+
+// ============================================================
+// 全屏底栏样式选择页（设置页入口）
+// ============================================================
+
+/**
+ * 全屏底栏样式选择页：替代设置行的「点击循环切换」。
+ *
+ * - 逐项列出 [TV_BOTTOM_BAR_STYLES]（与底栏渲染、主菜单弹窗同一份数据），行尾带缩微预览
+ * - 当前生效样式带「当前」标记与实心单选点，其余为空心单选点
+ * - 点选（触控或遥控器 OK）立即写入偏好并关闭本页，回到设置页
+ * - 遥控器上下键可在选项间逐项移动（首次按下即进入列表），BACK 关闭本页回设置页
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun BottomBarStylePanel(viewModel: AppViewModel) {
+    val current by viewModel.bottomBarStyle.collectAsState()
+    val styleCount = TV_BOTTOM_BAR_STYLES.size
+    val rowFocuses = remember(styleCount) { List(styleCount) { FocusRequester() } }
+    val rowBrings = remember(styleCount) { List(styleCount) { BringIntoViewRequester() } }
+    // PanelScaffold 打开 220ms 后会把焦点抢到关闭按钮；这里等它抢完再把焦点落到当前样式行，
+    // 遥控器一进选择页就停在已选项上，直接上下键即可逐项比较。
+    // 两个请求分开 runCatching：节点尚未 attach 时 bringIntoView 会抛异常，
+    // 放在同一个块里会连带跳过 requestFocus（焦点就留在关闭按钮上）。
+    LaunchedEffect(Unit) {
+        delay(450)
+        val idx = TV_BOTTOM_BAR_STYLES.indexOfFirst { it.first == current }.coerceAtLeast(0)
+        runCatching { rowFocuses[idx].requestFocus() }
+        runCatching { rowBrings[idx].bringIntoView() }
+    }
+    PanelScaffold(
+        title = "全屏底栏样式",
+        subtitle = "共 $styleCount 种 · 点选后立即生效",
+        onClose = { viewModel.toggleBottomBarStylePicker() }
+    ) {
+        SettingsGroup("样式") {
+            TV_BOTTOM_BAR_STYLES.forEachIndexed { index, entry ->
+                val (style, name) = entry
+                val isCurrent = style == current
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(rowFocuses[index])
+                        .bringIntoViewRequester(rowBrings[index])
+                        .tvFocusBorder(cornerRadius = 8)
+                        .clickable {
+                            if (!isCurrent) viewModel.setBottomBarStyle(style)
+                            // 点选即生效并返回：关闭选择页，设置行显示新样式名
+                            viewModel.toggleBottomBarStylePicker()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // 当前选中标记：实心单选点 + 「当前」，未选中为空心圆
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .then(
+                                if (isCurrent) Modifier.background(tvPalette.accentGraphic)
+                                else Modifier.border(
+                                    1.5.dp,
+                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                    CircleShape
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isCurrent) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.onSurface)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = name,
+                        color = if (isCurrent) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 15.sp,
+                        fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isCurrent) {
+                        Text(text = "当前", color = tvPalette.accentText, fontSize = 11.sp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    BottomBarStyleMiniPreview(style, modifier = Modifier.width(104.dp))
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+// ============================================================
+// 设置页的二级页（横屏推右侧详情区，竖屏整页）
+// ============================================================
+
+/**
+ * 设置行的二级页入口：
+ * - 横屏/分屏/TV：清空详情栈后把页推到右侧详情区（BACK 逐级返回）
+ * - 竖屏：置位本地状态，由 [PortraitPanelDialog] 以整页形式呈现
+ *
+ * 只有确认类操作（删除 / 退出 / 清空）继续用弹窗，多值选择一律走这里。
+ */
+private fun openSettingsSecondaryPage(
+    isLandscape: Boolean,
+    showPortrait: (Boolean) -> Unit,
+    page: @Composable (onBack: () -> Unit) -> Unit
+) {
+    if (isLandscape) {
+        LandscapeSplitDetail.clear()
+        LandscapeSplitDetail.push({ page { LandscapeSplitDetail.pop() } }, null)
+    } else {
+        showPortrait(true)
+    }
+}
+
+/** 界面模式：自动 / 强制手机 / 强制平板 / 强制 TV */
+@Composable
+private fun UiModePage(viewModel: AppViewModel, current: UiModePreference, onBack: () -> Unit) {
+    SettingsOptionPage(
+        title = "界面模式",
+        subtitle = "「自动」按屏幕尺寸与设备特征判断；手动选择会强制按所选形态渲染",
+        options = UiModePreference.values().map { it.name to it.label },
+        selectedKey = current.name,
+        onSelect = { name -> viewModel.setUiModePreference(UiModePreference.valueOf(name)) },
+        onBack = onBack
+    )
+}
+
+/** 屏保等待时长：1 / 5 / 10 / 30 / 60 分钟 */
+@Composable
+private fun ScreenSaverTimeoutPage(current: Int, onPick: (Int) -> Unit, onBack: () -> Unit) {
+    SettingsOptionPage(
+        title = "屏保等待",
+        subtitle = "无操作多久后进入屏保",
+        options = listOf(1, 5, 10, 30, 60).map { it.toString() to "$it 分钟" },
+        selectedKey = current.toString(),
+        onSelect = { onPick(it.toInt()) },
+        onBack = onBack
+    )
+}
+
+/** 日志等级：调试 / 信息 / 警告 / 错误 */
+@Composable
+private fun LogLevelPage(current: String, onPick: (String) -> Unit, onBack: () -> Unit) {
+    SettingsOptionPage(
+        title = "日志等级",
+        subtitle = "调试日志更详细，长期开启会多占一些空间",
+        options = listOf("debug" to "调试", "info" to "信息", "warn" to "警告", "error" to "错误"),
+        selectedKey = current,
+        onSelect = onPick,
+        onBack = onBack
+    )
+}
+
+/**
+ * 玻璃效果：五项 0~100 滑块的材质微调页（外观 → 玻璃效果）。
+ *
+ * - 默认值就是浅色玻璃调优后的最终取值（整体透明度 35，其余 100），不动的人观感不变；
+ * - 滑块直接写全局 [GlassTuning] + 偏好，绘制层读快照状态，调整即时生效；
+ * - 能力分级：模糊半径仅 API31+、折射强度仅 API33+，低版本置灰并写明原因。
+ */
+@Composable
+private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
+    val blurSupported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val refractionSupported =
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+    // 正在编辑哪一套：默认跟随当前界面主题；切换后滑块与预览立即换成那一套
+    val appDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    var editDark by remember { mutableStateOf(appDark) }
+    val params = com.iptv.scanner.editor.pro.ui.theme.GlassTuning.params(editDark)
+    fun apply(transform: (com.iptv.scanner.editor.pro.ui.theme.GlassParams) ->
+        com.iptv.scanner.editor.pro.ui.theme.GlassParams) {
+        viewModel.setGlassParams(editDark, transform(params))
+    }
+    PanelScaffold(
+        title = "玻璃效果",
+        subtitle = "只调整玻璃绘制层；文字颜色与视频画面本身不受影响，调节即时生效",
+        // 顶部预览固定不滚走，下面的滑块自己滚动
+        scrollable = false,
+        onClose = onBack
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 浅色 / 深色两套参数各自独立：切换只换编辑对象，不影响另一套
+            GlassThemeSegments(
+                editDark = editDark,
+                onSelect = { editDark = it }
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            GlassPreview(dark = editDark)
+            if (!LocalLiquidGlass.current) {
+                Text(
+                    text = "「液态玻璃」已关闭，预览按实底渲染；开启后五项参数才会生效。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+            GlassCapabilityBadges()
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+            CompactSlider(
+                label = "整体透明度",
+                value = params.opacity.toFloat(),
+                range = 0f..100f,
+                valueText = "${params.opacity}%",
+                hint = "0 完全不透、100 完全透明；35 为默认观感。",
+                onValueChange = { v -> apply { it.copy(opacity = v.roundToInt()) } }
+            )
+            if (params.opacity >= 85) {
+                Text(
+                    text = "过度透明会影响文字可读性。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(start = 2.dp, top = 2.dp)
+                )
+            }
+            CompactSlider(
+                label = "霜层强度",
+                value = params.frost.toFloat(),
+                range = 0f..100f,
+                valueText = "${params.frost}%",
+                hint = "磨砂霜层的浓度。0 无霜层、100 为默认浓度。",
+                onValueChange = { v -> apply { it.copy(frost = v.roundToInt()) } }
+            )
+            CompactSlider(
+                label = "描边强度",
+                value = params.border.toFloat(),
+                range = 0f..100f,
+                valueText = "${params.border}%",
+                hint = "玻璃边缘 1dp 受光描边与内侧高光的强度。0 时完全去掉轮廓线。",
+                onValueChange = { v -> apply { it.copy(border = v.roundToInt()) } }
+            )
+            CompactSlider(
+                label = "模糊半径",
+                value = params.blur.toFloat(),
+                range = 0f..100f,
+                valueText = "${params.blur}%",
+                hint = "背景实时模糊的半径。0 时只保留染色，背后的内容清晰可见。",
+                enabled = blurSupported,
+                onValueChange = { v -> apply { it.copy(blur = v.roundToInt()) } }
+            )
+            if (!blurSupported) {
+                Text(
+                    text = "本机系统低于 Android 12，无法实时模糊背景，此项置灰。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(start = 2.dp, top = 2.dp)
+                )
+            }
+            CompactSlider(
+                label = "折射强度",
+                value = params.refraction.toFloat(),
+                range = 0f..100f,
+                valueText = "${params.refraction}%",
+                hint = "玻璃边缘把背景弯折出厚度的强度。0 时关闭实时折射采样。",
+                enabled = refractionSupported,
+                onValueChange = { v -> apply { it.copy(refraction = v.roundToInt()) } }
+            )
+            if (!refractionSupported) {
+                Text(
+                    text = "本机系统低于 Android 13，不支持边缘折射，此项置灰。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(start = 2.dp, top = 2.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvFocusBorder(cornerRadius = 10)
+                    .clickable { viewModel.resetGlassTuning(editDark) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Restore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (editDark) "恢复默认（仅深色）" else "恢复默认（仅浅色）",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = "只把当前这套改回：透明度 35%，霜层 / 描边 / 模糊 / 折射 100%",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+                Spacer(modifier = Modifier.height(140.dp))
+            }
+        }
+    }
+}
+
+/**
+ * 浅色 / 深色两套参数的分段切换：只换编辑对象，不直接改界面主题。
+ * 选中态用主色描边 + 淡主色底，与页面里其它玻璃控件同一套观感。
+ */
+@Composable
+private fun GlassThemeSegments(editDark: Boolean, onSelect: (Boolean) -> Unit) {
+    val options = listOf(false to "浅色", true to "深色")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        options.forEach { (dark, label) ->
+            val selected = dark == editDark
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                        else Color.Transparent
+                    )
+                    .then(if (selected) Modifier.tvFocusBorder(cornerRadius = 8) else Modifier)
+                    .clickable { onSelect(dark) }
+                    .padding(vertical = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    color = if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 玻璃效果页顶部的实时预览：示例背景（真实采样源）+ 一块真实玻璃面板。
+ *
+ * 走的是应用内同一条玻璃绘制路径（LiquidGlassSurface + Haze 采样），
+ * 所以透明度 / 霜层 / 描边 / 模糊 / 折射都是当前参数的真实结果，
+ * 低版本不支持的能力按降级后的实际表现渲染，不做伪造。
+ */
+@Composable
+private fun GlassPreview(dark: Boolean) {
+    val hazeState = remember { HazeState() }
+    val glassOn = LocalLiquidGlass.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(168.dp)
+            .clip(RoundedCornerShape(16.dp))
+    ) {
+        Box(modifier = Modifier.matchParentSize().liquidGlassSource(hazeState)) {
+            GlassPreviewBackdrop(dark = dark)
+        }
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalHazeState provides hazeState,
+            com.iptv.scanner.editor.pro.ui.theme.LocalGlassDarkOverride provides dark
+        ) {
+            LiquidGlassSurface(
+                enabled = glassOn && isLiquidGlassSupported(),
+                cornerRadius = 12.dp,
+                fallbackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 26.dp)
+                    .fillMaxWidth()
+                    .height(104.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "示例标题",
+                        color = if (dark) Color.White else Color(0xFF10131A),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "正文示例：这段文字叠在玻璃上，用来看透明度和可读性。",
+                        color = if (dark) Color.White.copy(alpha = 0.86f)
+                        else Color(0xFF1B2231).copy(alpha = 0.86f),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 预览区底图：渐变 + 两个色块，深浅主题各一套，方便看出玻璃透出多少背景 */
+@Composable
+private fun GlassPreviewBackdrop(dark: Boolean) {
+    val colors = if (dark) {
+        listOf(Color(0xFF2A2350), Color(0xFF13344F), Color(0xFF47203C))
+    } else {
+        listOf(Color(0xFFE9EEFF), Color(0xFFCFE8FF), Color(0xFFF8DCEA))
+    }
+    val circleA = if (dark) Color(0xFF6C4CF0).copy(alpha = 0.55f)
+    else Color(0xFF7C6CFF).copy(alpha = 0.32f)
+    val circleB = if (dark) Color(0xFF13C2C2).copy(alpha = 0.45f)
+    else Color(0xFF22B8C9).copy(alpha = 0.28f)
+    val bar = if (dark) Color(0xFFFF8A65).copy(alpha = 0.55f)
+    else Color(0xFFFF8A65).copy(alpha = 0.40f)
+    Box(modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors))) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 20.dp, top = 16.dp)
+                .size(72.dp)
+                .background(circleA, CircleShape)
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 18.dp)
+                .size(56.dp)
+                .background(circleB, CircleShape)
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 90.dp, bottom = 12.dp)
+                .size(width = 130.dp, height = 18.dp)
+                .background(bar, RoundedCornerShape(4.dp))
+        )
+    }
+}
+
+/** 预览区下方的能力档位标注：与置灰项的理由保持一致 */
+@Composable
+private fun GlassCapabilityBadges() {
+    val blurOk = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val refractionOk =
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            GlassCapabilityBadge(
+                name = "模糊",
+                available = blurOk,
+                modifier = Modifier.weight(1f)
+            )
+            GlassCapabilityBadge(
+                name = "折射",
+                available = refractionOk,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (!blurOk || !refractionOk) {
+            Text(
+                text = "不可用项需要 Android 12（模糊）/ Android 13（折射）及以上，预览按降级后的真实表现渲染。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun GlassCapabilityBadge(
+    name: String,
+    available: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val color = if (available) MaterialTheme.colorScheme.primary
+    else MaterialTheme.colorScheme.onSurfaceVariant
+    Text(
+        text = if (available) "$name：可用" else "$name：不可用",
+        color = color,
+        fontSize = 11.sp,
+        maxLines = 1,
+        textAlign = TextAlign.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(color.copy(alpha = 0.10f))
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+    )
 }
 
 // ============================================================

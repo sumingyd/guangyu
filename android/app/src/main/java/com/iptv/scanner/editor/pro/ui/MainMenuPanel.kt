@@ -104,6 +104,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvGlassSelected
+import com.iptv.scanner.editor.pro.ui.theme.GlassDialogCard
 import com.iptv.scanner.editor.pro.ui.theme.GlassPanel
 
 // 强调色一律在用到处直接读 tvPalette（getter 每次求值），
@@ -882,16 +883,9 @@ private fun MenuEntryItem(
                 )
             }
         }
-        // 侧边栏风格：开关项
+        // 侧边栏风格：开关项（整行本身可点击，开关只做视觉；尺寸与设置页统一 40×22）
         if (entry.isToggle) {
-            Switch(
-                checked = entry.toggleValue,
-                onCheckedChange = { onClick() },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = MaterialTheme.colorScheme.secondary,
-                    checkedTrackColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)
-                )
-            )
+            AptvMiniSwitch(checked = entry.toggleValue)
         }
     }
 }
@@ -1073,13 +1067,8 @@ internal fun ThemePickerDialog(
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(current) { runCatching { focusRequester.requestFocus() } }
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            modifier = Modifier.width(340.dp)
-        ) {
-            Column(modifier = Modifier.padding(20.dp)) {
+        // 与确认弹窗同一套玻璃卡（原为 Surface 实底）
+        GlassDialogCard(modifier = Modifier.width(340.dp)) {
                 Text(
                     text = "主题",
                     fontSize = 17.sp,
@@ -1127,7 +1116,6 @@ internal fun ThemePickerDialog(
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.End
                 )
-            }
         }
     }
 }

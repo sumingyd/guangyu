@@ -121,6 +121,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.iptv.scanner.editor.pro.data.MappingEntry
+import com.iptv.scanner.editor.pro.ui.theme.GlassDialogCard
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
@@ -142,17 +143,17 @@ fun OpenUrlDialog(viewModel: AppViewModel) {
 
     if (isAptv) {
         // iOS APTV 风格：居中圆角卡片 + 输入框
+        // 卡片与确认弹窗/设置弹层共用 GlassDialogCard（静态玻璃 + 半透底）：
+        // 原来是 Surface 实底，压在播放页/设置页上是一块不透明的板
         androidx.compose.ui.window.Dialog(
             onDismissRequest = { viewModel.toggleOpenUrlDialog() },
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp,
+            GlassDialogCard(
+                cornerRadius = 16.dp,
+                contentPadding = PaddingValues(24.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 40.dp)
             ) {
-                Column(modifier = Modifier.padding(24.dp)) {
                     Text(
                         text = "打开网络流",
                         fontSize = 17.sp,
@@ -205,7 +206,6 @@ fun OpenUrlDialog(viewModel: AppViewModel) {
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                         )
                     }
-                }
             }
         }
     } else {
@@ -715,6 +715,9 @@ fun ToolsPanel(viewModel: AppViewModel) {
             },
             // —— 频道与网络工具 ——
             ToolEntry("频道映射", "远程映射 + 用户映射管理", Icons.Default.SyncAlt) {
+                // 映射已改成整页（与一级同一窗口的页面层）：先关掉本弹层，
+                // 否则独立窗口的弹层会一直盖在页面之上
+                viewModel.toggleToolsPanel()
                 viewModel.toggleMappingPanel()
             },
             ToolEntry("扫描整理", "URL 范围扫描（StandaloneScanner）", Icons.Default.Radar) {
@@ -820,15 +823,26 @@ fun PlayerToolsPanel(viewModel: AppViewModel) {
                 })
             }
         }
+        // 这三项已改成整页（同一窗口的页面层）：非嵌入路径要先收起本弹层，
+        // 否则弹层窗口一直压在页面上，看起来像点了没反应
         val moreTools = listOf(
             PlayerTool("切片导出", "把当前片段截取并导出", Icons.Default.Movie) {
-                routeOrToggle(viewModel.clipExportPanelOpen, { ClipExportPanel(viewModel) }) { viewModel.toggleClipExportPanel() }
+                routeOrToggle(viewModel.clipExportPanelOpen, { ClipExportPanel(viewModel) }) {
+                    viewModel.togglePlayerToolsPanel()
+                    viewModel.toggleClipExportPanel()
+                }
             },
             PlayerTool("音频可视化", "频谱 / 波形可视化", Icons.Default.Analytics) {
-                routeOrToggle(viewModel.audioVisualizerOpen, { AudioVisualizerPanel(viewModel) }) { viewModel.toggleAudioVisualizer() }
+                routeOrToggle(viewModel.audioVisualizerOpen, { AudioVisualizerPanel(viewModel) }) {
+                    viewModel.togglePlayerToolsPanel()
+                    viewModel.toggleAudioVisualizer()
+                }
             },
             PlayerTool("歌词", "加载并显示歌词", Icons.Default.Subtitles) {
-                routeOrToggle(viewModel.lyricsOpen, { LyricsPanel(viewModel = viewModel) }) { viewModel.toggleLyricsPanel() }
+                routeOrToggle(viewModel.lyricsOpen, { LyricsPanel(viewModel = viewModel) }) {
+                    viewModel.togglePlayerToolsPanel()
+                    viewModel.toggleLyricsPanel()
+                }
             }
         )
         PlayerToolGroup("节目与进度", commonTools)
@@ -880,13 +894,14 @@ private fun PlayerToolTile(tool: PlayerTool, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(14.dp)
     var hintOpen by remember { mutableStateOf(false) }
     if (hintOpen) {
-        AlertDialog(
-            onDismissRequest = { hintOpen = false },
-            confirmButton = {
-                TextButton(onClick = { hintOpen = false }) { Text("知道了", fontSize = 14.sp) }
-            },
-            title = { Text(tool.title, fontSize = 16.sp, fontWeight = FontWeight.Medium) },
-            text = { Text(tool.hint, fontSize = 13.sp, lineHeight = 19.sp) }
+        // 长按说明：与确认弹窗共用玻璃卡，只留一个「知道了」
+        AptvAlertDialog(
+            title = tool.title,
+            message = tool.hint,
+            confirmText = "知道了",
+            dismissText = "",
+            onConfirm = { hintOpen = false },
+            onDismiss = { hintOpen = false }
         )
     }
     Column(

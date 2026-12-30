@@ -68,6 +68,14 @@ import java.util.Locale
  */
 @Composable
 fun SearchPanel(viewModel: AppViewModel) {
+    // 搜索范围等多值项走二级页：这里补一个页宿主（本面板自带标题栏，不走 PanelScaffold）
+    SettingsPageHost(rememberSettingsPageController()) {
+        SearchPanelBody(viewModel)
+    }
+}
+
+@Composable
+private fun SearchPanelBody(viewModel: AppViewModel) {
     if (LocalAptvStyle.current) {
         SearchPanelAptv(viewModel)
         return
@@ -253,10 +261,10 @@ private fun SearchPanelAptv(viewModel: AppViewModel) {
         viewModel.performSearch(query)
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-        modifier = Modifier.fillMaxSize()
-    ) {
+    // 与 PanelScaffold 的其它面板（续播 / 书签 / 提醒…）一致：承载容器已经给了玻璃底
+    // （竖屏 push 页 / 横屏画布），这里再铺一层 0.92 实底会把玻璃整块盖平，
+    // 这正是「搜索」弹层看起来仍是一块实心板的原因。
+    Surface(color = Color.Transparent, modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
