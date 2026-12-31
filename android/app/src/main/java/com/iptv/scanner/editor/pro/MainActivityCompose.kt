@@ -42,6 +42,7 @@ import com.iptv.scanner.editor.pro.ui.tv.FocusRecoveryAction
 import com.iptv.scanner.editor.pro.ui.tv.FocusRecoveryInput
 import com.iptv.scanner.editor.pro.ui.tv.TvBackInput
 import com.iptv.scanner.editor.pro.ui.tv.TvKeyPolicy
+import com.iptv.scanner.editor.pro.ui.tv.TvMenuWindowLayer
 import com.iptv.scanner.editor.pro.ui.tv.TvOverlay
 
 /**
@@ -164,6 +165,7 @@ class MainActivityCompose : ComponentActivity() {
         exitConfirmOpen = viewModel.exitConfirmOpen.value,
         stylePickerOpen = viewModel.stylePickerOpen.value,
         pageLayerOpen = isPageLayerOpen(),
+        menuEntriesFocused = viewModel.menuPanelOpen.value && TvMenuWindowLayer.columnOnEntries.value,
         panelOpen = viewModel.anyPanelOpen,
         controlsVisible = isControlsLayerVisible(),
         multiViewActive = viewModel.multiViewState.value.active,
@@ -1180,6 +1182,12 @@ class MainActivityCompose : ComponentActivity() {
             // （第二层选项页 → 整页 → 设置页），不在这里一步关掉整页或弹退出确认
             if (tryPushBackToComposePages()) {
                 shadowBackDecision(policyAction, BackAction.PopPageLayer)
+                return true
+            }
+            // 电视设置窗口是「左分组列 + 右条目列」两级结构：焦点在右侧条目列时，
+            // BACK 只退回左侧分组列，窗口保持打开；再次 BACK 才关窗口、之后再退出确认。
+            if (viewModel.menuPanelOpen.value && TvMenuWindowLayer.popColumnOnBack()) {
+                shadowBackDecision(policyAction, BackAction.MenuBackToGroups)
                 return true
             }
             if (viewModel.closeAnyPanel()) {

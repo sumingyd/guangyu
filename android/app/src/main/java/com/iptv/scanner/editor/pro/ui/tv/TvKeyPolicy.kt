@@ -21,6 +21,13 @@ data class TvBackInput(
      * 所以必须单独建模，否则 BACK 会跳过它们直接关面板 / 弹退出确认。
      */
     val pageLayerOpen: Boolean = false,
+    /**
+     * 电视设置窗口打开且焦点在右侧条目列。
+     *
+     * 设置窗口是「左分组列 + 右条目列」两级结构，BACK 必须先退回分组列再关窗口，
+     * 不能一按就关闭整个窗口（更不能一步弹到退出确认）。
+     */
+    val menuEntriesFocused: Boolean = false,
     /** 任意面板打开（含统一面板 / 侧边栏 / 设置 / EPG 时间轴等） */
     val panelOpen: Boolean = false,
     /** 底栏控制层可见 */
@@ -58,6 +65,8 @@ sealed interface BackAction {
     data object CloseStylePicker : BackAction
     /** 页面层回退一级：二级页出栈 → 关整页，落回它下面的层级 */
     data object PopPageLayer : BackAction
+    /** 电视设置窗口：右侧条目列退回左侧分组列，窗口保持打开 */
+    data object MenuBackToGroups : BackAction
     /** 关闭当前面板（统一面板 / 侧边栏 / 设置 / EPG 等） */
     data object ClosePanel : BackAction
     /** 收起底栏控制层 */
@@ -89,12 +98,13 @@ object TvKeyPolicy {
 
     /**
      * 按"最上层先关"的顺序决策。顺序与现有实现完全一致：
-     * 退出确认 → 样式弹窗 → 页面层 → 面板 → 底栏 → 多画面 → 回看 → 竖屏全屏 → 首页/分屏。
+     * 退出确认 → 样式弹窗 → 页面层 → 设置窗口条目列 → 面板 → 底栏 → 多画面 → 回看 → 竖屏全屏 → 首页/分屏。
      */
     fun decideBack(input: TvBackInput): BackAction = when {
         input.exitConfirmOpen -> BackAction.ExitAppNow
         input.stylePickerOpen -> BackAction.CloseStylePicker
         input.pageLayerOpen -> BackAction.PopPageLayer
+        input.menuEntriesFocused -> BackAction.MenuBackToGroups
         input.panelOpen -> BackAction.ClosePanel
         input.controlsVisible -> BackAction.CloseControls
         input.multiViewActive -> BackAction.ExitMultiView

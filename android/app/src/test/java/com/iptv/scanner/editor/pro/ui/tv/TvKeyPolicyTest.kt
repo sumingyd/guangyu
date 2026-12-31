@@ -65,6 +65,39 @@ class TvKeyPolicyTest {
         assertEquals(BackAction.ClosePanel, TvKeyPolicy.decideBack(input))
     }
 
+    /**
+     * 电视设置窗口：焦点在右侧条目列时，BACK 只退回左侧分组列（窗口保持打开），
+     * 不能被当成「关面板」一步关掉，更不能一步弹到退出确认。
+     */
+    @Test
+    fun `menu entries return to group list before closing window`() {
+        val input = base().copy(panelOpen = true, menuEntriesFocused = true)
+        assertEquals(BackAction.MenuBackToGroups, TvKeyPolicy.decideBack(input))
+    }
+
+    /** 已经在分组列（右侧列已退回）：同一个 PANEL 层按「关窗口」处理。 */
+    @Test
+    fun `group list focus closes the settings window`() {
+        val input = base().copy(panelOpen = true, menuEntriesFocused = false)
+        assertEquals(BackAction.ClosePanel, TvKeyPolicy.decideBack(input))
+    }
+
+    /** 窗口里再开浮层（主题 / 界面模式等二级页）：浮层先退，不能先动分组列。 */
+    @Test
+    fun `page layer pops before menu column`() {
+        val input = base().copy(pageLayerOpen = true, menuEntriesFocused = true, panelOpen = true)
+        assertEquals(BackAction.PopPageLayer, TvKeyPolicy.decideBack(input))
+    }
+
+    /** 退出确认 / 样式弹窗仍压在设置窗口之上。 */
+    @Test
+    fun `exit confirm and style picker stay above menu column`() {
+        val exit = base().copy(exitConfirmOpen = true, menuEntriesFocused = true, panelOpen = true)
+        assertEquals(BackAction.ExitAppNow, TvKeyPolicy.decideBack(exit))
+        val picker = base().copy(stylePickerOpen = true, menuEntriesFocused = true, panelOpen = true)
+        assertEquals(BackAction.CloseStylePicker, TvKeyPolicy.decideBack(picker))
+    }
+
     @Test
     fun `controls close before multi view`() {
         val input = base().copy(controlsVisible = true, multiViewActive = true, catchupOrTimeshift = true)
@@ -131,23 +164,25 @@ class TvKeyPolicyTest {
             BackAction.ExitAppNow, BackAction.CloseStylePicker, BackAction.ClosePanel,
             BackAction.CloseControls, BackAction.ExitMultiView, BackAction.ExitCatchup,
             BackAction.ExitPortraitFullscreen, BackAction.LeaveSplit, BackAction.EnterSplit,
-            BackAction.PopPageLayer, BackAction.ShowExitConfirm, BackAction.ReturnHome
+            BackAction.PopPageLayer, BackAction.MenuBackToGroups,
+            BackAction.ShowExitConfirm, BackAction.ReturnHome
         )
         actions.forEach { assertTrue("${it::class.simpleName} must consume the key", it.alwaysConsumed()) }
     }
 
     /**
-     * 穷举 2^10 组合：策略必须永远返回一个具体动作（不存在"放行"分支），
+     * 穷举 2^11 组合：策略必须永远返回一个具体动作（不存在"放行"分支），
      * 这是"BACK 不会落到系统 finish()"的机器化证明。
      */
     @Test
     fun `decide never returns null across all flag combinations`() {
-        val bools = 10
+        val bools = 11
         for (mask in 0 until (1 shl bools)) {
             val input = TvBackInput(
                 exitConfirmOpen = mask and 1 != 0,
                 stylePickerOpen = mask and 2 != 0,
                 pageLayerOpen = mask and 512 != 0,
+                menuEntriesFocused = mask and 1024 != 0,
                 panelOpen = mask and 4 != 0,
                 controlsVisible = mask and 8 != 0,
                 multiViewActive = mask and 16 != 0,

@@ -93,6 +93,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -212,6 +215,19 @@ fun MainMenuPanel(viewModel: AppViewModel) {
         )
     }
 
+    // 屏保等待：多值项走二级选择页，不在菜单行里循环切换
+    var showScreenSaverTimeoutPicker by remember { mutableStateOf(false) }
+    if (showScreenSaverTimeoutPicker) {
+        ScreenSaverTimeoutPickerDialog(
+            current = screenSaverTimeout,
+            onPick = { minutes ->
+                showScreenSaverTimeoutPicker = false
+                viewModel.setScreenSaverTimeoutMinutes(minutes)
+            },
+            onDismiss = { showScreenSaverTimeoutPicker = false }
+        )
+    }
+
     // SAF 文件选择器
     val playlistLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -302,10 +318,19 @@ fun MainMenuPanel(viewModel: AppViewModel) {
     val sections = MenuCatalog.sections(menuState, MenuSurface.RIGHT_ONLY)
 
     fun fireEntry(entry: MenuEntryModel) {
+        // 电视设置窗口：屏保等待改成二级选择页（其余渲染面仍走原来的循环切换）
+        if (isTv && entry.action?.id == MenuActionId.CYCLE_SCREEN_SAVER_TIMEOUT) {
+            showScreenSaverTimeoutPicker = true
+            return
+        }
         entry.action?.let { viewModel.dispatchMenuAction(it, menuHost) }
     }
 
-    // 横屏模式：侧边栏风格右侧两列浮动菜单（单圆角矩形包含两列）
+    // 横屏 / 电视：屏幕中间的分栏设置窗口（左分组列 + 右条目列）
+    //
+    // 原来是贴屏幕右边的窄栏（右列分组、左列条目），十尺视距下既难读又难找；
+    // 现在改成居中一块定宽卡片：左边一列分组标题（上下切换），右边是该分组下的设置项，
+    // 像手机竖屏设置页那样按分组折叠，同一时刻只显示一个分组。
     if (isTv) {
         var selectedSectionIdx by remember { mutableStateOf(0) }
         val safeIdx = selectedSectionIdx.coerceIn(0, sections.lastIndex)
@@ -318,9 +343,25 @@ fun MainMenuPanel(viewModel: AppViewModel) {
         val scaledDensity = Density(origDensity.density * dpiScale, origDensity.fontScale)
 
         var leftSelectedIdx by remember { mutableStateOf(0) }
-        var activeColumn by remember { mutableStateOf(0) } // 0=左列(分组), 1=右列(条目)
+        // 当前焦点列（false=左分组列，true=右条目列）放在 TvMenuWindowLayer 里：
+        // Activity 的 BACK 链要读同一份值来决定「退回分组列」还是「关窗口」
+        val onEntries by com.iptv.scanner.editor.pro.ui.tv.TvMenuWindowLayer.columnOnEntries.collectAsState()
         val safeLeftIdx = if (currentSection != null) leftSelectedIdx.coerceIn(0, currentSection.entries.lastIndex) else 0
         val menuFocusRequester = remember { FocusRequester() }
+
+        // 打开窗口：先取走「引导页直达某个分组」的请求（播放 / 网络 / 外观），
+        // 再把焦点列复位到左侧分组列。窗口每次打开都从分组列开始。
+        LaunchedEffect(Unit) {
+            val requested = com.iptv.scanner.editor.pro.ui.tv.TvMenuWindowLayer.consumeRequestedSection()
+            com.iptv.scanner.editor.pro.ui.tv.TvMenuWindowLayer.reset()
+            requested?.let { id ->
+                sections.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let { selectedSectionIdx = it }
+            }
+        }
+        DisposableEffect(Unit) {
+            onDispose { com.iptv.scanner.editor.pro.ui.tv.TvMenuWindowLayer.reset() }
+        }
+
         // 平板模式：菜单是从分屏页/首页叠上来的，底下的 EPG 网格/频道宫格仍持有焦点，
         // 单次 requestFocus 常被时序吃掉 → 方向键全被下层消费，菜单看起来"按了没反应"。
         // 小步重试直到菜单真正拿到焦点。
@@ -344,7 +385,7 @@ fun MainMenuPanel(viewModel: AppViewModel) {
             return item.offset >= start && item.offset + item.size <= end
         }
 
-        // 切换分组：左列（条目的那一列）滚回顶部并重置选中索引，
+        // 切换分组：右侧条目列滚回顶部并重置选中索引，
         // 避免继承上一组的滚动偏移导致「换组后从中间开始显示」。
         LaunchedEffect(currentSection?.title) {
             leftSelectedIdx = 0
@@ -353,8 +394,8 @@ fun MainMenuPanel(viewModel: AppViewModel) {
             }
         }
         // 选中项不在可视区才滚动：可视区内每步都滚会让列表不停跳动
-        LaunchedEffect(safeLeftIdx, activeColumn, currentSection?.title) {
-            if (activeColumn == 1 && currentSection != null && currentSection.entries.isNotEmpty() &&
+        LaunchedEffect(safeLeftIdx, onEntries, currentSection?.title) {
+            if (onEntries && currentSection != null && currentSection.entries.isNotEmpty() &&
                 !isFullyVisible(entryListState, safeLeftIdx)
             ) {
                 entryListState.animateScrollToItem(safeLeftIdx)
@@ -368,7 +409,16 @@ fun MainMenuPanel(viewModel: AppViewModel) {
 
         CompositionLocalProvider(LocalDensity provides scaledDensity) {
         Box(
-            modifier = Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+            modifier = Modifier
+                .fillMaxSize()
+                // 居中窗口的遮罩：底下画面压暗，窗口是模态的。
+                // 用 pointerInput 而不是 clickable 接点击 —— clickable 会让整屏遮罩
+                // 变成可聚焦节点，遥控器第一下 OK 会落在遮罩上变成空点。
+                .background(Color.Black.copy(alpha = 0.55f))
+                .pointerInput(Unit) {
+                    detectTapGestures { viewModel.toggleMenuPanel() }
+                }
+                .onPreviewKeyEvent { event ->
                 // 底栏样式选择弹窗打开时：按键由菜单层统一路由给弹窗
                 // （上/下/左/右移动选中项，OK 在 KeyUp 应用；选择后弹窗保持打开可连续切换）
                 if (showStylePicker) {
@@ -387,7 +437,7 @@ fun MainMenuPanel(viewModel: AppViewModel) {
                 when (event.type) {
                     KeyEventType.KeyDown -> when (event.key) {
                         Key.DirectionDown -> {
-                            if (activeColumn == 0) {
+                            if (!onEntries) {
                                 // 边界即停（不回绕）：回绕会让选中项跑到视口外后突然跳回首项
                                 selectedSectionIdx = (safeIdx + 1).coerceAtMost(sections.lastIndex)
                             } else if (currentSection != null && currentSection.entries.isNotEmpty()) {
@@ -396,7 +446,7 @@ fun MainMenuPanel(viewModel: AppViewModel) {
                             true
                         }
                         Key.DirectionUp -> {
-                            if (activeColumn == 0) {
+                            if (!onEntries) {
                                 selectedSectionIdx = (safeIdx - 1).coerceAtLeast(0)
                             } else if (currentSection != null && currentSection.entries.isNotEmpty()) {
                                 leftSelectedIdx = (safeLeftIdx - 1).coerceAtLeast(0)
@@ -404,16 +454,17 @@ fun MainMenuPanel(viewModel: AppViewModel) {
                             true
                         }
                         Key.DirectionRight -> {
-                            // 列序镜像后：二级条目列在左、一级分组列在最右；从二级按右键回到一级
-                            if (activeColumn == 1) {
-                                activeColumn = 0
+                            // 左分组列 → 右键进入右侧条目列第一项
+                            if (!onEntries && currentSection != null && currentSection.entries.isNotEmpty()) {
+                                leftSelectedIdx = 0
+                                com.iptv.scanner.editor.pro.ui.tv.TvMenuWindowLayer.enterEntries()
                                 true
                             } else false
                         }
                         Key.DirectionLeft -> {
-                            // 从一级（最右列）按左键进入二级条目列（往左一列）
-                            if (activeColumn == 0 && currentSection != null && currentSection.entries.isNotEmpty()) {
-                                activeColumn = 1
+                            // 右侧条目列 → 左键退回左侧分组列
+                            if (onEntries) {
+                                com.iptv.scanner.editor.pro.ui.tv.TvMenuWindowLayer.backToGroups()
                                 true
                             } else false
                         }
@@ -423,7 +474,16 @@ fun MainMenuPanel(viewModel: AppViewModel) {
                             // 子面板标题栏的关闭按钮（PanelScaffold 打开时自动抢焦点），同一次按键
                             // 的 KeyUp 会让该按钮的 clickable 再次触发点击 → 面板刚打开就被关闭
                             // （表现为功能窗口闪一下立即消失，回到未点击前的状态）。
-                            activeColumn == 1 && currentSection != null && currentSection.entries.isNotEmpty()
+                            // 左侧分组列：OK 等同右键，进入该分组的条目列。
+                            if (!onEntries) {
+                                if (currentSection != null && currentSection.entries.isNotEmpty()) {
+                                    leftSelectedIdx = 0
+                                    com.iptv.scanner.editor.pro.ui.tv.TvMenuWindowLayer.enterEntries()
+                                    true
+                                } else false
+                            } else {
+                                currentSection != null && currentSection.entries.isNotEmpty()
+                            }
                         }
                         else -> false
                     }
@@ -431,7 +491,7 @@ fun MainMenuPanel(viewModel: AppViewModel) {
                         Key.DirectionCenter, Key.Enter -> {
                             // 在 KeyUp 统一触发点击：整个按键序列在预览层完整消费，
                             // 不会泄漏到新打开面板中自动获得焦点的控件（如关闭按钮）。
-                            if (activeColumn == 1 && currentSection != null && currentSection.entries.isNotEmpty()) {
+                            if (onEntries && currentSection != null && currentSection.entries.isNotEmpty()) {
                                 currentSection.entries.getOrNull(safeLeftIdx)
                                     ?.takeIf { it.enabled }?.let(::fireEntry)
                                 true
@@ -445,41 +505,108 @@ fun MainMenuPanel(viewModel: AppViewModel) {
         ) {
             GlassPanel(
                 liquidGlass = liquidGlass,
-                cornerRadius = 10.dp,
+                cornerRadius = 16.dp,
                 overlayDark = true,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .fillMaxHeight()
-                    .padding(end = 16.dp, top = 10.dp, bottom = 10.dp)
+                    // 屏幕中间一块定宽窗口：电视十尺视距下比贴边的窄栏好读得多
+                    .align(Alignment.Center)
+                    .fillMaxWidth(0.72f)
+                    .fillMaxHeight(0.80f)
                     .focusRequester(menuFocusRequester)
                     .focusable()
             ) {
-                // 列序（面板靠右显示，层级从右往左）：最右=一级分组列，往左=二级条目列
-                // 不叠加实底 scrim：会盖住玻璃的磨砂/光斑/噪点质感
-                Row(
-                    modifier = Modifier.wrapContentWidth()
-                ) {
-                    // 左列：二级条目（当前选中分组下的菜单项）
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // 标题行：窗口名 + 当前分组，看一眼就知道自己在哪一组
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 18.dp, top = 13.dp, bottom = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "设置",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            text = currentSection?.title ?: "",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            maxLines = 1
+                        )
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(tvPalette.borderSubtle))
+                    Row(modifier = Modifier.fillMaxSize()) {
+                    // 左列：分组（上下切换，当前分组带焦点框）
+                    LazyColumn(
+                        state = sectionListState,
+                        modifier = Modifier.fillMaxHeight().width(168.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        itemsIndexed(sections) { idx, section ->
+                            val isSelected = idx == safeIdx
+                            val isGroupFocused = !onEntries && isSelected
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .then(
+                                        if (isSelected) Modifier.tvGlassSelected(8)
+                                        else Modifier.background(Color.Transparent)
+                                    )
+                                    // 遥控焦点描边：与其余页面一致（2dp 主题色）
+                                    .then(
+                                        if (isGroupFocused) Modifier.border(
+                                            2.dp,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                                            RoundedCornerShape(8.dp)
+                                        ) else Modifier
+                                    )
+                                    .clickable {
+                                        com.iptv.scanner.editor.pro.ui.tv.TvMenuWindowLayer.backToGroups()
+                                        selectedSectionIdx = idx
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = section.title,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    // 列间分隔线
+                    Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(tvPalette.borderSubtle))
+
+                    // 右列：当前分组下的设置项（按分组折叠，同一时刻只显示一组）
                     if (currentSection != null && currentSection.entries.isNotEmpty()) {
                         LazyColumn(
                             state = entryListState,
-                            modifier = Modifier.fillMaxHeight().width(150.dp),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp)
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                         ) {
                             itemsIndexed(
                                 items = currentSection.entries,
                                 key = { _, entry -> entry.id }
                             ) { idx, entry ->
-                                val isRightSelected = activeColumn == 1 && idx == safeLeftIdx
-                                Row(
+                                val isRightSelected = onEntries && idx == safeLeftIdx
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 4.dp, vertical = 1.dp)
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .padding(vertical = 2.dp)
+                                        .clip(RoundedCornerShape(8.dp))
                                         .then(
                                             when {
-                                                isRightSelected -> Modifier.tvGlassSelected(6)
-                                                entry.highlight -> Modifier.background(AptvAccent.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
+                                                isRightSelected -> Modifier.tvGlassSelected(8)
+                                                entry.highlight -> Modifier.background(AptvAccent.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
                                                 else -> Modifier
                                             }
                                         )
@@ -489,96 +616,57 @@ fun MainMenuPanel(viewModel: AppViewModel) {
                                             if (isRightSelected) Modifier.border(
                                                 2.dp,
                                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
-                                                RoundedCornerShape(6.dp)
+                                                RoundedCornerShape(8.dp)
                                             ) else Modifier
                                         )
                                         .alpha(if (entry.enabled) 1f else 0.38f)
                                         .clickable(enabled = entry.enabled) {
-                                            activeColumn = 1
+                                            com.iptv.scanner.editor.pro.ui.tv.TvMenuWindowLayer.enterEntries()
                                             leftSelectedIdx = idx
                                             fireEntry(entry)
                                         }
-                                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .padding(horizontal = 12.dp, vertical = 9.dp)
                                 ) {
-                                    Text(
-                                        text = entry.title,
-                                        color = if (isRightSelected || entry.highlight) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontSize = 15.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (!entry.enabled && entry.disabledReason.isNotEmpty()) {
-                                        Spacer(modifier = Modifier.width(4.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = "不可用",
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontSize = 10.sp,
-                                            maxLines = 1
+                                            text = entry.title,
+                                            color = if (isRightSelected || entry.highlight) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 15.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
-                                    } else if (entry.isToggle) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(if (entry.toggleValue) AptvAccent else tvPalette.borderSubtle)
+                                        if (!entry.enabled && entry.disabledReason.isNotEmpty()) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "不可用",
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 10.sp,
+                                                maxLines = 1
+                                            )
+                                        } else if (entry.isToggle) {
+                                            // 开关用紧凑胶囊（34x18dp），比 Material Switch 小一半，
+                                            // 一列能多放几项，十尺视距下也看得出开/关
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            TvCompactToggle(checked = entry.toggleValue)
+                                        }
+                                    }
+                                    if (entry.subtitle.isNotEmpty()) {
+                                        Text(
+                                            text = entry.subtitle,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
                             }
                         }
                     }
-                    // 列间分隔线
-                    Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(tvPalette.borderSubtle))
-
-                    // 右列（最右=一级）：主菜单分组
-                    LazyColumn(
-                        state = sectionListState,
-                        modifier = Modifier.fillMaxHeight().width(130.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp)
-                    ) {
-                        itemsIndexed(sections) { idx, section ->
-                            val isSelected = idx == safeIdx
-                            val isLeftActive = activeColumn == 0 && isSelected
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .then(
-                                        if (isSelected) Modifier.tvGlassSelected(6)
-                                        else Modifier.background(Color.Transparent)
-                                    )
-                                    // 一级分组列：当前列有遥控焦点时给描边（与左列一致）
-                                    .then(
-                                        if (isLeftActive) Modifier.border(
-                                            2.dp,
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
-                                            RoundedCornerShape(6.dp)
-                                        ) else Modifier
-                                    )
-                                    .clickable {
-                                        activeColumn = 0
-                                        selectedSectionIdx = idx
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = section.title,
-                                    color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 16.sp,
-                                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+                    }   // Row：左分组列 + 右条目列
+                }   // Column：标题行 + 两列
+            }   // GlassPanel：居中设置窗口
 
             // 全屏底栏样式选择弹窗：悬浮在菜单之上，选择后保持打开可连续切换
             if (showStylePicker) {
@@ -1122,6 +1210,108 @@ internal fun ThemePickerDialog(
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.End
                 )
+        }
+    }
+}
+
+// -----------------------------------------------------------------
+// 电视设置窗口用的紧凑控件
+// -----------------------------------------------------------------
+
+/**
+ * 紧凑开关（34x18dp 胶囊 + 14dp 圆钮）。
+ *
+ * Material3 的 Switch 是 52x32dp，塞进设置窗口的一行里太占高度；
+ * 这里只画一个胶囊轨道 + 圆钮，开/关用轨道与圆钮位置同时区分，
+ * 十尺视距下也能一眼看出状态。
+ */
+@Composable
+private fun TvCompactToggle(checked: Boolean) {
+    val track = if (checked) MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
+    else tvPalette.borderSubtle
+    val knob = if (checked) MaterialTheme.colorScheme.onPrimary
+    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+    Box(
+        modifier = Modifier
+            .width(34.dp)
+            .height(18.dp)
+            .clip(CircleShape)
+            .background(track)
+            .padding(horizontal = 2.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+    ) {
+        Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(knob))
+    }
+}
+
+/**
+ * 屏保等待选择页（电视设置窗口里的二级页）。
+ *
+ * 原来这一项是「点一下切下一档」的循环式：看不到有哪些档位、也不知道下一次会跳到哪个值。
+ * 现在点开是一页单选项，当前值带「当前」标记，选完立即生效并关闭。
+ */
+@Composable
+private fun ScreenSaverTimeoutPickerDialog(
+    current: Int,
+    onPick: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val options = listOf(1, 5, 10, 30, 60)
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(current) { runCatching { focusRequester.requestFocus() } }
+    GlassDialog(
+        onDismiss = onDismiss,
+        cardModifier = Modifier.widthIn(max = 340.dp),
+        platformDefaultWidth = true
+    ) {
+        GlassDialogCard(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "屏保等待",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            options.forEach { minutes ->
+                val selected = minutes == current
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .then(if (selected) Modifier.tvGlassSelected(8) else Modifier)
+                        .then(if (selected) Modifier.focusRequester(focusRequester) else Modifier)
+                        .tvFocusBorder()
+                        .clickable { onPick(minutes) }
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "${minutes} 分钟",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.width(190.dp)
+                    )
+                    if (selected) {
+                        Text("当前", fontSize = 11.sp, color = tvPalette.accentText)
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+            Text(
+                text = "OK 确认 · 返回键取消",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.End
+            )
         }
     }
 }
