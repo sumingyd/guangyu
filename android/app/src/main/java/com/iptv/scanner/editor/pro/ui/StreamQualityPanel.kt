@@ -105,18 +105,19 @@ color = oc.textSecondary,
                         fontSize = 12.sp
                     )
                 }
-                IconButton(
+                // 头部动作统一玻璃圆底
+                AptvGlassIconButton(
+                    icon = Icons.Default.Refresh,
+                    contentDescription = "刷新",
                     onClick = { tick++ },
-                    modifier = Modifier.tvFocusBorder()
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = oc.iconTint)
-                }
-                IconButton(
+                    tint = oc.iconTint
+                )
+                AptvGlassIconButton(
+                    icon = Icons.Default.Close,
+                    contentDescription = "关闭",
                     onClick = { viewModel.toggleStreamQualityPanel() },
-                    modifier = Modifier.tvFocusBorder()
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "关闭", tint = oc.iconTint)
-                }
+                    tint = oc.iconTint
+                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))

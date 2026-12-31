@@ -140,12 +140,21 @@ private fun PlayerSettingsPanelContent(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { viewModel.resetPlayerSettings() }, modifier = Modifier.tvFocusBorder()) {
-                            Icon(Icons.Default.Refresh, contentDescription = "重置", tint = MaterialTheme.colorScheme.onSurface)
-                        }
-                        IconButton(onClick = { viewModel.togglePlayerSettings() }, modifier = Modifier.tvFocusBorder().focusRequester(closeFocusRequester)) {
-                            Icon(Icons.Default.Close, contentDescription = "关闭", tint = MaterialTheme.colorScheme.onSurface)
-                        }
+                        // 头部动作统一玻璃圆底（与 APTV 标题栏同一套）
+                        AptvGlassIconButton(
+                            icon = Icons.Default.Refresh,
+                            contentDescription = "重置",
+                            onClick = { viewModel.resetPlayerSettings() },
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        AptvGlassIconButton(
+                            icon = Icons.Default.Close,
+                            contentDescription = "关闭",
+                            onClick = { viewModel.togglePlayerSettings() },
+                            modifier = Modifier.focusRequester(closeFocusRequester),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
 
@@ -900,7 +909,8 @@ private fun PlayerSettingsPanelAptv(viewModel: AppViewModel, collapseState: Play
             AptvPanelHeader(
                 title = "播放器设置",
                 subtitle = "内核 / 解码 / 输出 / 增强",
-                onClose = { viewModel.togglePlayerSettings() }
+                onClose = { viewModel.togglePlayerSettings() },
+                showBack = LocalSettingsPushedPage.current
             )
 
             AptvCollapsibleSection(PlayerSettingsSection.CORE, collapseState) {

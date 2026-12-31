@@ -185,20 +185,27 @@ private fun SourceManagerPanelBody(viewModel: AppViewModel, focusUrlInput: Boole
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                     } else {
-                        IconButton(onClick = {
-                            if (sourceTab == SourceTab.PLAYLIST) {
-                                viewModel.reloadSources()
-                            } else {
-                                viewModel.reloadEpgSources()
-                            }
-                        }, modifier = Modifier.tvFocusBorder()) {
-                            Icon(Icons.Default.Refresh, contentDescription = "重载", tint = MaterialTheme.colorScheme.onSurface)
-                        }
+                        AptvGlassIconButton(
+                            icon = Icons.Default.Refresh,
+                            contentDescription = "重载",
+                            onClick = {
+                                if (sourceTab == SourceTab.PLAYLIST) {
+                                    viewModel.reloadSources()
+                                } else {
+                                    viewModel.reloadEpgSources()
+                                }
+                            },
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
-                    // 关闭按钮
-                    IconButton(onClick = { viewModel.toggleSourceManager() }, modifier = Modifier.tvFocusBorder().focusRequester(closeFocusRequester)) {
-                        Icon(Icons.Default.Close, contentDescription = "关闭", tint = MaterialTheme.colorScheme.onSurface)
-                    }
+                    // 关闭按钮：头部动作统一玻璃圆底
+                    AptvGlassIconButton(
+                        icon = Icons.Default.Close,
+                        contentDescription = "关闭",
+                        onClick = { viewModel.toggleSourceManager() },
+                        modifier = Modifier.focusRequester(closeFocusRequester),
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
                 }
             }
 
@@ -989,15 +996,15 @@ private fun SourceManagerSplitPage(viewModel: AppViewModel, focusUrlInput: Boole
                 title = "订阅源管理",
                 subtitle = "本地列表 / 订阅源 / EPG 源",
                 onClose = { viewModel.toggleSourceManager() },
+                showBack = LocalSettingsPushedPage.current,
                 actions = {
-                    Icon(
-                        Icons.Default.Phonelink,
+                    AptvGlassIconButton(
+                        icon = Icons.Default.Phonelink,
                         contentDescription = "局域网管理",
-                        tint = if (adminRunning) AptvAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp).tvFocusBorder(cornerRadius = 10)
-                            .clickable { viewModel.toggleAdminServer() }
+                        onClick = { viewModel.toggleAdminServer() },
+                        tint = if (adminRunning) AptvAccent else MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(modifier = Modifier.width(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     if (sourceLoading) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(20.dp),
@@ -1005,17 +1012,16 @@ private fun SourceManagerSplitPage(viewModel: AppViewModel, focusUrlInput: Boole
                             strokeWidth = 2.dp
                         )
                     } else {
-                        Icon(
-                            Icons.Default.Refresh,
+                        AptvGlassIconButton(
+                            icon = Icons.Default.Refresh,
                             contentDescription = "重载",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp).tvFocusBorder(cornerRadius = 10).clickable {
+                            onClick = {
                                 if (viewModel.sourceTab.value == SourceTab.PLAYLIST) viewModel.reloadSources()
                                 else viewModel.reloadEpgSources()
                             }
                         )
                     }
-                    Spacer(modifier = Modifier.width(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                 }
             )
             SourceManageSplitLayout(
@@ -1087,18 +1093,17 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel, focusUrlInput: Boole
                 title = "订阅源管理",
                 subtitle = "频道源 / EPG 源 / 局域网管理",
                 onClose = { viewModel.toggleSourceManager() },
+                showBack = LocalSettingsPushedPage.current,
                 actions = {
                     // 局域网管理按钮（启动后用 AptvAccent 高亮）
-                    // 标题栏这几个图标本身可聚焦，但没有焦点描边时遥控器停在上面
-                    // 完全没有视觉反馈（看起来像按键没反应），这里补焦点环
-                    Icon(
-                        Icons.Default.Phonelink,
+                    // 头部图标统一走玻璃圆底：既看得出可点，焦点环也不会随描边归零消失
+                    AptvGlassIconButton(
+                        icon = Icons.Default.Phonelink,
                         contentDescription = "局域网管理",
-                        tint = if (adminRunning) AptvAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp).tvFocusBorder(cornerRadius = 10)
-                            .clickable { viewModel.toggleAdminServer() }
+                        onClick = { viewModel.toggleAdminServer() },
+                        tint = if (adminRunning) AptvAccent else MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(modifier = Modifier.width(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     // 重载按钮（加载中显示进度圈）
                     if (sourceLoading) {
                         CircularProgressIndicator(
@@ -1107,17 +1112,16 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel, focusUrlInput: Boole
                             strokeWidth = 2.dp
                         )
                     } else {
-                        Icon(
-                            Icons.Default.Refresh,
+                        AptvGlassIconButton(
+                            icon = Icons.Default.Refresh,
                             contentDescription = "重载",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp).tvFocusBorder(cornerRadius = 10).clickable {
+                            onClick = {
                                 if (sourceTab == SourceTab.PLAYLIST) viewModel.reloadSources()
                                 else viewModel.reloadEpgSources()
                             }
                         )
                     }
-                    Spacer(modifier = Modifier.width(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                 }
             )
 

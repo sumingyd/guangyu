@@ -277,12 +277,14 @@ val aptvStyle = LocalAptvStyle.current
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         actions()
-                        IconButton(
+                        // 头部关闭与 APTV 标题栏同一套玻璃圆底，不再是一个裸图标
+                        AptvGlassIconButton(
+                            icon = Icons.Default.Close,
+                            contentDescription = "关闭",
                             onClick = onClose,
-                            modifier = Modifier.tvFocusBorder().focusRequester(closeFocusRequester)
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "关闭", tint = oc.iconTint)
-                        }
+                            modifier = Modifier.focusRequester(closeFocusRequester),
+                            tint = oc.iconTint
+                        )
                     }
                 }
                 if (subtitle.isNotEmpty()) {

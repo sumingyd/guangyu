@@ -117,14 +117,14 @@ private fun SearchPanelBody(viewModel: AppViewModel) {
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                IconButton(
+                // 头部动作统一玻璃圆底（与二级页标题栏同一套）
+                AptvGlassIconButton(
+                    icon = Icons.Default.Close,
+                    contentDescription = "关闭",
                     onClick = { viewModel.toggleSearchPanel() },
-                    modifier = Modifier
-                        .tvFocusBorder()
-                        .focusRequester(closeFocusRequester)
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "关闭", tint = MaterialTheme.colorScheme.onSurface)
-                }
+                    modifier = Modifier.focusRequester(closeFocusRequester),
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -273,7 +273,8 @@ private fun SearchPanelAptv(viewModel: AppViewModel) {
             AptvPanelHeader(
                 title = "全局搜索",
                 subtitle = "频道 / 节目",
-                onClose = { viewModel.toggleSearchPanel() }
+                onClose = { viewModel.toggleSearchPanel() },
+                showBack = LocalSettingsPushedPage.current
             )
 
             // 搜索框

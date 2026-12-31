@@ -215,22 +215,22 @@ maxLines = 1
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     // 刷新
-                    IconButton(
+                    AptvGlassIconButton(
+                        icon = Icons.Default.Refresh,
+                        contentDescription = "刷新",
                         onClick = { viewModel.loadEpgTimeline() },
-                        modifier = Modifier.tvFocusBorder(cornerRadius = 20, focusedScale = 1.18f)
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = MaterialTheme.colorScheme.onSurface)
-                    }
-                    // 关闭
-                    IconButton(
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                    // 关闭（头部动作统一玻璃圆底）
+                    AptvGlassIconButton(
+                        icon = Icons.Default.Close,
+                        contentDescription = "关闭",
                         onClick = { viewModel.toggleEpgTimelinePanel() },
                         modifier = Modifier
-                            .tvFocusBorder(cornerRadius = 20, focusedScale = 1.18f)
                             .focusRequester(closeFocusRequester)
-                            .focusProperties { down = firstChipFocusRequester }
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "关闭", tint = MaterialTheme.colorScheme.onSurface)
-                    }
+                            .focusProperties { down = firstChipFocusRequester },
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
                 }
             }
 
@@ -395,11 +395,12 @@ private fun EpgTimelinePanelAptvInner(viewModel: AppViewModel) {
                 title = "EPG 时间线",
                 subtitle = "$selectedDate  |  $status",
                 onClose = { viewModel.toggleEpgTimelinePanel() },
+                showBack = LocalSettingsPushedPage.current,
                 actions = {
-                    // 日期切换
-                    IconButton(
-                        onClick = { viewModel.setEpgTimelineDateOffset(dateOffset - 1) },
-                        modifier = Modifier.tvFocusBorder(cornerRadius = 20, focusedScale = 1.18f)
+                    // 日期切换 / 刷新：头部动作统一玻璃圆底（与返回、关闭同一套）
+                    AptvGlassIconButton(
+                        contentDescription = "前一天",
+                        onClick = { viewModel.setEpgTimelineDateOffset(dateOffset - 1) }
                     ) {
                         Text("◀", color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
                     }
@@ -414,20 +415,20 @@ private fun EpgTimelinePanelAptvInner(viewModel: AppViewModel) {
                         fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 6.dp)
                     )
-                    IconButton(
-                        onClick = { viewModel.setEpgTimelineDateOffset(dateOffset + 1) },
-                        modifier = Modifier.tvFocusBorder(cornerRadius = 20, focusedScale = 1.18f)
+                    AptvGlassIconButton(
+                        contentDescription = "后一天",
+                        onClick = { viewModel.setEpgTimelineDateOffset(dateOffset + 1) }
                     ) {
                         Text("▶", color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     // 刷新
-                    IconButton(
+                    AptvGlassIconButton(
+                        icon = Icons.Default.Refresh,
+                        contentDescription = "刷新",
                         onClick = { viewModel.loadEpgTimeline() },
-                        modifier = Modifier.tvFocusBorder(cornerRadius = 20, focusedScale = 1.18f)
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = MaterialTheme.colorScheme.onSurface)
-                    }
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
                 }
             )
 

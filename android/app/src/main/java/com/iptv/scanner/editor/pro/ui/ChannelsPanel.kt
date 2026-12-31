@@ -744,17 +744,15 @@ fun PanelHeader(
                     )
                 }
             }
-            IconButton(
+            // 面板头部关闭与二级页标题栏同一套玻璃圆底，不再是一个裸图标
+            AptvGlassIconButton(
+                icon = Icons.Default.Close,
+                contentDescription = "关闭",
                 onClick = onClose,
-                modifier = Modifier
-                    .tvFocusBorder()
-                    .then(
-                        if (closeFocusRequester != null) Modifier.focusRequester(closeFocusRequester)
-                        else Modifier
-                    )
-            ) {
-                Icon(Icons.Default.Close, contentDescription = "关闭", tint = MaterialTheme.colorScheme.onSurface)
-            }
+                modifier = if (closeFocusRequester != null) Modifier.focusRequester(closeFocusRequester)
+                else Modifier,
+                tint = MaterialTheme.colorScheme.onSurface
+            )
         }
     }
 }
