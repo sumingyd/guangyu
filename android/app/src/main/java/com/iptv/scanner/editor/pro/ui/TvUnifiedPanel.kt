@@ -103,6 +103,7 @@ import com.iptv.scanner.editor.pro.ui.theme.DarkOverlayTheme
 import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
 import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
 import com.iptv.scanner.editor.pro.ui.tv.epgHasProgramBeforeToday
+import com.iptv.scanner.editor.pro.ui.tv.indexOfEpgProgram
 import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
 import com.iptv.scanner.editor.pro.ui.tv.resolveChannelLandingIndex
 import com.iptv.scanner.editor.pro.ui.tv.resolveEpgLandingIndex
@@ -237,6 +238,18 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
         viewModel.getFullEpgForChannel(epgChannelIdx).ifEmpty { focusedEpg }
     }
 
+    // 回看/时移态：只有"节目单列正在看的频道"就是"正在回看的频道"时才算，
+    // 浏览别的频道节目单时不能把回看节目当成本列的高亮项
+    val playbackState by viewModel.playbackState.collectAsState()
+    val replayProgram = remember(playbackState, epgChannelIdx, currentIdx) {
+        if (playbackState.mode.isCatchupOrTimeshift && epgChannelIdx == currentIdx) {
+            playbackState.catchupProgram?.program
+        } else {
+            null
+        }
+    }
+    val replayLabel = if (playbackState.mode.isTimeshift) "时移中" else "回看中"
+
     // 焦点管理：初始焦点在第三列（频道列表）
     val sidebarVisible by viewModel.landscapeSidebarVisible.collectAsState()
 
@@ -258,7 +271,6 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
         }
     }
 
-    // 「全部」分组项焦点：未选择频道时初始焦点落在「全部」，避免 DPAD 几何聚焦到分组列中间项
     // 分组列落点请求：从频道列按左返回、或面板呼出时未选频道，由 GroupColumn 自己算
     // 「来源分组」并请求焦点（0 表示不请求）
     var groupFocusRequest by remember { mutableIntStateOf(0) }
@@ -492,6 +504,8 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                                         isReminderSet = { program ->
                                             viewModel.isReminderSet(program, epgChannelIdx)
                                         },
+                                        replayProgram = replayProgram,
+                                        replayLabel = replayLabel,
                                         focusRequest = epgFocusRequest,
                                         modifier = Modifier.width(260.dp)
                                     )
@@ -1633,6 +1647,10 @@ private fun EpgListColumn(
     onProgramSelect: (IptvEpgProgram) -> Unit,
     onProgramClick: (IptvEpgProgram) -> Unit,
     isReminderSet: (IptvEpgProgram) -> Boolean,
+    /** 正在回看/时移的节目：与"当前时间播出的那条"是两种状态，要高亮在它自己身上 */
+    replayProgram: IptvEpgProgram? = null,
+    /** 回看态角标文案（回看中 / 时移中） */
+    replayLabel: String = "回看中",
     /** 落点请求次数（>0 时执行一次「滚到落点 + 请求焦点」），0 表示不请求 */
     focusRequest: Int = 0,
     modifier: Modifier = Modifier
@@ -1649,8 +1667,12 @@ private fun EpgListColumn(
     }
 
     // 列内落点：直播落当前播出那条；回看落正在回看的那条（详见 resolveEpgLandingIndex）
-    val landingIndex = remember(epg) {
-        resolveEpgLandingIndex(epg, System.currentTimeMillis())
+    val landingIndex = remember(epg, replayProgram) {
+        resolveEpgLandingIndex(epg, System.currentTimeMillis(), replayProgram)
+    }
+    // 正在回看的那条（与"当前时间在播"分开：回看历史节目时不能高亮到当前时段那条）
+    val replayIndex = remember(epg, replayProgram) {
+        indexOfEpgProgram(epg, replayProgram)
     }
     val landingFocus = remember { FocusRequester() }
     // 源里有没有今天之前的节目：没有时在列表上方说明一句，避免被当成数据缺失
@@ -1741,6 +1763,8 @@ private fun EpgListColumn(
                                 program = program,
                                 isCurrent = program.startTs * 1000L <= now && now <= program.stopTs * 1000L,
                                 isPast = program.stopTs * 1000L < now,
+                                isReplay = index == replayIndex,
+                                replayLabel = replayLabel,
                                 isSelected = selectedProgram == program,
                                 hasReminder = isReminderSet(program),
                                 onClick = { onProgramClick(program) },
@@ -1764,16 +1788,22 @@ private fun TvEpgItem(
     hasReminder: Boolean,
     onClick: () -> Unit,
     onSelect: () -> Unit,
+    /** 正在回看/时移的正是这一条：压过「当前时段在播」那一条的高亮 */
+    isReplay: Boolean = false,
+    replayLabel: String = "回看中",
     focusRequester: FocusRequester? = null
 ) {
+    // 高亮优先级：正在回看的这条 > 当前时间在播的那条。
+    // 回看历史节目时当前时段的节目仍然挂着「直播」角标，但不再是"正在看的"，底色要退掉。
+    val highlight = isReplay || isCurrent
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            // 当前直播节目：主色蓝高亮底
+            // 正在回看 / 当前直播：主色蓝高亮底
             .then(
-                if (isCurrent) Modifier.background(
-                    AptvAccent.copy(alpha = 0.14f),
+                if (highlight) Modifier.background(
+                    AptvAccent.copy(alpha = if (isReplay) 0.20f else 0.14f),
                     RoundedCornerShape(8.dp)
                 ) else Modifier
             )
@@ -1785,8 +1815,8 @@ private fun TvEpgItem(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 左侧主色边条（当前节目）
-        if (isCurrent) {
+        // 左侧主色边条（正在回看 / 当前节目）
+        if (highlight) {
             Box(
                 modifier = Modifier
                     .width(3.dp)
@@ -1810,18 +1840,30 @@ private fun TvEpgItem(
             Text(
                 text = program.title,
                 color = when {
+                    isReplay -> AptvAccentText
                     isPast -> MaterialTheme.colorScheme.onSurfaceVariant
                     isCurrent -> AptvAccentText
                     else -> MaterialTheme.colorScheme.onSurface
                 },
                 fontSize = 13.sp,
-                fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
+                fontWeight = if (highlight) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        // 侧边栏风格：回看/直播/预约标签
-        if (isPast) {
+        // 侧边栏风格：回看中/直播/回看/预约标签
+        if (isReplay) {
+            // 正在看的这条：实心主色角标，与「直播」角标一眼能分开
+            Surface(color = AptvAccent.copy(alpha = 0.9f), shape = RoundedCornerShape(3.dp)) {
+                Text(
+                    replayLabel,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        } else if (isPast) {
             Surface(color = ACCENT_CYAN.copy(alpha = 0.2f), shape = RoundedCornerShape(3.dp)) {
                 Text("回看", color = ACCENT_CYAN, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
             }
