@@ -738,12 +738,15 @@ internal fun AptvPanelHeader(
             )
             actions()
             if (!showBack) {
+                // 与左侧返回箭头同一套：可聚焦就得画焦点环，否则遥控器停在这个图标上
+                // 没有任何视觉反馈（看起来像按键没反应）
                 Icon(
                     Icons.Default.Close,
                     contentDescription = "关闭",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .size(24.dp)
+                        .tvFocusBorder(cornerRadius = 10)
                         .clickable(onClick = onClose)
                 )
             }
