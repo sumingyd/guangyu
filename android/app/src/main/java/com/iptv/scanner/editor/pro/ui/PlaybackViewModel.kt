@@ -872,27 +872,30 @@ internal fun AppViewModel.playChannel(
     idx: Int,
     silent: Boolean = false,
     origin: SwitchOrigin = SwitchOrigin.USER,
+    lineUrl: String? = null,
 ) {
     // 核心已废弃：loadfile 必被拒绝，任何自动换台/超时换源都会变成 15s/台无限轮台
     if (blockPlaybackIfCoreDead("playChannel")) return
     val channel = _channels.value.getOrNull(idx) ?: return
+    // 多线路频道换线时只换地址，频道身份（idx/名称/节目单）不变
+    val playUrl = lineUrl ?: channel.url
     // 本地条目先做一次廉价校验：失效条目不进播放器，也不再触发 Media3/mpv 的空内容断言
-    if (isLocalMediaUrl(channel.url)) {
-        if (isLocalMediaInvalid(channel.url)) {
-            Log.w(AppViewModel.TAG, "playChannel: local media invalid, abort: ${channel.url}")
+    if (isLocalMediaUrl(playUrl)) {
+        if (isLocalMediaInvalid(playUrl)) {
+            Log.w(AppViewModel.TAG, "playChannel: local media invalid, abort: $playUrl")
             showOsd("无法播放", LOCAL_MEDIA_INVALID_HINT)
             toastLocalMediaInvalid()
             return
         }
-        if (!canOpenLocalMediaSync(channel.url)) {
-            Log.w(AppViewModel.TAG, "playChannel: local file missing, abort: ${channel.url}")
-            markLocalMediaInvalid(channel.url, true)
+        if (!canOpenLocalMediaSync(playUrl)) {
+            Log.w(AppViewModel.TAG, "playChannel: local file missing, abort: $playUrl")
+            markLocalMediaInvalid(playUrl, true)
             showOsd("无法播放", LOCAL_MEDIA_INVALID_HINT)
             toastLocalMediaInvalid()
             return
         }
     }
-    if (currentPlaybackUrl == channel.url && mpv.fileLoaded.value && _currentIdx.value == idx) {
+    if (currentPlaybackUrl == playUrl && mpv.fileLoaded.value && _currentIdx.value == idx) {
         // 相同频道已在播：不重复起播，但要离开首页进入播放页
         // （此前直接 return 导致横屏首页点击正在播的频道时只停留在 Mini 播放条，
         //   与「点击频道应进入分屏播放页」的预期不符）
@@ -905,7 +908,7 @@ internal fun AppViewModel.playChannel(
     }
     // 换台前先把正在播的本地文件位置落盘：换台后 URL 就变了，
     // 自动保存（10 秒一次）不会再写这条记录，最多会丢掉最后 10 秒的进度
-    if (currentPlaybackUrl.isNotEmpty() && currentPlaybackUrl != channel.url) {
+    if (currentPlaybackUrl.isNotEmpty() && currentPlaybackUrl != playUrl) {
         runCatching { autoSaveResume() }
     }
     // 用户主动换台或切到另一个频道号时，重连预算属于上一条流，必须清空；
@@ -917,15 +920,19 @@ internal fun AppViewModel.playChannel(
         lastAutoFailoverAtMs = 0L
         StreamGuardBridge.reset()
     }
-    attemptedUrlsThisSwitch.add(channel.url)
+    attemptedUrlsThisSwitch.add(playUrl)
     // 代次自增：在途的超时看门狗 / 延迟回调据此判定自己是否已过期
     val generation = ++playAttemptGeneration
     // 新一次加载：连续健康计时从零开始，失败恢复（RecoveryPolicy 影子）按新的预算走
     lastHealthyAtMs = 0L
     stopBufferWatch()
     cancelTvSeekHold()
-    Log.i(AppViewModel.TAG, "playChannel: ${channel.name} (${channel.url}) origin=$origin gen=$generation")
-    com.iptv.scanner.editor.pro.mpv.SwitchPerf.markRequest(channel.name, channel.url)
+    Log.i(
+        AppViewModel.TAG,
+        "playChannel: ${channel.name} ($playUrl${channel.lineLabel().let { if (it.isEmpty()) "" else " 线路 $it" }}) " +
+            "origin=$origin gen=$generation"
+    )
+    com.iptv.scanner.editor.pro.mpv.SwitchPerf.markRequest(channel.name, playUrl)
 
     val oldIdx = _currentIdx.value
     if (oldIdx != idx) {
@@ -952,7 +959,7 @@ internal fun AppViewModel.playChannel(
         // 新频道还没有出首帧：标题先标记「加载中」，首帧到达后恢复真实名称（不销毁页面）
         name = "$displayName（加载中）",
         logo = channel.logo, group = channel.group, idx = idx,
-        isLocal = channel.source.isEmpty() || ProgressHelper.isLocalFile(channel.url)
+        isLocal = channel.source.isEmpty() || ProgressHelper.isLocalFile(playUrl)
     )
     _currentIdx.value = idx
     _playbackState.value = PlaybackState(mode = PlayMode.LIVE)
@@ -960,7 +967,7 @@ internal fun AppViewModel.playChannel(
     // 播放页内换台时 showHome 已是 false，页签保持用户手动选择的那一个。
     if (_showHome.value) resetPlayerPanelTabForEntry()
     _showHome.value = false
-    updateCurrentPlaybackUrl(channel.url)
+    updateCurrentPlaybackUrl(playUrl)
     // content:// 本地音频常常没有扩展名：按分组名兜底保持音频路由，
     // 否则从列表重播时会掉进视频页面、音乐会话也拿不到这一首
     if (channel.group == LOCAL_MUSIC_GROUP) markAudioPlayback()
@@ -987,7 +994,7 @@ internal fun AppViewModel.playChannel(
         // mpv 连接时流已就绪，实现秒开换台。
         // 代理形态（http(s)://代理/rtp/...?fcc=）不在这里发通知：组播与 FCC 都由代理完成，
         // 本机再发 LEAVE/JOIN 帮不上忙（见 FccHelper.FccPlan.proxyOwned）。
-        fccService.onChannelChange(channel.url)
+        fccService.onChannelChange(playUrl)
         com.iptv.scanner.editor.pro.mpv.SwitchPerf.markFccJoined()
         // 先应用频道专属设置（vo/hwdec），避免 loadfile 后再重建 VO 触发二次 loadfile。
         // 换台期间抑制 setVoAndHwdec 对旧 URL 的重载：否则会把旧流重新 loadfile，
@@ -1005,14 +1012,14 @@ internal fun AppViewModel.playChannel(
         (_player.value as? MpvController)?.resetProbeBudgetForSwitch()
         // 本地条目二次确认（content:// 的授权可能在列表加载后被撤销）；
         // 失效时不再向播放器 loadfile，避免几轮无效重连后静默跳台
-        if (!ensureLocalMediaPlayable(channel.url)) {
-            Log.w(AppViewModel.TAG, "playChannel: local media not readable, abort load: ${channel.url}")
+        if (!ensureLocalMediaPlayable(playUrl)) {
+            Log.w(AppViewModel.TAG, "playChannel: local media not readable, abort load: $playUrl")
             withContext(kotlinx.coroutines.Dispatchers.Main) {
                 showOsd("无法播放", LOCAL_MEDIA_INVALID_HINT)
             }
             return@launch
         }
-        mpv.playFile(channel.url)
+        mpv.playFile(playUrl)
         (_player.value as? MpvController)?.releaseVoReloadSuppression()
         // 超时换源必须在等待加载前启动：加载成功后定时器到点检查
         // fileLoaded 为 true 自动空转；卡死时才能触发换源
@@ -1047,12 +1054,12 @@ internal fun AppViewModel.playChannel(
         }
         refreshCurrentBookmarks()
 
-        loadPlaybackSettingsFromStore(channel.url)
+        loadPlaybackSettingsFromStore(playUrl)
         userPrefs.addToHistory(idx)
         // 双写 URL 版本：订阅重载后按 URL 重锚定，idx 漂移不会错位
-        userPrefs.addToHistoryUrl(channel.url)
+        userPrefs.addToHistoryUrl(playUrl)
         _history.value = userPrefs.getHistory()
-        userPrefs.setLastChannelUrl(channel.url)
+        userPrefs.setLastChannelUrl(playUrl)
         fetchEpgForCurrent()
         prefetchAdjacentChannels(idx)
         // TV 布局下不自动抓缩略图（既有设计：电视端没有卡片式频道墙，抓了也不会显示，
@@ -1068,7 +1075,7 @@ internal fun AppViewModel.playChannel(
             TraceLog.event(
                 "thumb",
                 "跳过抓帧：当前是 TV 布局 uiMode=${uiMode.value}",
-                _channels.value.getOrNull(idx)?.url ?: ""
+                playUrl
             )
         }
     }
@@ -1905,6 +1912,38 @@ internal fun channelResolutionHeight(channel: IptvChannel): Int {
 }
 
 /**
+ * 频道的全部线路：首选线路 url 在前，其余按解析顺序跟在后面。
+ * 旧缓存/旧配置没有 urls 字段时就是单线路 [url]。
+ */
+internal fun IptvChannel.playableUrls(): List<String> {
+    val out = LinkedHashSet<String>()
+    if (url.isNotBlank()) out.add(url)
+    urls.forEach { if (it.isNotBlank()) out.add(it) }
+    return out.toList()
+}
+
+/** 当前线路在频道内的位置，形如 2/3；单线路返回空串 */
+internal fun IptvChannel.lineLabel(): String = lineLabelFor(url)
+
+/** 指定线路在频道内的位置，形如 2/3；单线路返回空串 */
+internal fun IptvChannel.lineLabelFor(lineUrl: String): String {
+    val lines = playableUrls()
+    if (lines.size <= 1) return ""
+    // 位置按频道记录的线路顺序算：换线后 url 是当前那条，但原始位置不变
+    val index = urls.indexOfFirst { it.trim() == lineUrl.trim() }
+    return "${if (index < 0) 1 else index + 1}/${lines.size}"
+}
+
+/**
+ * 本频道内下一条还没试过的线路；单线路或都已试过时返回 null。
+ * 与同名备用线路不同，这条只是同一个频道的另一个地址，不换台、不换节目单。
+ */
+internal fun AppViewModel.nextOwnLineUrl(idx: Int): String? {
+    val channel = _channels.value.getOrNull(idx) ?: return null
+    return channel.playableUrls().firstOrNull { it !in attemptedUrlsThisSwitch }
+}
+
+/**
  * 同频道的其他线路：名称相同、地址不同，且本次换台还没试过。
  * preferLower=true 时优先挑分辨率更低的线路（持续缓冲降级），没有更低档才回退到任意备用线路。
  */
@@ -1966,7 +2005,8 @@ internal fun AppViewModel.shadowRecovery(
 }
 
 /**
- * 在当前频道失败（超时 / 加载错误）或持续缓冲时，切到同名备用线路。
+ * 在当前频道失败（超时 / 加载错误）或持续缓冲时换线。
+ * 先在本频道自己的线路里按顺序换一条，全部试过再退到同名备用线路。
  * 换线不跳页、不销毁播放器，旧画面保留到新线路首帧（第 16 条）。
  *
  * @return true 表示已发起换线；false 表示无线路可切或本次换台已达到切换上限。
@@ -1989,6 +2029,23 @@ internal fun AppViewModel.tryPlaybackFailover(
         now - lastAutoFailoverAtMs < AppViewModel.FAILOVER_COOLDOWN_MS
     ) {
         return false
+    }
+    // 本频道自己的其他线路优先（同一标题下的多地址），持续缓冲降级时不参与：
+    // 同一频道的线路通常同码率，换过去救不了缓冲。
+    if (!preferLower) {
+        val ownLine = nextOwnLineUrl(idx)
+        if (ownLine != null) {
+            autoFailoverCount++
+            lastAutoFailoverAtMs = now
+            val label = _channels.value.getOrNull(idx)?.lineLabelFor(ownLine) ?: ""
+            Log.w(
+                AppViewModel.TAG,
+                "failover($reason): idx=$idx -> 同频道线路 $label ($ownLine) count=$autoFailoverCount"
+            )
+            showOsd("线路不可用", "已切换到该频道的另一条线路（$label）")
+            playChannel(idx, silent = true, origin = SwitchOrigin.FAILOVER, lineUrl = ownLine)
+            return true
+        }
     }
     // 失败换线优先挑分辨率更高的备用线路；持续缓冲降级则挑更低一档
     val candidates = sameNameBackupChannels(idx, preferLower)

@@ -1496,6 +1496,7 @@
   "stream_quality_group_drops": "丢帧统计",
   "stream_quality_group_hw": "硬件与渲染",
   "stream_quality_group_network": "网络与缓存",
+  "stream_quality_line": "线路",
   "stream_health_group": "流健康",
   "stream_health_buffer": "缓冲秒数",
   "stream_health_arrival": "到达速率",

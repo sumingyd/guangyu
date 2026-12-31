@@ -14,6 +14,7 @@ from core.stream_health import (
     resolve_timeout_profile,
 )
 from controllers.main_window_protocol import MainWindowProtocol
+from services.channel_dedup_service import channel_line_label, next_channel_url
 from ui.styles import AppStyles
 from services.fcc_service import FCCService
 from services.mpv_common import DEFAULT_NETWORK_TIMEOUT_SEC
@@ -415,6 +416,23 @@ class PlaybackController:
             pc._safe_emit(pc.reconnect_requested, url)
         else:
             # 终态：先尝试同名备用线路，全部线路都失败才进入终态
+            # 终态：先在本频道自己的线路里换一条，再退到同名备用线路
+            next_line = self._next_line_channel(channel)
+            if next_line is not None:
+                budget.reset()
+                pc._reconnect_exhausted = False
+                pc._reconnect_count = 0
+                pc._last_reconnect_ts = 0.0
+                self._tried_urls.add(url)
+                line_label = channel_line_label(next_line)
+                logger.info(
+                    f"直播断流({reason})：切换到同频道线路 {line_label} "
+                    f"{next_line.get('name', '')} url={next_line.get('url', '')}")
+                self.window.status_bar_show_message(
+                    f"{tr('switching_channel_line', '正在切换到该频道的另一条线路')} "
+                    f"({line_label})")
+                self.play_channel(next_line, auto=True)
+                return
             backup = self._find_backup_channel(channel)
             if backup is not None:
                 budget.reset()
@@ -448,8 +466,27 @@ class PlaybackController:
             return int(match.group(1))
         return 0
 
+    def _next_line_channel(self, channel: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """同一频道里下一条还没试过的线路，按线路顺序取。
+
+        返回浅拷贝，``url`` 换成该线路、``urls`` 原样保留，后续还能继续往下换；
+        全部线路都试过（或只有一条）时返回 None，由同名备用线路兜底。
+        """
+        if not channel:
+            return None
+        tried = set(self._tried_urls)
+        tried.add(channel.get('url', ''))
+        next_url = next_channel_url(channel, tried)
+        if not next_url:
+            return None
+        return dict(channel, url=next_url)
+
     def _find_backup_channel(self, channel: Dict[str, Any], prefer_lower: bool = False):
-        """在同名频道里找一条未试过的备用线路；prefer_lower 时只接受更低分辨率。"""
+        """在同名频道里找一条未试过的备用线路；prefer_lower 时只接受更低分辨率。
+
+        同名频道自己也可能有多条线路，这里取它下一条还没试过的线路；
+        全部试过的同名频道跳过。
+        """
         name = str((channel or {}).get('name', '') or '').strip().lower()
         url = (channel or {}).get('url', '')
         if not name or not url:
@@ -459,15 +496,16 @@ class PlaybackController:
         current_height = self._resolution_height(channel)
         candidates = []
         for item in channels:
-            candidate_url = item.get('url', '')
-            if not candidate_url or candidate_url == url or candidate_url in self._tried_urls:
-                continue
             if str(item.get('name', '') or '').strip().lower() != name:
                 continue
-            height = self._resolution_height(item)
+            candidate_url = next_channel_url(item, self._tried_urls)
+            if not candidate_url or candidate_url == url:
+                continue
+            candidate = dict(item, url=candidate_url)
+            height = self._resolution_height(candidate)
             if prefer_lower and current_height > 0 and not (0 < height < current_height):
                 continue
-            candidates.append((height, item))
+            candidates.append((height, candidate))
         if not candidates:
             return None
         # 降级时优先选择分辨率最低且最接近当前的一路

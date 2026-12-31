@@ -165,6 +165,7 @@ class StreamQualityDialog(FloatingDialog):
             ('container',        tr('stream_quality_container',       '容器格式')),
             ('protocol',         tr('stream_quality_protocol',        '协议')),
             ('demuxer',          tr('stream_quality_demuxer',         '解复用器')),
+            ('line_info',        tr('stream_quality_line',            '线路')),
             ('cache_duration',   tr('stream_quality_cache_duration',  '缓存时长')),
             ('cache_size',       tr('stream_quality_cache_size',      '缓存大小')),
             ('cache_speed',      tr('stream_quality_cache_speed',     '缓存速度')),
@@ -274,6 +275,16 @@ class StreamQualityDialog(FloatingDialog):
             if not info:
                 self._set_all_placeholder()
                 return
+
+            # 线路：多线路频道显示「当前线路/线路总数」，单线路显示 1/1
+            try:
+                from services.channel_dedup_service import channel_line_label, channel_url_list
+                current = getattr(self.window, 'current_channel', None)
+                total = len(channel_url_list(current)) if current else 0
+                self._set('line_info', channel_line_label(current) or (f'1/{total}' if total else 'N/A'))
+            except Exception as e:
+                logger.debug(f"读取线路信息失败: {e}")
+                self._set('line_info', 'N/A')
 
             # 视频
             vcodec = info.get('video_codec', '') or info.get('video_format', '')

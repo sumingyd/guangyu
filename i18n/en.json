@@ -1496,6 +1496,7 @@
   "stream_quality_group_drops": "Frame Drops",
   "stream_quality_group_hw": "Hardware & Rendering",
   "stream_quality_group_network": "Network & Cache",
+  "stream_quality_line": "Line",
   "stream_health_group": "Stream Health",
   "stream_health_buffer": "Buffered",
   "stream_health_arrival": "Arrival Rate",

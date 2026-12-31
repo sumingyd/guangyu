@@ -199,10 +199,16 @@ fontSize = 13.sp
 
                 // 网络与缓存
                 item {
+                    // 线路：多线路频道显示「当前线路/线路总数」，单线路显示 1/1
+                    val currentChannel = viewModel.channels.value.getOrNull(viewModel.currentIdx.value)
+                    val lineTotal = currentChannel?.playableUrls()?.size ?: 0
+                    val lineText = currentChannel?.lineLabel()?.ifEmpty { null }
+                        ?: if (lineTotal > 0) "1/$lineTotal" else "N/A"
                     SettingsGroup("网络与缓存") {
                         InfoRow("容器格式", info.container, isTv = isTv)
                         InfoRow("协议", info.protocol, isTv = isTv)
                         InfoRow("解复用器", info.demuxer, isTv = isTv)
+                        InfoRow("线路", lineText, isTv = isTv)
                         InfoRow("缓存时长", info.cacheDuration, isTv = isTv)
                         InfoRow("缓存大小", info.cacheSize, isTv = isTv)
                         InfoRow("缓存速度", info.cacheSpeed, isTv = isTv)
