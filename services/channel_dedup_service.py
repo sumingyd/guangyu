@@ -1,4 +1,4 @@
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 from difflib import SequenceMatcher
 from urllib.parse import urlsplit, urlunsplit
 from core.log_manager import global_logger as logger
@@ -29,6 +29,95 @@ def normalize_stream_url(url: str) -> str:
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, parts.query, ''))
 
 
+def channel_url_list(channel: Dict[str, Any]) -> List[str]:
+    """按出现顺序返回频道的全部线路。
+
+    ``url`` 是首选线路且恒为第一条；其余线路来自 ``urls``。旧缓存/配置里没有
+    ``urls`` 字段时退化成单线路 ``[url]``，不会报错。
+    """
+    if not channel:
+        return []
+    primary = str(channel.get('url', '') or '').strip()
+    lines: List[str] = []
+    seen = set()
+    for raw in [primary] + list(channel.get('urls') or []):
+        url = str(raw or '').strip()
+        key = normalize_stream_url(url)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        lines.append(url)
+    return lines
+
+
+def channel_line_label(channel: Dict[str, Any]) -> str:
+    """当前线路在频道内的位置，形如 ``2/3``；单线路或取不到地址时返回空串。
+
+    位置按频道自己记录的线路顺序（``urls``）算，而不是按「url 排第一」的
+    展示顺序算——播放换线时 ``url`` 会被换成当前那条线路，但它在频道里的
+    原始位置不变。
+    """
+    lines = channel_url_list(channel)
+    if len(lines) <= 1:
+        return ''
+    current = normalize_stream_url((channel or {}).get('url', ''))
+    keys = [normalize_stream_url(u) for u in (channel.get('urls') or [])]
+    if current in keys:
+        return f'{keys.index(current) + 1}/{len(lines)}'
+    return f'1/{len(lines)}'
+
+
+def merge_channel_urls(kept: Dict[str, Any], other: Dict[str, Any]) -> None:
+    """把 other 的线路并入 kept。
+
+    只在 kept 后面追加 kept 还没有的线路：kept 的 ``url``（首选线路）与顺序
+    保持不变，符合「本地优先、先到优先」。
+    """
+    lines = channel_url_list(kept)
+    other_lines = channel_url_list(other)
+    if not other_lines:
+        return
+    if not lines:
+        kept['url'] = other_lines[0]
+        kept['urls'] = list(other_lines)
+        return
+    seen = {normalize_stream_url(u) for u in lines}
+    merged = list(lines)
+    for url in other_lines:
+        key = normalize_stream_url(url)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(url)
+    if merged != lines:
+        kept['urls'] = merged
+
+
+def ensure_channel_urls(channel: Dict[str, Any]) -> None:
+    """把频道的线路字段整理成规范形态（就地修改）。
+
+    旧缓存/配置里没有 ``urls`` 字段时按单线路补齐，保证后续读写不会 KeyError
+    或把地址丢掉；``url`` 始终等于 ``urls[0]``。
+    """
+    lines = channel_url_list(channel)
+    if lines:
+        channel['url'] = lines[0]
+        channel['urls'] = lines
+
+
+def next_channel_url(channel: Dict[str, Any], tried) -> Optional[str]:
+    """按线路顺序返回频道里第一条还没试过的线路；全部试过返回 None。
+
+    ``tried`` 是已经尝试过的地址集合（按归一化地址比较，忽略 host 大小写等差异）。
+    """
+    tried_keys = {normalize_stream_url(url) for url in (tried or ())}
+    tried_keys.discard('')
+    for url in channel_url_list(channel):
+        if normalize_stream_url(url) not in tried_keys:
+            return url
+    return None
+
+
 def carry_over_channel_state(new_channels: List[Dict[str, Any]],
                              old_channels: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """订阅源重载时按归一化 URL 保留已有检测结果与探测字段。
@@ -45,14 +134,19 @@ def carry_over_channel_state(new_channels: List[Dict[str, Any]],
         return new_channels
     mapping: Dict[str, Dict[str, Any]] = {}
     for c in old_channels:
-        key = normalize_stream_url(c.get('url', ''))
-        if key:
-            mapping[key] = c
+        for url in channel_url_list(c):
+            key = normalize_stream_url(url)
+            if key:
+                mapping.setdefault(key, c)
     if not mapping:
         return new_channels
     carried = 0
     for ch in new_channels:
-        prev = mapping.get(normalize_stream_url(ch.get('url', '')))
+        prev = None
+        for url in channel_url_list(ch):
+            prev = mapping.get(normalize_stream_url(url))
+            if prev:
+                break
         if not prev:
             continue
         tier = prev.get('validity') or tier_from_valid(prev.get('valid'))
@@ -87,12 +181,14 @@ def merge_channel_blocks_with_origin(local_channels: List[Dict[str, Any]],
     blocks = (('local', local_channels or []), ('subscription', sub_channels or []))
     for block, channels in blocks:
         for block_index, ch in enumerate(channels):
-            key = normalize_stream_url(ch.get('url', ''))
-            if key and key in seen:
+            keys = [normalize_stream_url(url) for url in channel_url_list(ch)]
+            keys = [key for key in keys if key]
+            matched = next((seen[key] for key in keys if key in seen), None)
+            if matched is not None:
                 if fill_missing:
-                    ChannelDedupService._fill_missing(merged[seen[key]], ch)
+                    ChannelDedupService._fill_missing(merged[matched], ch)
                 continue
-            if key:
+            for key in keys:
                 seen[key] = len(merged)
             merged.append(ch)
             origins.append((block, block_index))
@@ -105,7 +201,8 @@ def merge_channel_blocks(local_channels: List[Dict[str, Any]],
 
     去重口径与手动去重一致：只按归一化播放地址判断重复。
     - 空地址不参与去重，各自保留（本地视频、未填地址的条目）
-    - 同地址保留第一条（本地优先），并把后面条目缺失的元数据补到保留条目
+    - 共享任意一条地址就保留第一条（本地优先），并把后面条目的缺失元数据
+      与其余线路合并到保留条目
     - 同名不同地址全部保留（不同分辨率/线路）
     """
     return merge_channel_blocks_with_origin(local_channels, sub_channels)[0]
@@ -120,22 +217,25 @@ class ChannelDedupService:
     def find_duplicates(self, channels: List[Dict[str, Any]]) -> List[Tuple[int, int, float, str]]:
         """返回重复频道对 [(i, j, score, reason)]。
 
-        去重口径：同一路流只保留一条。只有归一化后播放地址完全相同的频道
-        才算重复；名称相同但地址不同（不同分辨率/码流/线路）不返回。
+        去重口径：同一路流只保留一条。两个频道只要有任意一条归一化后相同的
+        播放地址就算重复（多出来的线路会被合并到保留的那条上）；名称相同但
+        地址完全不同（不同分辨率/码流/线路）不返回。
         """
-        url_groups = {}
-        for i, ch in enumerate(channels):
-            key = normalize_stream_url(ch.get('url', ''))
-            if key:
-                url_groups.setdefault(key, []).append(i)
-
+        first_by_key: Dict[str, int] = {}
         results = []
-        for indices in url_groups.values():
-            if len(indices) < 2:
-                continue
-            for a in range(len(indices)):
-                for b in range(a + 1, len(indices)):
-                    results.append((indices[a], indices[b], 1.0, 'url_exact'))
+        reported = set()
+        for i, ch in enumerate(channels):
+            for url in channel_url_list(ch):
+                key = normalize_stream_url(url)
+                if not key:
+                    continue
+                previous = first_by_key.get(key)
+                if previous is not None:
+                    if (previous, i) not in reported:
+                        reported.add((previous, i))
+                        results.append((previous, i, 1.0, 'url_exact'))
+                else:
+                    first_by_key[key] = i
 
         results.sort(key=lambda x: x[0])
         return results
@@ -180,11 +280,13 @@ class ChannelDedupService:
 
     def deduplicate(self, channels: List[Dict[str, Any]],
                     strategy: str = 'keep_first') -> List[Dict[str, Any]]:
-        """按播放地址去重：归一化地址相同的才算重复。
+        """按播放地址去重：只要有相同的归一化地址就算重复。
 
         - 保留原有顺序与首个出现位置（收藏/频道号/自定义排序不受影响；
           收藏按 URL 存储时，地址相同的重复项会自动指向保留下来的那条）
-        - 同名但地址不同的频道（不同分辨率/码流）全部保留
+        - 多条线路的频道与单线路频道只要共享一条地址就合并：保留条目的
+          ``url`` 不动，其余线路按出现顺序并进它的 ``urls``
+        - 同名但地址完全不同的频道（不同分辨率/码流）全部保留
         - 被删条目的非空元数据会补齐到保留条目上，避免丢 logo/回看/tvg 信息
         """
         duplicates = self.find_duplicates(channels)
@@ -209,13 +311,14 @@ class ChannelDedupService:
 
     @staticmethod
     def _fill_missing(kept: Dict[str, Any], other: Dict[str, Any]) -> None:
-        """把 other 中保留条目缺失的元数据补齐（不改动地址/名称/序号）"""
+        """把 other 中保留条目缺失的元数据与线路补齐（不改动地址/名称/序号）"""
         for key in ('logo', 'logo_url', 'tvg_id', 'tvg_name', 'resolution',
                     'group', '_groups', 'catchup', 'catchup_days',
                     'catchup_source', 'catchup_correction', 'fcc'):
             if not kept.get(key) and other.get(key):
                 val = other[key]
                 kept[key] = list(val) if isinstance(val, list) else val
+        merge_channel_urls(kept, other)
 
     def merge_duplicates(self, channels: List[Dict[str, Any]],
                          pairs: List[Tuple[int, int]]) -> List[Dict[str, Any]]:

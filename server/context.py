@@ -505,28 +505,43 @@ class StandaloneScanner:
             probe = self._make_probe(resolved_engine, timeout, threads)
             logger.info(f"频道验证引擎: {resolved_engine}")
 
-            def _validate_one(idx: int, url: str):
-                """验证单个频道 URL，返回 (idx, url, result)"""
-                if self._stop_event.is_set():
-                    return (idx, url, {'validity': None, 'status': '已取消'})
-                low = url.lower() if url else ''
-                if not low:
+            def _validate_one(idx: int, channel: dict):
+                """验证单个频道，返回 (idx, 首选地址, result)。
+
+                多线路频道（一个标题多地址）按线路顺序逐条探针：有一条有效就
+                停在那条，并把「线路 i/n」写进状态文案，失败归因与探针结果
+                因此覆盖到具体是哪条线路；全部失败时保留最后一条的失败原因。
+                """
+                from services.channel_dedup_service import channel_url_list
+                url = channel.get('url', '')
+                lines = channel_url_list(channel)
+                if not lines:
                     return (idx, url, {'validity': INVALID, 'status': 'URL 为空'})
-                # 与历史行为一致：rtmp/srt 等协议不在这里校验，返回“跳过”
-                if not is_validatable_stream_url(low):
-                    return (idx, url, {'validity': None, 'status': '跳过'})
-                result = probe(url)
-                if result.get('skipped'):
-                    return (idx, url, result)
-                tier = result.get('validity') or (
-                    VALID if result.get('valid') is True else INVALID)
-                result['validity'] = tier
-                result['status'] = result.get('status') or STATUS_TEXT[tier]
-                return (idx, url, result)
+                last_result = None
+                for line_no, line_url in enumerate(lines, 1):
+                    if self._stop_event.is_set():
+                        return (idx, url, {'validity': None, 'status': '已取消'})
+                    # 与历史行为一致：rtmp/srt 等协议不在这里校验，返回“跳过”
+                    if not is_validatable_stream_url(line_url.lower() if line_url else ''):
+                        last_result = {'validity': None, 'status': '跳过'}
+                        continue
+                    result = probe(line_url)
+                    if result.get('skipped'):
+                        return (idx, url, result)
+                    tier = result.get('validity') or (
+                        VALID if result.get('valid') is True else INVALID)
+                    result['validity'] = tier
+                    result['status'] = result.get('status') or STATUS_TEXT[tier]
+                    if len(lines) > 1:
+                        result['status'] = f"{result['status']}（线路 {line_no}/{len(lines)}）"
+                    last_result = result
+                    if tier == VALID:
+                        break
+                return (idx, url, last_result)
 
             with ThreadPoolExecutor(max_workers=max(1, min(threads, 32))) as pool:
                 futures = {
-                    pool.submit(_validate_one, i, ch.get('url', '')): i
+                    pool.submit(_validate_one, i, ch): i
                     for i, ch in enumerate(channels)
                 }
                 for fut in as_completed(futures):
@@ -795,7 +810,10 @@ class ServerContext:
                     except Exception:
                         known_sources = set()
                     stale_count = 0
+                    from services.channel_dedup_service import ensure_channel_urls
                     for c in channels:
+                        # 旧缓存没有线路字段：按单线路补齐，读写口径与新解析结果一致
+                        ensure_channel_urls(c)
                         src = c.get('source', '')
                         if src and src not in known_sources:
                             c['source'] = ''
@@ -1170,6 +1188,11 @@ class ServerContext:
                 except Exception as e:
                     logger.warning(f"加载源 {url} 失败: {e}")
             all_channels = self._carry_over_channel_state(all_channels, old_channels)
+            # 多个订阅源之间也按播放地址去重：共享任意一条线路就合并成一条，
+            # 口径与桌面端订阅块一致（本地优先、同名不同地址仍是不同频道）
+            from services.channel_dedup_service import ChannelDedupService
+            if all_channels:
+                all_channels = ChannelDedupService().deduplicate(all_channels)
             # 网络加载到频道时更新内存+缓存；加载为空时保留已有频道（不覆盖）
             if all_channels:
                 # 合并而非覆盖：保留不在订阅源中的手动添加/本地频道（按 URL 去重）
@@ -1384,6 +1407,9 @@ class ServerContext:
                 ]
                 all_channels = self._carry_over_channel_state(all_channels, old_channels)
                 if all_channels:
+                    # 多个订阅源之间也按播放地址去重（共享线路即合并成一条）
+                    from services.channel_dedup_service import ChannelDedupService
+                    all_channels = ChannelDedupService().deduplicate(all_channels)
                     # 去重：本地频道中 URL 与订阅频道重复的移除（按归一化地址比较）
                     sub_urls = {
                         normalize_stream_url(c.get('url', ''))
