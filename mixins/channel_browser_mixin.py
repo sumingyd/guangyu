@@ -517,14 +517,18 @@ class ChannelBrowserMixin(PlayerContextMixin):
             logger.debug(f"加载最后频道失败: {e}")
 
     def _is_auto_resume_on_start(self) -> bool:
-        """启动自动续播开关（与安卓端同名设置一致），读取失败时按关闭处理。"""
+        """启动自动续播开关（与安卓端同名设置一致）。
+
+        默认打开：配置里没有该键（新装/升级用户）按打开处理，
+        用户显式关过才会读到 False。
+        """
         try:
             settings = self.config.load_playback_settings()
             if isinstance(settings, dict):
-                return bool(settings.get('auto_resume_last_channel', False))
+                return bool(settings.get('auto_resume_last_channel', True))
         except Exception as e:
             logger.debug(f"读取启动自动续播设置失败: {e}")
-        return False
+        return True
 
     def select_channel_by_index(self, idx, source_list=None):
         target_list = source_list if source_list is not None else getattr(self, 'channel_list', None)

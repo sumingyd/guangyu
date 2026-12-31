@@ -101,6 +101,13 @@ class TestChannelMixin:
         self.host._load_last_channel()
         assert self.host._pending_last_channel is None
 
+    def test_load_last_channel_defaults_to_auto_resume_on(self):
+        # 缺键（新装/升级用户）按打开处理，只有显式关过才跳过恢复
+        self.host.config.load_playback_settings.return_value = {}
+        self.host.config.load_last_channel.return_value = {'name': 'ch1', 'index': 0}
+        self.host._load_last_channel()
+        assert self.host._pending_last_channel is not None
+
     def test_load_last_channel_empty(self):
         self.host.config.load_playback_settings.return_value = {'auto_resume_last_channel': True}
         self.host.config.load_last_channel.return_value = {}

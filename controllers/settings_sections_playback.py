@@ -487,10 +487,10 @@ class SettingsPlaybackSectionsMixin:
                       _skip_row("auto_skip_outro_check", "skip_outro_seconds_spin",
                                 "auto_skip_outro", "skip_outro_seconds"))
 
-        # 启动自动续播：与安卓端同名开关一致，关闭时启动不再自动播放上次频道
+        # 启动自动续播：与安卓端同名开关一致，默认打开（缺键按打开，显式关过的为 False）
         resume_check = QCheckBox(tr("auto_resume_on_start", "启动自动续播"))
         resume_check.setObjectName("auto_resume_on_start_check")
-        resume_check.setChecked(bool(playback_settings.get('auto_resume_last_channel', False)))
+        resume_check.setChecked(bool(playback_settings.get('auto_resume_last_channel', True)))
         resume_check.setToolTip(tr(
             "auto_resume_on_start_hint",
             "开启后，启动程序时自动播放上次关闭前的频道"

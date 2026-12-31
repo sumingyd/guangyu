@@ -64,7 +64,8 @@ PLAYBACK_SETTINGS_DEFAULTS = {
     'auto_skip_outro': False,
     'skip_outro_seconds': 0.0,
     # 启动自动续播：开启后启动时自动播放上次关闭前的频道（与安卓端同名开关对齐）
-    'auto_resume_last_channel': False,
+    # 默认打开：配置里没有该键（新装/升级）按打开处理；用户显式关过才会是 False
+    'auto_resume_last_channel': True,
     # 启动自动打开上次的本地播放列表：只准备数据，不自动播放、不切页签
     'auto_open_last_playlist': False,
     # 高级播放器参数（与安卓端 PlayerSettingsPanel 对齐）
