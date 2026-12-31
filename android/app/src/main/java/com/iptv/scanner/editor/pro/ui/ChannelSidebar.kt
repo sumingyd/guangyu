@@ -1996,7 +1996,12 @@ internal fun ChannelThumbnailPanel(
                                     .size(width = 42.dp, height = 26.dp)
                                     .clip(RoundedCornerShape(3.dp))
                                     .background(tvPalette.glassFillSoft)
-                                    .border(1.dp, tvPalette.glassBorder.copy(alpha = 0.45f), RoundedCornerShape(3.dp)),
+                                    .then(
+                                        com.iptv.scanner.editor.pro.ui.glassRimBorder(
+                                            tvPalette.glassBorder.copy(alpha = 0.45f),
+                                            RoundedCornerShape(3.dp)
+                                        )
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 AsyncImage(

@@ -81,6 +81,26 @@ internal val LocalAptvStyle = compositionLocalOf { false }
  */
 internal val LocalLiquidGlass = compositionLocalOf { false }
 
+/**
+ * 轻量玻璃小部件的描边：跟随「设置 → 外观 → 玻璃效果 → 描边强度」。
+ *
+ * 这些组件（玻璃底座、胶囊按钮、圆形图标按钮、标题栏返回键）是手搓的单层玻璃，
+ * 以前边框写死 1dp，描边拖到 0 它们还剩一圈线。这里统一乘描边增益，为 0 时整条边框不画。
+ *
+ * 注意：焦点框走 [tvFocusBorder]（palette 的焦点色），不经过这里，描边归零不会让焦点框消失。
+ */
+@Composable
+internal fun glassRimBorder(
+    color: Color,
+    shape: androidx.compose.ui.graphics.Shape,
+    width: androidx.compose.ui.unit.Dp = 1.dp
+): Modifier {
+    val gain = com.iptv.scanner.editor.pro.ui.theme.GlassTuning
+        .params(com.iptv.scanner.editor.pro.ui.theme.isDarkTheme()).borderGain
+    if (gain <= 0f) return Modifier
+    return Modifier.border(width, color.copy(alpha = color.alpha * gain), shape)
+}
+
 
 /** APTV 分组节头：灰色小字 */
 @Composable
@@ -116,7 +136,7 @@ internal fun AptvGlassChip(
             modifier = modifier
                 .clip(shape)
                 .background(tvPalette.glassFill, shape)
-                .border(1.dp, tvPalette.glassBorder, shape)
+                .then(glassRimBorder(tvPalette.glassBorder, shape))
                 .background(
                     androidx.compose.ui.graphics.Brush.verticalGradient(
                         0f to tvPalette.glassGloss,
@@ -151,11 +171,7 @@ internal fun OutlinedButton(
             modifier = modifier
                 .clip(shape)
                 .background(tvPalette.glassFillSoft, shape)
-                .border(
-                    1.dp,
-                    tvPalette.glassBorder,
-                    shape
-                )
+                .then(glassRimBorder(tvPalette.glassBorder, shape))
                 .background(
                     androidx.compose.ui.graphics.Brush.verticalGradient(
                         0f to tvPalette.glassGloss,
@@ -206,7 +222,7 @@ internal fun Button(
             modifier = modifier
                 .clip(shape)
                 .background(tvPalette.accentFill.copy(alpha = if (enabled) 1f else 0.35f), shape)
-                .border(1.dp, tvPalette.accentOn.copy(alpha = 0.42f), shape)
+                .then(glassRimBorder(tvPalette.accentOn.copy(alpha = 0.42f), shape))
                 .background(
                     androidx.compose.ui.graphics.Brush.verticalGradient(
                         0f to tvPalette.accentOn.copy(alpha = 0.22f),
@@ -260,10 +276,11 @@ internal fun IconButton(
                     tvPalette.glassFillSoft,
                     androidx.compose.foundation.shape.CircleShape
                 )
-                .border(
-                    1.dp,
-                    tvPalette.glassBorder,
-                    androidx.compose.foundation.shape.CircleShape
+                .then(
+                    glassRimBorder(
+                        tvPalette.glassBorder,
+                        androidx.compose.foundation.shape.CircleShape
+                    )
                 )
                 .background(
                     androidx.compose.ui.graphics.Brush.verticalGradient(
@@ -714,7 +731,7 @@ internal fun AptvPanelHeader(
                         .size(36.dp)
                         .clip(CircleShape)
                         .background(tvPalette.glassFillSoft)
-                        .border(1.dp, tvPalette.glassBorder, CircleShape)
+                        .then(glassRimBorder(tvPalette.glassBorder, CircleShape))
                         .tvFocusBorder(cornerRadius = 18)
                         .clickable(onClick = onClose),
                     contentAlignment = Alignment.Center
