@@ -217,8 +217,8 @@ object NativeCrashLogger {
                 return
             }
 
-            // 上次会话确实是原生信号崩溃：保存日志缓冲区 + 系统缓冲区 dump
-            saveCrashReport(context)
+            // 上次会话确实是原生信号崩溃：保存日志缓冲区 + 系统缓冲区 dump（并入信号报告）
+            saveCrashReport(context, evidence)
 
             // 崩溃归因：不能只看 playing/hwdec/vo 三个标量，要结合崩溃线程名与栈。
             // 探针线程上的 MediaCodec/ART 崩溃与 mpv 硬解无关，拉黑硬解只会让这台设备
@@ -473,11 +473,26 @@ object NativeCrashLogger {
      * 保存崩溃报告。
      * 从日志缓冲区读取最近日志（取尾部，不截断崩溃点），并额外 dump 系统缓冲区
      * （不按 pid 过滤，保留 debuggerd/system_server 侧调用栈）。
+     *
+     * 信号处理器当场写下的那半份（信号、fault 地址、pc/sp/lr、pc_sym/lr_sym、stack scan、
+     * backtrace）要并进来：过去主报告只有 logcat，一份看不全，还得再翻 crash_native_*.txt。
+     * 内联不进去（正文读不到/为空）时，把原文附在报告尾部，保证单份自包含。
      */
-    private fun saveCrashReport(context: Context) {
+    private fun saveCrashReport(context: Context, evidence: SignalEvidence? = null) {
         try {
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
             val fileName = "crash_$timestamp.txt"
+
+            // 信号处理器报告正文：同一份内容既用于内联，也用于尾部兜底
+            val signalText = evidence?.let { e ->
+                try {
+                    e.file.readText()
+                } catch (t: Exception) {
+                    Log.w(TAG, "read signal report for merge failed: ${t.message}")
+                    ""
+                }
+            }.orEmpty()
+            val signalInline = evidence != null && signalText.isNotBlank()
 
             // 从临时文件读取尾部：崩溃点位于日志末尾，截取头部会把关键信息丢掉
             val tempLogcat = File(context.filesDir, LOGCAT_TEMP_FILE)
@@ -499,12 +514,35 @@ object NativeCrashLogger {
                 appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
                 appendLine("ABI: ${Build.SUPPORTED_ABIS.joinToString(", ")}")
                 appendLine("App Version: ${getAppVersion(context)}")
+                if (evidence != null) {
+                    appendLine("Signal Report: ${evidence.file.name} thread=${evidence.threadName.ifEmpty { "?" }}")
+                }
+                if (evidence != null && signalInline) {
+                    // 内联在最前面：崩溃现场（信号/寄存器/栈）比 logcat 尾巴更直接
+                    appendLine()
+                    appendLine("=== Signal Handler Report (on-crash) ===")
+                    appendLine(signalText)
+                }
                 appendLine()
                 appendLine("=== Logcat Buffer (tail, from background collector) ===")
                 appendLine(logcatContent)
                 appendLine()
                 appendLine("=== Logcat Dump (system + crash buffers, unfiltered) ===")
                 appendLine(dumpLogcat)
+                if (evidence != null && !signalInline) {
+                    // 合并不到正文：至少把 crash_native_*.txt 原文附在报告尾部，单份自包含
+                    appendLine()
+                    appendLine("=== Attached ${evidence.file.name} (raw, at tail) ===")
+                    appendLine(
+                        signalText.ifBlank {
+                            try {
+                                evidence.file.readText()
+                            } catch (t: Exception) {
+                                "(crash_native 读取失败: ${t.javaClass.simpleName}: ${t.message})"
+                            }
+                        }
+                    )
+                }
             }
 
             // 落到与 app.log 同一个目录；写不进去时回退私有目录，路径以实际写入点为准
