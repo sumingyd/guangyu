@@ -5,11 +5,12 @@
  * - NativeCrashLogger 通过后台 logcat + 系统 crash 缓冲区取证（tombstone/debuggerd），
  *   依赖 logcat 可读、且崩溃后日志未被轮转；盒子现场经常拿不到。
  * - 本 handler 在信号发生的同一线程上直接写文件（不走 logcat），
- *   把信号、fault 地址、寄存器与实时调用栈落到 filesDir/crash-reports/crash_native_*.txt，
- *   同时镜像一份到 getExternalFilesDir()/crash-reports/（无需 root，adb pull 即可取回）。
+ *   把信号、fault 地址、寄存器与实时调用栈落到 Kotlin 侧传进来的崩溃报告目录
+ *   （与 app.log 同一个目录）下的 crash_native_*.txt，只写这一份，不再往外部目录镜像。
  *
  * 约束：
  * - 尽量 async-signal-safe：只用 open/write/close/raise，不 malloc、不用 stdio、不加锁。
+ * - 目录在安装时就固定成绝对路径存进静态缓冲，信号处理里不再调用任何 Java 侧对象。
  * - 写完后恢复默认信号处理并 raise(sig)，让 debuggerd 照常产出 tombstone，
  *   不改变现有崩溃上报流程。
  */
@@ -47,17 +48,15 @@
 #define REPORT_BUF_SIZE 16384
 
 static char g_crash_dir[CRASH_DIR_MAX];
-static char g_crash_dir_ext[CRASH_DIR_MAX];
 static char g_alt_stack[64 * 1024];
 static volatile sig_atomic_t g_in_handler = 0;
 
 /**
- * 取证内容先攒进静态缓冲，最后一次性写两份（私有目录 + 外部目录），
+ * 取证内容先攒进静态缓冲，最后一次性写出，
  * 避免重复 unwind，也不引入 malloc/stdio。
  */
 typedef struct {
-    int fd_app;
-    int fd_ext;
+    int fd;
     int len;
     char buf[REPORT_BUF_SIZE];
 } report_t;
@@ -265,7 +264,7 @@ static void scan_stack(report_t *r, unsigned long long sp) {
     }
 }
 
-/** 信号处理函数：只做取证（私有目录 + 外部目录各一份） + 交回系统默认处理。 */
+/** 信号处理函数：只做取证（写进 Kotlin 侧给定的崩溃报告目录） + 交回系统默认处理。 */
 static void crash_signal_handler(int sig, siginfo_t *si, void *uc) {
     if (g_in_handler) {
         // 二次崩溃：不再取证，直接交回默认处理，避免死循环
@@ -278,16 +277,12 @@ static void crash_signal_handler(int sig, siginfo_t *si, void *uc) {
     long long pid = (long long) getpid();
     long long tid = (long long) syscall(SYS_gettid);
 
-    char path_app[PATH_MAX_LEN];
-    char path_ext[PATH_MAX_LEN];
-    build_crash_path(path_app, g_crash_dir, pid, tid, sig);
-    build_crash_path(path_ext, g_crash_dir_ext, pid, tid, sig);
+    char path[PATH_MAX_LEN];
+    build_crash_path(path, g_crash_dir, pid, tid, sig);
 
     report_t *r = &g_report;
     r->len = 0;
-    r->fd_app = path_app[0] != '\0' ? open(path_app, O_WRONLY | O_CREAT | O_TRUNC, 0600) : -1;
-    // 外部目录通常无需 root 就能 adb pull；打不开（无外部存储）时只写私有目录
-    r->fd_ext = path_ext[0] != '\0' ? open(path_ext, O_WRONLY | O_CREAT | O_TRUNC, 0600) : -1;
+    r->fd = path[0] != '\0' ? open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600) : -1;
 
     put_str(r, "=== ISEP Native Signal Crash ===\n");
     put_str(r, "signal: ");
@@ -324,13 +319,9 @@ static void crash_signal_handler(int sig, siginfo_t *si, void *uc) {
     frame_ctx_t frame = {.report = r, .index = 0};
     _Unwind_Backtrace(frame_callback, &frame);
 
-    if (r->fd_app >= 0) {
-        (void) write(r->fd_app, r->buf, (size_t) r->len);
-        (void) close(r->fd_app);
-    }
-    if (r->fd_ext >= 0) {
-        (void) write(r->fd_ext, r->buf, (size_t) r->len);
-        (void) close(r->fd_ext);
+    if (r->fd >= 0) {
+        (void) write(r->fd, r->buf, (size_t) r->len);
+        (void) close(r->fd);
     }
 
     // 交回系统默认处理：debuggerd 照常产出 tombstone，NativeCrashLogger 的逻辑不受影响
@@ -355,16 +346,13 @@ static int copy_dir(JNIEnv *env, jstring jdir, char *dst) {
     return 1;
 }
 
-/** 安装信号处理（由 Kotlin 侧调用）。返回是否安装成功。 */
+/** 安装信号处理（由 Kotlin 侧调用）。dir 是崩溃报告目录的绝对路径。返回是否安装成功。 */
 JNIEXPORT jboolean JNICALL
 Java_com_iptv_scanner_editor_pro_NativeSignalHandler_nativeInstall(JNIEnv *env, jobject thiz,
-                                                                   jstring dir, jstring extDir) {
+                                                                   jstring dir) {
     (void) thiz;
     g_crash_dir[0] = '\0';
-    g_crash_dir_ext[0] = '\0';
-    int ok = copy_dir(env, dir, g_crash_dir);
-    (void) copy_dir(env, extDir, g_crash_dir_ext);
-    if (!ok) return JNI_FALSE;
+    if (!copy_dir(env, dir, g_crash_dir)) return JNI_FALSE;
 
     stack_t ss;
     memset(&ss, 0, sizeof(ss));

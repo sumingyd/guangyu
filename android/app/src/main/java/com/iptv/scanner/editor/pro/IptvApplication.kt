@@ -39,7 +39,7 @@ import java.io.File
  *
  * 崩溃报告路径：
  * - Java 异常：getFilesDir()/ACRA/（ACRA 管理）
- * - Native 崩溃：getFilesDir()/crash-reports/（NativeCrashLogger 管理）
+ * - Native 崩溃：日志目录（与 app.log 同目录，由 NativeCrashLogger 管理）
  */
 class IptvApplication : PyApplication(), ImageLoaderFactory {
 
@@ -140,7 +140,7 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
             Log.w(TAG, "recoverPendingEmbedSession failed: ${e.message}")
         }
 
-        // 原生信号 handler：崩溃瞬间把 backtrace 直接写到 crash-reports（不依赖 logcat）
+        // 原生信号 handler：崩溃瞬间把 backtrace 直接写到崩溃报告目录（与 app.log 同目录，不依赖 logcat）
         try {
             NativeSignalHandler.install(this)
         } catch (e: Exception) {
@@ -367,7 +367,7 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
     //
     // 检查路径：
     // - ACRA 报告目录：getFilesDir()/ACRA/
-    // - Native 崩溃报告：getFilesDir()/crash-reports/
+    // - Native 崩溃报告：日志目录（与 app.log 同目录），另含写入失败时的私有回退目录
     //
     // 如果找到崩溃报告，保存路径到 lastCrashReportPath，
     // AppViewModel 初始化后检测此字段并提示用户。
@@ -390,18 +390,16 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
                 }
             }
 
-            // 检查 Native 崩溃报告
+            // 检查 Native 崩溃报告（日志目录 + 写入失败时的私有回退目录）
             if (lastCrashReportPath == null) {
-                val nativeDir = File(filesDir, "crash-reports")
-                if (nativeDir.exists()) {
-                    val reports = nativeDir.listFiles { f -> f.isFile && f.name.endsWith(".txt") }
-                    if (reports != null && reports.isNotEmpty()) {
-                        val latest = reports.maxByOrNull { it.lastModified() }
-                        if (latest != null) {
-                            lastCrashReportPath = latest.absolutePath
-                            Log.w(TAG, "Last native crash report found: ${latest.name}")
-                        }
-                    }
+                val latest = NativeCrashLogger.crashDirs(this)
+                    .asSequence()
+                    .flatMap { dir -> dir.listFiles()?.asSequence() ?: emptySequence() }
+                    .filter { it.isFile && it.name.endsWith(".txt") }
+                    .maxByOrNull { it.lastModified() }
+                if (latest != null) {
+                    lastCrashReportPath = latest.absolutePath
+                    Log.w(TAG, "Last native crash report found: ${latest.name}")
                 }
             }
         } catch (e: Exception) {
@@ -428,9 +426,8 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
                     }
                 }
             }
-            // 复制 Native 崩溃报告
-            val nativeDir = File(filesDir, "crash-reports")
-            if (nativeDir.exists()) {
+            // 复制 Native 崩溃报告（日志目录 + 写入失败时的私有回退目录）
+            NativeCrashLogger.crashDirs(this).forEach { nativeDir ->
                 nativeDir.listFiles()?.forEach { f ->
                     if (f.isFile) {
                         f.copyTo(File(destDir, "native_${f.name}"), overwrite = true)

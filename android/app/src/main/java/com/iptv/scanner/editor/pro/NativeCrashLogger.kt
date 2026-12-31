@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import android.util.Log
+import com.iptv.scanner.editor.pro.data.AppStorage
 import com.iptv.scanner.editor.pro.data.UserPrefs
 import com.iptv.scanner.editor.pro.data.store.PlayerSettingsStore
 import com.iptv.scanner.editor.pro.diagnostics.TraceLog
@@ -42,14 +43,15 @@ import java.util.Locale
  *   被本应用信号处理器接住后自行退出，系统记成 EXIT_SELF(status=1) 且无 tombstone，
  *   因此 EXIT_SELF/SIGNALED 还需配合信号处理器写出的崩溃文件才算证据
  * - Android 10 及以下没有该接口：只认 [NativeSignalHandler] 在信号发生瞬间写下的
- *   crash-reports/crash_native_*.txt，且文件时间必须晚于本会话开始时间
+ *   crash_native_*.txt，且文件时间必须晚于本会话开始时间
  *   （会话开始时在标记文件里记了 start=，早于它的崩溃文件属于更早的会话）
  *
- * 崩溃报告保存路径：getFilesDir()/crash-reports/crash_<timestamp>.txt
+ * 崩溃报告保存路径：与 app.log 同一个目录（[crashDir]，来自 AppStorage.logFile），
+ * 文件名 crash_<timestamp>.txt。不再另设私有目录，也不往外部目录镜像第二份。
  *
  * 与 ACRA 配合：
  * - Java 异常 → ACRA 捕获，保存到 getFilesDir()/ACRA/
- * - Native 崩溃 → 本类捕获，保存到 getFilesDir()/crash-reports/
+ * - Native 崩溃 → 本类捕获，保存到日志目录（与 app.log 并列）
  * - 两种报告都可在 设置 > 崩溃日志 中查看
  */
 object NativeCrashLogger {
@@ -64,8 +66,11 @@ object NativeCrashLogger {
     /** logcat 临时文件最大大小（512KB，超出后只保留尾部） */
     private const val MAX_LOGCAT_FILE_SIZE = 512L * 1024
 
-    /** 崩溃报告目录名 */
-    private const val CRASH_DIR = "crash-reports"
+    /**
+     * 回退目录名：仅当日志目录写不进去（只读挂载/权限异常）时使用，
+     * 不是崩溃报告的正常落盘位置。
+     */
+    private const val FALLBACK_CRASH_DIR = "crash-reports"
 
     /** 最多保留的崩溃报告数量 */
     private const val MAX_CRASH_FILES = 20
@@ -78,6 +83,29 @@ object NativeCrashLogger {
 
     /** 黑名单已切换到「原生信号证据」判定的标记（用于一次性清理旧误判记录） */
     private const val KEY_BLACKLIST_EVIDENCE_RULE = "hwdec_blacklist_evidence_rule"
+
+    /**
+     * 崩溃报告目录：与 app.log 同一个目录，路径来源统一取 [AppStorage.logFile] 的父目录。
+     *
+     * 不跟随设置里的「数据目录」另建一套：共享目录可用时是 /sdcard/GuangYu/logs，
+     * 未授予存储权限时是 Android/data/<包名>/files/GuangYu/logs，
+     * 与 app.log 始终并列，用户/开发者拿日志时能一并拿到崩溃报告。
+     */
+    fun crashDir(context: Context): File =
+        AppStorage.logFile(context).parentFile ?: AppStorage.logsDir(context)
+
+    /** 日志目录写不进去时的回退目录（应用私有），只在异常路径使用 */
+    private fun fallbackCrashDir(context: Context): File =
+        File(context.applicationContext.filesDir, FALLBACK_CRASH_DIR)
+
+    /**
+     * 崩溃报告可能存在的目录：主目录（日志目录）+ 回退目录。
+     *
+     * 读取侧（启动检测、证据判定、列表）必须两个都看：写主目录失败时报告落在回退目录，
+     * 只看主目录会让那次崩溃被当成「没有证据」。
+     */
+    fun crashDirs(context: Context): List<File> =
+        listOf(crashDir(context), fallbackCrashDir(context))
 
     @Volatile
     private var collectorRunning = false
@@ -276,9 +304,11 @@ object NativeCrashLogger {
 
     /** 最新的原生信号崩溃报告（[NativeSignalHandler] 写出的 crash_native_*.txt） */
     private fun newestNativeCrashReport(context: Context): File? {
-        return File(context.filesDir, CRASH_DIR).listFiles()
-            ?.filter { it.isFile && it.name.startsWith("crash_native_") }
-            ?.maxByOrNull { it.lastModified() }
+        return crashDirs(context)
+            .asSequence()
+            .flatMap { it.listFiles()?.asSequence() ?: emptySequence() }
+            .filter { it.isFile && it.name.startsWith("crash_native_") }
+            .maxByOrNull { it.lastModified() }
     }
 
     /**
@@ -308,9 +338,8 @@ object NativeCrashLogger {
      */
     private fun saveCrashReport(context: Context) {
         try {
-            val crashDir = File(context.filesDir, CRASH_DIR).apply { mkdirs() }
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-            val crashFile = File(crashDir, "crash_$timestamp.txt")
+            val fileName = "crash_$timestamp.txt"
 
             // 从临时文件读取尾部：崩溃点位于日志末尾，截取头部会把关键信息丢掉
             val tempLogcat = File(context.filesDir, LOGCAT_TEMP_FILE)
@@ -340,43 +369,45 @@ object NativeCrashLogger {
                 appendLine(dumpLogcat)
             }
 
-            crashFile.writeText(report)
+            // 落到与 app.log 同一个目录；写不进去时回退私有目录，路径以实际写入点为准
+            val crashFile = writeCrashReport(context, fileName, report)
             Log.i(TAG, "Crash report saved: ${crashFile.absolutePath}")
             TraceLog.error("crash", "native 崩溃报告已保存: ${crashFile.absolutePath}")
-
-            // 镜像一份到外部私有目录：设备无 root 时 getFilesDir() 读不到，
-            // 外部目录可以直接 `adb pull /sdcard/Android/data/<包名>/files/crash-reports/`
-            mirrorToExternal(context, crashFile.name, report)
 
             // 清理临时日志文件
             tempLogcat.delete()
 
-            // 清理过旧的崩溃报告
-            cleanupOldCrashReports(crashDir)
+            // 清理过旧的崩溃报告（按实际落盘目录清理）
+            cleanupOldCrashReports(crashFile.parentFile ?: crashDir(context))
         } catch (e: Exception) {
             Log.e(TAG, "saveCrashReport failed", e)
         }
     }
 
-    /** 外部私有目录（无需 root 即可 adb pull），不可用时返回 null */
-    private fun externalCrashDir(context: Context): File? {
-        return try {
-            val base = context.getExternalFilesDir(null) ?: return null
-            File(base, CRASH_DIR).apply { mkdirs() }
-        } catch (e: Exception) {
-            Log.w(TAG, "external crash dir unavailable: ${e.message}")
-            null
-        }
-    }
-
-    private fun mirrorToExternal(context: Context, name: String, content: String) {
-        val dir = externalCrashDir(context) ?: return
+    /**
+     * 写崩溃报告：优先日志目录（与 app.log 同目录），失败时回退到应用私有目录。
+     *
+     * 回退必须记一条日志：日志目录不可写通常意味着存储异常，报告躺在私有目录里
+     * 又没有任何记录，现场就只剩「没有崩溃报告」这一种解释。
+     */
+    private fun writeCrashReport(context: Context, fileName: String, content: String): File {
+        val primaryDir = crashDir(context)
         try {
-            File(dir, name).writeText(content)
-            Log.i(TAG, "Crash report mirrored: ${File(dir, name).absolutePath}")
-            cleanupOldCrashReports(dir)
+            primaryDir.mkdirs()
+            val file = File(primaryDir, fileName)
+            file.writeText(content)
+            return file
         } catch (e: Exception) {
-            Log.w(TAG, "mirror crash report failed: ${e.message}")
+            val fallbackDir = fallbackCrashDir(context)
+            TraceLog.warn(
+                "crash",
+                "崩溃报告写入日志目录失败，回退到应用私有目录 " +
+                    "dir=${primaryDir.absolutePath} fallback=${fallbackDir.absolutePath} " +
+                    "reason=${e.javaClass.simpleName}: ${e.message?.take(120)}"
+            )
+            Log.w(TAG, "crash report write to log dir failed (${e.message}), fallback=${fallbackDir.absolutePath}")
+            fallbackDir.mkdirs()
+            return File(fallbackDir, fileName).apply { writeText(content) }
         }
     }
 
@@ -585,12 +616,12 @@ object NativeCrashLogger {
      * 获取所有崩溃报告文件列表（按修改时间降序，最新的在前）。
      */
     fun getCrashReports(context: Context): List<File> {
-        val dir = File(context.filesDir, CRASH_DIR)
-        if (!dir.exists()) return emptyList()
-        return dir.listFiles()
-            ?.filter { it.isFile && it.name.startsWith("crash_") }
-            ?.sortedByDescending { it.lastModified() }
-            ?: emptyList()
+        return crashDirs(context)
+            .asSequence()
+            .flatMap { it.listFiles()?.asSequence() ?: emptySequence() }
+            .filter { it.isFile && it.name.startsWith("crash_") }
+            .sortedByDescending { it.lastModified() }
+            .toList()
     }
 
     /**
@@ -615,8 +646,9 @@ object NativeCrashLogger {
      * 清除所有崩溃报告。
      */
     fun clearAllCrashReports(context: Context) {
-        val dir = File(context.filesDir, CRASH_DIR)
-        dir.listFiles()?.filter { it.isFile }?.forEach { it.delete() }
+        crashDirs(context).forEach { dir ->
+            dir.listFiles()?.filter { it.isFile }?.forEach { it.delete() }
+        }
     }
 
     /**
