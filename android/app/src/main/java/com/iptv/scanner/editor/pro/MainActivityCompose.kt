@@ -879,6 +879,25 @@ class MainActivityCompose : ComponentActivity() {
                     return super.dispatchKeyEvent(event)
             }
         }
+        // 整页二级页（[SettingsFullPage]）压在最上面时，方向键 / 确认键也必须交给 Compose 焦点系统。
+        // 页面层不在 anyPanelOpen 里，此前 TV 档没有这一条：方向键会落到 onKeyDown 的全局换台 /
+        // 快进快退，页面里的条目、详情操作一个都选不中（订阅源管理、设置页这类整页都受影响）。
+        // 只收 TV 档：手机 / 平板档本就放行给 Compose，那里还带着首页宫格的焦点兜底，不能截断。
+        if (event.action == KeyEvent.ACTION_DOWN && SettingsFullPageLayer.isOpen && isTvMode()) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    val consumed = super.dispatchKeyEvent(event)
+                    Log.i(
+                        TAG,
+                        "dispatchKeyEvent: page layer pass-through " +
+                            "${KeyEvent.keyCodeToString(event.keyCode)} consumed=$consumed"
+                    )
+                    return true
+                }
+            }
+        }
         // 全屏播放页 OSD 隐藏时：任意方向键/确认键先唤醒 OSD。
         // 根因：底栏可见时 DPAD/OK 交给 Compose 焦点系统，隐藏后既没有可聚焦节点
         // （PHONE 模式整组 DPAD 落到空焦点树，表现为完全无响应），
