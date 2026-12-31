@@ -8,6 +8,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -535,12 +537,15 @@ internal fun AppViewModel.downloadAndInstallApk(url: String, digest: String?) {
         Log.w(AppViewModel.TAG, "downloadAndInstallApk: blocked non-GitHub URL: $url")
         return
     }
-    // 没有可信校验值就不下载：校验值只能来自直连 GitHub API，不能来自加速代理
+    // 摘要只认直连 GitHub API / 同 Release 的 .sha256 资产；两者都取不到时不中止下载，
+    // 退化到安装前「签名与已安装版本一致」校验，避免用户彻底无法更新。
     val expectedDigest = normalizeSha256Digest(digest)
     if (expectedDigest == null) {
-        _apkDownloadState.value = ApkDownloadState.Error("缺少可信校验值，已中止更新")
-        Log.w(AppViewModel.TAG, "downloadAndInstallApk: missing trusted digest, aborted")
-        return
+        Log.w(
+            AppViewModel.TAG,
+            "downloadAndInstallApk: no sha256 digest, will verify APK signature instead before install"
+        )
+        TraceLog.warn("update", "更新包未取得 SHA-256 校验值，下载后改为校验签名是否与已安装版本一致")
     }
     // 开关开启时下载请求同样走加速代理（下载地址本身必须是 GitHub，避免被任意地址绕过）
     val requestUrl = GithubProxy.rewrite(
@@ -659,22 +664,33 @@ internal fun AppViewModel.installDownloadedApk() {
         return
     }
 
-    // 安装前校验：只有与 GitHub API digest 完全一致才拉起安装器
+    // 安装前校验：有摘要按摘要比对，没有摘要按「签名与已安装版本一致」比对
     val expected = apkExpectedDigest
-    if (expected == null) {
-        _apkDownloadState.value = ApkDownloadState.Error("缺少可信校验值，已中止安装")
-        return
-    }
-    val actual = sha256Hex(apkFile)
-    if (!actual.equals(expected, ignoreCase = true)) {
+    if (expected != null) {
+        val actual = sha256Hex(apkFile)
+        if (!actual.equals(expected, ignoreCase = true)) {
+            apkFile.delete()
+            Log.e(
+                AppViewModel.TAG,
+                "installDownloadedApk: digest mismatch, expected=$expected actual=$actual"
+            )
+            TraceLog.error("update", "APK 摘要校验失败，安装中止 expected=${expected.take(16)}... actual=${actual.take(16)}...")
+            _apkDownloadState.value = ApkDownloadState.Error("APK 校验失败，安装已中止")
+            return
+        }
+    } else if (!apkSignerMatchesInstalled(app, apkFile)) {
+        // 没有摘要可比对时的兜底：签名证书必须与当前安装包一致，否则一律不装
         apkFile.delete()
-        Log.e(
-            AppViewModel.TAG,
-            "installDownloadedApk: digest mismatch, expected=$expected actual=$actual"
-        )
-        TraceLog.error("update", "APK 摘要校验失败，安装中止 expected=${expected.take(16)}... actual=${actual.take(16)}...")
-        _apkDownloadState.value = ApkDownloadState.Error("APK 校验失败，安装已中止")
+        Log.e(AppViewModel.TAG, "installDownloadedApk: signer mismatch without digest, aborted")
+        TraceLog.error("update", "APK 签名与已安装版本不一致，安装中止")
+        _apkDownloadState.value = ApkDownloadState.Error("更新包签名与已安装版本不一致，已中止安装")
         return
+    } else {
+        Log.i(
+            AppViewModel.TAG,
+            "installDownloadedApk: no digest, signature matches installed app, continue"
+        )
+        TraceLog.warn("update", "更新包未取得 SHA-256 校验值，签名与已安装版本一致，继续安装")
     }
 
     try {
@@ -823,55 +839,44 @@ internal fun AppViewModel.fetchLatestRelease(
             val assets = release.optJSONArray("assets")
             var downloadUrl = releaseUrl
             var assetName: String? = null
+            var sha256AssetUrl: String? = null
             if (assets != null) {
-                // 收集所有 Android APK asset
                 val androidApks = mutableListOf<Pair<String, String>>() // (name, url)
+                val sha256Assets = mutableMapOf<String, String>() // apk 名 → .sha256 下载地址
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
                     val name = asset.optString("name", "")
-                    if (name.contains("Android", ignoreCase = true) && name.endsWith(".apk")) {
-                        androidApks.add(name to asset.optString("browser_download_url", releaseUrl))
+                    val url = asset.optString("browser_download_url", "")
+                    // 每个 APK 同级都有 <apk>.sha256，命名跟着 APK 走，换版本也不会失效
+                    if (name.endsWith(".apk.sha256", ignoreCase = true)) {
+                        sha256Assets[name.dropLast(".sha256".length)] = url
+                        continue
+                    }
+                    if (name.contains("Android", ignoreCase = true) &&
+                        name.endsWith(".apk", ignoreCase = true)
+                    ) {
+                        androidApks.add(name to url.ifBlank { releaseUrl })
                     }
                 }
 
-                // 优先匹配通用 APK（无 ABI 后缀或 -universal 后缀，含所有 ABI）
-                val universalApk = androidApks.firstOrNull { (name, _) ->
-                    name.equals("GuangYu-Android.apk", ignoreCase = true) ||
-                    name.equals("GuangYu-Android-universal.apk", ignoreCase = true) ||
-                    // 旧版本 APK 文件名兼容（历史 release 仍可被识别升级）
-                    name.equals("ISEP-Android.apk", ignoreCase = true) ||
-                    name.equals("ISEP-Android-universal.apk", ignoreCase = true) ||
-                    name.equals("IPTV Scanner Editor Pro-Android.apk", ignoreCase = true) ||
-                    name.equals("IPTV Scanner Editor Pro-Android-universal.apk", ignoreCase = true)
-                }
-                if (universalApk != null) {
-                    downloadUrl = universalApk.second
-                    assetName = universalApk.first
+                val picked = pickAndroidApk(androidApks, android.os.Build.SUPPORTED_ABIS.toList())
+                    ?: androidApks.firstOrNull()?.also {
+                        Log.w(
+                            AppViewModel.TAG,
+                            "fetchLatestRelease: no asset matched device ABIs=" +
+                                "${android.os.Build.SUPPORTED_ABIS.toList()}, fallback to ${it.first}"
+                        )
+                    }
+                if (picked != null) {
+                    assetName = picked.first
+                    downloadUrl = picked.second
+                    sha256AssetUrl = sha256Assets[picked.first]
                 } else {
-                    // 按 ABI 拆分的 APK：按设备首选 ABI 匹配
-                    // 当前命名：arm64-v8a → -arm64.apk，armeabi-v7a → -arm32.apk
-                    // 旧版命名：arm64-v8a → -arm64-v8a.apk，armeabi-v7a → -armeabi-v7a.apk
-                    val deviceAbis = android.os.Build.SUPPORTED_ABIS.toList()
-                    Log.i(AppViewModel.TAG, "fetchLatestRelease: universal APK not found, fallback to ABI-specific, device ABIs=$deviceAbis")
-                    val abiApk = deviceAbis.firstNotNullOfOrNull { abi ->
-                        // 标准 ABI 名称 → APK 文件名中使用的所有可能后缀
-                        val possibleSuffixes = when (abi) {
-                            "arm64-v8a" -> listOf("-arm64-v8a.apk", "-arm64.apk")
-                            "armeabi-v7a" -> listOf("-armeabi-v7a.apk", "-arm32.apk")
-                            "x86_64" -> listOf("-x86_64.apk", "-x64.apk")
-                            "x86" -> listOf("-x86.apk")
-                            else -> listOf("-$abi.apk")
-                        }
-                        androidApks.firstOrNull { (name, _) ->
-                            possibleSuffixes.any { suffix -> name.endsWith(suffix, ignoreCase = true) }
-                        }
-                    } ?: androidApks.firstOrNull()
-                    downloadUrl = abiApk?.second ?: releaseUrl
-                    assetName = abiApk?.first
+                    Log.w(AppViewModel.TAG, "fetchLatestRelease: no Android APK asset found")
                 }
             }
-            // 校验值只从直连 api.github.com 读取，不走可被改写的加速代理
-            val digest = assetName?.let { fetchTrustedAssetDigest(it) }
+            // 校验值优先直连 GitHub API；取不到时退一步用同 Release 的 <apk>.sha256 资产
+            val digest = resolveApkDigest(assetName, sha256AssetUrl, proxyEnabled, proxyHost)
             Log.i(
                 AppViewModel.TAG,
                 "Latest release: $tagName, downloadUrl=$downloadUrl, digest=${if (digest != null) "ok" else "missing"}"
@@ -942,6 +947,166 @@ internal fun normalizeSha256Digest(digest: String?): String? {
     val hex = value.removePrefix("sha256:")
     if (hex.length != 64 || hex.any { it !in '0'..'9' && it !in 'a'..'f' }) return null
     return hex
+}
+
+/**
+ * 取本次更新的 APK 摘要，按可信度依次尝试：
+ * 1. 直连 api.github.com 的资产 digest（不经加速代理，可信度最高）；
+ * 2. 同 Release 里与 APK 同名的 `<apk>.sha256` 资产（内容由发布流程生成，校验下载内容未被截断或替换）；
+ * 3. 都取不到返回 null，由安装前「签名与已安装版本一致」兜底，不再中止更新。
+ */
+internal fun resolveApkDigest(
+    assetName: String?,
+    sha256AssetUrl: String?,
+    proxyEnabled: Boolean,
+    proxyHost: String
+): String? {
+    if (assetName == null) {
+        Log.w(AppViewModel.TAG, "resolveApkDigest: no matched APK asset, skip digest")
+        return null
+    }
+    val trusted = fetchTrustedAssetDigest(assetName)
+    if (trusted != null) return trusted
+    if (sha256AssetUrl.isNullOrBlank()) {
+        Log.w(AppViewModel.TAG, "resolveApkDigest: no .sha256 asset for $assetName")
+        return null
+    }
+    val fromAsset = fetchReleaseSha256(sha256AssetUrl, proxyEnabled, proxyHost)
+    if (fromAsset != null) {
+        Log.i(AppViewModel.TAG, "resolveApkDigest: fallback to release .sha256 asset for $assetName")
+    } else {
+        Log.w(AppViewModel.TAG, "resolveApkDigest: .sha256 asset unavailable for $assetName")
+    }
+    return fromAsset
+}
+
+/**
+ * 读取 Release 里 `<apk>.sha256` 资产的内容（首列 64 位十六进制）。
+ * 文件只存在于 GitHub 域下；开关打开时优先走加速代理，失败再直连。
+ */
+internal fun fetchReleaseSha256(
+    sha256AssetUrl: String,
+    proxyEnabled: Boolean,
+    proxyHost: String
+): String? {
+    if (!GithubProxy.isGithubUrl(sha256AssetUrl)) {
+        Log.w(AppViewModel.TAG, "fetchReleaseSha256: not a GitHub url: $sha256AssetUrl")
+        return null
+    }
+    val candidates = listOf(
+        GithubProxy.rewrite(sha256AssetUrl, proxyEnabled, proxyHost),
+        sha256AssetUrl
+    ).distinct()
+    for (url in candidates) {
+        try {
+            val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            try {
+                conn.requestMethod = "GET"
+                conn.setRequestProperty("User-Agent", "GuangYu")
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 10_000
+                if (conn.responseCode != 200) {
+                    Log.w(AppViewModel.TAG, "fetchReleaseSha256: HTTP ${conn.responseCode} from $url")
+                    continue
+                }
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                val hex = text.trim().split(Regex("\\s+")).firstOrNull()?.lowercase()
+                val valid = hex != null && hex.length == 64 &&
+                    hex.all { it in '0'..'9' || it in 'a'..'f' }
+                if (valid) return hex
+                Log.w(AppViewModel.TAG, "fetchReleaseSha256: malformed body from $url")
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: Exception) {
+            Log.w(AppViewModel.TAG, "fetchReleaseSha256 failed from $url: ${e.message}")
+        }
+    }
+    return null
+}
+
+/**
+ * 从 Release 资产里挑出与设备 ABI 匹配的 Android APK。
+ *
+ * 命名规则：`GuangYu-Android-<版本>-<abi>.apk`（历史版本还有 `-arm64-v8a.apk` 等写法），
+ * 通用包为 `GuangYu-Android.apk` / `GuangYu-Android-universal.apk`（无 ABI 后缀）。
+ * 先选通用包，再按设备 ABI 优先顺序匹配；都不匹配返回 null，由调用方决定兜底。
+ */
+internal fun pickAndroidApk(
+    apks: List<Pair<String, String>>,
+    deviceAbis: List<String>
+): Pair<String, String>? {
+    if (apks.isEmpty()) return null
+    apks.firstOrNull { (name, _) -> abiOfAsset(name) == null }?.let { return it }
+    for (abi in deviceAbis) {
+        apks.firstOrNull { (name, _) -> abiOfAsset(name) == abi }?.let { return it }
+    }
+    return null
+}
+
+/** 从 APK 文件名解析它服务的 ABI；无 ABI 后缀（通用包）返回 null */
+internal fun abiOfAsset(assetName: String): String? {
+    val name = assetName.lowercase()
+    return when {
+        // 顺序敏感：x86_64 必须早于 x86，arm64 必须早于 arm32
+        name.contains("-x86_64") || name.contains("-x64") -> "x86_64"
+        name.contains("-x86") -> "x86"
+        name.contains("-arm64") || name.contains("-aarch64") -> "arm64-v8a"
+        name.contains("-armeabi-v7a") || name.contains("-arm32") || name.contains("-armv7") ->
+            "armeabi-v7a"
+        else -> null
+    }
+}
+
+/**
+ * 没有可用摘要时的兜底校验：APK 的签名证书必须与当前安装包一致。
+ * 签名不一致的包系统也装不上（不同签名的覆盖安装会被拒绝），这里提前拦下并给出原因。
+ */
+@Suppress("DEPRECATION")
+internal fun apkSignerMatchesInstalled(app: Application, apkFile: File): Boolean {
+    return try {
+        val pm = app.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: run {
+            Log.w(AppViewModel.TAG, "apkSignerMatchesInstalled: cannot parse apk")
+            return false
+        }
+        val archiveSigners = signerSha256Set(archive)
+        val installedSigners = signerSha256Set(pm.getPackageInfo(app.packageName, flags))
+        Log.i(
+            AppViewModel.TAG,
+            "apkSignerMatchesInstalled: archive=${archiveSigners.size} installed=${installedSigners.size} " +
+                "matched=${archiveSigners.any { it in installedSigners }}"
+        )
+        archiveSigners.isNotEmpty() && installedSigners.isNotEmpty() &&
+            archiveSigners.any { it in installedSigners }
+    } catch (e: Exception) {
+        Log.w(AppViewModel.TAG, "apkSignerMatchesInstalled failed: ${e.message}")
+        false
+    }
+}
+
+@Suppress("DEPRECATION")
+internal fun signerSha256Set(info: PackageInfo): Set<String> {
+    val digests = mutableSetOf<String>()
+    fun add(sig: android.content.pm.Signature?) {
+        if (sig == null) return
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        digests.add(md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) })
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        info.signingInfo?.let { signing ->
+            signing.apkContentsSigners?.forEach { add(it) }
+            signing.signingCertificateHistory?.forEach { add(it) }
+        }
+    } else {
+        info.signatures?.forEach { add(it) }
+    }
+    return digests
 }
 
 /** 计算文件 SHA-256（小写十六进制） */

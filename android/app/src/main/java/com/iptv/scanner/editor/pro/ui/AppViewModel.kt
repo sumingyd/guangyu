@@ -136,7 +136,10 @@ internal const val PLAYER_PANEL_TAB_CHANNEL = 1
 sealed class UpdateState {
     object Idle : UpdateState()
     object Checking : UpdateState()
-    /** digest 来自 GitHub API 资产字段，下载完成后必须校验一致才允许安装 */
+    /**
+     * digest 来自 GitHub API 资产字段或同 Release 的 `.apk.sha256` 资产；
+     * 两者都取不到时为 null，安装前改为校验 APK 签名与已安装版本一致。
+     */
     data class UpdateAvailable(
         val latestVersion: String,
         val downloadUrl: String,
@@ -1396,7 +1399,10 @@ internal var _channelInputJob: kotlinx.coroutines.Job? = null
     @Volatile
     internal var apkDownloadId: Long = -1L
 
-    /** 本次下载对应的可信 SHA-256（来自 GitHub API digest，安装前必须校验） */
+    /**
+     * 本次下载对应的 SHA-256（来自 GitHub API digest 或 Release 的 `.apk.sha256`）。
+     * 为 null 表示没取到摘要，安装前退化为校验 APK 签名与已安装版本一致。
+     */
     @Volatile
     internal var apkExpectedDigest: String? = null
 
