@@ -193,9 +193,10 @@ internal fun MiniPlayerBar(
     val currentProgram = remember(currentIdx, epgCacheVersion) {
         if (currentIdx >= 0) viewModel.getCachedCurrentProgram(currentIdx) else null
     }
-    val currentChannelUrl = viewModel.channels.value.getOrNull(currentIdx)?.url.orEmpty()
-    val displayInfo by viewModel.channelDisplayInfo.collectAsState()
-    val progTitle = if (displayInfo.isLocal || isLocalMediaUrl(currentChannelUrl)) {
+    // 第二行按「正在播放的地址形态」判定，不按条目来源：本地导入列表里的 http 频道
+    // 仍要显示当前节目名，只有 content:// / file:// / 绝对路径才走本地语义
+    val playbackUrl = viewModel.getCurrentPlaybackUrl()
+    val progTitle = if (isLocalMediaUrl(playbackUrl)) {
         groupName.ifEmpty { "本地文件" }
     } else {
         currentProgram?.title?.ifEmpty { null } ?: "精彩节目"
