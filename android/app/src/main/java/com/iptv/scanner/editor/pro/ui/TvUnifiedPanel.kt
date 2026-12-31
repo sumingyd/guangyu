@@ -102,6 +102,7 @@ import com.iptv.scanner.editor.pro.ui.theme.GlassPanel
 import com.iptv.scanner.editor.pro.ui.theme.DarkOverlayTheme
 import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
 import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
+import com.iptv.scanner.editor.pro.ui.tv.epgHasProgramBeforeToday
 import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
 import com.iptv.scanner.editor.pro.ui.tv.resolveChannelLandingIndex
 import com.iptv.scanner.editor.pro.ui.tv.resolveEpgLandingIndex
@@ -227,6 +228,13 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
     val epgChannelIdx = if (focusedChannelIdx >= 0) focusedChannelIdx else 0
     val focusedChannel = remember(epgChannelIdx, channels) {
         channels.getOrNull(epgChannelIdx)
+    }
+
+    // 节目单列的节目数据：读**未裁剪**的完整节目单。
+    // focusedEpg 是 trimEpgNearNow 之后的投影（只保留约 2 小时前到 12 小时后的窗口），
+    // 昨天/前天的节目会被裁掉，回看列表根本滚不到；缓存命中时以完整数据为准。
+    val columnEpg = remember(epgChannelIdx, focusedEpg, epgCacheVersion) {
+        viewModel.getFullEpgForChannel(epgChannelIdx).ifEmpty { focusedEpg }
     }
 
     // 焦点管理：初始焦点在第三列（频道列表）
@@ -456,7 +464,7 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                                 if (focusedChannel != null) {
                                     EpgListColumn(
                                         channel = focusedChannel,
-                                        epg = focusedEpg,
+                                        epg = columnEpg,
                                         loading = focusedEpgLoading,
                                         epgDataLoading = epgDataLoading,
                                         selectedProgram = selectedProgram,
@@ -1645,6 +1653,10 @@ private fun EpgListColumn(
         resolveEpgLandingIndex(epg, System.currentTimeMillis())
     }
     val landingFocus = remember { FocusRequester() }
+    // 源里有没有今天之前的节目：没有时在列表上方说明一句，避免被当成数据缺失
+    val hasEarlierPrograms = remember(epg) {
+        epgHasProgramBeforeToday(epg, System.currentTimeMillis())
+    }
 
     // 自动滚动到落点节目（居中显示）
     LaunchedEffect(epg, landingIndex) {
@@ -1705,6 +1717,17 @@ private fun EpgListColumn(
                     }
                 }
                 else -> {
+                    // 源里本来就没有今天之前的节目时，直接说明原因：
+                    // 否则列表看起来只有当天一条，用户会以为回看坏了/数据缺了
+                    if (!hasEarlierPrograms) {
+                        Text(
+                            text = "该 EPG 源只有今天及以后的节目，无法回看更早的日期",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),

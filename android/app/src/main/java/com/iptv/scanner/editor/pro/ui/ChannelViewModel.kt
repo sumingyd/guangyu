@@ -1145,6 +1145,16 @@ internal fun AppViewModel.getFullEpgForCurrent(): List<IptvEpgProgram> {
     return epgCache[idx] ?: _currentEpg.value
 }
 
+/**
+ * 取某频道**未裁剪**的完整节目单（含今天之前的节目）。
+ *
+ * 播放区用的 [_currentEpg] / [_focusedEpg] 都经过 [trimEpgNearNow]：超过 30 条时
+ * 只保留"结束于 2 小时内"之后的节目，昨天、前天的条目会被裁掉。回看列表要能
+ * 翻到更早的日期，所以节目单列必须读这份完整数据，不能读裁剪后的投影。
+ */
+internal fun AppViewModel.getFullEpgForChannel(idx: Int): List<IptvEpgProgram> =
+    epgCache[idx] ?: emptyList()
+
 internal fun AppViewModel.fetchEpgForChannel(idx: Int) {
     val channel = _channels.value.getOrNull(idx) ?: run {
         _focusedEpg.value = emptyList()
