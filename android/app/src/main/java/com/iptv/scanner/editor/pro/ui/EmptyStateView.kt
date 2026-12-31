@@ -171,6 +171,9 @@ internal data class EmptyStateAction(
 /**
  * 空态入口宫格：固定两列，每行等宽；整组是一个焦点组，
  * 遥控器左右在行内移动、上下在行间移动，OK 触发对应入口。
+ *
+ * [compact] 是电视首启引导用的紧凑档：卡片内边距、图标、字号都收一档，
+ * 同样的入口数量下整张卡矮一截，屏幕上能留出明显空白；手机侧不传，保持原尺寸。
  */
 @Composable
 internal fun EmptyStateActionGrid(
@@ -178,9 +181,14 @@ internal fun EmptyStateActionGrid(
     modifier: Modifier = Modifier,
     columns: Int = 2,
     big: Boolean = false,
+    compact: Boolean = false,
     firstActionFocusRequester: FocusRequester? = null,
 ) {
-    val gap = if (big) 14.dp else 8.dp
+    val gap = when {
+        compact -> 10.dp
+        big -> 14.dp
+        else -> 8.dp
+    }
     // 主入口（添加/导入/打开）与次级入口（同步/WEB 管理）分组渲染：
     // 次级入口单独成行，不会和内容导入混在同一行里抢注意力
     val primary = actions.filter { !it.secondary }
@@ -189,10 +197,10 @@ internal fun EmptyStateActionGrid(
         modifier = modifier.fillMaxWidth().focusGroup(),
         verticalArrangement = Arrangement.spacedBy(gap)
     ) {
-        EmptyStateActionRows(primary, columns, gap, big, firstActionFocusRequester)
+        EmptyStateActionRows(primary, columns, gap, big, compact, firstActionFocusRequester)
         if (secondary.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(if (big) 4.dp else 2.dp))
-            EmptyStateActionRows(secondary, columns, gap, big, null)
+            Spacer(modifier = Modifier.height(if (compact) 2.dp else if (big) 4.dp else 2.dp))
+            EmptyStateActionRows(secondary, columns, gap, big, compact, null)
         }
     }
 }
@@ -203,6 +211,7 @@ private fun EmptyStateActionRows(
     columns: Int,
     gap: androidx.compose.ui.unit.Dp,
     big: Boolean,
+    compact: Boolean,
     firstActionFocusRequester: FocusRequester?,
 ) {
     actions.chunked(columns).forEachIndexed { rowIdx, row ->
@@ -214,6 +223,7 @@ private fun EmptyStateActionRows(
                 EmptyStateActionCard(
                     action = action,
                     big = big,
+                    compact = compact,
                     modifier = Modifier
                         .weight(1f)
                         .then(
@@ -233,9 +243,34 @@ private fun EmptyStateActionRows(
 private fun EmptyStateActionCard(
     action: EmptyStateAction,
     big: Boolean,
+    compact: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val corner = if (big) 14 else 10
+    val corner = when {
+        compact -> 12
+        big -> 14
+        else -> 10
+    }
+    val padH = when {
+        compact -> 14.dp
+        big -> 18.dp
+        else -> 12.dp
+    }
+    val padV = when {
+        compact -> 9.dp
+        big -> 16.dp
+        else -> 11.dp
+    }
+    val iconSize = when {
+        compact -> 22.dp
+        big -> 26.dp
+        else -> 20.dp
+    }
+    val iconGap = when {
+        compact -> 10.dp
+        big -> 12.dp
+        else -> 8.dp
+    }
     // 次级入口用"描边 + 透明底"，主入口用实底：七张卡里一眼能分出主力操作与补充入口
     val cardColor =
         if (action.secondary) Color.Transparent
@@ -252,35 +287,40 @@ private fun EmptyStateActionCard(
             .clickable(onClick = action.onClick)
     ) {
         Row(
-            modifier = Modifier.padding(
-                horizontal = if (big) 18.dp else 12.dp,
-                vertical = if (big) 16.dp else 11.dp
-            ),
+            modifier = Modifier.padding(horizontal = padH, vertical = padV),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = action.icon,
                 contentDescription = null,
                 tint = if (action.secondary) MaterialTheme.colorScheme.onSurfaceVariant else tvPalette.accentGraphic,
-                modifier = Modifier.size(if (big) 26.dp else 20.dp)
+                modifier = Modifier.size(iconSize)
             )
-            Spacer(modifier = Modifier.width(if (big) 12.dp else 8.dp))
+            Spacer(modifier = Modifier.width(iconGap))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = action.title,
                     color = if (action.secondary) MaterialTheme.colorScheme.onSurfaceVariant
                     else MaterialTheme.colorScheme.onSurface,
-                    fontSize = if (big) 17.sp else 13.sp,
+                    fontSize = when {
+                        compact -> 16.sp
+                        big -> 17.sp
+                        else -> 13.sp
+                    },
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (action.subtitle.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(if (compact) 1.dp else 2.dp))
                     Text(
                         text = action.subtitle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = if (big) 13.sp else 11.sp,
+                        fontSize = when {
+                            compact -> 12.sp
+                            big -> 13.sp
+                            else -> 11.sp
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

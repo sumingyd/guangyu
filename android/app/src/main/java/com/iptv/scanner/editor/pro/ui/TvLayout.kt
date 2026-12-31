@@ -11,9 +11,12 @@ import androidx.compose.runtime.DisposableEffect
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.BorderStroke
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -42,6 +46,8 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -102,6 +108,7 @@ import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.tv.SafeInitialFocus
 import com.iptv.scanner.editor.pro.ui.tv.TvZeroChannel
 import com.iptv.scanner.editor.pro.ui.tv.TvZeroChannelInput
+import com.iptv.scanner.editor.pro.ui.tv.openTvSettings
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
@@ -396,41 +403,107 @@ private fun TvEmptyGuide(viewModel: AppViewModel, modifier: Modifier = Modifier)
         kotlinx.coroutines.delay(60)
         runCatching { firstFocus.requestFocus() }
     }
-    Box(modifier = modifier, contentAlignment = Alignment.Center) {
-        // 电视上液态玻璃会被系统设置关掉，AptvGlassChip 此时不画底：这里叠一层常驻的
-        // 半透明面板，保证任何画质设置下都不是"黑底一行字"，而是一块有边界的引导卡
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+        // 居中的正常尺寸卡片：宽度按屏幕比例收窄（带上下限），高度也给上限。
+        // 十尺视距下字号要读得清，但不能像之前那样几乎占满整屏 —— 四边留出明显空白，
+        // 矮屏（手机横屏）放不下时卡内自己滚动，不会把最后几行入口裁掉。
+        val cardWidth = (maxWidth * 0.5f).coerceIn(360.dp, 620.dp)
+        val cardMaxHeight = maxHeight * 0.86f
+        // 卡片够宽时排三列：八个入口从五行压到三行，整张卡矮一截，
+        // 上下能留出明显空白；窄屏（手机横屏）仍按两列，字号不变不挤字
+        val columns = if (cardWidth >= 560.dp) 3 else 2
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f),
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(20.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
-            modifier = Modifier
-                .fillMaxWidth(0.72f)
-                .padding(vertical = 12.dp)
+            modifier = Modifier.width(cardWidth)
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 32.dp, vertical = 26.dp),
+                modifier = Modifier
+                    .heightIn(max = cardMaxHeight)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
                     text = "还没有频道",
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 30.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "添加订阅源，或直接从本机导入播放列表、音乐与视频",
+                    text = "添加订阅源，或直接导入本机的播放列表、音乐与视频",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 16.sp,
+                    fontSize = 13.sp,
                     textAlign = TextAlign.Center
                 )
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(14.dp))
+                // 八个入口原样保留（5 个内容导入 + 同步 / WEB 管理 / 设置），
+                // 只把卡片尺寸收一档：字号仍是电视可读的 16sp，焦点框仍是 2dp 主题色描边
                 EmptyStateActionGrid(
                     actions = actions,
-                    columns = 2,
-                    big = true,
+                    columns = columns,
+                    compact = true,
                     firstActionFocusRequester = firstFocus
                 )
+                Spacer(modifier = Modifier.height(12.dp))
+                TvQuickSettingsRow(onOpen = { sectionId -> viewModel.openTvSettings(sectionId) })
+            }
+        }
+    }
+}
+
+/**
+ * 引导卡底部的「设置直达」：播放 / 网络 / 外观一步进到对应分组。
+ *
+ * 引导卡上仍保留「设置」那一张卡（零频道时电视没有别的设置入口），
+ * 这里再补三个常见分组的直达入口，省掉「先进设置、再上下找分组」这一步。
+ */
+@Composable
+private fun TvQuickSettingsRow(onOpen: (String) -> Unit) {
+    val entries = listOf(
+        Triple("播放", "playback", Icons.Default.PlayArrow),
+        Triple("网络", "network", Icons.Default.Public),
+        Triple("外观", "appearance", Icons.Default.AutoAwesome)
+    )
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "设置直达",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp,
+            maxLines = 1
+        )
+        entries.forEach { (label, sectionId, icon) ->
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+                modifier = Modifier
+                    .tvFocusBorder(cornerRadius = 10)
+                    .clickable { onOpen(sectionId) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = tvPalette.accentGraphic,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = label,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 14.sp,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
