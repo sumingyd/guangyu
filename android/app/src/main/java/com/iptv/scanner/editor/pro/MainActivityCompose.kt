@@ -860,12 +860,13 @@ class MainActivityCompose : ComponentActivity() {
         }
         // 同窗口浮层（对话框 / 底部弹层）打开时，按键路由必须与它们还是独立窗口时一致：
         // - BACK 交回 Compose 返回链，由浮层逐层关闭（否则 TV 档会直接落到退出确认）；
+        //   退出确认自己那套「再按一次即退出」仍走 onKeyDown 的原链（策略同样判 ExitAppNow）；
         // - 方向键 / 确认键交给 Compose 焦点系统（否则 TV 档会被当成换台 / 快进快退）；
         // - MENU 不再去开底层主菜单（原来按键落在弹窗窗口上，本来也开不了）。
         // 其余按键（媒体键、数字键、音量键）保持原逻辑。
         if (OverlayLayerDepth.isOpen) {
             when (event.keyCode) {
-                KeyEvent.KEYCODE_BACK -> {
+                KeyEvent.KEYCODE_BACK -> if (!viewModel.exitConfirmOpen.value) {
                     if (event.action == KeyEvent.ACTION_DOWN) {
                         tryPushBackToComposePages()
                     }
