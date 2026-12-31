@@ -260,12 +260,17 @@ private val TAB_FRAME_INSET = 3.dp
 private val TAB_BAR_HEIGHT = 52.dp
 
 /**
- * 竖屏底栏与屏幕底边之间至少留出的高度（手势条区域）。
- * 手势导航下部分 ROM 会把 navigationBars / systemGestures 上报成 0，
- * 这时靠这个下限把底栏抬到手势条上方，保证下方圆角完整、图标文字不落进手势区。
- * 取 34dp：与常见的系统手势区高度一致；三键导航平台上报的导航栏更高，不会用到它。
+ * 有系统手势条 / 导航栏时，底栏贴着它上沿留出的那一小段间距。
+ * 取 6dp：既靠下，圆角与图标也不会粘在手势条上，点按一定落在手势区之外。
  */
-private val TAB_BAR_BOTTOM_MIN_INSET = 34.dp
+private val TAB_BAR_GESTURE_GAP = 6.dp
+
+/**
+ * 系统没上报任何底部 inset 时（沉浸式把手势条也一并隐藏的机型）的底边距。
+ * 取 12dp：只留一小段视觉呼吸；原来的 34dp 下限叠在真实手势区之上，
+ * 会把底栏抬到半空一截，正是「底栏离屏幕底边太远」的来源。
+ */
+private val TAB_BAR_BOTTOM_GAP = 12.dp
 
 @Composable
 internal fun PortraitBottomTabBar(
@@ -404,7 +409,7 @@ internal fun PortraitBottomTabBar(
     // navigationBars / systemGestures 一并上报 0，底栏就整条压进底部手势区，
     // 下方圆角被切、图标文字贴到屏幕最底边。
     // systemGestures / mandatorySystemGestures 是 API 30 起才有的窗口 inset 类型
-    //（工程 minSdk 26），低版本只取 navigationBars，缺的手势区高度由下面的下限兜底。
+    //（工程 minSdk 26），低版本只取 navigationBars，缺的手势区高度由下面的小间距兜底。
     val density = LocalDensity.current
     val bottomInsets = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
         WindowInsets.systemGestures
@@ -413,10 +418,14 @@ internal fun PortraitBottomTabBar(
     } else {
         WindowInsets.navigationBars
     }
-    // 平台 inset 与 [TAB_BAR_BOTTOM_MIN_INSET] 取大：三键导航下平台上报的导航栏高度
-    // 本就大于这个下限，行为不变；上报 0 时由下限把底栏抬到手势区上方。
-    val bottomInset = with(density) {
-        bottomInsets.getBottom(density).toDp().coerceAtLeast(TAB_BAR_BOTTOM_MIN_INSET)
+    // 有系统手势条 / 导航栏：直接让开系统上报的那段高度，再往上留一小段间距。
+    // 不再和固定下限取大——34dp 下限叠在真实手势区之上，会让底栏悬在半空。
+    // 上报 0（手势条也隐藏）：只留 [TAB_BAR_BOTTOM_GAP] 的视觉边距，不再用大值兜底。
+    val systemBottomInset = with(density) { bottomInsets.getBottom(density).toDp() }
+    val bottomInset = if (systemBottomInset > 0.dp) {
+        systemBottomInset + TAB_BAR_GESTURE_GAP
+    } else {
+        TAB_BAR_BOTTOM_GAP
     }
 
     val barModifier = if (centered) {
@@ -434,9 +443,10 @@ internal fun PortraitBottomTabBar(
             .pointerInput(Unit) { detectTapGestures { } }
             .padding(horizontal = 12.dp, vertical = 4.dp)
             // 不能再用 navigationBarsPadding()：沉浸式下手势导航上报 0，
-            // 底栏会压进手势区，圆角被切、图标文字贴在屏幕最底下
+            // 底栏会压进手势区，圆角被切、图标文字贴在屏幕最底下。
+            // 底部间距只由 bottomInset 一处决定（手势区 + 小间隙，或小视觉间距），
+            // 不再额外叠一层固定内边距，否则又会把底栏往上顶出一段空白。
             .padding(bottom = bottomInset)
-            .padding(bottom = 8.dp)
             .height(TAB_BAR_HEIGHT)
     }
     val barContent: @Composable () -> Unit = {
