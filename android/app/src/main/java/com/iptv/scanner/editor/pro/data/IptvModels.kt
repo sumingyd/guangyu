@@ -98,6 +98,11 @@ data class IptvChannel(
     @SerialName("id") val id: Int = 0,
     @SerialName("name") val name: String = "",
     @SerialName("url") val url: String = "",
+    /**
+     * 同一标题下的全部线路（url 恒为 urls[0]）。
+     * 旧缓存/旧配置没有该字段时为空列表，按单线路处理。
+     */
+    @SerialName("urls") val urls: List<String> = emptyList(),
     @SerialName("group") val group: String = "",
     @SerialName("logo") val logo: String = "",
     @SerialName("tvg_id") val tvgId: String = "",

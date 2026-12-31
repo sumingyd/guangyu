@@ -419,6 +419,8 @@ def _make_empty_channel(group: str = '未分类', groups: Optional[List[str]] = 
     return {
         'name': '未命名',
         'url': '',
+        # 同一个 #EXTINF 下的全部线路（url 恒为 urls[0]，方便既有调用方只读 url）
+        'urls': [],
         'logo': '',
         'group': group,
         '_groups': groups or [group],
@@ -528,8 +530,30 @@ def _inherit_header_attrs(channel: Dict[str, Any], header_attrs: Dict[str, str])
                 channel['_all_tags'][k] = v
 
 
+def _append_channel_url(channel: Dict[str, Any], url: str) -> bool:
+    """把一条线路追加到频道。
+
+    第一条线路落到 ``url``（首选线路）并同时进入 ``urls``；后续线路只追加进
+    ``urls``，按归一化地址去重。返回是否真的新增了一条线路。
+    """
+    key = normalize_url(url)
+    lines = channel.setdefault('urls', [])
+    if not channel.get('url'):
+        channel['url'] = url
+        channel['urls'] = [url]
+        return True
+    if any(normalize_url(u) == key for u in lines):
+        return False
+    lines.append(url)
+    return True
+
+
 def parse_m3u_content(content: str, stats: Optional[Dict[str, Any]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
     """解析 M3U 内容，返回 (频道列表, 头部属性)。
+
+    一个 ``#EXTINF`` 下面连续写多行地址时，这些地址是同一条频道的多条线路：
+    第一条落进 ``url``（首选线路），全部按出现顺序进 ``urls``，条目本身只有一条，
+    分组/台标/tvg 等元数据沿用这个 ``#EXTINF``。
 
     stats 非空时按引用回填解析统计（extinf 行数、解析条数、被丢弃的无效地址数
     及主要原因），供调用方写「为什么没解析出频道」的日志与失败提示，
@@ -538,10 +562,16 @@ def parse_m3u_content(content: str, stats: Optional[Dict[str, Any]] = None) -> T
     channels: List[Dict[str, Any]] = []
     if not content:
         if stats is not None:
-            stats.update({'extinf': 0, 'parsed': 0, 'skipped_invalid_url': 0, 'skip_reason': ''})
+            stats.update({'extinf': 0, 'parsed': 0, 'skipped_invalid_url': 0,
+                          'multi_url_lines': 0, 'skip_reason': ''})
         return channels, {}
     lines = content.splitlines()
     current_channel: Optional[Dict[str, Any]] = None
+    # 刚绑定完第一条地址、还在接收同一条目后续地址行的频道。
+    # 一个 #EXTINF 下面连续写多行地址时，这些行都属于同一个频道（多条线路），
+    # 不再各自生成「用地址推导名字」的独立条目。
+    open_channel: Optional[Dict[str, Any]] = None
+    multi_url_lines = 0
     current_group: Union[str, List[str]] = '未分类'
     genre_group_active = False
     header_attrs = {}
@@ -559,12 +589,14 @@ def parse_m3u_content(content: str, stats: Optional[Dict[str, Any]] = None) -> T
             continue
 
         if line.startswith('#EXTGRP:'):
+            open_channel = None
             current_group = line[8:].strip()
             if current_group.startswith('"') and current_group.endswith('"'):
                 current_group = current_group[1:-1]
             continue
 
         if line.startswith('#EXTINF:'):
+            open_channel = None
             extinf_lines += 1
             extinf_content = line[8:].strip()
             current_channel, current_group, genre_group_active = _parse_extinf_line(
@@ -582,6 +614,17 @@ def parse_m3u_content(content: str, stats: Optional[Dict[str, Any]] = None) -> T
         if line.startswith('#'):
             continue
 
+        # 同一条目的后续地址行：归到刚结束的那条频道上，成为它的另一条线路。
+        # 不是地址的行（例如 txt 的「名称,地址」或杂行）会让多地址块就此结束，
+        # 交给下面的既有分支按原规则处理。
+        if current_channel is None and open_channel is not None:
+            extra_url = line.strip()
+            if is_valid_channel_url(extra_url)[0]:
+                if _append_channel_url(open_channel, extra_url):
+                    multi_url_lines += 1
+                continue
+            open_channel = None
+
         txt_parsed = False
         if ',' in line and not current_channel:
             parts = line.split(',', 1)
@@ -595,6 +638,7 @@ def parse_m3u_content(content: str, stats: Optional[Dict[str, Any]] = None) -> T
                     ch = _make_empty_channel(group=primary_group, groups=groups_list)
                     ch['name'] = maybe_name if maybe_name else '未命名'
                     ch['url'] = maybe_url
+                    ch['urls'] = [maybe_url]
                     _extract_fcc_to_channel(maybe_url, ch)
                     _auto_detect_catchup_from_url(maybe_url, ch)
                     _inherit_header_attrs(ch, header_attrs)
@@ -608,6 +652,7 @@ def parse_m3u_content(content: str, stats: Optional[Dict[str, Any]] = None) -> T
                         ch = _make_empty_channel(group=primary_group, groups=groups_list)
                         ch['name'] = maybe_name if maybe_name else '未命名'
                         ch['url'] = line.strip()
+                        ch['urls'] = [line.strip()]
                         _auto_detect_catchup_from_url(line.strip(), ch)
                         _inherit_header_attrs(ch, header_attrs)
                         channels.append(ch)
@@ -618,10 +663,11 @@ def parse_m3u_content(content: str, stats: Optional[Dict[str, Any]] = None) -> T
                 url = line.strip()
                 valid, reason = is_valid_channel_url(url)
                 if valid:
-                    current_channel['url'] = url
+                    _append_channel_url(current_channel, url)
                     _extract_fcc_to_channel(url, current_channel)
                     _auto_detect_catchup_from_url(url, current_channel)
                     channels.append(current_channel)
+                    open_channel = current_channel
                 else:
                     ch_name = current_channel.get('name', '?')
                     skipped_invalid_url += 1
@@ -645,9 +691,11 @@ def parse_m3u_content(content: str, stats: Optional[Dict[str, Any]] = None) -> T
                     ch = _make_empty_channel(group=primary_group, groups=groups_list)
                     ch['name'] = ch_name if ch_name else '未命名'
                     ch['url'] = url
+                    ch['urls'] = [url]
                     _auto_detect_catchup_from_url(url, ch)
                     _inherit_header_attrs(ch, header_attrs)
                     channels.append(ch)
+                    open_channel = ch
                 else:
                     skipped_invalid_url += 1
                     skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
@@ -659,6 +707,7 @@ def parse_m3u_content(content: str, stats: Optional[Dict[str, Any]] = None) -> T
     if stats is not None:
         stats['extinf'] = extinf_lines
         stats['parsed'] = len(channels)
+        stats['multi_url_lines'] = multi_url_lines
         stats['skipped_invalid_url'] = skipped_invalid_url
         stats['skip_reason'] = (
             max(skip_reasons, key=skip_reasons.get) if skip_reasons else ''
