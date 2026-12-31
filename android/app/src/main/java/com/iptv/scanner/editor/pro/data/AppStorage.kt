@@ -111,6 +111,16 @@ object AppStorage {
         return privateRoot(context)
     }
 
+    /**
+     * 轻量根目录判定：只看权限状态，不做写探针。
+     *
+     * 供「每次写日志前校验目标是否还指向同一个根」使用：写探针要先 stat + 建文件 + 删除，
+     * 每写一行都做一次会把日志变成 IO 抖动源。权限状态变化（用户刚授权/被回收）在这里
+     * 一定能看出来，真正的可写探测留给 [activeRoot] 重新解析时做一次。
+     */
+    fun rootHint(context: Context): File =
+        if (hasStoragePermission(context)) publicRoot() else privateRoot(context)
+
     /** 当前是否使用共享目录（文件管理器可见） */
     fun isUsingShared(context: Context): Boolean =
         activeRoot(context).absolutePath == publicRoot().absolutePath

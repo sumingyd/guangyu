@@ -64,6 +64,10 @@ object TraceLog {
     @Volatile
     private var logFile: File? = null
 
+    /** 上次解析时光看权限状态得到的根目录：用于判断「根目录是否换了」 */
+    @Volatile
+    private var resolvedRootHint: String = ""
+
     @Volatile
     private var appendErrorLogged = false
 
@@ -208,12 +212,38 @@ object TraceLog {
 
     private fun formatLine(body: String): String = "$body\n"
 
-    /** 首次写入时解析 app.log 路径（只在写线程或崩溃收尾线程调用） */
+    /**
+     * 解析 app.log 路径（只在写线程或崩溃收尾线程调用）。
+     *
+     * 每次写入前先做一次轻量校验：只看权限状态推出的根目录是否还是上次那个、
+     * 上次那个文件的父目录是否还在。两者都成立就直接复用缓存，不做 stat 风暴；
+     * 任一不成立才重新解析（重新解析才做写探针）。
+     *
+     * 目标变了必须留下切换行：授权后从私有目录切到共享目录时，旧 app.log 会留在原地，
+     * 两份日志互不相认，现场无法判断「这是第几段」。
+     */
     private fun resolveFile(): File? {
-        logFile?.let { return it }
         val context = appContext ?: return null
+        val cached = logFile
+        val hint = try {
+            AppStorage.rootHint(context).absolutePath
+        } catch (t: Throwable) {
+            Log.w(TAG, "rootHint failed: ${t.message}")
+            ""
+        }
+        // 轻量校验：根目录提示没变 + 父目录还在，就认为缓存仍然有效
+        if (cached != null && hint == resolvedRootHint && hint.isNotEmpty() &&
+            cached.parentFile?.exists() == true
+        ) {
+            return cached
+        }
         synchronized(writeLock) {
-            logFile?.let { return it }
+            val current = logFile
+            if (current != null && hint == resolvedRootHint && hint.isNotEmpty() &&
+                current.parentFile?.exists() == true
+            ) {
+                return current
+            }
             val file = try {
                 AppStorage.logFile(context)
             } catch (t: Throwable) {
@@ -221,9 +251,25 @@ object TraceLog {
                 null
             }
             logFile = file
-            // 路径确定后补一行自检：现场日志能确认 Kotlin 事件写到哪个文件
-            if (file != null) {
-                append(file, "${timestamp()} - $LOGGER_NAME - INFO - [trace] TraceLog 就绪 file=${file.absolutePath}\n")
+            // 解析失败时不记 hint，下一次写入重试
+            resolvedRootHint = if (file != null) hint else ""
+            when {
+                file == null -> return null
+                current == null -> {
+                    // 路径确定后补一行自检：现场日志能确认 Kotlin 事件写到哪个文件
+                    appendUnlocked(file, "${timestamp()} - $LOGGER_NAME - INFO - [trace] TraceLog 就绪 file=${file.absolutePath}\n")
+                }
+                current.absolutePath != file.absolutePath -> {
+                    // 旧段收尾一行、新段开头一行：两份文件都能自证是第几段
+                    appendUnlocked(
+                        current,
+                        "${timestamp()} - $LOGGER_NAME - INFO - [trace] 日志目标已切换 -> file=${file.absolutePath}（本文件不再写入）\n"
+                    )
+                    appendUnlocked(
+                        file,
+                        "${timestamp()} - $LOGGER_NAME - INFO - [trace] 日志目标已切换 file=${file.absolutePath} old=${current.absolutePath}\n"
+                    )
+                }
             }
             return file
         }
