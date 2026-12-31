@@ -1435,7 +1435,7 @@ private fun SourceMoreButton(
 
 /** 源编辑弹窗：订阅源/EPG 源改 URL 与名称，本地列表只改名称 */
 @Composable
-private fun SourceEditDialog(
+internal fun SourceEditDialog(
     title: String,
     initialUrl: String,
     initialName: String,

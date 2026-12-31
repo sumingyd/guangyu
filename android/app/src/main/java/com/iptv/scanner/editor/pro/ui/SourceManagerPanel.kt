@@ -103,7 +103,13 @@ private fun SourceManagerPanelBody(viewModel: AppViewModel, focusUrlInput: Boole
     if (LocalAptvStyle.current) {
         // APTV 分支自己搭页面容器，初始焦点由它自己请求；focusUrlInput 必须带下去，
         // 否则「添加订阅源」这类直达入口在 APTV 形态下拿不到 URL 输入框焦点
-        SourceManagerPanelAptv(viewModel, focusUrlInput)
+        // 横屏（电视整页 / 平板分屏）改走左右分栏：纵向单列要一路按「下」才能摸到页底动作，
+        // 竖屏保持原来的单列布局不变
+        if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            SourceManagerSplitPage(viewModel, focusUrlInput)
+        } else {
+            SourceManagerPanelAptv(viewModel, focusUrlInput)
+        }
         return
     }
     val sourceTab by viewModel.sourceTab.collectAsState()
@@ -671,7 +677,7 @@ private fun AdminAutoStopToggle(viewModel: AppViewModel) {
  * 局域网管理信息栏（含二维码展开和自动停止倒计时）
  */
 @Composable
-private fun LanAdminInfoBar(
+internal fun LanAdminInfoBar(
     url: String,
     token: String,
     showQrCode: Boolean,
@@ -811,7 +817,7 @@ private fun LanAdminInfoBar(
  * 令牌统一为 6 位数字，留空则启动时自动生成随机令牌
  */
 @Composable
-private fun LanAdminTokenInput(viewModel: AppViewModel) {
+internal fun LanAdminTokenInput(viewModel: AppViewModel) {
     val adminToken by viewModel.adminServerToken.collectAsState()
     var tokenInput by remember { mutableStateOf("") }
     var showInput by remember { mutableStateOf(false) }
@@ -958,9 +964,73 @@ private fun BackupRestoreBar(viewModel: AppViewModel) {
         }
     }
 }
+
+/**
+ * 横屏（电视整页 / 平板分屏）的订阅源管理整页容器。
+ *
+ * 只负责标题栏与页面外壳，内容交给 [SourceManageSplitLayout]：
+ * 左列三组源条目 + 右列当前条目的详情与操作，一屏内看完，不用一路按「下」。
+ * 标题栏仍保留原有的局域网管理与重载入口，行为与竖屏一致。
+ */
+@Composable
+private fun SourceManagerSplitPage(viewModel: AppViewModel, focusUrlInput: Boolean) {
+    val sourceLoading by viewModel.sourceLoading.collectAsState()
+    val adminRunning by viewModel.adminServerRunning.collectAsState()
+    // 与搜索 / EPG 时间线同一处理：外层已给玻璃底，这里不再铺实底
+    Surface(color = Color.Transparent, modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                // 方向键导航限制在本页内，不外溢到下层播放页 / 底栏节点
+                .focusGroup()
+                .systemBarsPadding()
+        ) {
+            AptvPanelHeader(
+                title = "订阅源管理",
+                subtitle = "本地列表 / 订阅源 / EPG 源",
+                onClose = { viewModel.toggleSourceManager() },
+                actions = {
+                    Icon(
+                        Icons.Default.Phonelink,
+                        contentDescription = "局域网管理",
+                        tint = if (adminRunning) AptvAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp).tvFocusBorder(cornerRadius = 10)
+                            .clickable { viewModel.toggleAdminServer() }
+                    )
+                    Spacer(modifier = Modifier.width(16.dp))
+                    if (sourceLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = AptvAccent,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "重载",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp).tvFocusBorder(cornerRadius = 10).clickable {
+                                if (viewModel.sourceTab.value == SourceTab.PLAYLIST) viewModel.reloadSources()
+                                else viewModel.reloadEpgSources()
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(16.dp))
+                }
+            )
+            SourceManageSplitLayout(
+                viewModel = viewModel,
+                modifier = Modifier.weight(1f),
+                focusUrlInput = focusUrlInput,
+                autoFocus = true
+            )
+        }
+    }
+}
+
 /**
  * APTV（iOS 风格）订阅源管理面板：单列布局，圆角分组卡片 + iOS 选择行 + 开关行。
- * 仅在竖屏 APTV 模式下使用，横屏/TV 仍走 [SourceManagerPanel] 原有布局。
+ * 仅用于竖屏；横屏/TV 走 [SourceManageSplitLayout] 的左右分栏。
  */
 @Composable
 private fun SourceManagerPanelAptv(viewModel: AppViewModel, focusUrlInput: Boolean = false) {

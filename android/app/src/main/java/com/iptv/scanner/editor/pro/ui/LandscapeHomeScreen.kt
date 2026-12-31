@@ -26,7 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.PlayArrow
@@ -236,24 +235,18 @@ internal fun LandscapeHomeScreen(
                                             videoLauncher = videoLauncher
                                         )
                                     }
-                                    // 配置：本地 / 订阅源 / EPG 源（源管理独立成一级）
-                                    // 分屏把配置页压进左 1/3 窄列，页底的「添加订阅源 / 添加 EPG 源」
-                                    // 要一路滚到底才看得到：右栏顶部补一条常驻入口
-                                    PortraitTab.CONFIG -> LandscapeSplitScaffold(
-                                        right = {
-                                            Column(modifier = Modifier.fillMaxSize()) {
-                                                LandscapeConfigAddEntries(viewModel = viewModel)
-                                                Box(modifier = Modifier.weight(1f)) {
-                                                    SplitDetailHost(viewModel = viewModel)
-                                                }
-                                            }
-                                        }
-                                    ) {
-                                        PortraitConfigScreen(
-                                            viewModel = viewModel,
-                                            playlistLauncher = playlistLauncher
-                                        )
-                                    }
+                                    // 配置：本地 / 订阅源 / EPG 源三组源管理的左右分栏。
+                                    // 原来把整页纵向卡片原样压进左 1/3 窄列，条目一多就得一路按「下」滚到底
+                                    // 才能碰到添加与操作；现在左列只放条目、右列放当前条目的详情与操作，
+                                    // 添加表单也落在右列，一屏内解决
+                                    PortraitTab.CONFIG -> SourceManageSplitLayout(
+                                        viewModel = viewModel,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            // 底部让出悬浮 TAB 栏高度，最后一行不会被遮住
+                                            .padding(start = 8.dp, end = 8.dp, bottom = 68.dp),
+                                        registerHomeEntry = true
+                                    )
                                     PortraitTab.TOOLS -> LandscapeSplitScaffold(
                                         right = { SplitDetailHost(viewModel = viewModel) }
                                     ) {
@@ -918,75 +911,6 @@ private fun LandscapeSplitScaffold(
         ) {
             right()
         }
-    }
-}
-
-/**
- * 分屏右栏顶部的配置入口：添加订阅源 / 添加 EPG 源。
- *
- * 分屏骨架把配置页原样放进左 1/3 窄列，这两行在「本地 / 订阅源 / EPG 源」三组之后，
- * 窄列里要滚到页面最底才看得到，等于没有入口。这里在右栏顶部给两条常驻入口，
- * 点击走已有的添加流程（订阅源管理页对应页签的添加行；订阅源仍是同一张三段式全屏表单），
- * 不另起一套表单。
- */
-@Composable
-private fun LandscapeConfigAddEntries(viewModel: AppViewModel) {
-    AptvGroupCard(modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ConfigAddEntry(
-                label = "添加订阅源",
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    // 管理页的页签是持久状态，入口按自己的类型显式切一次
-                    viewModel.setSourceTab(SourceTab.PLAYLIST)
-                    viewModel.openSourceManagerForAdd()
-                }
-            )
-            ConfigAddEntry(
-                label = "添加 EPG 源",
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    viewModel.setSourceTab(SourceTab.EPG)
-                    viewModel.openSourceManagerForAdd()
-                }
-            )
-        }
-    }
-}
-
-/** 分屏配置入口的单条胶囊行：与分组卡片同一套焦点框、图标与主色文字 */
-@Composable
-private fun ConfigAddEntry(
-    label: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = modifier
-            .heightIn(min = 34.dp)
-            .tvFocusBorder(cornerRadius = 12)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            Icons.Default.Add,
-            contentDescription = null,
-            tint = tvPalette.accentGraphic,
-            modifier = Modifier.size(16.dp)
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text = label,
-            color = tvPalette.accentText,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
