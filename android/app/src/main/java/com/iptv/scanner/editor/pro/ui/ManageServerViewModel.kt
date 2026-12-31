@@ -22,6 +22,11 @@ import androidx.lifecycle.viewModelScope
 import com.iptv.scanner.editor.pro.data.AppStorage
 import com.iptv.scanner.editor.pro.data.IptvChannel
 import com.iptv.scanner.editor.pro.data.GithubProxy
+import com.iptv.scanner.editor.pro.data.GithubChannelResult
+import com.iptv.scanner.editor.pro.data.GithubChannelTarget
+import com.iptv.scanner.editor.pro.data.channelFailureHint
+import com.iptv.scanner.editor.pro.data.fetchThroughChannels
+import com.iptv.scanner.editor.pro.data.githubChannelPlan
 import com.iptv.scanner.editor.pro.data.GithubProxySettings
 import com.iptv.scanner.editor.pro.data.IptvEpgList
 import com.iptv.scanner.editor.pro.data.IptvEpgProgram
@@ -493,7 +498,8 @@ internal fun AppViewModel.checkForUpdates(auto: Boolean = false) {
                     latestVersion,
                     release.downloadUrl ?: "",
                     release.releaseUrl ?: "",
-                    release.digest
+                    release.digest,
+                    release.digestViaProxy
                 )
                 _updateDialogOpen.value = true
                 showOsd("发现新版本", "v$latestVersion（当前 v$currentVersion）")
@@ -519,7 +525,11 @@ internal fun AppViewModel.dismissUpdateDialog() {
     _updateDialogOpen.value = false
 }
 
-internal fun AppViewModel.downloadAndInstallApk(url: String, digest: String?) {
+internal fun AppViewModel.downloadAndInstallApk(
+    url: String,
+    digest: String?,
+    digestViaProxy: Boolean = false
+) {
     if (url.isBlank()) {
         _apkDownloadState.value = ApkDownloadState.Error("下载地址为空")
         return
@@ -537,22 +547,23 @@ internal fun AppViewModel.downloadAndInstallApk(url: String, digest: String?) {
         Log.w(AppViewModel.TAG, "downloadAndInstallApk: blocked non-GitHub URL: $url")
         return
     }
-    // 摘要只认直连 GitHub API / 同 Release 的 .sha256 资产；两者都取不到时不中止下载，
-    // 退化到安装前「签名与已安装版本一致」校验，避免用户彻底无法更新。
+    // 摘要可能来自加速通道或直连；取不到时不中止下载，退化到安装前「签名与已安装版本一致」校验。
+    // 走加速通道拿到的摘要再叠加一次签名比对，换通道不放宽校验。
     val expectedDigest = normalizeSha256Digest(digest)
+    apkRequireSignatureCheck = expectedDigest == null || digestViaProxy
     if (expectedDigest == null) {
         Log.w(
             AppViewModel.TAG,
             "downloadAndInstallApk: no sha256 digest, will verify APK signature instead before install"
         )
         TraceLog.warn("update", "更新包未取得 SHA-256 校验值，下载后改为校验签名是否与已安装版本一致")
+    } else if (digestViaProxy) {
+        Log.i(
+            AppViewModel.TAG,
+            "downloadAndInstallApk: digest came from proxy channel, will also verify APK signature"
+        )
+        TraceLog.warn("update", "校验值经加速通道取得，安装前额外比对 APK 签名")
     }
-    // 开关开启时下载请求同样走加速代理（下载地址本身必须是 GitHub，避免被任意地址绕过）
-    val requestUrl = GithubProxy.rewrite(
-        url,
-        _githubProxyEnabled.value,
-        _githubProxySelected.value
-    )
     if (_apkDownloadState.value is ApkDownloadState.Downloading) {
         Log.w(AppViewModel.TAG, "downloadAndInstallApk: already downloading, ignored")
         return
@@ -569,6 +580,35 @@ internal fun AppViewModel.downloadAndInstallApk(url: String, digest: String?) {
     // 清理旧的下载任务（如有）
     cancelApkDownload()
 
+    // 下载同样加速优先：先排好通道，失败再换下一条
+    apkDownloadPlan = githubChannelPlan(
+        url,
+        _githubProxyEnabled.value,
+        _githubProxySelected.value
+    )
+    startNextApkChannelAttempt()
+}
+
+/** 按排好的通道顺序发起一次下载；失败时由 [handleApkDownloadFailure] 换下一条通道 */
+internal fun AppViewModel.startNextApkChannelAttempt() {
+    val app = getApplication<Application>()
+    val downloadManager = app.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+    if (downloadManager == null) {
+        _apkDownloadState.value = ApkDownloadState.Error("下载服务不可用")
+        return
+    }
+    val plan = apkDownloadPlan
+    if (plan.isEmpty()) {
+        _apkDownloadState.value = ApkDownloadState.Error(
+            "更新下载失败：加速通道与直连都连不上 GitHub，可在设置里换一个加速地址后重试"
+        )
+        TraceLog.error("update", "APK 下载所有通道均失败")
+        return
+    }
+    val target = plan.first()
+    apkDownloadPlan = plan.drop(1)
+    apkDownloadTarget = target
+
     // 注册下载完成广播接收器
     registerApkDownloadReceiver(app)
 
@@ -580,11 +620,15 @@ internal fun AppViewModel.downloadAndInstallApk(url: String, digest: String?) {
     // 删除旧文件避免 DownloadManager 报错 FILE_ALREADY_EXISTS
     if (apkFile.exists()) apkFile.delete()
 
-    Log.i(AppViewModel.TAG, "downloadAndInstallApk: starting download, url=$requestUrl, target=${apkFile.absolutePath}")
+    Log.i(
+        AppViewModel.TAG,
+        "downloadAndInstallApk: starting download via ${target.channel.label} channel, " +
+            "url=${target.url}, target=${apkFile.absolutePath}"
+    )
 
     // 构建下载请求
     val request = try {
-        DownloadManager.Request(Uri.parse(requestUrl)).apply {
+        DownloadManager.Request(Uri.parse(target.url)).apply {
             setTitle("光屿 更新")
             setDescription("正在下载最新版 APK...")
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
@@ -637,13 +681,8 @@ internal fun AppViewModel.downloadAndInstallApk(url: String, digest: String?) {
                         }
                         DownloadManager.STATUS_FAILED -> {
                             val reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
-                            Log.e(AppViewModel.TAG, "downloadAndInstallApk: download failed, reason=$reason")
-                            // 更新下载失败是用户会主动反馈的问题：错误码要能落到 app.log
-                            TraceLog.error("update", "APK 下载失败 reason=$reason target=${apkFile.absolutePath}")
-                            _apkDownloadState.value = ApkDownloadState.Error("下载失败（错误码 $reason）")
-                            unregisterApkDownloadReceiver(app)
-                            apkDownloadId = -1L
                             cursor.close()
+                            handleApkDownloadFailure("错误码 $reason")
                             return@launch
                         }
                     }
@@ -656,6 +695,30 @@ internal fun AppViewModel.downloadAndInstallApk(url: String, digest: String?) {
     }
 }
 
+/** 当前通道失败：有下一条就换通道重试，全部失败才给出用户能看懂的原因 */
+internal fun AppViewModel.handleApkDownloadFailure(reason: String) {
+    val target = apkDownloadTarget
+    val channelLabel = target?.channel?.label ?: "当前"
+    apkProgressJob?.cancel()
+    apkProgressJob = null
+    unregisterApkDownloadReceiver(getApplication())
+    apkDownloadId = -1L
+    Log.w(
+        AppViewModel.TAG,
+        "APK download failed on $channelLabel channel ($reason), remaining=${apkDownloadPlan.size}"
+    )
+    // 更新下载失败是用户会主动反馈的问题：错误码要能落到 app.log
+    TraceLog.error("update", "APK ${channelLabel}通道下载失败: $reason，剩余通道 ${apkDownloadPlan.size}")
+    if (apkDownloadPlan.isNotEmpty()) {
+        _apkDownloadState.value = ApkDownloadState.Downloading(0)
+        startNextApkChannelAttempt()
+        return
+    }
+    _apkDownloadState.value = ApkDownloadState.Error(
+        "更新下载失败：加速通道与直连都连不上 GitHub（$reason），可在设置里换一个加速地址后重试"
+    )
+}
+
 internal fun AppViewModel.installDownloadedApk() {
     val app = getApplication<Application>()
     val apkFile = File(app.getExternalFilesDir(null), "update/isep-update.apk")
@@ -664,7 +727,7 @@ internal fun AppViewModel.installDownloadedApk() {
         return
     }
 
-    // 安装前校验：有摘要按摘要比对，没有摘要按「签名与已安装版本一致」比对
+    // 安装前校验：有摘要先比对摘要；摘要缺失或经加速通道取得时，再比对签名与已安装版本是否一致
     val expected = apkExpectedDigest
     if (expected != null) {
         val actual = sha256Hex(apkFile)
@@ -678,19 +741,22 @@ internal fun AppViewModel.installDownloadedApk() {
             _apkDownloadState.value = ApkDownloadState.Error("APK 校验失败，安装已中止")
             return
         }
-    } else if (!apkSignerMatchesInstalled(app, apkFile)) {
-        // 没有摘要可比对时的兜底：签名证书必须与当前安装包一致，否则一律不装
-        apkFile.delete()
-        Log.e(AppViewModel.TAG, "installDownloadedApk: signer mismatch without digest, aborted")
-        TraceLog.error("update", "APK 签名与已安装版本不一致，安装中止")
-        _apkDownloadState.value = ApkDownloadState.Error("更新包签名与已安装版本不一致，已中止安装")
-        return
-    } else {
+    }
+    if (apkRequireSignatureCheck) {
+        if (!apkSignerMatchesInstalled(app, apkFile)) {
+            // 摘要缺失或经加速通道取得时的兜底：签名证书必须与当前安装包一致，否则一律不装
+            apkFile.delete()
+            Log.e(AppViewModel.TAG, "installDownloadedApk: signer mismatch, aborted")
+            TraceLog.error("update", "APK 签名与已安装版本不一致，安装中止")
+            _apkDownloadState.value = ApkDownloadState.Error("更新包签名与已安装版本不一致，已中止安装")
+            return
+        }
         Log.i(
             AppViewModel.TAG,
-            "installDownloadedApk: no digest, signature matches installed app, continue"
+            "installDownloadedApk: signature matches installed app, continue " +
+                "(digest=${if (expected != null) "via proxy" else "missing"})"
         )
-        TraceLog.warn("update", "更新包未取得 SHA-256 校验值，签名与已安装版本一致，继续安装")
+        TraceLog.warn("update", "更新包签名与已安装版本一致，继续安装")
     }
 
     try {
@@ -754,6 +820,9 @@ internal fun AppViewModel.registerApkDownloadReceiver(context: Context) {
             if (cursor != null && cursor.moveToFirst()) {
                 val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
                 if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                    cursor.close()
+                    unregisterApkDownloadReceiver(context)
+                    apkDownloadId = -1L
                     _apkDownloadState.value = ApkDownloadState.Completed
                     showOsd("应用更新", "下载完成，正在启动安装...")
                     // 稍延迟启动安装（让 UI 先更新）
@@ -761,15 +830,16 @@ internal fun AppViewModel.registerApkDownloadReceiver(context: Context) {
                         delay(300)
                         installDownloadedApk()
                     }
-                } else {
-                    val reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
-                    Log.e(AppViewModel.TAG, "APK download failed on complete, reason=$reason")
-                    _apkDownloadState.value = ApkDownloadState.Error("下载失败（错误码 $reason）")
+                    return
                 }
+                val reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
                 cursor.close()
-            } else {
-                _apkDownloadState.value = ApkDownloadState.Error("下载结果查询失败")
+                // 加速通道下完不成时自动换直连，全部失败才报错
+                handleApkDownloadFailure("错误码 $reason")
+                return
             }
+            cursor?.close()
+            _apkDownloadState.value = ApkDownloadState.Error("下载结果查询失败")
             unregisterApkDownloadReceiver(context)
             apkDownloadId = -1L
         }
@@ -806,6 +876,8 @@ internal fun AppViewModel.cancelApkDownload() {
         apkDownloadId = -1L
     }
     unregisterApkDownloadReceiver(app)
+    apkDownloadPlan = emptyList()
+    apkDownloadTarget = null
     _apkDownloadState.value = ApkDownloadState.Idle
 }
 
@@ -817,79 +889,83 @@ internal fun AppViewModel.dismissExitConfirm() {
     _exitConfirmOpen.value = false
 }
 
+/**
+ * 检查更新 + 读取版本信息：一次 Release API 请求完成两件事，加速优先、直连兜底。
+ * 全部通道失败时抛异常，消息是用户能看懂的原因，由 [checkForUpdates] 显示。
+ */
 internal fun AppViewModel.fetchLatestRelease(
     proxy: GithubProxySettings? = null
 ): LatestReleaseInfo {
     val proxyEnabled = proxy?.enabled ?: _githubProxyEnabled.value
     val proxyHost = proxy?.proxy ?: _githubProxySelected.value
-    val apiUrl = GithubProxy.rewrite(AppViewModel.GITHUB_LATEST_API, proxyEnabled, proxyHost)
-    val conn = java.net.URL(apiUrl).openConnection() as java.net.HttpURLConnection
-    try {
-        conn.requestMethod = "GET"
-        conn.setRequestProperty("User-Agent", "GuangYu")
-        conn.setRequestProperty("Accept", "application/vnd.github+json")
-        conn.connectTimeout = 10_000
-        conn.readTimeout = 10_000
-        if (conn.responseCode == 200) {
-            val json = conn.inputStream.bufferedReader().use { it.readText() }
-            val release = JSONObject(json)
-            val tagName = release.optString("tag_name", "").removePrefix("v")
-            val releaseUrl = release.optString("html_url", "")
-
-            val assets = release.optJSONArray("assets")
-            var downloadUrl = releaseUrl
-            var assetName: String? = null
-            var sha256AssetUrl: String? = null
-            if (assets != null) {
-                val androidApks = mutableListOf<Pair<String, String>>() // (name, url)
-                val sha256Assets = mutableMapOf<String, String>() // apk 名 → .sha256 下载地址
-                for (i in 0 until assets.length()) {
-                    val asset = assets.optJSONObject(i) ?: continue
-                    val name = asset.optString("name", "")
-                    val url = asset.optString("browser_download_url", "")
-                    // 每个 APK 同级都有 <apk>.sha256，命名跟着 APK 走，换版本也不会失效
-                    if (name.endsWith(".apk.sha256", ignoreCase = true)) {
-                        sha256Assets[name.dropLast(".sha256".length)] = url
-                        continue
-                    }
-                    if (name.contains("Android", ignoreCase = true) &&
-                        name.endsWith(".apk", ignoreCase = true)
-                    ) {
-                        androidApks.add(name to url.ifBlank { releaseUrl })
-                    }
-                }
-
-                val picked = pickAndroidApk(androidApks, android.os.Build.SUPPORTED_ABIS.toList())
-                    ?: androidApks.firstOrNull()?.also {
-                        Log.w(
-                            AppViewModel.TAG,
-                            "fetchLatestRelease: no asset matched device ABIs=" +
-                                "${android.os.Build.SUPPORTED_ABIS.toList()}, fallback to ${it.first}"
-                        )
-                    }
-                if (picked != null) {
-                    assetName = picked.first
-                    downloadUrl = picked.second
-                    sha256AssetUrl = sha256Assets[picked.first]
-                } else {
-                    Log.w(AppViewModel.TAG, "fetchLatestRelease: no Android APK asset found")
-                }
-            }
-            // 校验值优先直连 GitHub API；取不到时退一步用同 Release 的 <apk>.sha256 资产
-            val digest = resolveApkDigest(assetName, sha256AssetUrl, proxyEnabled, proxyHost)
-            Log.i(
-                AppViewModel.TAG,
-                "Latest release: $tagName, downloadUrl=$downloadUrl, digest=${if (digest != null) "ok" else "missing"}"
-            )
-            return LatestReleaseInfo(tagName, downloadUrl, releaseUrl, digest)
-        } else if (conn.responseCode == 403) {
-            Log.w(AppViewModel.TAG, "GitHub API rate limited")
-            return LatestReleaseInfo(null, null, null, null)
-        }
-    } finally {
-        conn.disconnect()
+    val plan = githubChannelPlan(AppViewModel.GITHUB_LATEST_API, proxyEnabled, proxyHost)
+    val result = fetchThroughChannels(plan) { target ->
+        val body = httpGetText(target.url)
+        // 加速域名不一定覆盖 API 路径：解析不出 tag_name 就当作该通道失败，换下一条
+        val tag = JSONObject(body).optString("tag_name", "")
+        if (tag.isBlank()) throw IllegalStateException("返回内容不是发布信息")
+        body
     }
-    return LatestReleaseInfo(null, null, null, null)
+    logChannelResult("检查更新与版本信息", result)
+    val json = result.body ?: throw java.io.IOException(channelFailureHint(plan, result))
+    val release = JSONObject(json)
+    val tagName = release.optString("tag_name", "").removePrefix("v")
+    val releaseUrl = release.optString("html_url", "")
+
+    val assets = release.optJSONArray("assets")
+    var downloadUrl = releaseUrl
+    var assetName: String? = null
+    var sha256AssetUrl: String? = null
+    if (assets != null) {
+        val androidApks = mutableListOf<Pair<String, String>>() // (name, url)
+        val sha256Assets = mutableMapOf<String, String>() // apk 名 → .sha256 下载地址
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "")
+            val url = asset.optString("browser_download_url", "")
+            // 每个 APK 同级都有 <apk>.sha256，命名跟着 APK 走，换版本也不会失效
+            if (name.endsWith(".apk.sha256", ignoreCase = true)) {
+                sha256Assets[name.dropLast(".sha256".length)] = url
+                continue
+            }
+            if (name.contains("Android", ignoreCase = true) &&
+                name.endsWith(".apk", ignoreCase = true)
+            ) {
+                androidApks.add(name to url.ifBlank { releaseUrl })
+            }
+        }
+
+        val picked = pickAndroidApk(androidApks, android.os.Build.SUPPORTED_ABIS.toList())
+            ?: androidApks.firstOrNull()?.also {
+                Log.w(
+                    AppViewModel.TAG,
+                    "fetchLatestRelease: no asset matched device ABIs=" +
+                        "${android.os.Build.SUPPORTED_ABIS.toList()}, fallback to ${it.first}"
+                )
+            }
+        if (picked != null) {
+            assetName = picked.first
+            downloadUrl = picked.second
+            sha256AssetUrl = sha256Assets[picked.first]
+        } else {
+            Log.w(AppViewModel.TAG, "fetchLatestRelease: no Android APK asset found")
+        }
+    }
+    // 校验值同样加速优先；拿不到时用同 Release 的 <apk>.sha256 资产，仍没有则不阻断更新
+    val digestInfo = resolveApkDigest(assetName, sha256AssetUrl, proxyEnabled, proxyHost)
+    Log.i(
+        AppViewModel.TAG,
+        "Latest release: $tagName, downloadUrl=$downloadUrl, " +
+            "digest=${digestInfo?.digest?.take(16) ?: "missing"}" +
+            (if (digestInfo != null) ", digestViaProxy=${digestInfo.viaProxy}" else "")
+    )
+    return LatestReleaseInfo(
+        tagName,
+        downloadUrl,
+        releaseUrl,
+        digestInfo?.digest,
+        digestInfo?.viaProxy ?: false
+    )
 }
 
 /** GitHub Release 信息；digest 为可信渠道拿到的 APK SHA-256，取不到时保持 null */
@@ -897,47 +973,75 @@ internal data class LatestReleaseInfo(
     val version: String?,
     val downloadUrl: String?,
     val releaseUrl: String?,
-    val digest: String?
+    val digest: String?,
+    /** digest 是否经加速通道取得；为 true 时安装前额外比对 APK 签名 */
+    val digestViaProxy: Boolean = false
 )
 
-/**
- * 直连 GitHub API 读取资产 digest，用于校验经加速代理下载的 APK。
- * 这里绝不能调用 GithubProxy.rewrite：代理域名可被改写，不能作为校验来源。
- */
-internal fun fetchTrustedAssetDigest(assetName: String): String? {
-    return try {
-        val conn = java.net.URL(AppViewModel.GITHUB_LATEST_API)
-            .openConnection() as java.net.HttpURLConnection
-        try {
-            conn.requestMethod = "GET"
-            conn.setRequestProperty("User-Agent", "GuangYu")
-            conn.setRequestProperty("Accept", "application/vnd.github+json")
-            conn.connectTimeout = 10_000
-            conn.readTimeout = 10_000
-            if (conn.responseCode != 200) {
-                Log.w(AppViewModel.TAG, "fetchTrustedAssetDigest: HTTP ${conn.responseCode}")
-                return null
-            }
-            val release = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-            val assets = release.optJSONArray("assets") ?: return null
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                if (asset.optString("name") != assetName) continue
-                val digest = normalizeSha256Digest(asset.optString("digest", ""))
-                if (digest == null) {
-                    Log.w(AppViewModel.TAG, "fetchTrustedAssetDigest: asset $assetName has no sha256 digest")
-                }
-                return digest
-            }
-            Log.w(AppViewModel.TAG, "fetchTrustedAssetDigest: asset not found: $assetName")
-            null
-        } finally {
-            conn.disconnect()
-        }
-    } catch (e: Exception) {
-        Log.w(AppViewModel.TAG, "fetchTrustedAssetDigest failed: ${e.message}")
-        null
+/** 取到的校验值及其来源：viaProxy=true 表示经加速通道取得，只算完整性与签名双重校验 */
+internal data class ApkDigestInfo(val digest: String, val viaProxy: Boolean)
+
+/** 单次 HTTPS GET；非 200、空内容由调用方按通道失败处理 */
+internal fun httpGetText(url: String): String {
+    val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+    try {
+        conn.requestMethod = "GET"
+        conn.setRequestProperty("User-Agent", "GuangYu")
+        conn.setRequestProperty("Accept", "application/vnd.github+json, application/octet-stream")
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 15_000
+        val code = conn.responseCode
+        if (code != 200) throw java.io.IOException("HTTP $code")
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        if (body.isBlank()) throw java.io.IOException("返回内容为空")
+        return body
+    } finally {
+        conn.disconnect()
     }
+}
+
+/** 逐条记录通道尝试结果：走了加速还是直连、失败原因都进日志 */
+internal fun logChannelResult(step: String, result: GithubChannelResult) {
+    result.attempts.forEach { attempt ->
+        if (attempt.error == null) {
+            Log.i(AppViewModel.TAG, "$step: ${attempt.channel.label}通道成功 url=${attempt.url}")
+        } else {
+            Log.w(
+                AppViewModel.TAG,
+                "$step: ${attempt.channel.label}通道失败(${attempt.error}) url=${attempt.url}"
+            )
+        }
+    }
+    if (!result.attempts.any { it.error == null }) {
+        TraceLog.error("update", "$step: 加速与直连均失败 -> ${result.failureSummary()}")
+    }
+}
+
+/**
+ * 经通道读取 Release API 里该资产的 digest（加速优先、直连兜底）。
+ * 加速域名未必覆盖 api.github.com，返回内容解析不出资产时按该通道失败处理。
+ */
+internal fun fetchAssetDigestByChannel(
+    assetName: String,
+    proxyEnabled: Boolean,
+    proxyHost: String
+): ApkDigestInfo? {
+    val plan = githubChannelPlan(AppViewModel.GITHUB_LATEST_API, proxyEnabled, proxyHost)
+    val result = fetchThroughChannels(plan) { target ->
+        val assets = JSONObject(httpGetText(target.url)).optJSONArray("assets")
+            ?: throw IllegalStateException("返回内容没有资产列表")
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            if (asset.optString("name") != assetName) continue
+            val digest = normalizeSha256Digest(asset.optString("digest", ""))
+                ?: throw IllegalStateException("资产 $assetName 没有 sha256 摘要")
+            return@fetchThroughChannels digest
+        }
+        throw IllegalStateException("资产列表里没有 $assetName")
+    }
+    logChannelResult("读取 APK 校验值(API)", result)
+    val digest = result.body ?: return null
+    return ApkDigestInfo(digest, result.viaProxy)
 }
 
 /** 规范化 GitHub API 的 digest 字段（"sha256:<hex>"），格式不合法返回 null */
@@ -950,23 +1054,23 @@ internal fun normalizeSha256Digest(digest: String?): String? {
 }
 
 /**
- * 取本次更新的 APK 摘要，按可信度依次尝试：
- * 1. 直连 api.github.com 的资产 digest（不经加速代理，可信度最高）；
- * 2. 同 Release 里与 APK 同名的 `<apk>.sha256` 资产（内容由发布流程生成，校验下载内容未被截断或替换）；
- * 3. 都取不到返回 null，由安装前「签名与已安装版本一致」兜底，不再中止更新。
+ * 取本次更新的 APK 摘要，两步都走「加速优先、直连兜底」：
+ * 1. Release API 的资产 digest（与检查更新同一套通道设置）；
+ * 2. 取不到或该加速域名不转发 API 时，读同 Release 的 `<apk>.sha256` 资产；
+ * 3. 都取不到返回 null，安装前退化为「签名与已安装版本一致」校验，不阻断更新。
  */
 internal fun resolveApkDigest(
     assetName: String?,
     sha256AssetUrl: String?,
     proxyEnabled: Boolean,
     proxyHost: String
-): String? {
+): ApkDigestInfo? {
     if (assetName == null) {
         Log.w(AppViewModel.TAG, "resolveApkDigest: no matched APK asset, skip digest")
         return null
     }
-    val trusted = fetchTrustedAssetDigest(assetName)
-    if (trusted != null) return trusted
+    val fromApi = fetchAssetDigestByChannel(assetName, proxyEnabled, proxyHost)
+    if (fromApi != null) return fromApi
     if (sha256AssetUrl.isNullOrBlank()) {
         Log.w(AppViewModel.TAG, "resolveApkDigest: no .sha256 asset for $assetName")
         return null
@@ -981,48 +1085,29 @@ internal fun resolveApkDigest(
 }
 
 /**
- * 读取 Release 里 `<apk>.sha256` 资产的内容（首列 64 位十六进制）。
- * 文件只存在于 GitHub 域下；开关打开时优先走加速代理，失败再直连。
+ * 读取 Release 里 `<apk>.sha256` 资产的内容（首列 64 位十六进制），加速优先、直连兜底。
+ * 该资产与 APK 同级发布、按「APK 名 + .sha256」命名，换版本或换 ABI 命名都自动跟随。
  */
 internal fun fetchReleaseSha256(
     sha256AssetUrl: String,
     proxyEnabled: Boolean,
     proxyHost: String
-): String? {
+): ApkDigestInfo? {
     if (!GithubProxy.isGithubUrl(sha256AssetUrl)) {
         Log.w(AppViewModel.TAG, "fetchReleaseSha256: not a GitHub url: $sha256AssetUrl")
         return null
     }
-    val candidates = listOf(
-        GithubProxy.rewrite(sha256AssetUrl, proxyEnabled, proxyHost),
-        sha256AssetUrl
-    ).distinct()
-    for (url in candidates) {
-        try {
-            val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-            try {
-                conn.requestMethod = "GET"
-                conn.setRequestProperty("User-Agent", "GuangYu")
-                conn.connectTimeout = 10_000
-                conn.readTimeout = 10_000
-                if (conn.responseCode != 200) {
-                    Log.w(AppViewModel.TAG, "fetchReleaseSha256: HTTP ${conn.responseCode} from $url")
-                    continue
-                }
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                val hex = text.trim().split(Regex("\\s+")).firstOrNull()?.lowercase()
-                val valid = hex != null && hex.length == 64 &&
-                    hex.all { it in '0'..'9' || it in 'a'..'f' }
-                if (valid) return hex
-                Log.w(AppViewModel.TAG, "fetchReleaseSha256: malformed body from $url")
-            } finally {
-                conn.disconnect()
-            }
-        } catch (e: Exception) {
-            Log.w(AppViewModel.TAG, "fetchReleaseSha256 failed from $url: ${e.message}")
+    val plan = githubChannelPlan(sha256AssetUrl, proxyEnabled, proxyHost)
+    val result = fetchThroughChannels(plan) { target ->
+        val hex = httpGetText(target.url).trim().split(Regex("\\s+")).firstOrNull()?.lowercase()
+        if (hex == null || hex.length != 64 || hex.any { it !in '0'..'9' && it !in 'a'..'f' }) {
+            throw IllegalStateException("校验文件格式不正确")
         }
+        hex
     }
-    return null
+    logChannelResult("读取 APK 校验值(.sha256)", result)
+    val hex = result.body ?: return null
+    return ApkDigestInfo(hex, result.viaProxy)
 }
 
 /**

@@ -23,6 +23,7 @@ import com.iptv.scanner.editor.pro.ui.tv.TvOverlay
 import com.iptv.scanner.editor.pro.ui.tv.TvOverlayState
 import com.iptv.scanner.editor.pro.ui.tv.TvOverlays
 import com.iptv.scanner.editor.pro.data.GithubProxy
+import com.iptv.scanner.editor.pro.data.GithubChannelTarget
 import com.iptv.scanner.editor.pro.data.GithubProxySettings
 import com.iptv.scanner.editor.pro.data.IptvEpgList
 import com.iptv.scanner.editor.pro.data.IptvEpgProgram
@@ -137,14 +138,15 @@ sealed class UpdateState {
     object Idle : UpdateState()
     object Checking : UpdateState()
     /**
-     * digest 来自 GitHub API 资产字段或同 Release 的 `.apk.sha256` 资产；
-     * 两者都取不到时为 null，安装前改为校验 APK 签名与已安装版本一致。
+     * digest 来自加速通道或直连的资产摘要 / `.apk.sha256` 资产；
+     * 取不到时为 null。[digestViaProxy] 为 true 表示经加速通道取得，安装前额外比对签名。
      */
     data class UpdateAvailable(
         val latestVersion: String,
         val downloadUrl: String,
         val releaseUrl: String,
-        val digest: String?
+        val digest: String?,
+        val digestViaProxy: Boolean = false
     ) : UpdateState()
     object UpToDate : UpdateState()
     data class Error(val message: String) : UpdateState()
@@ -1400,11 +1402,26 @@ internal var _channelInputJob: kotlinx.coroutines.Job? = null
     internal var apkDownloadId: Long = -1L
 
     /**
-     * 本次下载对应的 SHA-256（来自 GitHub API digest 或 Release 的 `.apk.sha256`）。
+     * 本次下载对应的 SHA-256（来自加速通道或直连的资产摘要 / `.apk.sha256`）。
      * 为 null 表示没取到摘要，安装前退化为校验 APK 签名与已安装版本一致。
      */
     @Volatile
     internal var apkExpectedDigest: String? = null
+
+    /**
+     * 安装前是否必须比对 APK 签名与已安装版本：摘要缺失，或摘要经加速通道取得时为 true，
+     * 保证换通道不放宽校验。
+     */
+    @Volatile
+    internal var apkRequireSignatureCheck: Boolean = true
+
+    /** 下载通道计划：加速优先、直连兜底，失败按顺序换下一条 */
+    @Volatile
+    internal var apkDownloadPlan: List<GithubChannelTarget> = emptyList()
+
+    /** 当前正在下载的通道 */
+    @Volatile
+    internal var apkDownloadTarget: GithubChannelTarget? = null
 
     /** 下载完成 BroadcastReceiver 实例（用于注销） */
     @Volatile
