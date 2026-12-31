@@ -180,14 +180,18 @@ internal fun AppViewModel.prevChannel() {
  * @return true 表示已拦截，调用方应直接 return
  */
 internal fun AppViewModel.blockPlaybackIfCoreDead(action: String): Boolean {
-    if (!mpv.isCoreDead()) return false
+    if (!mpv.isCoreDead()) {
+        // 会话已自愈（退出应用再打开复位了废弃标记）：允许下一次判死再提示一次
+        coreDeadNoticeShown = false
+        return false
+    }
     if (!coreDeadNoticeShown) {
         coreDeadNoticeShown = true
         TraceLog.errorBlocking(
             "playback",
-            "[playback] 核心已废弃，已停止自动换台 action=$action（需重开应用）"
+            "[playback] 核心已废弃，已停止自动换台 action=$action（需完全退出应用后重新打开）"
         )
-        showOsd("播放器内核异常", "mpv 核心已终止，已停止自动换台，请重新打开应用")
+        showOsd("播放器内核异常", "mpv 核心无响应，已停止自动换台，请完全退出应用后重新打开")
     }
     return true
 }

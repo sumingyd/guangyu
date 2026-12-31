@@ -1128,7 +1128,7 @@ mpvSingleton.onPlaybackAbandoned = {
     playAttemptGeneration++
     updateCurrentPlaybackUrl("")
     _playbackState.value = PlaybackState(mode = PlayMode.IDLE)
-    showOsd("播放器无响应", "已停止播放，请重新打开应用恢复")
+    showOsd("播放器无响应", "已停止播放，请完全退出应用后重新打开恢复")
 }
 
 // 注册文件加载错误回调：当 mpv 报告文件加载失败时换源，
