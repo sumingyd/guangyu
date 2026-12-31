@@ -614,18 +614,15 @@ val liveLatencyMap: StateFlow<Map<String, Int>> = _liveLatencyMap.asStateFlow()
 internal val _probeHealth = MutableStateFlow<Map<String, ChannelHealth>>(emptyMap())
 internal val probeHealth: StateFlow<Map<String, ChannelHealth>> = _probeHealth.asStateFlow()
 
-/** 底部进度条：同一时刻只承载一个耗时任务（订阅源刷新 / EPG 拉取 / 预览图批量生成） */
-internal val _taskProgress = MutableStateFlow<TaskProgress?>(null)
-internal val taskProgress: StateFlow<TaskProgress?> = _taskProgress.asStateFlow()
+/**
+ * 任务进度提示：频道数据与节目单各自一个归属槽位，可以同时在跑，
+ * 界面上合并成同一条窄提示（见 [TaskProgressChip]），不会叠成两条。
+ */
+internal val _taskProgress = MutableStateFlow<List<TaskProgress>>(emptyList())
+internal val taskProgress: StateFlow<List<TaskProgress>> = _taskProgress.asStateFlow()
 
-/** 当前占用进度条的任务标识，见 [publishTaskProgress] */
-internal var taskProgressOwner: Any? = null
-
-/** 进度条静默看门狗：任务卡死时兜底收起，见 [publishTaskProgress] */
-internal var taskProgressStallJob: Job? = null
-
-/** 最近一次进度更新时刻（elapsedRealtime），静默看门狗据此判定任务是否已卡死 */
-internal var taskProgressUpdatedAt: Long = 0L
+/** 每个归属的占用者、最近更新时刻与静默看门狗，见 [publishTaskProgress] */
+internal val taskProgressSlots = mutableMapOf<TaskScope, TaskProgressSlot>()
 
 /** 预览图批量任务的进度条 owner（关闭预览图/取消时用它收掉底部条） */
 internal var thumbnailTaskOwner: Any? = null
