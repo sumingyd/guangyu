@@ -51,6 +51,7 @@
     <application
         android:name=".IptvApplication"
         android:allowBackup="true"
+        android:banner="@drawable/tv_banner"
         android:fullBackupContent="@xml/backup_rules"
 android:largeHeap="true"
         android:requestLegacyExternalStorage="true"
@@ -75,6 +76,9 @@ android:largeHeap="true"
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+                <!-- 电视启动器入口：桌面（手机/平板）只认 LAUNCHER，仍用方形图标；
+                     电视启动器认 LEANBACK_LAUNCHER，展示 application 上的 banner 宽条图标 -->
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
             <!-- 文件关联：打开 M3U/M3U8 播放列表 -->
             <intent-filter>
