@@ -40,6 +40,25 @@ class TvKeyPolicyTest {
         assertEquals(BackAction.PopPageLayer, TvKeyPolicy.decideBack(input))
     }
 
+    /**
+     * 同窗口浮层（对话框 / 底部弹层）在 Activity 侧按「页面层」登记：
+     * 全屏播放页上开着一个浮层时，BACK 必须退浮层，不能直接弹退出确认。
+     */
+    @Test
+    fun `overlay over fullscreen pops instead of showing exit confirm`() {
+        val input = base().copy(pageLayerOpen = true, showHome = false, splitMode = false)
+        assertEquals(BackAction.PopPageLayer, TvKeyPolicy.decideBack(input))
+    }
+
+    /** 浮层里再开浮层：只要还有页面层，BACK 就继续逐级退，直到退完才轮到退出确认。 */
+    @Test
+    fun `nested overlays keep popping before exit confirm`() {
+        val withLayers = base().copy(pageLayerOpen = true, showHome = false, splitMode = false)
+        assertEquals(BackAction.PopPageLayer, TvKeyPolicy.decideBack(withLayers))
+        val withoutLayers = withLayers.copy(pageLayerOpen = false)
+        assertEquals(BackAction.ShowExitConfirm, TvKeyPolicy.decideBack(withoutLayers))
+    }
+
     @Test
     fun `panel closes before controls`() {
         val input = base().copy(panelOpen = true, controlsVisible = true, multiViewActive = true)
