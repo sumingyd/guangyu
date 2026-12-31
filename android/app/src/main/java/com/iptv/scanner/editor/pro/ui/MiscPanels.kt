@@ -357,13 +357,19 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
     // 同窗口浮层：卡片玻璃能采样背景；BACK 在浮层里仍由下面自己的 BackHandler 处理
     // （= 立即退出），宿主兜底的那一手被 dismissOnBack=false 关掉，与原来
     // 「dismissOnBackPress=false + 弹窗内 BackHandler」的组合一致。
+    // 电视：常规尺寸的居中确认卡（定宽 ~400dp），不再横向拉满整屏
+    val tvMode = viewModel.uiMode.collectAsState().value.isTV
         val glass = LocalLiquidGlass.current &&
             com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()
         val inWindow = LocalOverlayLayer.current != null
         GlassDialog(
             onDismiss = { viewModel.dismissExitConfirm() },
             dismissOnBack = false,
-            cardModifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)
+            cardModifier = if (tvMode) {
+                Modifier.width(400.dp)
+            } else {
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp)
+            }
         ) {
             BackHandler(enabled = backToExitArmed) { viewModel.exitAppNow(activity) }
             LaunchedEffect(Unit) {
@@ -381,20 +387,31 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(top = 22.dp, bottom = 12.dp).focusGroup()
+                    modifier = Modifier.padding(
+                        top = if (tvMode) 16.dp else 22.dp,
+                        bottom = if (tvMode) 8.dp else 12.dp
+                    ).focusGroup()
                 ) {
-                    Text("退出应用", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                    Spacer(Modifier.height(6.dp))
+                    // 标题必须显式给色：LiquidGlassSurface 内层是普通 Box，不会提供
+                    // LocalContentColor，缺省会落回默认黑色 —— 深色主题下就是深色字压暗底
+                    Text(
+                        text = "退出应用",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = if (tvMode) 19.sp else 17.sp
+                    )
+                    Spacer(Modifier.height(if (tvMode) 4.dp else 6.dp))
                     Text(
                         "您正在退出应用，请选择退出方式：",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(if (tvMode) 10.dp else 14.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                     // 强制手机/平板/TV 时先给「改回自动模式」，否则这一档没有任何软出路
                     if (forcedUiMode) {
-                        ExitOptionRow("改回自动模式") {
+                        ExitOptionRow("改回自动模式", compact = tvMode) {
                             viewModel.dismissExitConfirm()
                             viewModel.setUiModePreference(UiModePreference.AUTO)
                         }
@@ -405,7 +422,7 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                         activity.packageManager.hasSystemFeature("android.software.picture_in_picture")
                     ) {
-                        ExitOptionRow("画中画") {
+                        ExitOptionRow("画中画", compact = tvMode) {
                             viewModel.dismissExitConfirm()
                             // 统一走 Activity 的 enterPipManual：小窗比例按视频宽高比设置，
                             // 与底栏/菜单里的入口一致（直接调 enterPictureInPictureMode
@@ -420,7 +437,7 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
                     // true，anyPanelOpen 恒真，底栏不再抢焦点、OK 也不再开侧栏。
                     // 右侧详情宿主只在「配置/工具/设置」页签渲染，频道/收藏页签下改为直接
                     // 切到设置页——两种情况都真的把设置打开，且都不留不可见的 true。
-                    ExitOptionRow("打开设置") {
+                    ExitOptionRow("打开设置", compact = tvMode) {
                         viewModel.dismissExitConfirm()
                         val detailHostTab = viewModel.portraitTab.value == PortraitTab.CONFIG ||
                             viewModel.portraitTab.value == PortraitTab.TOOLS ||
@@ -441,12 +458,21 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                     // 立即退出（红色强调）
-                    ExitOptionRow("立即退出", tint = if (isAptv) AptvAccentText else tvPalette.danger) {
+                    ExitOptionRow(
+                        "立即退出",
+                        tint = if (isAptv) AptvAccentText else tvPalette.danger,
+                        compact = tvMode
+                    ) {
                         viewModel.exitAppNow(activity)
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                    // 取消（加粗）
-                    ExitOptionRow("取消", bold = true, modifier = Modifier.focusRequester(cancelFocusRequester)) {
+                    // 取消（加粗，默认焦点，避免误按 OK 直接退出）
+                    ExitOptionRow(
+                        "取消",
+                        bold = true,
+                        compact = tvMode,
+                        modifier = Modifier.focusRequester(cancelFocusRequester)
+                    ) {
                         viewModel.dismissExitConfirm()
                     }
                 }
@@ -460,6 +486,7 @@ private fun ExitOptionRow(
     label: String,
     tint: Color = Color.Unspecified,
     bold: Boolean = false,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -468,13 +495,13 @@ private fun ExitOptionRow(
             .fillMaxWidth()
             .tvFocusBorder(cornerRadius = 10)
             .clickable { onClick() }
-            .padding(vertical = 15.dp),
+            .padding(vertical = if (compact) 11.dp else 15.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             label,
             color = if (tint == Color.Unspecified) MaterialTheme.colorScheme.onSurface else tint,
-            fontSize = 16.sp,
+            fontSize = if (compact) 15.sp else 16.sp,
             fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal
         )
     }
