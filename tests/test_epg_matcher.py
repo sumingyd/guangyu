@@ -7,7 +7,7 @@
 
 import pytest
 
-from services.epg_matcher import EpgMatcher, _core_name
+from services.epg_matcher import EpgMatcher, _core_name, variant_base_name
 
 
 @pytest.fixture(autouse=True)
@@ -159,3 +159,75 @@ def test_match_with_explicit_index_matches_without_index():
         EpgMatcher.clear_cache()
         built_inside = EpgMatcher.match(name, EPG, tvg_id=tvg_id)
         assert with_index == built_inside
+
+
+# 央视频道的真实 EPG id/display-name（与线上缓存一致：4K 那一路是 CCTV164K）
+CCTV_EPG = {
+    'CCTV5': 'CCTV5',
+    'CCTV5+': 'CCTV5+',
+    'CCTV16': 'CCTV16',
+    'CCTV164K': 'CCTV164K',
+}
+
+
+def test_cctv5_and_plus_match_their_own_entries():
+    """CCTV5 与 CCTV5+ 是两条独立频道，必须各自命中自己。"""
+    assert EpgMatcher.match('CCTV5', CCTV_EPG, comma_name='CCTV5') == 'CCTV5'
+    assert EpgMatcher.match('CCTV5+', CCTV_EPG, comma_name='CCTV5+') == 'CCTV5+'
+    assert EpgMatcher.match('CCTV-5+ 体育赛事', CCTV_EPG) == 'CCTV5+'
+
+
+def test_cctv5_plus_never_falls_back_to_cctv5():
+    """EPG 源只有 CCTV5 时，CCTV5+ 必须留空，不能顶到 CCTV5 的节目单。"""
+    only_five = {'CCTV5': 'CCTV5'}
+    assert EpgMatcher.match('CCTV5+', only_five, comma_name='CCTV5+') is None
+    assert EpgMatcher.match('CCTV-5+', only_five) is None
+    assert EpgMatcher.match('CCTV5+ 体育赛事', only_five) is None
+
+
+def test_cctv16_and_4k_match_their_own_entries():
+    """CCTV16 与 CCTV16-4K 各归各，4K 那一路要落在 CCTV164K 上。"""
+    assert EpgMatcher.match('CCTV16', CCTV_EPG, comma_name='CCTV16') == 'CCTV16'
+    assert EpgMatcher.match('CCTV16-4K', CCTV_EPG, comma_name='CCTV16-4K') == 'CCTV164K'
+    assert EpgMatcher.match('CCTV16 4K', CCTV_EPG, comma_name='CCTV16 4K') == 'CCTV164K'
+
+
+def test_4k_variant_never_falls_back_to_plain_channel():
+    """EPG 源缺 4K 条目时留空，不许靠核心词回流到非 4K 那一路。"""
+    only_16 = {'CCTV16': 'CCTV16'}
+    assert EpgMatcher.match('CCTV16-4K', only_16, comma_name='CCTV16-4K') is None
+    assert _core_name('CCTV16-4K') == ''
+    assert _core_name('CCTV164K') == ''
+
+
+def test_variant_marker_is_never_stripped_into_base_channel():
+    """4K/8K/HDR 不许当通用词剥掉，否则变体频道会退化成基础频道的核心词。"""
+    for name in ('CCTV16-4K', 'CCTV164K', 'CCTV8K', 'CCTV1 HDR'):
+        assert _core_name(name) == '', name
+    # 剥掉的只是通用词（体育赛事/高清），标记仍在，仍属于同一个频道
+    assert _core_name('CCTV-5+ 体育赛事') == 'cctv5plus'
+    assert _core_name('CCTV5+高清') == 'cctv5plus'
+
+
+def test_core_index_keeps_variant_marker():
+    """核心词索引里，变体标记不会被剥掉，基础频道与变体互不占用对方的键。"""
+    index = EpgMatcher.build_index(CCTV_EPG)
+    by_core_name = index[3]
+    assert by_core_name.get('cctv16') == 'CCTV16'
+    assert by_core_name.get('cctv5') == 'CCTV5'
+    # 变体条目只按「带标记的全名」收录，基础频道的核心词永远不会落到这两个键上
+    assert by_core_name.get('cctv164k') == 'CCTV164K'
+    assert by_core_name.get('cctv5plus') == 'CCTV5+'
+
+
+def test_variant_base_name_strips_variant_suffix_only():
+    """弱候选只剥 4K/8K/HDR 后缀，PLUS 是独立频道不剥。"""
+    assert variant_base_name('CCTV16-4K') == 'CCTV16'
+    assert variant_base_name('CCTV16 4K') == 'CCTV16'
+    assert variant_base_name('CCTV16-8K') == 'CCTV16'
+    assert variant_base_name('CCTV16-HDR') == 'CCTV16'
+    assert variant_base_name('CCTV5+') == 'CCTV5+'
+    assert variant_base_name('CCTV16') == 'CCTV16'
+    assert variant_base_name('4K') == '4K'
+    assert variant_base_name('') == ''
+

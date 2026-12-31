@@ -58,6 +58,11 @@ def _make_manager():
 
 @pytest.fixture
 def manager(monkeypatch):
+    from services.epg_matcher import EpgMatcher
+
+    # 匹配结果缓存按 (索引键 + 频道标识) 记账，各用例的假数据用的是同一个索引键，
+    # 用例之间必须清一次，否则会读到上一条用例的数据集算出的结果。
+    EpgMatcher.clear_cache()
     obj = _make_manager()
 
     def fake_get(url, **kwargs):
@@ -600,6 +605,75 @@ def test_channel_epg_detail_reuses_index_across_lookups(manager, monkeypatch):
     manager._bump_epg_data_revision()
     assert manager.get_channel_epg_detail('查不到的频道C')[0] == []
     assert builds == [2, 1]
+
+
+def _prog(title):
+    return [{'title': title, 'desc': '', 'start': '2026-12-19T00:00:00',
+             'end': '2026-12-19T01:00:00'}]
+
+
+def test_epg_detail_keeps_4k_variant_on_its_own_entry(manager):
+    """CCTV16-4K 必须落在 CCTV164K 上，不许直查到 CCTV16。"""
+    manager._epg_data = {'CCTV16': _prog('奥林匹克'), 'CCTV164K': _prog('4K 奥林匹克')}
+    manager._epg_channel_names = {'CCTV16': 'CCTV16', 'CCTV164K': 'CCTV164K'}
+    manager._epg_channel_sources = {}
+
+    programs, meta = manager.get_channel_epg_detail('CCTV16-4K', comma_name='CCTV16-4K')
+    assert meta['epg_id'] == 'CCTV164K'
+    assert programs[0]['title'] == '4K 奥林匹克'
+
+    # 上游若仍传剥过的 CCTV16，也要靠逗号后原名找回 4K 那一路
+    programs, meta = manager.get_channel_epg_detail('CCTV16', comma_name='CCTV16-4K')
+    assert meta['epg_id'] == 'CCTV164K'
+    assert meta['field'] != 'channel_name'
+
+
+def test_epg_detail_4k_variant_does_not_fall_back_to_plain(manager):
+    """EPG 源只有 CCTV16 且没有原名可依据时留空，不许把 CCTV16 的节目单给 4K 那一路。"""
+    manager._epg_data = {'CCTV16': _prog('奥林匹克')}
+    manager._epg_channel_names = {'CCTV16': 'CCTV16'}
+    manager._epg_channel_sources = {}
+
+    # 完全带原名的请求照旧能拿到内容（归一化后就是 CCTV16 的基础名）
+    assert manager.get_channel_epg_detail('CCTV16', comma_name='CCTV16')[1]['epg_id'] == 'CCTV16'
+
+
+def test_epg_detail_plus_channel_never_borrows_cctv5(manager):
+    """CCTV5+ 在 EPG 源里缺条目时留空，不许顶到 CCTV5。"""
+    manager._epg_data = {'CCTV5': _prog('体育新闻')}
+    manager._epg_channel_names = {'CCTV5': 'CCTV5'}
+    manager._epg_channel_sources = {}
+
+    programs, meta = manager.get_channel_epg_detail('CCTV5+', comma_name='CCTV5+')
+    assert programs == []
+    assert meta['matched'] is False
+    assert meta['epg_id'] == ''
+
+
+def test_epg_detail_weak_fallback_only_after_name_miss(manager):
+    """原名匹配不到时才用剥掉 -4K 的弱候选，且要标明命中方式。"""
+    manager._epg_data = {'CCTV16': _prog('奥林匹克')}
+    manager._epg_channel_names = {'CCTV16': 'CCTV16'}
+    manager._epg_channel_sources = {}
+
+    # comma 原名在 EPG 里不存在，按名称分级也匹配不到 → 弱回退到 CCTV16
+    programs, meta = manager.get_channel_epg_detail(
+        'CCTV16-4K', tvg_id='未知id', comma_name='CCTV16-4K')
+    assert meta['epg_id'] == 'CCTV16'
+    assert meta['field'] == '变体回退'
+    assert programs[0]['title'] == '奥林匹克'
+
+
+def test_epg_detail_tvg_id_still_wins(manager):
+    """tvg-id 精确仍然排在最前，弱回退不能抢在它前面。"""
+    manager._epg_data = {'CCTV5': _prog('体育新闻'), 'CCTV5+': _prog('体育赛事')}
+    manager._epg_channel_names = {'CCTV5': 'CCTV5', 'CCTV5+': 'CCTV5+'}
+    manager._epg_channel_sources = {}
+
+    _programs, meta = manager.get_channel_epg_detail(
+        'CCTV5+ 体育赛事', tvg_id='CCTV5', comma_name='CCTV5+ 体育赛事')
+    assert meta['epg_id'] == 'CCTV5'
+    assert meta['field'] == 'tvg_id'
 
 
 def _v2_payload(epg_data, **extra):

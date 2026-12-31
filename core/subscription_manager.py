@@ -1555,9 +1555,10 @@ class SubscriptionManager(Singleton):
         1. tvg-id 精确匹配
         2. tvg-name 精确匹配
         3. m3u标签行逗号后的频道名字精确匹配
-        4. channel_name 精确匹配
+        4. channel_name 精确匹配（只接受未剥过 4K/8K/HDR 变体后缀的原名）
         5. EpgMatcher 分级匹配（归一化精确 / 别名表 / 核心词精确）
-        6. 未匹配
+        6. 变体回退：原名都匹配不到时，才剥掉末尾 4K/8K/HDR 再匹配一次
+        7. 未匹配
 
         Returns:
             (节目列表, 元数据)。元数据字段：
@@ -1568,31 +1569,69 @@ class SubscriptionManager(Singleton):
             # EpgMatcher 缓存，否则会影响后续按频道表过滤。
             if not self._epg_data:
                 return [], self._build_epg_meta(None)
+            try:
+                from services.epg_matcher import EpgMatcher, variant_base_name
+            except Exception as ex:  # pragma: no cover - 匹配模块不可用时退化为只做 id 直查
+                EpgMatcher = None
+                variant_base_name = None
+                logger.warning(f"EpgMatcher 不可用: {ex}")
+
+            # 直查顺序固定：tvg-id > tvg-name > 逗号后原名 > channel_name。
+            # channel_name 只接受未剥过变体后缀的原名：上游若把 CCTV16-4K 剥成
+            # CCTV16 再传进来，不能拿它直接顶掉 CCTV16 的条目，得让逗号后原名 /
+            # 归一化精确先把 4K 那一路找出来。
             for field, value, tier in (
                 ('tvg_id', tvg_id, 'tvg-id 精确'),
                 ('tvg_name', tvg_name, 'tvg-name 精确'),
                 ('comma_name', comma_name, '频道名（逗号后）精确'),
                 ('channel_name', channel_name, '频道名精确'),
             ):
-                if value and value in self._epg_data:
+                if not value:
+                    continue
+                if field == 'channel_name' and variant_base_name is not None:
+                    # 自己带变体后缀（CCTV16-4K）时不用它直查，交给后面的分级匹配
+                    if variant_base_name(value) != value:
+                        continue
+                    # 逗号后原名带变体后缀、剥完正好等于 channel_name，说明
+                    # channel_name 是上游剥过的弱名，同样不能拿它直查
+                    if (comma_name and comma_name != value
+                            and variant_base_name(comma_name) == value):
+                        continue
+                if value in self._epg_data:
                     return (list(self._epg_data[value]),
                             self._build_epg_meta(value, tier=tier, field=field, key=value))
 
+            if EpgMatcher is None:
+                return [], self._build_epg_meta(None)
+
             try:
-                from services.epg_matcher import EpgMatcher
                 epg_channels = {epg_id: self._epg_channel_names.get(epg_id, epg_id)
                                 for epg_id in self._epg_data.keys()}
+                index_key = self._epg_matcher_index_key('data')
                 detail = EpgMatcher.match_detail(
                     channel_name, epg_channels,
                     tvg_id=tvg_id, tvg_name=tvg_name, comma_name=comma_name,
-                    index_key=self._epg_matcher_index_key('data'),
+                    index_key=index_key,
                 )
                 matched_id = detail.get('epg_id')
+                tier_hit = detail.get('tier', '')
+                field_hit = detail.get('field', '')
+                key_hit = detail.get('key', '')
+                # 弱候选：原名（含逗号后原名）都匹配不到时，才剥掉末尾的 4K/8K/HDR
+                # 再试一次，用于「EPG 源只登记了基础频道」的情况。PLUS 是独立频道，
+                # 不在这里剥离，否则又会退回「5+ 拿 5 的节目单」。
+                weak_name = variant_base_name(channel_name) if variant_base_name else ''
+                if not matched_id and weak_name and weak_name != (channel_name or ''):
+                    weak = EpgMatcher.match_detail(weak_name, epg_channels, index_key=index_key)
+                    if weak.get('epg_id'):
+                        matched_id = weak.get('epg_id')
+                        tier_hit = weak.get('tier', '')
+                        field_hit, key_hit = '变体回退', weak_name
                 if matched_id and matched_id in self._epg_data:
                     return (list(self._epg_data[matched_id]),
                             self._build_epg_meta(
-                                matched_id, tier=detail.get('tier', ''),
-                                field=detail.get('field', ''), key=detail.get('key', ''),
+                                matched_id, tier=tier_hit,
+                                field=field_hit, key=key_hit,
                                 ambiguous=detail.get('ambiguous', False),
                             ))
                 return [], self._build_epg_meta(None, ambiguous=detail.get('ambiguous', False))

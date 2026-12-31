@@ -32,6 +32,13 @@ _GENERIC_SUFFIXES = (
     '台',
 )
 
+# 变体标记：4K / 8K / HDR 表示"同一频道的另一路信号"（CCTV16 与 CCTV16-4K），
+# 归一化可以各自保留，但核心词层级绝不能把它们剥回基础频道，否则 4K 那一路
+# 会拿到普通那一路的节目单。
+_VARIANT_SUFFIX_TOKENS = {'4k', '8k', 'hdr'}
+# 可剥的变体后缀（用于"原名匹配不到时"的弱候选，不参与主匹配）
+_VARIANT_SUFFIX_RE = re.compile(r'(?i)[\s\-_·]+(4k|8k|hdr)$')
+
 # 剥离后不允许剩下这些"看起来像频道、其实没有区分度"的核心词
 _USELESS_CORES = {'cctv', 'tv', 'hd', 'sd', 'cc', '频道', '电视台', '电视', '新闻', '综合', '台'}
 # 剥离后仍只是通用词的组合，同样不允许作为判等依据
@@ -117,6 +124,22 @@ def _normalize(name):
     return name
 
 
+def variant_base_name(name):
+    """剥掉末尾的 4K / 8K / HDR 变体后缀得到基础频道名；没有可剥的返回原名。
+
+    只作为「原名匹配不到时」的弱候选使用，不能替代原名参与主匹配。PLUS（CCTV5+）
+    是独立频道，不在这里剥离，否则又会退回「5+ 拿 5 的节目单」。
+    """
+    if not name:
+        return ''
+    base = str(name).strip()
+    while True:
+        m = _VARIANT_SUFFIX_RE.search(base)
+        if not m or m.start() == 0:
+            return base
+        base = base[:m.start()].strip()
+
+
 def _core_name(name):
     """剥离通用缀词后的"区分性核心词"，无法得到有效核心时返回空串。
 
@@ -124,6 +147,8 @@ def _core_name(name):
     - 吴江新闻综合 -> 吴江，靖江新闻综合 -> 靖江，镇江新闻综合 -> 镇江（互不相等）
     - 新闻综合/高清/HD/4K 这类纯通用词 -> 空串（不允许作为唯一判等依据）
     - Astro AEC / Astro AOD 不含通用后缀，核心词就是全文（仍要求整词相等）
+    - 4K/8K/HDR 标记不许当通用词剥掉：CCTV16-4K 不能变成 cctv16 去顶 CCTV16，
+      但 CCTV5+ 体育赛事 -> cctv5plus 仍成立（剥的是"体育赛事"，标记还在）
     """
     if not name:
         return ''
@@ -136,6 +161,8 @@ def _core_name(name):
     while changed:
         changed = False
         for token in _GENERIC_SUFFIXES:
+            if token in _VARIANT_SUFFIX_TOKENS:
+                continue
             if not core.endswith(token) or len(core) <= len(token):
                 continue
             rest = core[:-len(token)]
@@ -251,7 +278,10 @@ class EpgMatcher:
             _index_add(by_norm_name, _normalize(epg_display_name), epg_id)
             # 核心词索引同时收录"原始归一化名"和"剥离通用词后的核心"，
             # 这样 CCTV1综合(核心 cctv1) 能对上 EPG 的 CCTV-1(归一化 cctv1)，
+            # CCTV5+ 体育赛事(核心 cctv5plus) 能对上 EPG 的 CCTV5+，
             # 但匹配仍要求整词相等，不做任何模糊/包含。
+            # 变体标记（4K/8K/HDR）不会被剥掉，所以基础频道产出的核心词永远
+            # 不可能等于变体条目的归一化名，不存在跨变体回落。
             _index_add(by_core_name, _normalize(epg_display_name), epg_id)
             _index_add(by_core_name, _core_name(epg_display_name), epg_id)
         return by_id, by_name, by_norm_name, by_core_name, display_names
@@ -304,22 +334,34 @@ class EpgMatcher:
         if not channel_name and not tvg_id and not tvg_name and not comma_name:
             return cls._empty_detail()
 
-        cache_key = (channel_name, tvg_id, tvg_name, comma_name)
-        with cls._cache_lock:
-            if cache_key in cls._smart_cache:
-                cls._smart_cache.move_to_end(cache_key)
-                return dict(cls._smart_cache[cache_key])
+        # 结果缓存必须带上"这份索引是哪一份数据"的身份：同一组频道名在不同 EPG
+        # 数据（换源 / 重载 / 台标索引与节目单索引）下结果不同，只按名字做键会把
+        # 上一次数据的命中结果串到这一次。索引身份由 index_key 表达；没有 key
+        # 时索引本来就不缓存，这里也不缓存结果。
+        cache_key = (index_key, channel_name, tvg_id, tvg_name, comma_name) if index_key else None
+        if cache_key is not None:
+            with cls._cache_lock:
+                if cache_key in cls._smart_cache:
+                    cls._smart_cache.move_to_end(cache_key)
+                    return dict(cls._smart_cache[cache_key])
 
         if index is None:
             index = cls.get_cached_index(epg_channels, index_key)
         by_id, by_name, by_norm_name, by_core_name, display_names = index
 
         # 标识符优先级：tvg-id > tvg-name > 逗号后名称 > 频道名
+        # channel_name 若是逗号原名/tvg-name 剥掉 4K/8K/HDR 后的弱名（CCTV16-4K ->
+        # CCTV16），它就不能参与任何一层判等：否则会先一步顶掉 4K 那一路的节目单。
+        weak_channel_name = (
+            channel_name
+            and any(variant_base_name(other) == channel_name
+                    for other in (comma_name, tvg_name) if other and other != channel_name)
+        )
         identifiers = (
             ('tvg_id', tvg_id),
             ('tvg_name', tvg_name),
             ('comma_name', comma_name),
-            ('channel_name', channel_name),
+            ('channel_name', None if weak_channel_name else channel_name),
         )
 
         result = None
@@ -436,10 +478,11 @@ class EpgMatcher:
             'key': key,
             'ambiguous': bool(ambiguous),
         }
-        with cls._cache_lock:
-            if len(cls._smart_cache) >= _MAX_CACHE_SIZE:
-                cls._smart_cache.popitem(last=False)
-            cls._smart_cache[cache_key] = detail
+        if cache_key is not None:
+            with cls._cache_lock:
+                if len(cls._smart_cache) >= _MAX_CACHE_SIZE:
+                    cls._smart_cache.popitem(last=False)
+                cls._smart_cache[cache_key] = detail
         return detail
 
     @classmethod
