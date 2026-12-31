@@ -50,6 +50,24 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         private set
 
     /**
+     * 加载代次：只有 [playFile] 会自增（[stop] 不自增）。
+     *
+     * 停止超时判死必须能回答「这期间是不是已经发起了新的加载」：现场 gen 6→7
+     * 的那次误判里，`switchGeneration` 被 stop 自己也推进过，无法区分「新的换台」
+     * 与「又一次停止」，所以单独用这个只由加载推进的代次做判据。
+     */
+    @Volatile
+    var loadGeneration: Long = 0
+        private set
+
+    /**
+     * 最近一次 FILE_LOADED 的单调时刻（0=本进程还没成功加载过）。
+     * 停止超时期间只要有文件加载成功，就说明核心没死，不能判死。
+     */
+    @Volatile
+    private var lastFileLoadedAtMs: Long = 0L
+
+    /**
      * 旧换台任务在属性写入之间发现代次已变化时抛出，直接放弃后续写入与 loadfile。
      */
     private class SwitchSupersededException : RuntimeException()
@@ -71,6 +89,8 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         host.finishSwitchSamplingWindow()
         switchGeneration++
         val gen = switchGeneration
+        // 加载代次与换台代次一起推进：停止超时据此判断「期间是否已有新加载」
+        loadGeneration++
         clearPendingEndFileError()
         loadingUrl = url
         pendingLoadUrl = url
@@ -200,7 +220,13 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
      * 因此：
      * 1) 计时锚点在**本方法入口**同步落一条 `[stop-request]`，与任务何时被调度无关；
      * 2) 停止动作走 [MpvIo.requestStop] 直达通道，不排在共享队列之后；
-     * 3) 1.5s 超时后同步落 `[stop-timeout]`（锁外追加）、重置执行器并把核心标记为不可用。
+     * 3) 到期只做「待确认」，真死由 [StopDeadlinePolicy] 在硬期限后判定（见 [watchStopDeadline]）。
+     *
+     * P0（换台时被判死）：`stop` 是同步 JNI，这台设备上稳定 >1.5s 才返回。原来
+     * 1.5s 一到就判死并废弃会话，可这 1.5s 里用户已经换台、新会话的 loadfile 也
+     * 完成了（现场 `起播 gen=6` → `loadfile gen=7` → 1539ms 判死），结果把刚重建
+     * 的新会话一起打死，整段 0 条「首帧已出」。现在到期先校验代次与加载证据，
+     * 期间有新的加载就只记录、不判死、不重置执行器、不通知会话废弃。
      */
     fun stop() {
         val requestedAt = SystemClock.elapsedRealtime()
@@ -220,44 +246,122 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         // 作废所有在途换台任务：停止不再排在 loadfile 之后，
         // 若不换代次，已排队的 pre-load 会在 stop 之后把文件重新加载进来。
         switchGeneration++
+        // 判死只对这一代加载有效：之后只要发起过新的加载，超时就与核心死没死无关
+        val stopLoadGen = loadGeneration
 
-        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
-        // 1.5s 计时从这次调用开始，与停止任务何时被调度、mpv-io 是否被占无关
-        Thread({
-            try {
-                Thread.sleep(STOP_DEADLINE_MS)
-            } catch (_: InterruptedException) {
-                return@Thread
-            }
-            if (finished.get()) return@Thread
-            // 必须同步落盘且不参与普通写锁：TraceLog 队列可能正被缩略图等事件占住，
-            // 主线程 64KB 全线程栈 dump 也可能正占着写锁（现场把 1.5s 推到 11.2s）。
-            TraceLog.errorBlocking(
-                "playback",
-                "[stop-timeout] 停止播放超时 ${STOP_DEADLINE_MS}ms 未返回" +
-                    "（自点击 ${SystemClock.elapsedRealtime() - requestedAt}ms），" +
-                    "判定 mpv 核心死锁，废弃当前播放会话"
-            )
-            MpvIo.resetExecutor("stop-timeout")
-            host.onPlaybackSessionAbandoned()
-        }, "mpv-stop-reaper").apply { isDaemon = true }.start()
+        val stopReturnedAt = java.util.concurrent.atomic.AtomicLong(0L)
+        val returnedLatch = java.util.concurrent.CountDownLatch(1)
 
         // 停止动作走直达通道：不排在 pre-load / 缩略图 / 媒体信息任务之后
         val accepted = MpvIo.requestStop {
             try {
                 host.getMpvView()?.stop()
             } finally {
-                finished.set(true)
+                val returnedAt = SystemClock.elapsedRealtime()
+                stopReturnedAt.set(returnedAt)
+                returnedLatch.countDown()
+                // 真实耗时就是判据本身：返回了说明核心没死锁，按真实状态收敛即可
+                TraceLog.eventBlocking(
+                    "playback",
+                    "[stop-return] 停止动作已返回 耗时=${returnedAt - requestedAt}ms（自点击），不废弃会话"
+                )
             }
         }
         if (!accepted) {
-            // 上一次停止还在 native 里阻塞：不再排队，也不拉起新线程，直接进入超时判定
+            // 上一次停止还在 native 里阻塞：不再排队，也不新起一份计时。
+            // 那一次自己的 [watchStopDeadline] 仍在跑，由它按硬期限收敛；
+            // 这里若也跟着 1.5s 判死，等于用第二次点击的时间戳去判一个更早发起的停止。
             TraceLog.eventBlocking(
                 "playback",
                 "[stop-request] 上一次停止仍在 native 中执行，本次不再投递" +
-                    "（${STOP_DEADLINE_MS}ms 后按超时废弃）"
+                    "（由那一次的计时器在 ${STOP_ABANDON_MS}ms 硬期限后按真实状态收敛）"
             )
+            return
         }
+        watchStopDeadline(requestedAt, stopLoadGen, stopReturnedAt, returnedLatch)
+    }
+
+    /**
+     * 停止超时的两段判定：软期限只标记待确认，硬期限才判死。
+     *
+     * 同步 `stop` 在真机上经常 1.5s 以上才返回，单纯拿一个阈值判「核心死锁」
+     * 会把慢但正常的停止也算进去。所以：
+     * - [STOP_DEADLINE_MS]：只落一条待确认日志，继续等真实返回值；
+     * - [STOP_ABANDON_MS]：仍未返回且期间没有新的加载/加载成功 → 才判死；
+     * - 期间一旦返回、或被新换台取代，直接退出，不碰执行器与会话状态。
+     */
+    private fun watchStopDeadline(
+        requestedAt: Long,
+        stopLoadGen: Long,
+        stopReturnedAt: java.util.concurrent.atomic.AtomicLong,
+        returnedLatch: java.util.concurrent.CountDownLatch,
+    ) {
+        Thread({
+            try {
+                Thread.sleep(STOP_DEADLINE_MS)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            // 软期限内已经返回：正常停止，直接退出（这份日志留给 [stop-return]）
+            val returnedAt = stopReturnedAt.get()
+            if (returnedAt != 0L && returnedAt - requestedAt < STOP_DEADLINE_MS) return@Thread
+            var pendingLogged = false
+            while (true) {
+                val elapsed = SystemClock.elapsedRealtime() - requestedAt
+                val verdict = StopDeadlinePolicy.evaluate(
+                    stopLoadGeneration = stopLoadGen,
+                    currentLoadGeneration = loadGeneration,
+                    fileLoadedAfterStop = lastFileLoadedAtMs > requestedAt,
+                    stopReturned = stopReturnedAt.get() != 0L,
+                    elapsedMs = elapsed,
+                    abandonAfterMs = STOP_ABANDON_MS,
+                )
+                when (verdict) {
+                    StopDeadlinePolicy.Verdict.RETURNED -> {
+                        // 停止其实已经返回，只是晚于软期限：按真实状态收敛
+                        TraceLog.eventBlocking(
+                            "playback",
+                            "[stop-confirm] 停止动作在 ${stopReturnedAt.get() - requestedAt}ms 返回，待确认解除，不废弃会话"
+                        )
+                        return@Thread
+                    }
+                    StopDeadlinePolicy.Verdict.SUPERSEDED -> {
+                        TraceLog.eventBlocking(
+                            "playback",
+                            "[stop-timeout] 停止 ${elapsed}ms 未返回，但期间已发起新换台/加载" +
+                                "（loadGen=$stopLoadGen→$loadGeneration），不判死、不重置执行器"
+                        )
+                        return@Thread
+                    }
+                    StopDeadlinePolicy.Verdict.ABANDON -> {
+                        TraceLog.errorBlocking(
+                            "playback",
+                            "[stop-timeout] 停止播放 ${elapsed}ms 未返回（自点击），" +
+                                "期间无新加载也无加载成功，判定 mpv 核心死锁，废弃当前播放会话"
+                        )
+                        MpvIo.resetExecutor("stop-timeout")
+                        host.onPlaybackSessionAbandoned()
+                        return@Thread
+                    }
+                    StopDeadlinePolicy.Verdict.PENDING -> {
+                        if (!pendingLogged) {
+                            pendingLogged = true
+                            // 软期限不判死：现场这台设备正常停止也要 1.5s 上下
+                            TraceLog.eventBlocking(
+                                "playback",
+                                "[stop-confirm] 停止播放 ${elapsed}ms 未返回（自点击），" +
+                                    "标记待确认并继续等待；到 ${STOP_ABANDON_MS}ms 仍未返回才废弃会话"
+                            )
+                        }
+                        try {
+                            returnedLatch.await(STOP_CONFIRM_POLL_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        } catch (_: InterruptedException) {
+                            return@Thread
+                        }
+                    }
+                }
+            }
+        }, "mpv-stop-reaper").apply { isDaemon = true }.start()
     }
 
     fun togglePause() = MpvIo.enqueue { MpvIo.command(arrayOf("cycle", "pause")) }
@@ -393,6 +497,8 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
     /** 由 event() 在 FILE_LOADED 事件中调用，更新 lastLoadedUrl */
     fun onFileLoaded(url: String) {
         lastLoadedUrl = url
+        // 停止超时的判据之一：这期间有文件加载成功 → 核心没死
+        lastFileLoadedAtMs = SystemClock.elapsedRealtime()
         // 只有「刚加载完成的文件」就是当前待加载目标时，才清空换台状态。
         // 上一路的 FILE_LOADED 可能晚于新一轮 playFile 到达（事件线程与主线程交错），
         // 若无条件清空，会把新请求的 pendingLoadUrl 抹掉，START_FILE 拿不到归属 URL，
@@ -826,11 +932,67 @@ class MpvPlaybackController(private val host: MpvControllerHost) {
         private const val TAG = "MpvController"
 
         /**
-         * 停止播放的回收期限。
+         * 停止播放的软期限：到期只标记「待确认」，不判死。
          *
-         * 正常停止（含 4K 起播中）实测几十毫秒内返回；核心死锁时永远不返回。
-         * 1500ms 足够覆盖正常情况，又远小于 ANR 的 5s，给 UI 留出恢复空间。
+         * 这台设备上同步 `stop` 正常也要 1.5s 上下才返回（现场 1539ms），
+         * 拿它当死锁判据会把正常的慢停止误判成核心死。
          */
         private const val STOP_DEADLINE_MS = 1500L
+
+        /**
+         * 硬期限：软期限之后继续等到这里，仍未返回且这期间没有任何加载活动，
+         * 才判定核心真死锁。真死锁实测 283s / 608s 从未返回，10s 足够区分
+         * 「慢但会返回」与「永远不返回」，又不会让界面等太久。
+         */
+        private const val STOP_ABANDON_MS = 10_000L
+
+        /** 待确认期间的复查间隔：既等停止返回，也复查「是否已被新换台取代」 */
+        private const val STOP_CONFIRM_POLL_MS = 250L
+    }
+}
+
+/**
+ * 停止超时的判定规则（纯逻辑，便于单测）。
+ *
+ * 判死的前提是「停止一直没回来」且「期间没有任何加载活动」，
+ * 两者缺一都不能废弃会话 —— 这正是现场把刚重建的新会话判死的原因。
+ */
+internal object StopDeadlinePolicy {
+
+    enum class Verdict {
+        /** 停止已经返回：按真实状态收敛，不废弃会话 */
+        RETURNED,
+
+        /** 期间已发起新换台/新 loadfile，或有文件加载成功：超时作废，不判死 */
+        SUPERSEDED,
+
+        /** 还没到硬期限：继续等真实结果 */
+        PENDING,
+
+        /** 核心确已死锁：废弃会话 */
+        ABANDON,
+    }
+
+    /**
+     * @param stopLoadGeneration stop 发起时刻的加载代次（只有 playFile 推进）
+     * @param currentLoadGeneration 当前加载代次
+     * @param fileLoadedAfterStop 停止请求之后是否有文件加载成功（核心活着的最硬证据）
+     * @param stopReturned 同步 stop 是否已经返回
+     * @param elapsedMs 自点击停止起的耗时
+     * @param abandonAfterMs 硬期限
+     */
+    fun evaluate(
+        stopLoadGeneration: Long,
+        currentLoadGeneration: Long,
+        fileLoadedAfterStop: Boolean,
+        stopReturned: Boolean,
+        elapsedMs: Long,
+        abandonAfterMs: Long,
+    ): Verdict = when {
+        stopReturned -> Verdict.RETURNED
+        currentLoadGeneration != stopLoadGeneration -> Verdict.SUPERSEDED
+        fileLoadedAfterStop -> Verdict.SUPERSEDED
+        elapsedMs >= abandonAfterMs -> Verdict.ABANDON
+        else -> Verdict.PENDING
     }
 }
