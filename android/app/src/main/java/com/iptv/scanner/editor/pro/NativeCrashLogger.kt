@@ -732,7 +732,7 @@ object NativeCrashLogger {
             var hwdec = content.substringAfter("hwdec=", "").substringBefore("|").trim()
             var vo = content.substringAfter("vo=", "").substringBefore("|").trim()
             val start = content.substringAfter("start=", "0").substringBefore("|").trim()
-                .toLongOrNull() ?: System.currentTimeMillis()
+                .toLongOrNull()?.takeIf { it > 0L } ?: System.currentTimeMillis()
             if (vo.isEmpty() || hwdec.isEmpty()) {
                 // 从 "false" 复活（或旧格式缺字段）时补齐当前生效的解码组合
                 val (prefVo, prefHwdec) = currentDecodePrefs(appContext)
