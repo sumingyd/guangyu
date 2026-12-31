@@ -66,6 +66,9 @@ PLAYBACK_SETTINGS_DEFAULTS = {
     # 启动自动续播：开启后启动时自动播放上次关闭前的频道（与安卓端同名开关对齐）
     # 默认打开：配置里没有该键（新装/升级）按打开处理；用户显式关过才会是 False
     'auto_resume_last_channel': True,
+    # 老配置的一次性迁移标记：旧版默认关闭，升级后把已写死的 False 统一改成打开，
+    # 只执行一次；有标记后完全尊重用户当前的值
+    'auto_resume_default_migrated': False,
     # 启动自动打开上次的本地播放列表：只准备数据，不自动播放、不切页签
     'auto_open_last_playlist': False,
     # 高级播放器参数（与安卓端 PlayerSettingsPanel 对齐）
@@ -919,6 +922,21 @@ class ConfigManager(Singleton):
                 logger.info("HLG 峰值迁移: 手动 300nit → 359nit（对齐面板 EDID 峰值）")
             result['hlg_peak_edid_migrated'] = True
             missing_keys['hlg_peak_edid_migrated'] = 'True'
+            need_save = True
+        # 启动自动续播的一次性迁移：旧版本默认关闭，且旧版加载时会把缺失的键按
+        # 默认值写回配置，所以老用户的 config.ini 里已经存着 False，只改默认值
+        # 对他们不起作用。标记只置位一次：没有标记时把该键设为打开，有标记后
+        # 完全尊重用户当前的值（含用户自己关掉的 False），不再改动。
+        if not self._parse_bool(self.get_value('Playback', 'auto_resume_default_migrated')):
+            if not self._parse_bool(result.get('auto_resume_last_channel')):
+                result['auto_resume_last_channel'] = True
+                missing_keys['auto_resume_last_channel'] = 'True'
+                logger.info(
+                    "启动自动续播迁移: 旧版本默认关闭，已把 auto_resume_last_channel "
+                    "改为打开（仅迁移这一次，之后尊重用户设置）"
+                )
+            result['auto_resume_default_migrated'] = True
+            missing_keys['auto_resume_default_migrated'] = 'True'
             need_save = True
         # 批量写入缺失的键，避免逐个 set_value 时的重复锁争用
         if missing_keys:
