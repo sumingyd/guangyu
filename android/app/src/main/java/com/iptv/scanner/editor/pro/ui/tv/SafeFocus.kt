@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.focus.FocusRequester
+import com.iptv.scanner.editor.pro.data.IptvEpgProgram
 import kotlinx.coroutines.delay
 
 /**
@@ -69,6 +70,104 @@ fun resolveChannelLandingIndex(
     }
     return 0
 }
+
+/**
+ * 分组列「按左返回」的落点计算（纯逻辑，便于单测）。
+ *
+ * 频道列表按 [selectedGroup] 过滤，所以用户是"从哪个分组进来的"就等于
+ * 当前过滤用的分组：返回时应当落回这一行，而不是几何上最近的那一行。
+ * 分组列为「全部」固定占第 0 项，各分组从第 1 项开始。
+ *
+ * @param groups 分组列当前显示的分组（不含「全部」）
+ * @param selectedGroup 当前用于过滤频道的分组；空串表示「全部」
+ * @return 目标条目下标；分组已不存在（切页签后过滤掉了）时回落「全部」
+ */
+fun resolveGroupReturnIndex(groups: List<String>, selectedGroup: String): Int {
+    if (selectedGroup.isEmpty()) return 0
+    val idx = groups.indexOf(selectedGroup)
+    return if (idx >= 0) idx + 1 else 0
+}
+
+/**
+ * 在节目单里找指定节目的下标（纯逻辑，便于单测）。
+ *
+ * 回看时的节目对象可能与节目单里重新拉取到的不是同一个实例，所以先按
+ * 「标题 + 开始时间字符串」精确匹配，再按开始时间戳（容差 60 秒）匹配，
+ * 覆盖 EPG 重新加载后 start 串被规整化的情况。
+ *
+ * @return 命中的下标；[target] 为空或列表里找不到时返回 -1
+ */
+fun indexOfEpgProgram(
+    programs: List<IptvEpgProgram>,
+    target: IptvEpgProgram?
+): Int {
+    if (target == null || programs.isEmpty()) return -1
+    val exact = programs.indexOfFirst { it.title == target.title && it.start == target.start }
+    if (exact >= 0) return exact
+    val targetStart = target.startTs * 1000L
+    if (targetStart <= 0) return -1
+    return programs.indexOfFirst { p ->
+        val start = p.startTs * 1000L
+        start > 0 && kotlin.math.abs(start - targetStart) < 60_000L
+    }
+}
+
+/**
+ * 节目单列「按右键进入」的落点计算（纯逻辑，便于单测）。
+ *
+ * 两种状态要分开：
+ * - 正在回看某个历史节目：落在**正在回看的那个节目**上（不能是当前时间的节目）
+ * - 直播：落在**当前时间正在播出的那条**上
+ *
+ * @param programs 当前频道节目单
+ * @param nowMs 当前时间（毫秒）
+ * @param catchupProgram 正在回看的节目；为空表示直播态
+ * @return 目标条目下标；无法确定时返回 -1（调用方保持默认落点）
+ */
+fun resolveEpgLandingIndex(
+    programs: List<IptvEpgProgram>,
+    nowMs: Long,
+    catchupProgram: IptvEpgProgram? = null
+): Int {
+    if (programs.isEmpty()) return -1
+    if (catchupProgram != null) {
+        val replay = indexOfEpgProgram(programs, catchupProgram)
+        // 回看节目不在当前节目单里（EPG 已换源/被裁剪）时退回直播落点，
+        // 仍然停在这一列里，不会掉到列表顶部之外
+        if (replay >= 0) return replay
+    }
+    return programs.indexOfFirst { p ->
+        val start = p.startTs * 1000L
+        val stop = p.stopTs * 1000L
+        start > 0 && stop > start && start <= nowMs && nowMs < stop
+    }
+}
+
+/**
+ * 该频道节目单里有没有"今天之前"的节目（纯逻辑，便于单测）。
+ *
+ * 用来区分两种"看起来缺数据"的情况：EPG 源本身就只给当天的节目，
+ * 还是我们自己的展示把它们裁掉了。源里确实没有更早的节目时，
+ * 界面上要说明原因，而不是让用户以为回看坏了。
+ */
+fun epgHasProgramBeforeToday(programs: List<IptvEpgProgram>, nowMs: Long): Boolean {
+    val todayStart = startOfDayMs(nowMs)
+    return programs.any { p ->
+        val stop = p.stopTs * 1000L
+        val start = p.startTs * 1000L
+        if (start > 0 && start < todayStart) true
+        else stop > 0 && stop <= todayStart
+    }
+}
+
+/** 本地时区当天 00:00 的毫秒时间戳 */
+internal fun startOfDayMs(ms: Long): Long = java.util.Calendar.getInstance().apply {
+    timeInMillis = ms
+    set(java.util.Calendar.HOUR_OF_DAY, 0)
+    set(java.util.Calendar.MINUTE, 0)
+    set(java.util.Calendar.SECOND, 0)
+    set(java.util.Calendar.MILLISECOND, 0)
+}.timeInMillis
 
 /**
  * 有限次重试地请求焦点。
