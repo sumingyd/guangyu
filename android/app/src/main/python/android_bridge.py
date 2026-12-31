@@ -230,68 +230,12 @@ _LOG_LEVEL_MAP = {
 _current_log_level = logging.INFO
 
 
-def _get_log_file_path():
-    """获取 app.log 文件路径（统一走目录解析，Android 为 <root>/logs/app.log）"""
-    try:
-        from utils.app_paths import get_log_dir
-        return os.path.join(get_log_dir(), 'app.log')
-    except Exception as e:
-        _log(f'_get_log_file_path failed: {e}', 'W')
-        return os.path.join(os.path.expanduser('~'), 'GuangYu', 'logs', 'app.log')
-
-
-def _add_file_handler(root_logger):
-    """为 root logger 添加 RotatingFileHandler，写入 app.log 文件。
-
-    与 PC 端 core/log_manager.py 保持一致：
-    - 每次启动清除旧日志（非追加模式）
-    - maxBytes=5MB, backupCount=0
-    - 格式: '2026-07-09 01:52:43 - server.context - WARNING - 消息内容'
-    """
-    try:
-        from logging.handlers import RotatingFileHandler
-
-        log_path = _get_log_file_path()
-        log_dir = os.path.dirname(log_path)
-        if log_dir and not os.path.exists(log_dir):
-            os.makedirs(log_dir, exist_ok=True)
-
-        # 每次启动时清除旧日志文件（与 PC 端 LogManager 一致）
-        if os.path.exists(log_path):
-            try:
-                os.remove(log_path)
-            except Exception as e:
-                _log(f'remove old log file failed: {e}', 'D')
-
-        file_handler = RotatingFileHandler(
-            log_path,
-            maxBytes=5 * 1024 * 1024,
-            backupCount=0,
-            encoding='utf-8',
-            mode='w',
-        )
-        # 文件日志固定全量：界面显示级别切换不得裁掉 app.log 的 debug 记录
-        file_handler.setLevel(logging.DEBUG)
-        formatter = logging.Formatter(
-            '%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-            datefmt='%Y-%m-%d %H:%M:%S',
-        )
-        file_handler.setFormatter(formatter)
-
-        # 避免重复添加
-        if not any(isinstance(h, RotatingFileHandler) for h in root_logger.handlers):
-            root_logger.addHandler(file_handler)
-
-        _log(f'File logging to {log_path} (level=DEBUG, display={logging.getLevelName(_current_log_level)})')
-    except Exception as e:
-        _log(f'File logging setup failed: {e}', 'W')
-
-
 def _setup_android_logging():
     """设置 Android 日志：logcat + app.log 文件双通道输出
 
     1. logcat：优先用 AndroidLog (jnius)，失败则用 print() fallback
-    2. app.log：RotatingFileHandler 写入 ISEP 目录，与 PC 端格式一致
+    2. app.log：由 core.log_manager.LogManager 写入数据根目录的 logs/（与 PC 端同一套：
+       追加模式 + 5MB 轮转 app.log.1~.5），本函数只负责把 root 级别放开到 DEBUG
     """
     # --- logcat handler ---
     try:
@@ -337,13 +281,13 @@ def _setup_android_logging():
         _log('Android logging via print fallback OK')
 
     # --- file handler (app.log) ---
-    # 注意：不在此处创建 RotatingFileHandler！
-    # LogManager（core/log_manager.py）在 server.context 导入时会创建自己的
-    # RotatingFileHandler 写入同一个 app.log 文件。如果此处也创建一个，
-    # LogManager 初始化时会删除 app.log 再重新创建，导致此处的 handler
-    # 指向已删除的文件，所有通过 root logger 的日志（如 server.context）全部丢失。
-    # 正确做法：在 init_context() 中 server.context 导入后，将 LogManager 的
-    # file handler 添加到 root logger，使所有 logger 共享同一个 handler。
+    # 这里不创建 RotatingFileHandler：文件日志统一由 core/log_manager.py 的 LogManager
+    # 负责，它在 server.context 导入时按「追加模式 + 5MB 轮转（app.log.1~.5）」打开 app.log，
+    # 与 PC 端同一套实现——启动不清空，只靠轮转兜住体积。
+    # 早先这里还有一份「启动即删日志 + 'w' 模式重写」的实现，已删除：它会让
+    # 上一次会话的现场在启动瞬间消失，并与追加模式的 handler 争同一个文件。
+    # 正确做法：在 init_context() 中 server.context 导入后，把 LogManager 的
+    # file handler 挂到 root logger，让所有 logger 共用同一个 handler。
     root = logging.getLogger()
     # root 必须放行 DEBUG，否则文件 handler 收不到 debug（显示级由各 handler 自行过滤）
     root.setLevel(logging.DEBUG)
@@ -519,6 +463,7 @@ def refresh_storage_root(public_root='', private_root=''):
     首启引导里点了「去授权」，用户授完返回应用时 Kotlin 端调用本函数：
     传入最新候选路径，按写探针重新挑根；确实从私有目录切到共享目录时，
     把旧目录数据迁移过去（只复制不覆盖）、日志与配置路径一并重定向，
+    其中旧 app.log 是「追加合并」而不是跳过（见 utils.app_paths._merge_log_into_target），
     最后返回与 get_storage_info 相同的结构，让「关于」立刻显示新目录。
     """
     try:
