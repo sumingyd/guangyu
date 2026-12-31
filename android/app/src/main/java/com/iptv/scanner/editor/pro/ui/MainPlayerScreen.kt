@@ -975,7 +975,9 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
         // 浮层里的玻璃才能真的采样背景（独立 Dialog 窗口永远采不到）。
         val overlayLayers = rememberOverlayLayerController()
         androidx.compose.runtime.CompositionLocalProvider(
-            LocalOverlayLayer provides overlayLayers
+            LocalOverlayLayer provides overlayLayers,
+            LocalLiquidGlass provides liquidGlass,
+            LocalHazeState provides hazeState
         ) {
         // 浮层焦点闸门：浮层打开时把下层整体移出焦点搜索，遥控器不会从浮层里
         // 几何搜索到被遮住的列表；闸门只包住下层内容，宿主在它之外。
@@ -1440,10 +1442,6 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
                 }
             }
 
-        androidx.compose.runtime.CompositionLocalProvider(
-            LocalLiquidGlass provides liquidGlass,
-            LocalHazeState provides hazeState
-        ) {
         // 主菜单 — PHONE 全屏覆盖 / TV 侧边栏风格右侧菜单
         if (menuPanelOpen) {
             MainMenuPanel(viewModel = viewModel)
@@ -1758,11 +1756,12 @@ if (lyricsOpen) {
             }
         }
         }
-        }   // CompositionLocalProvider（液态玻璃开关 + HazeState）闭合
         }   // OverlayContentGate 闭合：浮层自己不受焦点闸门影响
-        // 同窗口浮层宿主：放在最后，保证画在所有面板/底栏/OSD 之上
+        // 同窗口浮层宿主：放在最后，保证画在所有面板/底栏/OSD 之上；
+        // 它仍在 LocalLiquidGlass + LocalHazeState 的 provider 之内，
+        // 浮层里的玻璃才拿得到采样源。
         OverlayLayerHost(controller = overlayLayers)
-        }   // LocalOverlayLayer 闭合
+        }   // CompositionLocalProvider（浮层宿主 + 液态玻璃开关 + HazeState）闭合
         }   // if (!pipActive)：PiP 小窗不组合任何 chrome
     }
 }
