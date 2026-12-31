@@ -1097,6 +1097,18 @@ internal fun PortraitConfigScreen(
             }
         }
 
+        // WEB 管理端：本机起管理服务，用浏览器管理频道与订阅源。
+        // 与频道列表空态里的「WEB 管理端」走同一条链路（openWebAdminPanel：开订阅源管理 + 起服务）。
+        AptvSectionHeader("WEB 管理")
+        AptvGroupCard {
+            AptvRow(
+                icon = Icons.Default.Language,
+                title = "打开 WEB 管理端",
+                subtitle = "在浏览器里管理频道与订阅源",
+                onClick = { viewModel.openWebAdminPanel() }
+            )
+        }
+
     }
 
     // 删除确认（订阅源 / 本地列表 / EPG 源）：统一「删除后无法恢复」口径，取消在前
