@@ -349,6 +349,22 @@ class EpgMatcher:
             index = cls.get_cached_index(epg_channels, index_key)
         by_id, by_name, by_norm_name, by_core_name, display_names = index
 
+        # tvg_id 直通：频道自带 tvg_id 且该 id 确实存在于当前 EPG 表时直接采用。
+        # 多源合并后同名频道可能来自不同源、对应多个 id（索引值变成候选元组），
+        # 这种同名歧义不能把显式声明的 tvg-id 一起否掉，否则两源的数据都用不上。
+        if tvg_id and tvg_id in by_id:
+            same_name = by_norm_name.get(_normalize(tvg_id))
+            if isinstance(same_name, tuple) and len(same_name) > 1:
+                logger.info(
+                    f"EPG匹配按 tvg_id 定案: channel={channel_name!r} tvg_id={tvg_id!r} "
+                    f"同名候选={list(same_name)!r} -> 选择 {tvg_id!r}"
+                )
+            return cls._finish(
+                cache_key, tvg_id, channel_name, tvg_id, tvg_name, comma_name,
+                tier='tvg_id 精确', field='tvg_id', key=tvg_id,
+                display_name=display_names.get(tvg_id, tvg_id),
+            )
+
         # 标识符优先级：tvg-id > tvg-name > 逗号后名称 > 频道名
         # channel_name 若是逗号原名/tvg-name 剥掉 4K/8K/HDR 后的弱名（CCTV16-4K ->
         # CCTV16），它就不能参与任何一层判等：否则会先一步顶掉 4K 那一路的节目单。
@@ -456,18 +472,29 @@ class EpgMatcher:
     @classmethod
     def _finish(cls, cache_key, result, channel_name, tvg_id, tvg_name, comma_name,
                 tier='', ambiguous=None, display_name='', field='', key=''):
-        if ambiguous:
-            amb_key, candidates, level = ambiguous
+        if result:
             logger.debug(
-                f"EPG匹配歧义未匹配: channel={channel_name!r} tvg_id={tvg_id!r} "
+                f"EPG匹配: channel={channel_name!r} tvg_id={tvg_id!r} "
                 f"tvg_name={tvg_name!r} comma_name={comma_name!r} "
-                f"层级={level} key={amb_key!r} 候选={list(candidates)!r}"
+                f"-> epg_id={result!r} via {tier}"
+            )
+        elif ambiguous:
+            # 歧义留空必须能解释：列出命中候选，并说明是"没有 tvg_id 可依据"
+            # 还是"tvg_id 不在当前 EPG 表里"，便于用户按日志判断该补哪一个源。
+            amb_key, candidates, level = ambiguous
+            reason = (
+                '没有 tvg_id 可依据' if not tvg_id
+                else f'tvg_id={tvg_id!r} 不在当前 EPG 表中，无法据此定案'
+            )
+            logger.info(
+                f"EPG匹配歧义留空: channel={channel_name!r} tvg_id={tvg_id!r} "
+                f"tvg_name={tvg_name!r} comma_name={comma_name!r} 层级={level} "
+                f"key={amb_key!r} 候选={list(candidates)!r} 理由={reason}"
             )
         else:
             logger.debug(
                 f"EPG匹配: channel={channel_name!r} tvg_id={tvg_id!r} "
-                f"tvg_name={tvg_name!r} comma_name={comma_name!r} "
-                f"-> epg_id={result!r}" + (f" via {tier}" if result else " via 未匹配")
+                f"tvg_name={tvg_name!r} comma_name={comma_name!r} -> 未匹配"
             )
         detail = {
             'matched': bool(result),

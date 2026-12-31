@@ -231,3 +231,48 @@ def test_variant_base_name_strips_variant_suffix_only():
     assert variant_base_name('4K') == '4K'
     assert variant_base_name('') == ''
 
+
+# 多源合并后的同一频道：两个源各自用一个 id，display-name 相同
+MERGED_EPG = {
+    'cctv1.cn': 'CCTV-1',
+    'CCTV1': 'CCTV-1',
+}
+
+
+def test_tvg_id_wins_over_same_name_ambiguity():
+    """同名不同 id 并存时，频道自带的 tvg_id 在合并表里存在就直接用它。"""
+    detail = EpgMatcher.match_detail('CCTV-1', MERGED_EPG, tvg_id='CCTV1')
+
+    assert detail['matched'] is True
+    assert detail['epg_id'] == 'CCTV1'
+    assert detail['tier'] == 'tvg-id 精确'
+    assert detail['ambiguous'] is False
+    # 没有 tvg_id 时才留空，不能随便挑一个源的数据
+    assert EpgMatcher.match('CCTV-1', MERGED_EPG) is None
+
+
+def test_tvg_id_decision_is_logged_with_candidates(caplog):
+    """按 tvg_id 定案要能在日志里看到同名候选与最终选择。"""
+    caplog.set_level('INFO')
+
+    EpgMatcher.match_detail('CCTV-1', MERGED_EPG, tvg_id='CCTV1')
+
+    line = next(r.message for r in caplog.records if '按 tvg_id 定案' in r.message)
+    assert 'cctv1.cn' in line and 'CCTV1' in line
+    assert '选择' in line
+
+
+def test_ambiguity_without_usable_tvg_id_logs_candidates_and_reason(caplog):
+    """tvg_id 不在合并表里时留空，并说明命中候选与留空理由。"""
+    caplog.set_level('INFO')
+
+    detail = EpgMatcher.match_detail('CCTV-1', {'a1': 'CCTV-1', 'b1': 'CCTV-1'},
+                                     tvg_id='CCTV1', tvg_name='CCTV-1')
+
+    assert detail['matched'] is False
+    assert detail['ambiguous'] is True
+    line = next(r.message for r in caplog.records if '歧义留空' in r.message)
+    assert 'a1' in line and 'b1' in line
+    assert '不在当前 EPG 表中' in line
+
+
