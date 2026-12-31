@@ -223,6 +223,10 @@ override var onSurfaceAboutToDestroy: (() -> Unit)? = null
             }
             // 标记实例为活跃（surfaceDestroyed/destroy 会设为 false）
             instanceState.nativeInstanceAlive = true
+            // 新 View 复用旧核心：上一次会话的「核心已废弃」不再适用。
+            // 不复位的话重建后的 Surface 会一直被 surfaceCreated 跳过 attach（黑屏），
+            // 用户「退出应用再打开」也救不回来，只能杀进程。
+            coreAbandoned = false
             holder.setFormat(PixelFormat.RGBA_8888)
             holder.addCallback(this)
             startSurfaceNudge("reuse")

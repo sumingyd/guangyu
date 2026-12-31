@@ -365,6 +365,10 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     // -----------------------------------------------------------------
     fun attach(view: MPVViewLike) {
         this.mpvView = view
+        // Activity/View 重建说明上一次判死的那次停止早已过去（用户「退出应用再打开」）：
+        // 复位废弃标记，否则新会话的第一个 loadfile 就被 isCoreDead 直接拒绝，
+        // 表现就是重建后一直黑屏、只能杀进程。
+        resetAbandonedSession("attach")
         // MPVLib.observers 允许重复加入、removeObserver 只删第一个：重建 vo 会反复
         // attach，若只 add 会累积同一 observer，导致一次事件被处理多次。先删再加，
         // 让 attach 具备幂等性。
@@ -1995,17 +1999,42 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
     }
 
     /**
-     * 停止播放超时后的「会话废弃」标记。
+     * 停止超时后的「会话废弃」标记。
      *
      * 死锁在 native 里，Java 侧无法解锁；为避免后续 loadfile 再排到死锁任务后
      * 造成无限等待，这里把核心整体判为不可用（与 isCoreDead 同义），
      * 由上层提示用户重开应用，而不是继续假装还能播。
+     *
+     * 退出应用再打开（Activity/View 重建）会经 [resetAbandonedSession] 复位：
+     * 这个标记只代表「上一次停止没回来」，不能让用户必须杀掉进程。
      */
     @Volatile
     private var sessionAbandoned: Boolean = false
 
     /** mpv 核心是否已终止（进程内不可恢复） */
     override fun isCoreDead(): Boolean = sessionAbandoned || mpvView?.isCoreDead == true
+
+    /**
+     * 复位「会话废弃」标记：Activity 重建 / 新建 native 实例时调用。
+     *
+     * 原来的实现没有任何复位路径，判死一次就只能杀进程；而现场真正的原因是
+     * 停止超时误判，核心其实一直活着。现在给新会话一次重新尝试的机会：
+     * 只清「停止超时判死」这一层，[MpvInstanceState.nativeCoreDead]（核心真的
+     * terminate 过）仍然由 MPVView 自己把关，不会在死句柄上重新 init。
+     */
+    fun resetAbandonedSession(reason: String) {
+        val sessionWas = sessionAbandoned
+        val coreWas = MPVView.coreAbandoned
+        sessionAbandoned = false
+        MPVView.coreAbandoned = false
+        if (sessionWas || coreWas) {
+            TraceLog.eventBlocking(
+                "playback",
+                "[playback] 播放会话自愈：复位废弃标记 session=$sessionWas core=$coreWas reason=$reason"
+            )
+            Log.i(TAG, "resetAbandonedSession: session=$sessionWas core=$coreWas reason=$reason")
+        }
+    }
 
     /** 向界面暴露「播放器核心不可用」（转成播放错误，由上层提示/降级） */
     override fun notifyPlaybackUnavailable() {
@@ -2030,7 +2059,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         TraceLog.errorBlocking(
             "playback",
             "[stop-timeout] 播放会话已废弃：核心标记不可用，后续起播将直接报错" +
-                "（native 锁无法从 Java 释放，需重开应用才能恢复）"
+                "（native 锁无法从 Java 释放，需完全退出应用后重新打开；新 View 会复位废弃标记）"
         )
         // 立即清掉残留画面并通知上层收敛状态：不能等下一次换台失败（现场要 12s）
         postOnUiThread {
