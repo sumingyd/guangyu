@@ -489,13 +489,15 @@ internal fun SettingsChoiceRow(
     onSelect: (String) -> Unit,
     disabled: Boolean = false,
     hint: String? = null,
-    pageSubtitle: String = ""
+    pageSubtitle: String = "",
+    modifier: Modifier = Modifier
 ) {
     SettingsNavRow(
         title = title,
         value = options.firstOrNull { it.first == selectedKey }?.second ?: "",
         hint = hint,
-        enabled = !disabled
+        enabled = !disabled,
+        modifier = modifier
     ) { onBack ->
         SettingsOptionPage(
             title = title,
@@ -511,6 +513,9 @@ internal fun SettingsChoiceRow(
 /**
  * 二级入口行：标题 + 当前值 + 箭头，点一下把 [page] 推入二级页。
  * 页内容由调用方给（选项列表页 / 带滑块的调整页都用它），保证只有一套行样式。
+ *
+ * [modifier] 供页面挂初焦/焦点恢复用的 `focusRequester`：焦点请求必须落在
+ * 真正可聚焦的这一行上（挂在外层不可聚焦的容器上会直接抛异常）。
  */
 @Composable
 internal fun SettingsNavRow(
@@ -518,13 +523,14 @@ internal fun SettingsNavRow(
     value: String = "",
     hint: String? = null,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
     page: @Composable (onBack: () -> Unit) -> Unit
 ) {
     val controller = LocalSettingsPage.current
     val requester = remember { FocusRequester() }
     val aptv = LocalAptvStyle.current
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = if (aptv) 44.dp else 40.dp)
             .then(if (enabled) Modifier.tvFocusBorder(cornerRadius = 8) else Modifier)

@@ -80,6 +80,7 @@ import com.iptv.scanner.editor.pro.data.IptvEpgSource
 import com.iptv.scanner.editor.pro.data.IptvSource
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
+import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
 
 /**
  * 订阅源管理面板（全屏覆盖）。
@@ -100,7 +101,9 @@ fun SourceManagerPanel(viewModel: AppViewModel, focusUrlInput: Boolean = false) 
 @Composable
 private fun SourceManagerPanelBody(viewModel: AppViewModel, focusUrlInput: Boolean = false) {
     if (LocalAptvStyle.current) {
-        SourceManagerPanelAptv(viewModel)
+        // APTV 分支自己搭页面容器，初始焦点由它自己请求；focusUrlInput 必须带下去，
+        // 否则「添加订阅源」这类直达入口在 APTV 形态下拿不到 URL 输入框焦点
+        SourceManagerPanelAptv(viewModel, focusUrlInput)
         return
     }
     val sourceTab by viewModel.sourceTab.collectAsState()
@@ -960,7 +963,7 @@ private fun BackupRestoreBar(viewModel: AppViewModel) {
  * 仅在竖屏 APTV 模式下使用，横屏/TV 仍走 [SourceManagerPanel] 原有布局。
  */
 @Composable
-private fun SourceManagerPanelAptv(viewModel: AppViewModel) {
+private fun SourceManagerPanelAptv(viewModel: AppViewModel, focusUrlInput: Boolean = false) {
     val sourceTab by viewModel.sourceTab.collectAsState()
     val sources by viewModel.sources.collectAsState()
     val epgSources by viewModel.epgSources.collectAsState()
@@ -981,12 +984,32 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel) {
         autoStop = viewModel.getAdminAutoStop()
     }
 
+    // 进页面必须自己把遥控器焦点落到一个可操作项上。
+    // 直接原因：打开本页的入口（零频道空态卡片、主菜单「订阅源管理」）会把原来占着焦点的
+    // 那一层移出组合，而本页此前没有任何初焦请求，焦点树随即变空；电视档在面板打开时把
+    // 方向键/确认键交给 Compose 焦点系统，没有活跃节点就没人消费，按键落回 Activity 的
+    // 全局兜底（换台/时移/长按），在零频道页面上表现为「完全没反应」。
+    // 默认落在「源类型」这一行（本页最上方可操作项，等同于频道源 / EPG 源两个页签）；
+    // focusUrlInput=true（添加订阅源直达）时落到「添加订阅源」行。
+    val tabRowFocus = remember { FocusRequester() }
+    val addRowFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        // 与 PanelScaffold 一致：等打开本页那一下按键序列（含 KeyUp）走完再抢焦点，
+        // 否则同一次 OK 的 KEYUP 会直接激活首行，出现「一进来就跳走」
+        kotlinx.coroutines.delay(220)
+        val primary = if (focusUrlInput) addRowFocus else tabRowFocus
+        val fallback = if (focusUrlInput) tabRowFocus else addRowFocus
+        if (!requestFocusWithRetry(primary)) requestFocusWithRetry(fallback)
+    }
+
     // 与搜索 / EPG 时间线同一处理：承载容器（竖屏 push 页 / 横屏画布）已给玻璃底，
     // 这里再铺 0.92 实底会把玻璃盖平，看起来是一块不透明的板
     Surface(color = Color.Transparent, modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                // 方向键导航限制在本页内，不外溢到下层播放页 / 底栏节点
+                .focusGroup()
                 .systemBarsPadding()
                 .verticalScroll(rememberScrollState())
         ) {
@@ -1067,7 +1090,9 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel) {
                     onSelect = { key ->
                         if (key == "PLAYLIST") viewModel.setSourceTab(SourceTab.PLAYLIST)
                         else viewModel.setSourceTab(SourceTab.EPG)
-                    }
+                    },
+                    // 本页的默认初焦落点：最上方可操作项，等同频道源 / EPG 源两个页签
+                    modifier = Modifier.focusRequester(tabRowFocus)
                 )
             }
 
@@ -1134,6 +1159,8 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel) {
                     SourceTab.PLAYLIST -> Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            // 「添加订阅源」直达入口的初焦落点（focusUrlInput=true）
+                            .focusRequester(addRowFocus)
                             .tvFocusBorder(cornerRadius = 10)
                             .clickable { showSourceForm = true }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1155,7 +1182,9 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel) {
                     }
                     SourceTab.EPG -> AddSourceRow(
                         placeholder = "输入 EPG 订阅源 URL（XMLTV）",
-                        onAdd = { url, name -> viewModel.addEpgSource(url, name) }
+                        onAdd = { url, name -> viewModel.addEpgSource(url, name) },
+                        // EPG 页签下这一行本身就是输入框：直达入口直接落在这里
+                        urlFocusRequester = addRowFocus
                     )
                 }
             }

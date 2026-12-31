@@ -585,7 +585,8 @@ internal fun SelectionGroup(
     selectedKey: String,
     onSelect: (String) -> Unit,
     disabled: Boolean = false,
-    hint: String? = null
+    hint: String? = null,
+    modifier: Modifier = Modifier
 ) {
     SettingsChoiceRow(
         title = title,
@@ -593,7 +594,8 @@ internal fun SelectionGroup(
         selectedKey = selectedKey,
         onSelect = onSelect,
         disabled = disabled,
-        hint = hint
+        hint = hint,
+        modifier = modifier
     )
 }
 
