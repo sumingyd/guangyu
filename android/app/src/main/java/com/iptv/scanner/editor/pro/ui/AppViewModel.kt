@@ -621,8 +621,14 @@ internal val probeHealth: StateFlow<Map<String, ChannelHealth>> = _probeHealth.a
 internal val _taskProgress = MutableStateFlow<List<TaskProgress>>(emptyList())
 internal val taskProgress: StateFlow<List<TaskProgress>> = _taskProgress.asStateFlow()
 
-/** 每个归属的占用者、最近更新时刻与静默看门狗，见 [publishTaskProgress] */
-internal val taskProgressSlots = mutableMapOf<TaskScope, TaskProgressSlot>()
+/**
+ * 每个归属的占用者、最近更新时刻与静默看门狗，见 [publishTaskProgress]。
+ *
+ * 进度更新来自探针回调（IO 线程），收尾与看门狗在主线程，因此用并发容器：
+ * 槽位是「按归属取或建」，两边同时读写普通 Map 会写坏结构。
+ */
+internal val taskProgressSlots =
+    java.util.concurrent.ConcurrentHashMap<TaskScope, TaskProgressSlot>()
 
 /** 预览图批量任务的进度条 owner（关闭预览图/取消时用它收掉底部条） */
 internal var thumbnailTaskOwner: Any? = null
