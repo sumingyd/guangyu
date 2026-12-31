@@ -186,11 +186,13 @@ class MainActivityCompose : ComponentActivity() {
         !viewModel.showHome.value && viewModel.controlsVisible.value
 
     /**
-     * 按键分发路径上是否有「页面层」压在最上面：整页二级页（[SettingsFullPage]）与
-     * 横屏首页右侧详情栈。这两类层都不在 anyPanelOpen 那份面板布尔里。
+     * 按键分发路径上是否有「页面层」压在最上面：整页二级页（[SettingsFullPage]）、
+     * 横屏首页右侧详情栈，以及同窗口浮层（对话框 / 底部弹层，[OverlayLayerDepth]）。
+     * 这三类层都不在 anyPanelOpen 那份面板布尔里。
      */
     private fun isPageLayerOpen(): Boolean =
-        SettingsFullPageLayer.isOpen || LandscapeSplitDetail.stack.isNotEmpty()
+        SettingsFullPageLayer.isOpen || LandscapeSplitDetail.stack.isNotEmpty() ||
+            OverlayLayerDepth.isOpen
 
     /**
      * 把 BACK 交回 Compose 的返回链（onBackPressedDispatcher），与滑动返回手势走同一条链路。
@@ -463,6 +465,10 @@ class MainActivityCompose : ComponentActivity() {
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         // PiP 小窗里只有视频：不接分区手势，避免在小窗上误调亮度/音量或换台
         if (viewModel.inPip.value) return super.dispatchTouchEvent(ev)
+        // 同窗口浮层（对话框 / 底部弹层）打开时，整段手势都交给 Compose：
+        // 下面的分区路由是电视语义（点空白=唤醒控制层、左右边缘=呼出面板），
+        // 会把浮层按钮上的点击当成「点空白」吞掉；点遮罩关闭仍由浮层自己处理。
+        if (OverlayLayerDepth.isOpen) return super.dispatchTouchEvent(ev)
         // 本函数在未命中 Compose 控件时，末尾还要自己再派发一次，这里记住是否已经派发过
         var deliveredToCompose = false
         // 伪全屏（如大屏设备不跟随 requestedOrientation）物理仍是竖屏，
@@ -852,6 +858,26 @@ class MainActivityCompose : ComponentActivity() {
         ) {
             viewModel.exitTvProgressOnly()
         }
+        // 同窗口浮层（对话框 / 底部弹层）打开时，按键路由必须与它们还是独立窗口时一致：
+        // - BACK 交回 Compose 返回链，由浮层逐层关闭（否则 TV 档会直接落到退出确认）；
+        // - 方向键 / 确认键交给 Compose 焦点系统（否则 TV 档会被当成换台 / 快进快退）；
+        // - MENU 不再去开底层主菜单（原来按键落在弹窗窗口上，本来也开不了）。
+        // 其余按键（媒体键、数字键、音量键）保持原逻辑。
+        if (OverlayLayerDepth.isOpen) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_BACK -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        tryPushBackToComposePages()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_MENU -> return true
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER ->
+                    return super.dispatchKeyEvent(event)
+            }
+        }
         // 全屏播放页 OSD 隐藏时：任意方向键/确认键先唤醒 OSD。
         // 根因：底栏可见时 DPAD/OK 交给 Compose 焦点系统，隐藏后既没有可聚焦节点
         // （PHONE 模式整组 DPAD 落到空焦点树，表现为完全无响应），
@@ -1200,6 +1226,16 @@ class MainActivityCompose : ComponentActivity() {
             shadowBackDecision(policyAction, BackAction.ShowExitConfirm)
             viewModel.showExitConfirm()
             return true
+        }
+
+        // 同窗口浮层打开时，方向键 / 确认键已在 dispatchKeyEvent 交给 Compose 焦点系统；
+        // 若浮层里没有可聚焦项（焦点系统也没消费），不能继续落到全局换台 / 快进快退。
+        if (OverlayLayerDepth.isOpen &&
+            (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+                keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER)
+        ) {
+            return super.onKeyDown(keyCode, event)
         }
 
         // MENU 键：侧边栏风格 — TV/PHONE 都打开右侧设置菜单
