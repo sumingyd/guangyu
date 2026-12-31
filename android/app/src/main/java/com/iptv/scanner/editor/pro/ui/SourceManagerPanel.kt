@@ -1019,11 +1019,14 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel, focusUrlInput: Boole
                 onClose = { viewModel.toggleSourceManager() },
                 actions = {
                     // 局域网管理按钮（启动后用 AptvAccent 高亮）
+                    // 标题栏这几个图标本身可聚焦，但没有焦点描边时遥控器停在上面
+                    // 完全没有视觉反馈（看起来像按键没反应），这里补焦点环
                     Icon(
                         Icons.Default.Phonelink,
                         contentDescription = "局域网管理",
                         tint = if (adminRunning) AptvAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp).clickable { viewModel.toggleAdminServer() }
+                        modifier = Modifier.size(24.dp).tvFocusBorder(cornerRadius = 10)
+                            .clickable { viewModel.toggleAdminServer() }
                     )
                     Spacer(modifier = Modifier.width(16.dp))
                     // 重载按钮（加载中显示进度圈）
@@ -1038,7 +1041,7 @@ private fun SourceManagerPanelAptv(viewModel: AppViewModel, focusUrlInput: Boole
                             Icons.Default.Refresh,
                             contentDescription = "重载",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp).clickable {
+                            modifier = Modifier.size(24.dp).tvFocusBorder(cornerRadius = 10).clickable {
                                 if (sourceTab == SourceTab.PLAYLIST) viewModel.reloadSources()
                                 else viewModel.reloadEpgSources()
                             }
