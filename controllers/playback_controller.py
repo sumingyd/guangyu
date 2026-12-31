@@ -670,13 +670,37 @@ class PlaybackController:
             logger.debug(f"应用坏包等待状态失败: {e}")
 
     def _degrade_on_buffering(self, channel: Dict[str, Any]):
-        """持续缓冲才降级：切到同名更低分辨率线路，每个地址最多一次。"""
+        """持续缓冲才降级：先换本频道的其他线路，再退到同名更低分辨率线路。
+
+        降级顺序与加载失败换线一致：本频道线路按顺序各试一次，全部试过后
+        才去找同名低分辨率频道。每个地址最多触发一次，换线只换地址不换台。
+        """
         url = (channel or {}).get('url', '')
         if not url or url in self._auto_degraded_urls:
             return
+        tr = getattr(self.window.language_manager, 'tr', lambda k, d=None: d or k)
+        next_line = self._next_line_channel(channel)
+        if next_line is not None:
+            self._auto_degraded_urls.add(url)
+            self._tried_urls.add(url)
+            self._reset_buffer_tracking()
+            line_label = channel_line_label(next_line)
+            logger.info(
+                f"持续缓冲：{channel.get('name', '?')} 切换到同频道线路 {line_label} "
+                f"url={next_line.get('url', '')}")
+            text = (
+                f"{tr('auto_degraded_line_notice', '当前线路频繁缓冲，已切换到该频道的另一条线路')}"
+                f"（{line_label}）")
+            if hasattr(self.window, 'status_bar_show_message'):
+                self.window.status_bar_show_message(text)
+            if hasattr(self.window, '_show_osd_feedback'):
+                self.window._show_osd_feedback(text)
+            self.play_channel(next_line, auto=True)
+            return
+
         target = self._find_backup_channel(channel, prefer_lower=True)
         if target is None:
-            logger.debug("持续缓冲：没有更低分辨率的同名线路，保持当前线路")
+            logger.debug("持续缓冲：本频道线路与更低分辨率的同名线路都已试过，保持当前线路")
             self._reset_buffer_tracking()
             self._buf_watch_started_at = monotonic()
             return
@@ -685,7 +709,6 @@ class PlaybackController:
         self._tried_urls.add(url)
         self._reset_buffer_tracking()
         logger.info(f"持续缓冲：{channel.get('name', '?')} 自动切换到更低分辨率线路")
-        tr = getattr(self.window.language_manager, 'tr', lambda k, d=None: d or k)
         if hasattr(self.window, 'status_bar_show_message'):
             self.window.status_bar_show_message(
                 tr('auto_degraded_notice', '当前线路频繁缓冲，已自动切换到更低码率线路'))

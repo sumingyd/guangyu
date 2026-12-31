@@ -2007,6 +2007,7 @@ internal fun AppViewModel.shadowRecovery(
 /**
  * 在当前频道失败（超时 / 加载错误）或持续缓冲时换线。
  * 先在本频道自己的线路里按顺序换一条，全部试过再退到同名备用线路。
+ * 加载失败与持续缓冲走同一套顺序：缓冲降级只是退到同名频道时优先挑更低分辨率那一档。
  * 换线不跳页、不销毁播放器，旧画面保留到新线路首帧（第 16 条）。
  *
  * @return true 表示已发起换线；false 表示无线路可切或本次换台已达到切换上限。
@@ -2030,22 +2031,23 @@ internal fun AppViewModel.tryPlaybackFailover(
     ) {
         return false
     }
-    // 本频道自己的其他线路优先（同一标题下的多地址），持续缓冲降级时不参与：
-    // 同一频道的线路通常同码率，换过去救不了缓冲。
-    if (!preferLower) {
-        val ownLine = nextOwnLineUrl(idx)
-        if (ownLine != null) {
-            autoFailoverCount++
-            lastAutoFailoverAtMs = now
-            val label = _channels.value.getOrNull(idx)?.lineLabelFor(ownLine) ?: ""
-            Log.w(
-                AppViewModel.TAG,
-                "failover($reason): idx=$idx -> 同频道线路 $label ($ownLine) count=$autoFailoverCount"
-            )
-            showOsd("线路不可用", "已切换到该频道的另一条线路（$label）")
-            playChannel(idx, silent = true, origin = SwitchOrigin.FAILOVER, lineUrl = ownLine)
-            return true
-        }
+    // 先在本频道自己的其他线路里按顺序试一轮（加载失败与持续缓冲都一样）：
+    // 这一轮都试过仍不行，才退到同名备用频道。
+    val ownLine = nextOwnLineUrl(idx)
+    if (ownLine != null) {
+        autoFailoverCount++
+        lastAutoFailoverAtMs = now
+        val label = _channels.value.getOrNull(idx)?.lineLabelFor(ownLine) ?: ""
+        Log.w(
+            AppViewModel.TAG,
+            "failover($reason): idx=$idx -> 同频道线路 $label ($ownLine) count=$autoFailoverCount"
+        )
+        showOsd(
+            if (preferLower) "持续缓冲" else "线路不可用",
+            "已切换到该频道的另一条线路（$label）"
+        )
+        playChannel(idx, silent = true, origin = SwitchOrigin.FAILOVER, lineUrl = ownLine)
+        return true
     }
     // 失败换线优先挑分辨率更高的备用线路；持续缓冲降级则挑更低一档
     val candidates = sameNameBackupChannels(idx, preferLower)

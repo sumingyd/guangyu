@@ -732,6 +732,7 @@
   "loading_channel": "Loading: {name}",
   "switching_backup_source": "Trying backup source",
   "auto_degraded_notice": "Playback kept buffering; switched to a lower bitrate source.",
+  "auto_degraded_line_notice": "Playback kept buffering; switched to another line of this channel.",
   "channel_list_loaded": "Channel list loaded ({count} channels)",
   "loading_from_cache": "Loading from cache",
   "loading_program_info": "Loading program info...",
