@@ -1790,7 +1790,7 @@ internal fun PortraitSettingsContent(viewModel: AppViewModel) {
                     ) { viewModel.toggleBottomBarStylePicker() }
                 }
                 AptvSwitchRow(Icons.Default.AutoAwesome, "液态玻璃", checked = liquidGlass, onCheckedChange = { viewModel.setLiquidGlass(it) }, modifier = rowModifier(3))
-                // 玻璃效果：五项材质参数（透明度/霜层/描边/模糊/折射）的二级页入口
+                // 玻璃效果：材质各项（透明度/霜层/高光/描边/厚度/模糊/折射/衬底等）的二级页入口
                 AptvRow(
                     Icons.Default.BlurOn,
                     "玻璃效果",
@@ -2260,11 +2260,13 @@ private fun LogLevelPage(current: String, onPick: (String) -> Unit, onBack: () -
 }
 
 /**
- * 玻璃效果：五项 0~100 滑块的材质微调页（外观 → 玻璃效果）。
+ * 玻璃效果：材质微调页（外观 → 玻璃效果）。
  *
- * - 默认值就是浅色玻璃调优后的最终取值（整体透明度 35，其余 100），不动的人观感不变；
- * - 滑块直接写全局 [GlassTuning] + 偏好，绘制层读快照状态，调整即时生效；
- * - 能力分级：模糊半径仅 API31+、折射强度仅 API33+，低版本置灰并写明原因。
+ * - 连续量是 0~100 滑块，档位量是二级页单选行，浅色 / 深色各存一套；
+ * - 默认值就是调优后的最终取值（透明度 35，其余 100；采样中、色散标准、染色跟随材质），
+ *   不动的人观感不变；
+ * - 调整直接写全局 [GlassTuning] + 偏好，绘制层读快照状态，实时生效；
+ * - 能力分级：模糊半径仅 API31+、折射强度与边缘宽度仅 API33+，低版本置灰并写明原因。
  */
 @Composable
 private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
@@ -2281,8 +2283,8 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
     }
     PanelScaffold(
         title = "玻璃效果",
-        subtitle = "只调整玻璃绘制层；文字颜色与视频画面本身不受影响，调节即时生效",
-        // 顶部预览固定不滚走，下面的滑块自己滚动
+        // 原先标题栏下面那句说明挪到预览区里（见 GlassPreview 下方的说明文字），
+        // 页顶直接进「浅色/深色 → 预览」，不再先占一行
         scrollable = false,
         onClose = onBack
     ) {
@@ -2294,22 +2296,32 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(8.dp))
             GlassPreview(dark = editDark)
+            // 预览自带的说明：紧贴预览底部，属于预览区而不是页顶的独立说明行
+            Text(
+                text = "只调整玻璃绘制层；文字颜色与视频画面本身不受影响，调节即时生效。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                modifier = Modifier.padding(start = 2.dp, top = 6.dp)
+            )
             if (!LocalLiquidGlass.current) {
                 Text(
-                    text = "「液态玻璃」已关闭，预览按实底渲染；开启后五项参数才会生效。",
+                    text = "「液态玻璃」已关闭，预览按实底渲染；开启后这些参数才会生效。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 6.dp)
+                    modifier = Modifier.padding(start = 2.dp, top = 4.dp)
                 )
             }
             GlassCapabilityBadges()
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
             ) {
+            // ---------------- 材质 ----------------
+            GlassSectionTitle("材质")
             CompactSlider(
                 label = "整体透明度",
                 value = params.opacity.toFloat(),
@@ -2335,6 +2347,32 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                 onValueChange = { v -> apply { it.copy(frost = v.roundToInt()) } }
             )
             CompactSlider(
+                label = "顶部高光强度",
+                value = params.gloss.toFloat(),
+                range = 0f..100f,
+                valueText = "${params.gloss}%",
+                hint = "面板上沿那层受光高光的强度。0 时完全没有高光，100 为最亮。",
+                onValueChange = { v -> apply { it.copy(gloss = v.roundToInt()) } }
+            )
+            CompactSlider(
+                label = "染色浓淡",
+                value = params.tintStrength.toFloat(),
+                range = 0f..100f,
+                valueText = "${params.tintStrength}%",
+                hint = "玻璃染色层的浓度。0 时完全不染色（不采样时霜层也随之消失）。",
+                onValueChange = { v -> apply { it.copy(tintStrength = v.roundToInt()) } }
+            )
+            SettingsChoiceRow(
+                title = "染色色值",
+                options = GLASS_TINT_TONES,
+                selectedKey = params.tintTone.toString(),
+                hint = "染色用什么颜色。「跟随材质」沿用当前主题自带的染色基色。",
+                pageSubtitle = "只换染色颜色，浓淡由上面的滑块控制",
+                onSelect = { key -> apply { it.copy(tintTone = key.toInt()) } }
+            )
+            // ---------------- 边缘 ----------------
+            GlassSectionTitle("边缘")
+            CompactSlider(
                 label = "描边强度",
                 value = params.border.toFloat(),
                 range = 0f..100f,
@@ -2343,22 +2381,13 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                 onValueChange = { v -> apply { it.copy(border = v.roundToInt()) } }
             )
             CompactSlider(
-                label = "模糊半径",
-                value = params.blur.toFloat(),
+                label = "厚度与内圈暗边",
+                value = params.depth.toFloat(),
                 range = 0f..100f,
-                valueText = "${params.blur}%",
-                hint = "背景实时模糊的半径。0 时完全不模糊，背后的内容清晰可见。",
-                enabled = blurSupported,
-                onValueChange = { v -> apply { it.copy(blur = v.roundToInt()) } }
+                valueText = "${params.depth}%",
+                hint = "上沿/下沿那条厚度暗带与紧贴外沿的内圈暗线。0 时两者都不画。",
+                onValueChange = { v -> apply { it.copy(depth = v.roundToInt()) } }
             )
-            if (!blurSupported) {
-                Text(
-                    text = "本机系统低于 Android 12，无法实时模糊背景，此项置灰。",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(start = 2.dp, top = 2.dp)
-                )
-            }
             CompactSlider(
                 label = "折射强度",
                 value = params.refraction.toFloat(),
@@ -2376,6 +2405,62 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                     modifier = Modifier.padding(start = 2.dp, top = 2.dp)
                 )
             }
+            CompactSlider(
+                label = "折射边缘宽度",
+                value = params.rimWidth.toFloat(),
+                range = 0f..100f,
+                valueText = "${params.rimWidth}%",
+                hint = "边缘弯折环带有多宽。100 为默认的 40dp 基准，0 时环带宽度为 0，等同不做位移。",
+                enabled = refractionSupported,
+                onValueChange = { v -> apply { it.copy(rimWidth = v.roundToInt()) } }
+            )
+            SettingsChoiceRow(
+                title = "RGB 色散",
+                options = GLASS_DISPERSION_TIERS,
+                selectedKey = params.dispersion.toString(),
+                disabled = !refractionSupported,
+                hint = "边缘折射时三原色分开的程度。「关」时三通道用同一个采样偏移。",
+                pageSubtitle = "只在边缘折射生效时可见",
+                onSelect = { key -> apply { it.copy(dispersion = key.toInt()) } }
+            )
+            // ---------------- 背景采样 ----------------
+            GlassSectionTitle("背景采样")
+            CompactSlider(
+                label = "模糊半径",
+                value = params.blur.toFloat(),
+                range = 0f..100f,
+                valueText = "${params.blur}%",
+                hint = "背景实时模糊的半径。0 时完全不模糊，背后的内容清晰可见。",
+                enabled = blurSupported,
+                onValueChange = { v -> apply { it.copy(blur = v.roundToInt()) } }
+            )
+            if (!blurSupported) {
+                Text(
+                    text = "本机系统低于 Android 12，无法实时模糊背景，此项置灰。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(start = 2.dp, top = 2.dp)
+                )
+            }
+            SettingsChoiceRow(
+                title = "低清采样分辨率",
+                options = GLASS_SAMPLE_TIERS,
+                selectedKey = params.sampledTier.toString(),
+                disabled = !blurSupported,
+                hint = "背景栅格化到多高再模糊。越低越省电，越高越细腻。",
+                pageSubtitle = "只影响采样清晰度与开销，不影响模糊强弱",
+                onSelect = { key -> apply { it.copy(sampledTier = key.toInt()) } }
+            )
+            // ---------------- 衬底 ----------------
+            GlassSectionTitle("衬底")
+            CompactSlider(
+                label = "衬底遮罩强度",
+                value = params.scrim.toFloat(),
+                range = 0f..100f,
+                valueText = "${params.scrim}%",
+                hint = "玻璃下面那层垫底遮罩的浓度。0 时完全不铺衬底。",
+                onValueChange = { v -> apply { it.copy(scrim = v.roundToInt()) } }
+            )
             Spacer(modifier = Modifier.height(18.dp))
             Row(
                 modifier = Modifier
@@ -2399,7 +2484,7 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                         fontSize = 14.sp
                     )
                     Text(
-                        text = "只把当前这套改回：透明度 35%，霜层 / 描边 / 模糊 / 折射 100%",
+                        text = "透明度 35%、其余强度 100%；采样中、色散标准、染色跟随材质",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 11.sp
                     )
@@ -2410,6 +2495,41 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
         }
     }
 }
+
+/** 玻璃效果页的小节标题：材质 / 边缘 / 背景采样 / 衬底 */
+@Composable
+private fun GlassSectionTitle(text: String) {
+    Text(
+        text = text,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(start = 2.dp, top = 10.dp, bottom = 2.dp)
+    )
+}
+
+/** 染色色值档：0 跟随材质，其余为固定预设色（不做自由拾色器） */
+private val GLASS_TINT_TONES = listOf(
+    com.iptv.scanner.editor.pro.ui.theme.GlassTuning.TINT_TONE_MATERIAL.toString() to "跟随材质",
+    com.iptv.scanner.editor.pro.ui.theme.GlassTuning.TINT_TONE_WHITE.toString() to "白",
+    com.iptv.scanner.editor.pro.ui.theme.GlassTuning.TINT_TONE_SLATE.toString() to "灰蓝",
+    com.iptv.scanner.editor.pro.ui.theme.GlassTuning.TINT_TONE_INK.toString() to "墨黑"
+)
+
+/** 低清采样分辨率档：最长边 256 / 384 / 512px */
+private val GLASS_SAMPLE_TIERS = listOf(
+    com.iptv.scanner.editor.pro.ui.theme.GlassTuning.SAMPLE_TIER_LOW.toString() to "低",
+    com.iptv.scanner.editor.pro.ui.theme.GlassTuning.SAMPLE_TIER_MEDIUM.toString() to "中",
+    com.iptv.scanner.editor.pro.ui.theme.GlassTuning.SAMPLE_TIER_HIGH.toString() to "高"
+)
+
+/** RGB 色散档：关 / ±8% / ±15%（默认）/ ±30% */
+private val GLASS_DISPERSION_TIERS = listOf(
+    com.iptv.scanner.editor.pro.ui.theme.GlassTuning.DISPERSION_OFF.toString() to "关",
+    com.iptv.scanner.editor.pro.ui.theme.GlassTuning.DISPERSION_WEAK.toString() to "弱",
+    com.iptv.scanner.editor.pro.ui.theme.GlassTuning.DISPERSION_STANDARD.toString() to "标准",
+    com.iptv.scanner.editor.pro.ui.theme.GlassTuning.DISPERSION_STRONG.toString() to "强"
+)
 
 /**
  * 浅色 / 深色两套参数的分段切换：只换编辑对象，不直接改界面主题。
