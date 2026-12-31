@@ -67,6 +67,8 @@ import com.iptv.scanner.editor.pro.data.SpeedConfig
 import com.iptv.scanner.editor.pro.player.PlayerCapabilities
 import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.player.ProgressHelper
+import com.iptv.scanner.editor.pro.ui.tv.TvZeroChannel
+import com.iptv.scanner.editor.pro.ui.tv.TvZeroChannelInput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
@@ -2527,11 +2529,21 @@ internal fun AppViewModel.stopBurstScreenshot() {
     showOsd("连拍截图", "已停止（已拍 ${_burstCount.value} 张）")
 }
 
-/** 是否处于「没有任何频道」状态：后端无频道且本地列表为空、且不在加载订阅源 */
-internal fun AppViewModel.isZeroChannelState(): Boolean {
-    val status = _iptvStatus.value ?: return false
-    return status.inited && !status.sourceLoading && status.channelsTotal == 0 && _channels.value.isEmpty()
+/** 零频道判定快照：后端状态 + 已加载的频道条目数，判据本身在 [TvZeroChannel] 里 */
+internal fun AppViewModel.zeroChannelInput(): TvZeroChannelInput {
+    val status = _iptvStatus.value
+    return TvZeroChannelInput(
+        statusKnown = status != null,
+        inited = status?.inited == true,
+        sourceLoading = status?.sourceLoading == true,
+        channelsTotal = status?.channelsTotal ?: 0,
+        loadedChannels = _channels.value.size
+    )
 }
+
+/** 是否处于「没有任何频道」状态：后端无频道且本地列表为空、且不在加载订阅源 */
+internal fun AppViewModel.isZeroChannelState(): Boolean =
+    TvZeroChannel.shouldShowGuide(zeroChannelInput())
 
 /** 零频道播放页按 OK：直接打开订阅源管理面板，并把初始焦点放到 URL 输入框 */
 internal fun AppViewModel.openSourceManagerForAdd() {

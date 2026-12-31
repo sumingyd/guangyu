@@ -100,6 +100,8 @@ import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.GlassPanel
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.tv.SafeInitialFocus
+import com.iptv.scanner.editor.pro.ui.tv.TvZeroChannel
+import com.iptv.scanner.editor.pro.ui.tv.TvZeroChannelInput
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
@@ -174,17 +176,31 @@ fun TvPlayerLayout(
     // 面板是否打开：用于底栏焦点归还（面板关闭时重新把焦点落回底栏，见 TvBottomBar 的 grabFocus）
     val anyPanelOpen by viewModel.anyPanelOpenFlow.collectAsState()
 
-    // 零频道提示条件：后端无频道、本地频道列表为空、且不在加载订阅源
+    // 零频道判定：状态收集进来后交给 TvZeroChannel 算，判据与按键路由（isZeroChannelState）同源。
+    // zeroChannels 决定引导卡片；emptyChromeHidden 额外覆盖「启动还没拿到任何频道」的那段时间——
+    // 这段时间底栏/时间组若先组合出来，会在启动瞬间闪一下再随自动隐藏收起。
     val iptvStatusHint by viewModel.iptvStatus.collectAsState()
     val allChannels by viewModel.channels.collectAsState()
-    val zeroChannels = iptvStatusHint?.let { it.inited && !it.sourceLoading && it.channelsTotal == 0 } == true &&
-        allChannels.isEmpty()
+    val zeroChannelInput = TvZeroChannelInput(
+        statusKnown = iptvStatusHint != null,
+        inited = iptvStatusHint?.inited == true,
+        sourceLoading = iptvStatusHint?.sourceLoading == true,
+        channelsTotal = iptvStatusHint?.channelsTotal ?: 0,
+        loadedChannels = allChannels.size
+    )
+    val zeroChannels = TvZeroChannel.shouldShowGuide(zeroChannelInput)
+    val emptyChromeHidden = TvZeroChannel.shouldHidePlayerChrome(zeroChannelInput)
 
     val currentProgram = remember(currentEpg) {
         ProgressHelper.findCurrentProgram(currentEpg, System.currentTimeMillis())
     }
 
-    val showOverlays by derivedStateOf { sidebarVisible || controlsVisible || controlsPinned }
+    // 零频道空态（含启动尚未拿到任何频道的那段时间）上层只留引导卡片：
+    // 底栏 / 时间 / 网速这些玩家 chrome 一律不组合。底栏原先是「启动即 controlsVisible=true，
+    // 4 秒后自动隐藏」，空态下会先闪出来一条再消失，这正是空态里看到底栏的来源。
+    val showOverlays by derivedStateOf {
+        !emptyChromeHidden && (sidebarVisible || controlsVisible || controlsPinned)
+    }
     val multiViewState by viewModel.multiViewState.collectAsState()
     val multiViewStateUpdated = rememberUpdatedState(multiViewState)
 
