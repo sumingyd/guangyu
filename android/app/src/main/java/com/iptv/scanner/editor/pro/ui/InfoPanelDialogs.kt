@@ -917,7 +917,7 @@ fun PortraitPanelDialog(
     // 大字号标题都能透出来，正文仍压在可读范围（实测见发版记录）。
     val sheetBaseAlpha = com.iptv.scanner.editor.pro.ui.theme.GlassTuning
         .params(darkTheme)
-        .scaledAlpha(if (darkTheme) 0.45f else 0.65f)
+        .scrimAlpha(if (darkTheme) 0.45f else 0.65f)
     val glass = LocalLiquidGlass.current && glassSupported
     // 是否落在同窗口浮层宿主里：是则玻璃能真的采样背景（满血），
     // 否则退回平台 Dialog 独立窗口，仍走静态玻璃。

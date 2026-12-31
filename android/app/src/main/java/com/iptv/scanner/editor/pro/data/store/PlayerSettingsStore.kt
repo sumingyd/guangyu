@@ -811,6 +811,84 @@ class PlayerSettingsStore(
         value
     )
 
+    // 第二批参数都是新增项，没有旧键需要回落：没存过就直接给默认值
+
+    /** 衬底遮罩强度：100 = 现有 scrim alpha 的 100%，0 = 完全不铺 */
+    fun getGlassScrim(dark: Boolean): Int = prefs.getInt(
+        if (dark) KEY_GLASS_SCRIM_DARK else KEY_GLASS_SCRIM_LIGHT, DEFAULT_GLASS_SCRIM
+    )
+
+    fun setGlassScrim(dark: Boolean, value: Int) = writeGlass(
+        if (dark) KEY_GLASS_SCRIM_DARK else KEY_GLASS_SCRIM_LIGHT, value
+    )
+
+    /** 顶部高光强度：100 = 现有光泽 alpha 的 100%，0 = 一条都没有 */
+    fun getGlassGloss(dark: Boolean): Int = prefs.getInt(
+        if (dark) KEY_GLASS_GLOSS_DARK else KEY_GLASS_GLOSS_LIGHT, DEFAULT_GLASS_GLOSS
+    )
+
+    fun setGlassGloss(dark: Boolean, value: Int) = writeGlass(
+        if (dark) KEY_GLASS_GLOSS_DARK else KEY_GLASS_GLOSS_LIGHT, value
+    )
+
+    /** 厚度与内圈暗边强度：100 = 现有暗带/内暗边的 100%，0 = 完全不画 */
+    fun getGlassDepth(dark: Boolean): Int = prefs.getInt(
+        if (dark) KEY_GLASS_DEPTH_DARK else KEY_GLASS_DEPTH_LIGHT, DEFAULT_GLASS_DEPTH
+    )
+
+    fun setGlassDepth(dark: Boolean, value: Int) = writeGlass(
+        if (dark) KEY_GLASS_DEPTH_DARK else KEY_GLASS_DEPTH_LIGHT, value
+    )
+
+    /** 折射边缘宽度：100 = 现有 40dp 基准，0 = 不做任何位移 */
+    fun getGlassRimWidth(dark: Boolean): Int = prefs.getInt(
+        if (dark) KEY_GLASS_RIM_WIDTH_DARK else KEY_GLASS_RIM_WIDTH_LIGHT,
+        DEFAULT_GLASS_RIM_WIDTH
+    )
+
+    fun setGlassRimWidth(dark: Boolean, value: Int) = writeGlass(
+        if (dark) KEY_GLASS_RIM_WIDTH_DARK else KEY_GLASS_RIM_WIDTH_LIGHT, value
+    )
+
+    /** 染色浓淡：100 = 现有染色 alpha 的 100%，0 = 不染色 */
+    fun getGlassTint(dark: Boolean): Int = prefs.getInt(
+        if (dark) KEY_GLASS_TINT_DARK else KEY_GLASS_TINT_LIGHT, DEFAULT_GLASS_TINT
+    )
+
+    fun setGlassTint(dark: Boolean, value: Int) = writeGlass(
+        if (dark) KEY_GLASS_TINT_DARK else KEY_GLASS_TINT_LIGHT, value
+    )
+
+    /** 低清采样分辨率档：0 低 / 1 中（默认，384px）/ 2 高 */
+    fun getGlassSampleTier(dark: Boolean): Int = prefs.getInt(
+        if (dark) KEY_GLASS_SAMPLE_TIER_DARK else KEY_GLASS_SAMPLE_TIER_LIGHT,
+        DEFAULT_GLASS_SAMPLE_TIER
+    )
+
+    fun setGlassSampleTier(dark: Boolean, value: Int) = writeGlass(
+        if (dark) KEY_GLASS_SAMPLE_TIER_DARK else KEY_GLASS_SAMPLE_TIER_LIGHT, value
+    )
+
+    /** RGB 色散档：0 关 / 1 弱 / 2 标准（默认，±15%）/ 3 强 */
+    fun getGlassDispersion(dark: Boolean): Int = prefs.getInt(
+        if (dark) KEY_GLASS_DISPERSION_DARK else KEY_GLASS_DISPERSION_LIGHT,
+        DEFAULT_GLASS_DISPERSION
+    )
+
+    fun setGlassDispersion(dark: Boolean, value: Int) = writeGlass(
+        if (dark) KEY_GLASS_DISPERSION_DARK else KEY_GLASS_DISPERSION_LIGHT, value
+    )
+
+    /** 染色色值档：0 跟随材质（默认）/ 1 白 / 2 灰蓝 / 3 墨黑 */
+    fun getGlassTintTone(dark: Boolean): Int = prefs.getInt(
+        if (dark) KEY_GLASS_TINT_TONE_DARK else KEY_GLASS_TINT_TONE_LIGHT,
+        DEFAULT_GLASS_TINT_TONE
+    )
+
+    fun setGlassTintTone(dark: Boolean, value: Int) = writeGlass(
+        if (dark) KEY_GLASS_TINT_TONE_DARK else KEY_GLASS_TINT_TONE_LIGHT, value
+    )
+
     // -----------------------------------------------------------------
     // 倍速双步进参数
     // -----------------------------------------------------------------
@@ -1022,11 +1100,37 @@ class PlayerSettingsStore(
         private const val KEY_GLASS_BLUR_DARK = "glass_dark_blur"
         private const val KEY_GLASS_REFRACTION_LIGHT = "glass_light_refraction"
         private const val KEY_GLASS_REFRACTION_DARK = "glass_dark_refraction"
+        // 第二批：衬底遮罩 / 顶部高光 / 厚度与内圈暗边 / 折射边缘宽度 / 染色浓淡 / 三个档位
+        private const val KEY_GLASS_SCRIM_LIGHT = "glass_light_scrim"
+        private const val KEY_GLASS_SCRIM_DARK = "glass_dark_scrim"
+        private const val KEY_GLASS_GLOSS_LIGHT = "glass_light_gloss"
+        private const val KEY_GLASS_GLOSS_DARK = "glass_dark_gloss"
+        private const val KEY_GLASS_DEPTH_LIGHT = "glass_light_depth"
+        private const val KEY_GLASS_DEPTH_DARK = "glass_dark_depth"
+        private const val KEY_GLASS_RIM_WIDTH_LIGHT = "glass_light_rim_width"
+        private const val KEY_GLASS_RIM_WIDTH_DARK = "glass_dark_rim_width"
+        private const val KEY_GLASS_TINT_LIGHT = "glass_light_tint"
+        private const val KEY_GLASS_TINT_DARK = "glass_dark_tint"
+        private const val KEY_GLASS_SAMPLE_TIER_LIGHT = "glass_light_sample_tier"
+        private const val KEY_GLASS_SAMPLE_TIER_DARK = "glass_dark_sample_tier"
+        private const val KEY_GLASS_DISPERSION_LIGHT = "glass_light_dispersion"
+        private const val KEY_GLASS_DISPERSION_DARK = "glass_dark_dispersion"
+        private const val KEY_GLASS_TINT_TONE_LIGHT = "glass_light_tint_tone"
+        private const val KEY_GLASS_TINT_TONE_DARK = "glass_dark_tint_tone"
         private const val DEFAULT_GLASS_OPACITY = 35
         private const val DEFAULT_GLASS_FROST = 100
         private const val DEFAULT_GLASS_BORDER = 100
         private const val DEFAULT_GLASS_BLUR = 100
         private const val DEFAULT_GLASS_REFRACTION = 100
+        // 第二批默认值：全部是「保持改动前观感」的那一档
+        private const val DEFAULT_GLASS_SCRIM = 100
+        private const val DEFAULT_GLASS_GLOSS = 100
+        private const val DEFAULT_GLASS_DEPTH = 100
+        private const val DEFAULT_GLASS_RIM_WIDTH = 100
+        private const val DEFAULT_GLASS_TINT = 100
+        private const val DEFAULT_GLASS_SAMPLE_TIER = 1      // 中：384px
+        private const val DEFAULT_GLASS_DISPERSION = 2       // 标准：±15%
+        private const val DEFAULT_GLASS_TINT_TONE = 0        // 跟随材质
         private const val KEY_SPEED_PARAMS = "speed_params"
         private const val DEFAULT_SPEED_PARAMS = "0.5,3,0.25,0.5,1,2"
         private const val KEY_RTSP_TRANSPORT = "rtsp_transport"

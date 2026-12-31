@@ -60,18 +60,28 @@ object StaticGlass {
 /**
  * 静态玻璃面板：深色 tint + 顶部 gloss + 1dp 镜面外沿。
  * 音乐播放页与 LiquidGlassSurface 的静态霜层共用这一套材质参数。
+ *
+ * @param rimAlphaScale 调用点自己的外沿强度折扣（0.50 / 0.85 等），
+ *   实际绘制时再乘玻璃设置里的「描边强度」；描边为 0 时整条边框都不画。
  */
+@Composable
 fun Modifier.staticGlass(
     shape: Shape,
     tintAlpha: Float = StaticGlass.TINT_ALPHA,
     glossAlpha: Float = StaticGlass.GLOSS_ALPHA,
     rimAlphaScale: Float = 1f,
     borderWidth: Dp = 1.dp,
-): Modifier = this
-    .clip(shape)
-    .background(StaticGlass.tintBrush(tintAlpha))
-    .background(StaticGlass.glossBrush(glossAlpha))
-    .border(borderWidth, StaticGlass.rimBrush(rimAlphaScale), shape)
+): Modifier {
+    val rimGain = rimAlphaScale * GlassTuning.params(isDarkTheme()).borderGain
+    return this
+        .clip(shape)
+        .background(StaticGlass.tintBrush(tintAlpha))
+        .background(StaticGlass.glossBrush(glossAlpha))
+        .then(
+            if (rimGain > 0f) Modifier.border(borderWidth, StaticGlass.rimBrush(rimGain), shape)
+            else Modifier
+        )
+}
 
 /**
  * 玻璃卡片下方的衬底。
@@ -82,10 +92,11 @@ fun Modifier.staticGlass(
  */
 @Composable
 fun glassBaseScrim(alpha: Float, base: Color = MaterialTheme.colorScheme.surface): Color {
-    // 先按主题折算调优基准，再由该主题那套「整体透明度」映射：35 不变、0 完全不透、100 全透
+    // 先按主题折算调优基准，再由该主题那套「整体透明度 × 衬底遮罩强度」映射：
+    // 默认 35 时不变、0 完全不透、100 全透；衬底遮罩 0 时完全不铺
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val tuned = if (dark) alpha else alpha * LIGHT_SCRIM_SCALE
-    val scaled = GlassTuning.params(dark).scaledAlpha(tuned)
+    val scaled = GlassTuning.params(dark).scrimAlpha(tuned)
     return if (dark) base.copy(alpha = scaled) else Color.White.copy(alpha = scaled)
 }
 
@@ -100,7 +111,8 @@ fun glassBaseScrim(alpha: Float, base: Color = MaterialTheme.colorScheme.surface
 fun glassPanelScrim(alpha: Float): Color {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val tuned = if (dark) alpha else alpha * LIGHT_SCRIM_SCALE
-    val scaled = GlassTuning.params(dark).scaledAlpha(tuned)
+    // 与 glassBaseScrim 同一套映射：整体透明度 × 衬底遮罩强度
+    val scaled = GlassTuning.params(dark).scrimAlpha(tuned)
     return if (dark) {
         Color(0xFF10131A).copy(alpha = scaled)
     } else {

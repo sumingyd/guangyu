@@ -1738,32 +1738,48 @@ internal var musicQueueRestored: Boolean = false
 
     init {
         com.iptv.scanner.editor.pro.ui.theme.GlassRefractionSettings.enabled = _glassRefraction.value
-        // 玻璃效果五项：浅色 / 深色各读一套，未改过设置时即调优后的最终取值
+        // 玻璃效果各项：浅色 / 深色各读一套，未改过设置时即调优后的最终取值
         listOf(false, true).forEach { dark ->
             com.iptv.scanner.editor.pro.ui.theme.GlassTuning.set(
                 dark,
                 com.iptv.scanner.editor.pro.ui.theme.GlassParams(
                     opacity = userPrefs.getGlassOpacity(dark),
                     frost = userPrefs.getGlassFrost(dark),
+                    gloss = userPrefs.getGlassGloss(dark),
+                    tintStrength = userPrefs.getGlassTint(dark),
                     border = userPrefs.getGlassBorder(dark),
+                    depth = userPrefs.getGlassDepth(dark),
                     blur = userPrefs.getGlassBlur(dark),
-                    refraction = userPrefs.getGlassRefractionStrength(dark)
+                    refraction = userPrefs.getGlassRefractionStrength(dark),
+                    rimWidth = userPrefs.getGlassRimWidth(dark),
+                    scrim = userPrefs.getGlassScrim(dark),
+                    sampledTier = userPrefs.getGlassSampleTier(dark),
+                    dispersion = userPrefs.getGlassDispersion(dark),
+                    tintTone = userPrefs.getGlassTintTone(dark)
                 )
             )
         }
     }
 
     /**
-     * 写入某主题那套玻璃参数（五项一起存）：调整即重绘所有玻璃层，无需重启或重进页面。
+     * 写入某主题那套玻璃参数（全部一起存）：调整即重绘所有玻璃层，无需重启或重进页面。
      * [dark] 是「正在编辑哪一套」，与当前界面主题无关。
      */
     fun setGlassParams(dark: Boolean, params: com.iptv.scanner.editor.pro.ui.theme.GlassParams) {
         com.iptv.scanner.editor.pro.ui.theme.GlassTuning.set(dark, params)
         userPrefs.setGlassOpacity(dark, params.opacity)
         userPrefs.setGlassFrost(dark, params.frost)
+        userPrefs.setGlassGloss(dark, params.gloss)
+        userPrefs.setGlassTint(dark, params.tintStrength)
         userPrefs.setGlassBorder(dark, params.border)
+        userPrefs.setGlassDepth(dark, params.depth)
         userPrefs.setGlassBlur(dark, params.blur)
         userPrefs.setGlassRefractionStrength(dark, params.refraction)
+        userPrefs.setGlassRimWidth(dark, params.rimWidth)
+        userPrefs.setGlassScrim(dark, params.scrim)
+        userPrefs.setGlassSampleTier(dark, params.sampledTier)
+        userPrefs.setGlassDispersion(dark, params.dispersion)
+        userPrefs.setGlassTintTone(dark, params.tintTone)
         syncGlassRefractionSwitch()
     }
 

@@ -268,6 +268,26 @@ class UserPrefs private constructor() {
         playerSettingsStore.getGlassRefractionStrength(dark)
     fun setGlassRefractionStrength(dark: Boolean, value: Int) =
         playerSettingsStore.setGlassRefractionStrength(dark, value)
+    fun getGlassScrim(dark: Boolean): Int = playerSettingsStore.getGlassScrim(dark)
+    fun setGlassScrim(dark: Boolean, value: Int) = playerSettingsStore.setGlassScrim(dark, value)
+    fun getGlassGloss(dark: Boolean): Int = playerSettingsStore.getGlassGloss(dark)
+    fun setGlassGloss(dark: Boolean, value: Int) = playerSettingsStore.setGlassGloss(dark, value)
+    fun getGlassDepth(dark: Boolean): Int = playerSettingsStore.getGlassDepth(dark)
+    fun setGlassDepth(dark: Boolean, value: Int) = playerSettingsStore.setGlassDepth(dark, value)
+    fun getGlassRimWidth(dark: Boolean): Int = playerSettingsStore.getGlassRimWidth(dark)
+    fun setGlassRimWidth(dark: Boolean, value: Int) =
+        playerSettingsStore.setGlassRimWidth(dark, value)
+    fun getGlassTint(dark: Boolean): Int = playerSettingsStore.getGlassTint(dark)
+    fun setGlassTint(dark: Boolean, value: Int) = playerSettingsStore.setGlassTint(dark, value)
+    fun getGlassSampleTier(dark: Boolean): Int = playerSettingsStore.getGlassSampleTier(dark)
+    fun setGlassSampleTier(dark: Boolean, value: Int) =
+        playerSettingsStore.setGlassSampleTier(dark, value)
+    fun getGlassDispersion(dark: Boolean): Int = playerSettingsStore.getGlassDispersion(dark)
+    fun setGlassDispersion(dark: Boolean, value: Int) =
+        playerSettingsStore.setGlassDispersion(dark, value)
+    fun getGlassTintTone(dark: Boolean): Int = playerSettingsStore.getGlassTintTone(dark)
+    fun setGlassTintTone(dark: Boolean, value: Int) =
+        playerSettingsStore.setGlassTintTone(dark, value)
     fun getSpeedParams(): String = playerSettingsStore.getSpeedParams()
     fun setSpeedParams(params: String) = playerSettingsStore.setSpeedParams(params)
     fun getSpeedConfig(): SpeedConfig = playerSettingsStore.getSpeedConfig()
