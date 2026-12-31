@@ -429,12 +429,22 @@ internal fun AppViewModel.loadChannels() {
             // 频道列表代次：只有内容真的变了（增删频道、订阅源刷新后数据变化）才推进，
             // 整表 EPG 预热据此判断「这一代是不是已经预热过」。
             val fingerprint = channelListFingerprint(loaded)
-            if (fingerprint != lastChannelListFingerprint) {
+            val listChanged = fingerprint != lastChannelListFingerprint
+            if (listChanged) {
                 lastChannelListFingerprint = fingerprint
                 channelListGeneration++
                 // 上一代列表的预热队列按下标建的，换代后作废，由下面的预热重新排
                 epgPreloadJob?.cancel()
                 epgPreloadJob = null
+                // 节目单缓存同样按下标记账：列表内容一变（排序/改名/增删/订阅刷新）下标
+                // 就会整体漂移，留着旧条目会把上一代频道的节目单显示到别的频道上
+                // （相邻频道最容易看出「CCTV-5 与 CCTV-5+ 节目单互换」）。
+                epgCache.clear()
+                epgMetaCache.clear()
+                _currentEpg.value = emptyList()
+                _currentEpgMeta.value = null
+                clearEpgRequestState()
+                _epgCacheVersion.value++
                 Log.i(
                     AppViewModel.TAG,
                     "loadChannels: channel list changed -> epg preload generation=$channelListGeneration"
@@ -452,6 +462,8 @@ internal fun AppViewModel.loadChannels() {
                     Log.w(AppViewModel.TAG, "loadChannels: current channel URL not found in new list, keeping idx $savedIdx")
                 }
             }
+            // 缓存已按新列表整表作废：当前频道的节目单要重新拉一次，否则播放页会停在空态
+            if (listChanged) fetchEpgForCurrent()
             // 提取分组（保持 M3U 顺序，去重）
             val groupList = loaded
                 .map { it.group }
