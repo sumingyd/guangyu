@@ -678,7 +678,7 @@ def test_epg_detail_tvg_id_still_wins(manager):
 
 def _v2_payload(epg_data, **extra):
     payload = {
-        'cache_version': 2,
+        'cache_version': sm_module.EPG_CACHE_VERSION,
         'epg_data': epg_data,
         'channel_names': {cid: f'频道{cid}' for cid in epg_data},
         'channel_sources': {cid: {'name': '源1', 'url': 'http://example.com/epg.xml.gz'}
@@ -709,7 +709,8 @@ _STREAM_CASES = {
         'LEGACY1': [{'title': '旧缓存节目', 'desc': '', 'start': '2026-12-19T00:00:00',
                      'end': '2026-12-19T01:00:00'}],
     },
-    'non_string_numbers': _v2_payload({'A': []}, cache_version=2, extra_flag=True, extra_pi=3.14159),
+    'non_string_numbers': _v2_payload({'A': []}, cache_version=sm_module.EPG_CACHE_VERSION,
+                                       extra_flag=True, extra_pi=3.14159),
 }
 
 
@@ -820,3 +821,152 @@ def test_clear_epg_cache_files_removes_cache_and_validators(manager, monkeypatch
     assert (tmp_path / 'other.txt').exists()
     assert (tmp_path / 'logo_cache').is_dir()
     assert manager.load_cached_epg_data() is False
+
+
+# ---------- 多源合并：按节目开始时间补齐 ----------
+
+def _epg_prog(title, start, end):
+    return {'title': title, 'desc': '', 'start': start, 'end': end}
+
+
+def _stub_load_all(manager):
+    """把全量加载里与磁盘/UI 相关的副作用换成空实现，只验合并与状态逻辑。"""
+    manager._set_epg_loading = lambda _loading: None
+    manager.has_epg_data = lambda: True
+    manager.update_epg_source_last_update = lambda *a, **k: None
+    manager._record_epg_filter_signature = lambda: None
+    manager._save_epg_cache = lambda _data: None
+    manager._notify_update_callbacks = lambda: None
+
+
+def test_later_source_only_fills_missing_time_slots(manager):
+    """同一 EPG 频道 id 下：先源节目优先，后源只补时间上缺的时段并按时间排序。"""
+    manager.get_epg_sources = lambda: [
+        {'url': 'https://a.test/epg.xml', 'name': '源A'},
+        {'url': 'https://b.test/epg.xml', 'name': '源B'},
+    ]
+    _stub_load_all(manager)
+    per_url = {
+        'https://a.test/epg.xml': {'CCTV1': [
+            _epg_prog('A12', '2026-12-19T12:00:00', '2026-12-19T13:00:00'),
+            _epg_prog('A14', '2026-12-19T14:00:00', '2026-12-19T15:00:00'),
+        ]},
+        'https://b.test/epg.xml': {'CCTV1': [
+            _epg_prog('B12重复', '2026-12-19T12:00:00', '2026-12-19T13:00:00'),
+            _epg_prog('B13补齐', '2026-12-19T13:00:00', '2026-12-19T14:00:00'),
+        ]},
+    }
+    manager._load_single_epg = lambda url, **kwargs: per_url[url]
+
+    assert manager.load_all_epg_data() is True
+
+    merged = manager.get_epg_data_copy()['CCTV1']
+    assert [p['title'] for p in merged] == ['A12', 'B13补齐', 'A14']
+    assert [p['start'] for p in merged] == sorted(p['start'] for p in merged)
+
+    source = manager._epg_channel_sources['CCTV1']
+    assert source['name'] == '源A'
+    # 归属按条记录：只有后源补进来的那条带来源，没记录的归主源
+    assert list(source['program_sources']) == ['2026-12-19T13:00:00']
+    assert source['program_sources']['2026-12-19T13:00:00']['name'] == '源B'
+
+
+def test_single_source_dedupes_and_sorts_programs(manager):
+    """单源路径不回退：节目按开始时间去重排序，来源就是这一个源。"""
+    manager.get_epg_sources = lambda: [{'url': 'https://a.test/epg.xml', 'name': '源A'}]
+    _stub_load_all(manager)
+    manager._load_single_epg = lambda url, **kwargs: {'CCTV1': [
+        _epg_prog('后播', '2026-12-19T13:00:00', '2026-12-19T14:00:00'),
+        _epg_prog('先播', '2026-12-19T12:00:00', '2026-12-19T13:00:00'),
+        _epg_prog('重复先播', '2026-12-19T12:00:00', '2026-12-19T13:00:00'),
+    ]}
+
+    assert manager.load_all_epg_data() is True
+
+    assert [p['title'] for p in manager.get_epg_data_copy()['CCTV1']] == ['先播', '后播']
+    assert 'program_sources' not in manager._epg_channel_sources['CCTV1']
+
+
+def test_merged_sources_split_back_by_program_attribution(manager):
+    """按来源切片要按逐条归属切开，304 复用才不会把别的源的节目算进来。"""
+    manager.get_epg_sources = lambda: [
+        {'url': 'https://a.test/epg.xml', 'name': '源A'},
+        {'url': 'https://b.test/epg.xml', 'name': '源B'},
+    ]
+    _stub_load_all(manager)
+    per_url = {
+        'https://a.test/epg.xml': {'CCTV1': [
+            _epg_prog('A12', '2026-12-19T12:00:00', '2026-12-19T13:00:00'),
+        ]},
+        'https://b.test/epg.xml': {'CCTV1': [
+            _epg_prog('B13', '2026-12-19T13:00:00', '2026-12-19T14:00:00'),
+        ]},
+    }
+    manager._load_single_epg = lambda url, **kwargs: per_url[url]
+    assert manager.load_all_epg_data() is True
+
+    slices, _icons = manager._split_epg_by_source()
+    assert [p['title'] for p in slices['https://a.test/epg.xml']['CCTV1']] == ['A12']
+    assert [p['title'] for p in slices['https://b.test/epg.xml']['CCTV1']] == ['B13']
+
+
+# ---------- 失败源沿用上一轮数据 ----------
+
+def _two_source_round(manager, fresh_ok_urls, messages=None):
+    """跑一轮双源加载：fresh_ok_urls 里的源返回数据，其余源返回失败。"""
+    per_url = {
+        'https://a.test/epg.xml': {'A': [_epg_prog('A节目', '2026-12-19T12:00:00',
+                                              '2026-12-19T13:00:00')]},
+        'https://b.test/epg.xml': {'B': [_epg_prog('B节目', '2026-12-19T12:00:00',
+                                              '2026-12-19T13:00:00')]},
+    }
+
+    def fake_load(url, **kwargs):
+        if url in fresh_ok_urls:
+            return per_url[url]
+        manager._last_epg_error = '请求超时(120s)'
+        return {}
+
+    manager._load_single_epg = fake_load
+    return manager.load_all_epg_data(messages.append if messages is not None else None)
+
+
+def test_failed_source_keeps_previous_programs_and_icons(manager, caplog):
+    """一源失败一源成功时，失败源的节目与台标沿用上一轮，并在日志与状态里说明。"""
+    caplog.set_level('INFO')
+    manager.get_epg_sources = lambda: [
+        {'url': 'https://a.test/epg.xml', 'name': '源A'},
+        {'url': 'https://b.test/epg.xml', 'name': '源B'},
+    ]
+    _stub_load_all(manager)
+
+    assert _two_source_round(manager, {'https://a.test/epg.xml', 'https://b.test/epg.xml'}) is True
+    manager._epg_channel_icons = {'A': 'http://logo/a.png', 'B': 'http://logo/b.png'}
+
+    messages = []
+    assert _two_source_round(manager, {'https://a.test/epg.xml'}, messages) is True
+
+    merged = manager.get_epg_data_copy()
+    assert [p['title'] for p in merged['B']] == ['B节目']
+    assert manager.get_epg_channel_icons()['B'] == 'http://logo/b.png'
+    assert any('沿用上次数据' in m for m in messages)
+    assert any('沿用上次数据' in record.message for record in caplog.records)
+    assert manager._epg_channel_sources['B']['name'] == '源B'
+
+
+def test_all_sources_failed_keeps_previous_data(manager):
+    """全部失败路径不回退：仍返回失败并保留上一轮的节目。"""
+    manager.get_epg_sources = lambda: [
+        {'url': 'https://a.test/epg.xml', 'name': '源A'},
+        {'url': 'https://b.test/epg.xml', 'name': '源B'},
+    ]
+    _stub_load_all(manager)
+
+    assert _two_source_round(manager, {'https://a.test/epg.xml', 'https://b.test/epg.xml'}) is True
+    before = manager.get_epg_data_copy()
+
+    messages = []
+    assert _two_source_round(manager, set(), messages) is False
+    assert manager.get_epg_data_copy() == before
+    assert any('所有EPG源均加载失败' in m or 'EPG加载失败' in m for m in messages)
+
