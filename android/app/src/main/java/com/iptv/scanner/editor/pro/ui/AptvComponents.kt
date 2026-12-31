@@ -102,6 +102,73 @@ internal fun glassRimBorder(
 }
 
 
+/**
+ * APTV 头部动作按钮：玻璃圆底 + 图标（返回 / 关闭 / 刷新 / 更多等头部按钮统一用它）。
+ *
+ * 二级页、推入页、全屏页的头部按钮不再出现「只有一个裸图标」的按钮：
+ * - 圆底是固定绘制项（palette 的 glass_fill_soft 填充 + 顶部高光），不跟随液态玻璃开关；
+ *   描边单独走 [glassRimBorder]，描边强度拖到 0 只是不画那一圈线，圆底本身仍在；
+ * - 默认 40dp，手指与遥控器都按得到；焦点环仍走 [tvFocusBorder]，
+ *   与玻璃描边无关，描边归零时焦点反馈不会消失。
+ */
+@Composable
+internal fun AptvGlassIconButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: androidx.compose.ui.unit.Dp = 40.dp,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
+) {
+    val shape = CircleShape
+    Box(
+        modifier = modifier
+            .size(size)
+            // 焦点环必须在外层：放大与描边都不该被下面的圆角裁掉
+            .tvFocusBorder(cornerRadius = (size.value / 2f).toInt(), focusedScale = 1.10f)
+            .clip(shape)
+            .background(tvPalette.glassFillSoft, shape)
+            .then(glassRimBorder(tvPalette.glassBorder, shape))
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    0f to tvPalette.glassGloss,
+                    1f to Color.Transparent
+                ),
+                shape
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+    }
+}
+
+/** 图标版：[AptvGlassIconButton] 的常用形态，图标按圆底收一档，四周仍留够可点区域。 */
+@Composable
+internal fun AptvGlassIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: androidx.compose.ui.unit.Dp = 40.dp,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant
+) {
+    AptvGlassIconButton(
+        contentDescription = contentDescription,
+        onClick = onClick,
+        modifier = modifier,
+        size = size,
+        tint = tint
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
 /** APTV 分组节头：灰色小字 */
 @Composable
 internal fun AptvSectionHeader(title: String) {
@@ -723,26 +790,14 @@ internal fun AptvPanelHeader(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // 整页推进的二级页：标题左侧给明确的返回箭头，点它等同系统 BACK。
-            // 箭头带玻璃圆底（与标题栏其它控件同一套视觉），不再是一个裸图标：
-            // 裸图标既看不出可点，也和右侧关闭按钮不成对。
+            // 箭头与右侧关闭同为 AptvGlassIconButton（玻璃圆底），不再是一个裸图标：
+            // 裸图标既看不出可点，也和另一侧的按钮不成对。
             if (showBack) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(tvPalette.glassFillSoft)
-                        .then(glassRimBorder(tvPalette.glassBorder, CircleShape))
-                        .tvFocusBorder(cornerRadius = 18)
-                        .clickable(onClick = onClose),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.ArrowBack,
-                        contentDescription = "返回",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                AptvGlassIconButton(
+                    icon = Icons.Default.ArrowBack,
+                    contentDescription = "返回",
+                    onClick = onClose
+                )
                 Spacer(modifier = Modifier.width(10.dp))
             }
             Text(
@@ -755,16 +810,12 @@ internal fun AptvPanelHeader(
             )
             actions()
             if (!showBack) {
-                // 与左侧返回箭头同一套：可聚焦就得画焦点环，否则遥控器停在这个图标上
-                // 没有任何视觉反馈（看起来像按键没反应）
-                Icon(
-                    Icons.Default.Close,
+                // 与左侧返回箭头同一套玻璃圆底：可聚焦就得画焦点环，否则遥控器停在这个
+                // 图标上没有任何视觉反馈（看起来像按键没反应）
+                AptvGlassIconButton(
+                    icon = Icons.Default.Close,
                     contentDescription = "关闭",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .size(24.dp)
-                        .tvFocusBorder(cornerRadius = 10)
-                        .clickable(onClick = onClose)
+                    onClick = onClose
                 )
             }
         }
