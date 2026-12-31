@@ -443,6 +443,47 @@ def _copy_item(src: str, dst: str, is_dir: bool, log_dir: str) -> bool:
         return False
 
 
+def _merge_log_file(src_log: str, dst_log: str, record_dir: str) -> bool:
+    """把旧 app.log 追加进新 app.log，成功才删旧文件。
+
+    为什么不是「目标已存在就跳过」：切到共享目录时新 app.log 已经由刚重定向的
+    handler 建出来了，按普通文件规则会跳过旧那份，随后旧目录整个被删掉，
+    切换前那一段启动日志就永久消失。这里改成续写，并在拼接处留一条带来源与
+    时间的分隔标记，两段日志拼起来仍能看出分界。
+
+    返回 False 表示合并失败：调用方必须保留源文件/源目录，不能继续执行删除。
+    """
+    if not os.path.isfile(src_log):
+        return True
+    try:
+        os.makedirs(os.path.dirname(dst_log), exist_ok=True)
+        size = os.path.getsize(src_log)
+        with open(src_log, 'rb') as src, open(dst_log, 'ab') as dst:
+            if size > 0:
+                stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+                marker = (
+                    f"\n===== 上一段日志（数据目录切换前，来源 {src_log}，"
+                    f"合并于 {stamp}）=====\n"
+                )
+                dst.write(marker.encode('utf-8'))
+                shutil.copyfileobj(src, dst)
+            dst.flush()
+        os.remove(src_log)
+        _append_record(record_dir, f"已合并旧日志: {src_log} -> {dst_log}（{size} 字节）", 'migration.log')
+        return True
+    except OSError as e:
+        _append_record(record_dir, f"合并旧日志失败，保留原文件({src_log}): {e}", 'migration.log')
+        return False
+
+
+def _merge_log_into_target(src_log_dir: str, dst_log_dir: str, record_dir: str) -> bool:
+    """分类布局下把旧 logs/app.log 合并进新 logs/app.log。"""
+    return _merge_log_file(
+        os.path.join(src_log_dir, 'app.log'),
+        os.path.join(dst_log_dir, 'app.log'),
+        record_dir)
+
+
 def migrate_android_layout(root: str = None, private_root: str = None) -> list:
     """把旧目录里的数据迁移到新的分类布局，幂等且失败不丢数据。
 
@@ -471,6 +512,12 @@ def migrate_android_layout(root: str = None, private_root: str = None) -> list:
 
         failed = False
         unhandled = []
+        # 日志先合并再走普通文件规则：否则「目标已存在就跳过」会让切换前的那段消失
+        if not _merge_log_into_target(
+                os.path.join(src_root, SUBDIR_LOGS),
+                os.path.join(root, SUBDIR_LOGS),
+                log_dir):
+            failed = True
         try:
             entries = os.listdir(src_root)
         except OSError as e:
@@ -502,6 +549,13 @@ def migrate_android_layout(root: str = None, private_root: str = None) -> list:
                     failed = True
                 continue
             dst = os.path.join(root, category, name)
+            if not is_dir and category == SUBDIR_LOGS and name == 'app.log':
+                # 旧版布局（ISEP/app.log 这类平铺文件）同样要合并，不能跳过
+                if _merge_log_file(src, dst, log_dir):
+                    migrated.append(dst)
+                else:
+                    failed = True
+                continue
             if _copy_item(src, dst, is_dir, log_dir):
                 migrated.append(dst)
             else:

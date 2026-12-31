@@ -237,3 +237,41 @@ def test_android_migration_merges_previous_layout_when_switching_to_shared(tmp_p
     assert (root / 'config' / 'config.ini').exists()
     assert (root / 'cache' / 'logo_cache' / 'cctv1.png').read_bytes() == b'logo'
     assert not private.exists()
+
+
+def test_android_switch_merges_old_app_log_into_new(tmp_path, monkeypatch):
+    """切到共享目录时旧 app.log 续写进新 app.log，而不是「目标已存在就跳过」后随源目录被删。"""
+    root, private = _android_env(tmp_path, monkeypatch)
+    app_paths.ensure_android_layout(str(root))
+    (root / 'logs' / 'app.log').write_text('[trace] 新一段 授权后启动\n', encoding='utf-8')
+    old_log = private / 'logs' / 'app.log'
+    old_log.parent.mkdir(parents=True)
+    old_log.write_text('[trace] 旧一段 授权前启动\n', encoding='utf-8')
+
+    app_paths.migrate_android_layout(str(root), str(private))
+
+    merged = (root / 'logs' / 'app.log').read_text(encoding='utf-8')
+    assert '[trace] 新一段 授权后启动' in merged
+    assert '[trace] 旧一段 授权前启动' in merged
+    # 新内容在前、旧内容在后，中间是带来源与时间的分隔标记
+    assert merged.index('新一段') < merged.index('上一段日志') < merged.index('旧一段')
+    # 合并成功才删旧文件，旧目录不残留
+    assert not old_log.exists()
+    assert not private.exists()
+
+
+def test_android_switch_keeps_old_log_when_merge_fails(tmp_path, monkeypatch):
+    """合并失败时保留旧文件与源目录，绝不能删掉切换前的现场。"""
+    root, private = _android_env(tmp_path, monkeypatch)
+    app_paths.ensure_android_layout(str(root))
+    # 目标写成目录：open('ab') 必然抛 IsADirectoryError，模拟写入失败
+    (root / 'logs' / 'app.log').mkdir()
+    old_log = private / 'logs' / 'app.log'
+    old_log.parent.mkdir(parents=True)
+    old_log.write_text('[trace] 旧一段 授权前启动\n', encoding='utf-8')
+
+    app_paths.migrate_android_layout(str(root), str(private))
+
+    assert old_log.exists()
+    assert old_log.read_text(encoding='utf-8') == '[trace] 旧一段 授权前启动\n'
+    assert private.exists()
