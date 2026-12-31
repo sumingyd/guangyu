@@ -99,6 +99,10 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
         // 本地 content:// 媒体以 fd 直接交给 mpv（零拷贝），需要进程级 Context
         com.iptv.scanner.editor.pro.player.LocalMediaStreams.init(this)
 
+        // 探针取帧的设备级策略：记住「这台设备的 ImageReader 拿不到可读画面」，
+        // 下次直接走 MMR 回退（现场 c2.qti 上私有格式缓冲会让 getPlanes 直接 abort 进程）
+        com.iptv.scanner.editor.pro.player.probe.ProbeFramePolicy.init(this)
+
         // 拷贝 AV3A(Audio Vivid) 解码器运行时模型到 filesDir
         // libavs3a_decoder 初始化时会 fopen("model.bin")，找不到会初始化失败，
         // 其 C 层回退路径固定为 /data/data/<pkg>/files/model.bin

@@ -1,12 +1,16 @@
 package com.iptv.scanner.editor.pro.player.probe
 
 import android.graphics.Bitmap
+import android.graphics.ImageFormat
+import android.hardware.HardwareBuffer
 import android.media.Image
 import android.media.ImageReader
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import com.iptv.scanner.editor.pro.diagnostics.FccSessionTrace
@@ -247,13 +251,17 @@ data class StreamProbeResult(
  *    码率、采样率、声道，用于扫描判据与列表徽章；
  * 2. 需要首帧时在同一条连接上继续用 [MediaCodec] 解一帧到 [ImageReader]，按目标长边
  *    直接采样成 ARGB，避免整帧 ARGB 分配；
- * 3. 个别设备/流上 `MediaCodec -> ImageReader` 组合会失败（configure 抛错或始终不出图），
- *    此时才回退 [MediaMetadataRetriever] 单独取帧——这是**失败路径**，正常路径不会多开连接；
- * 4. 全局并发上限 [ProbeRuntime.IDLE_CONCURRENCY]（4），播放会话期间降到
+ * 3. [ImageReader] 必须声明 CPU 可读 usage（见 [newImageReader]）：不声明时部分 SoC 会交出
+ *    私有格式缓冲，`image.planes` 在 ART 里直接 abort，Java 侧拦不住；
+ * 4. 个别设备/流上 `MediaCodec -> ImageReader` 仍然不可行（解码器坚持输出私有格式、平面校验
+ *    不过、configure 抛错或始终不出图），此时才回退 [MediaMetadataRetriever] 单独取帧——
+ *    这是**失败路径**，正常路径不会多开连接；设备级不可用会被 [ProbeFramePolicy] 记住，
+ *    后续直接走回退路径；
+ * 5. 全局并发上限 [ProbeRuntime.IDLE_CONCURRENCY]（4），播放会话期间降到
  *    [ProbeRuntime.PLAYBACK_CONCURRENCY]（1）并加间隔——降级而不是停止；
- * 5. 取帧失败（解码没出图 / 连不上 / 没有媒体）时换一条新连接重试一次，
+ * 6. 取帧失败（解码没出图 / 连不上 / 没有媒体）时换一条新连接重试一次，
  *    再把最终失败态交给调用方落库退避，避免死链每轮都重来；
- * 6. WebP 编码不在这里做（位图交回调用方，编码必须在 IO 线程完成）。
+ * 7. WebP 编码不在这里做（位图交回调用方，编码必须在 IO 线程完成）。
  */
 object StreamProbe {
 
@@ -547,6 +555,11 @@ object StreamProbe {
      *
      * 输出到 [ImageReader] 后按目标长边**采样**成 ARGB：1080P 一帧整转 ARGB 要 8MB 分配 +
      * 2M 次循环，采样到 480 长边只有 13 万次，几十毫秒内完成，也不会在低内存设备上抖动。
+     *
+     * 取帧前后各有一道防线：建 [ImageReader] 时声明 CPU 可读 usage（见 [newImageReader]），
+     * 拿到 image 之前再看一眼解码器输出色彩格式、拿到之后校验平面与缓冲。任何一道发现
+     * 这台设备拿不到可读画面，就记住「本机不用 ImageReader」，返回 null 交给 MMR 回退路径，
+     * 绝不允许走到 `image.planes` 才发现拿不到——那条路径失败时 ART 直接 abort，Java 侧拦不住。
      */
     private fun decodeFirstFrame(
         extractor: MediaExtractor,
@@ -560,8 +573,20 @@ object StreamProbe {
         val cropWidth = format.intOrNull(MediaFormat.KEY_WIDTH) ?: return null
         val cropHeight = format.intOrNull(MediaFormat.KEY_HEIGHT) ?: return null
         if (cropWidth <= 0 || cropHeight <= 0) return null
+        if (ProbeFramePolicy.isImageReaderDisabled()) {
+            // 这台设备上已经确认过 ImageReader 取帧不可用：直接回退，不再赌一次
+            Log.d(TAG, "本机已停用 ImageReader 取帧，走 MMR 回退")
+            return null
+        }
 
-        val reader = ImageReader.newInstance(cropWidth, cropHeight, android.graphics.ImageFormat.YUV_420_888, 2)
+        val reader = try {
+            newImageReader(cropWidth, cropHeight)
+        } catch (t: Throwable) {
+            ProbeFramePolicy.disableImageReader(
+                "ImageReader.newInstance 失败: ${t.javaClass.simpleName} ${t.message?.take(80)}"
+            )
+            return null
+        }
         var codec: MediaCodec? = null
         try {
             codec = MediaCodec.createDecoderByType(mime)
@@ -594,25 +619,25 @@ object StreamProbe {
                         }
                     }
                 }
-                when (val outIndex = codec.dequeueOutputBuffer(info, LOOP_SLICE_US.toLong())) {
-                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
-                    MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
-                    MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> Unit
-                    else -> {
-                        if (outIndex >= 0) {
-                            // 首帧可能 `size == 0`（部分解码器只写 surface），因此一律释放渲染
-                            codec.releaseOutputBuffer(outIndex, true)
-                            val image = acquireImage(reader, deadline)
-                            if (image != null) {
-                                return image.use { imageToBitmap(it, maxEdge) }
-                            }
-                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
-                        }
+                val outIndex = codec.dequeueOutputBuffer(info, LOOP_SLICE_US.toLong())
+                if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    // 私有色彩格式的缓冲拿不到可读 YUV 平面：在 acquireImage 之前就放弃
+                    val reason = unreadableOutputFormat(codec)
+                    if (reason != null) {
+                        ProbeFramePolicy.disableImageReader(reason)
+                        return null
                     }
+                } else if (outIndex >= 0) {
+                    // 首帧可能 `size == 0`（部分解码器只写 surface），因此一律释放渲染
+                    codec.releaseOutputBuffer(outIndex, true)
+                    acquireFrameBitmap(reader, maxEdge, deadline)?.let { return it }
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
                 }
                 if (inputEos) {
-                    val image = acquireImage(reader, minOf(deadline, SystemClock.elapsedRealtime() + 250))
-                    if (image != null) return image.use { imageToBitmap(it, maxEdge) }
+                    val bitmap = acquireFrameBitmap(
+                        reader, maxEdge, minOf(deadline, SystemClock.elapsedRealtime() + 250)
+                    )
+                    if (bitmap != null) return bitmap
                 }
             }
             return null
@@ -621,6 +646,70 @@ object StreamProbe {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             runCatching { reader.close() }
+        }
+    }
+
+    /**
+     * 建 [ImageReader]，API 29 起显式声明 CPU 可读 usage。
+     *
+     * 4 参版本不声明 usage，部分解码器（现场 c2.qti）会按 GPU 私有格式出图，随后
+     * `image.planes` 在 ART 里 abort；5 参版本从源头要求 CPU 可读，避开这条路径。
+     * 只申请 CPU 可读、不申请 GPU 采样：这里的画面只用来转 ARGB，不参与渲染。
+     */
+    private fun newImageReader(width: Int, height: Int): ImageReader =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ImageReader.newInstance(
+                width,
+                height,
+                ImageFormat.YUV_420_888,
+                2,
+                HardwareBuffer.USAGE_CPU_READ_OFTEN,
+            )
+        } else {
+            // API 26~28 没有带 usage 的重载，只能沿用旧写法
+            ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 2)
+        }
+
+    /**
+     * 解码器输出色彩格式自检：拿 image 之前的最后一道闸。
+     *
+     * 私有（厂商）格式的图形缓冲拿不到 YUV plane：`lockAsyncYCbCr` 失败后 plane 指针为空、
+     * 容量非零，`image.planes` 随即在 ART 里 `NewDirectByteBuffer(NULL, cap>0)` abort。
+     * 只要能看出是私有格式，就不要去取 image。
+     *
+     * @return 判定原因；返回 null 表示没看出问题（格式里没有 color-format 时不做判断）
+     */
+    private fun unreadableOutputFormat(codec: MediaCodec): String? {
+        val colorFormat = try {
+            val out = codec.outputFormat
+            if (!out.containsKey(MediaFormat.KEY_COLOR_FORMAT)) return null
+            out.getInteger(MediaFormat.KEY_COLOR_FORMAT)
+        } catch (_: Throwable) {
+            return null
+        }
+        if (!isVendorPrivateColorFormat(colorFormat)) return null
+        return "解码器输出私有色彩格式 0x${colorFormat.toString(16)}"
+    }
+
+    /** 厂商私有色彩格式（0x7F000000 起，弹性 YUV 420 除外） */
+    private fun isVendorPrivateColorFormat(colorFormat: Int): Boolean =
+        colorFormat >= 0x7F00_0000 &&
+            colorFormat != MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+
+    /**
+     * 取一帧并转成位图；没有 image 返回 null（这条流的问题）。
+     *
+     * 平面/缓冲不可读是设备级问题：记住这台设备不用 ImageReader，再按失败返回，
+     * 由调用方走不经过 ImageReader 的回退路径。
+     */
+    private fun acquireFrameBitmap(reader: ImageReader, maxEdge: Int, deadline: Long): Bitmap? {
+        val image = acquireImage(reader, deadline) ?: return null
+        return try {
+            image.use { imageToBitmap(it, maxEdge) }
+        } catch (t: UnreadableImageException) {
+            Log.w(TAG, "ImageReader 画面不可读（${t.reason}），本机改用 MMR 取帧")
+            ProbeFramePolicy.disableImageReader(t.reason)
+            null
         }
     }
 
@@ -641,21 +730,47 @@ object StreamProbe {
         return null
     }
 
-    /** YUV_420_888 → ARGB，按 [maxEdge] 直接采样，不做整帧转换。 */
-    private fun imageToBitmap(image: Image, maxEdge: Int): Bitmap? {
+    /** `ImageReader` 交出来的画面拿不到可读平面/缓冲：设备级问题，同一条路不能再试 */
+    private class UnreadableImageException(val reason: String) : Exception(reason)
+
+    /**
+     * YUV_420_888 → ARGB，按 [maxEdge] 直接采样，不做整帧转换。
+     *
+     * 取平面前先逐项校验「平面数、平面对象、缓冲、容量、步长」：任何一项不成立就抛
+     * [UnreadableImageException]，由调用方停用这台设备的 ImageReader 路径，改走 MMR。
+     * 不能等 `getPlanes()` 自己失败——那条路径失败时 ART 直接 abort，Java 侧拦不住。
+     */
+    private fun imageToBitmap(image: Image, maxEdge: Int): Bitmap {
         val srcWidth = image.width
         val srcHeight = image.height
-        if (srcWidth <= 0 || srcHeight <= 0) return null
+        if (srcWidth <= 0 || srcHeight <= 0) {
+            throw UnreadableImageException("画面尺寸 ${srcWidth}x${srcHeight}")
+        }
+        if (image.format != ImageFormat.YUV_420_888) {
+            throw UnreadableImageException("画面格式 ${image.format}（非 YUV_420_888）")
+        }
+        val planes = try {
+            image.planes
+        } catch (t: Throwable) {
+            throw UnreadableImageException("读取平面失败: ${t.javaClass.simpleName}")
+        }
+        if (planes.size < 3) throw UnreadableImageException("平面数 ${planes.size} < 3")
+        val yPlane = planes[0] ?: throw UnreadableImageException("Y 平面为空")
+        val uPlane = planes[1] ?: throw UnreadableImageException("U 平面为空")
+        val vPlane = planes[2] ?: throw UnreadableImageException("V 平面为空")
+        val yBuf = yPlane.buffer ?: throw UnreadableImageException("Y 缓冲为空")
+        val uBuf = uPlane.buffer ?: throw UnreadableImageException("U 缓冲为空")
+        val vBuf = vPlane.buffer ?: throw UnreadableImageException("V 缓冲为空")
+        val chromaWidth = (srcWidth + 1) / 2
+        val chromaHeight = (srcHeight + 1) / 2
+        validatePlane("Y", yBuf.capacity(), yPlane.rowStride, yPlane.pixelStride, srcWidth, srcHeight)
+        validatePlane("U", uBuf.capacity(), uPlane.rowStride, uPlane.pixelStride, chromaWidth, chromaHeight)
+        validatePlane("V", vBuf.capacity(), vPlane.rowStride, vPlane.pixelStride, chromaWidth, chromaHeight)
+
         val longest = max(srcWidth, srcHeight)
         val scale = if (maxEdge in 1 until longest) maxEdge.toFloat() / longest else 1f
         val outWidth = max(1, (srcWidth * scale).roundToInt())
         val outHeight = max(1, (srcHeight * scale).roundToInt())
-        val yPlane = image.planes[0]
-        val uPlane = image.planes[1]
-        val vPlane = image.planes[2]
-        val yBuf = yPlane.buffer
-        val uBuf = uPlane.buffer
-        val vBuf = vPlane.buffer
         val pixels = IntArray(outWidth * outHeight)
         for (y in 0 until outHeight) {
             val srcY = y * srcHeight / outHeight
@@ -679,6 +794,25 @@ object StreamProbe {
             }
         }
         return Bitmap.createBitmap(pixels, outWidth, outHeight, Bitmap.Config.ARGB_8888)
+    }
+
+    /** 平面步长与缓冲容量自检：容量不够时按采样坐标取字节会越界，同样按不可读处理 */
+    private fun validatePlane(
+        name: String,
+        capacity: Int,
+        rowStride: Int,
+        pixelStride: Int,
+        width: Int,
+        height: Int,
+    ) {
+        if (capacity <= 0) throw UnreadableImageException("$name 缓冲容量 $capacity")
+        if (rowStride <= 0 || pixelStride <= 0) {
+            throw UnreadableImageException("$name 步长异常 row=$rowStride pixel=$pixelStride")
+        }
+        val required = (height - 1) * rowStride + (width - 1) * pixelStride + 1
+        if (capacity < required) {
+            throw UnreadableImageException("$name 缓冲容量 $capacity < 需要 $required")
+        }
     }
 
     private fun clamp8(value: Int): Int = if (value < 0) 0 else if (value > 255) 255 else value
