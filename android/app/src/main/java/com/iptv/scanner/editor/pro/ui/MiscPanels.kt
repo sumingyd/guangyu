@@ -808,7 +808,7 @@ fun PlayerToolsPanel(viewModel: AppViewModel) {
             add(PlayerTool("搜索", "全局搜索频道和节目", Icons.Default.Search) {
                 routeOrToggle(viewModel.searchPanelOpen, { SearchPanel(viewModel) }) { viewModel.toggleSearchPanel() }
             })
-            add(PlayerTool("续播位置", "本地文件 / 点播的断点续播", Icons.Default.History) {
+            add(PlayerTool("续播位置", "本地文件的断点续播", Icons.Default.History) {
                 routeOrToggle(viewModel.resumePanelOpen, { ResumePanel(viewModel) }) { viewModel.toggleResumePanel() }
             })
             add(PlayerTool("书签管理", "保存并跳转播放位置书签", Icons.Default.Bookmark) {
@@ -1155,7 +1155,7 @@ fun ResumePanel(viewModel: AppViewModel) {
                     Text("暂无续播记录", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "播放本地文件或点播流时自动保存断点",
+                        "播放本地文件时自动保存断点",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 11.sp
                     )
