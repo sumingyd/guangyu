@@ -69,6 +69,8 @@ internal fun GlassRefractionBackdrop(
     noSampleBrush: androidx.compose.ui.graphics.Brush,
     refractionScale: Float,
     blurScale: Float,
+    /** 整体透明度淡出系数：100 时归零，染色/色偏/兜底色随之收干净 */
+    fadeScale: Float,
     modifier: Modifier = Modifier
 ) {
     val layer = rememberGraphicsLayer()
@@ -105,8 +107,9 @@ internal fun GlassRefractionBackdrop(
                     return@drawBehind
                 }
                 layer.record(this, layoutDirection, IntSize(w, h)) {
-                    // 采样层覆盖不到的缝隙用深色兜底，避免出现黑洞
-                    drawRect(fallbackSolid)
+                    // 采样层覆盖不到的缝隙用深色兜底，避免出现黑洞；
+                    // 整体透明度 100 时它归零，缝隙露出下层内容
+                    drawRect(fallbackSolid.copy(alpha = fallbackSolid.alpha * fadeScale))
                     translate(-origin.x, -origin.y) {
                         contentAreas.forEach { area ->
                             val content = area.contentLayer ?: return@forEach
@@ -125,10 +128,12 @@ internal fun GlassRefractionBackdrop(
                     shader.setFloatUniform("uSize", size.width, size.height)
                     shader.setFloatUniform("uRadius", cornerRadiusPx)
                     shader.setFloatUniform("uRim", rim)
-                    // 模糊半径滑块：0 时着色器内部只留 0.5px 采样，接近不模糊
+                    // 模糊半径滑块：0 时 uBlur 为 0，着色器直接取原像素（不进权重计算，
+                    // 避免 sigma=0 时出现 0/0 的 NaN）
                     shader.setFloatUniform("uBlur", max(0f, 2f * density * blurScale))
-                    shader.setFloatUniform("uSaturation", saturation)
-                    shader.setFloatUniform("uBrightness", brightness)
+                    // 饱和/亮度按整体透明度收回中性：透明度 100 时不得改变背景颜色
+                    shader.setFloatUniform("uSaturation", 1f + (saturation - 1f) * fadeScale)
+                    shader.setFloatUniform("uBrightness", 1f + (brightness - 1f) * fadeScale)
                     shader.setFloatUniform("uTint", tint.red, tint.green, tint.blue)
                     shader.setFloatUniform("uTintAlpha", tintAlpha)
                     layer.renderEffect = android.graphics.RenderEffect
@@ -144,8 +149,11 @@ internal fun GlassRefractionBackdrop(
                     val zoom = 1f + 0.06f * refractionScale
                     clipPath(roundedPath(size.width, size.height, cornerRadiusPx)) {
                         scale(zoom, pivot = center) { drawLayer(layer) }
-                        clipPath(innerPath(size.width, size.height, cornerRadiusPx, rim)) {
-                            drawLayer(layer)
+                        // 边缘环带内按 1:1 重绘：rim 为 0 时内圈与外圈重合，不需要再画一遍
+                        if (rim > 0.5f) {
+                            clipPath(innerPath(size.width, size.height, cornerRadiusPx, rim)) {
+                                drawLayer(layer)
+                            }
                         }
                     }
                     // 兜底路径自己补染色与压暗
@@ -223,8 +231,12 @@ uniform float3 uTint;
 uniform float uTintAlpha;
 
 half4 sampleGlass(float2 p) {
-    // 模糊半径为 0 时 sigma 也是 0：所有采样点重合，等于完全不模糊（字面语义）
+    // 模糊半径为 0 时 sigma 也是 0：直接取原像素，完全不模糊（字面语义）。
+    // 不能进入下面的权重循环：sigma=0 时 d 恒为 0，w = exp(-0/0) 是 NaN，会把整块染成脏色。
     float sigma = max(uBlur, 0.0);
+    if (sigma <= 0.0001) {
+        return uContent.eval(p);
+    }
     half4 sum = uContent.eval(p);
     float total = 1.0;
     for (int i = 0; i < 8; i++) {
@@ -245,7 +257,12 @@ half4 main(float2 coord) {
     float depth = max(-dist, 0.0);
     float2 axis = abs(q.x) > abs(q.y) ? float2(1.0, 0.0) : float2(0.0, 1.0);
     float2 nrm = (q.x > 0.0 || q.y > 0.0) ? normalize(max(q, float2(0.0001))) : axis;
-    float bend = uRim * 1.1 * pow(clamp(1.0 - depth / uRim, 0.0, 1.0), 2.6);
+    // 折射强度 0 时 uRim 为 0：完全不弯折、不做位移。
+    // 同时避开 depth / uRim 的 0/0（面板内部 depth 恒为 0，会算出 NaN 把整块染脏）。
+    float bend = 0.0;
+    if (uRim > 0.0001) {
+        bend = uRim * 1.1 * pow(clamp(1.0 - depth / uRim, 0.0, 1.0), 2.6);
+    }
     float2 offset = -sign(local) * nrm * bend;
 
     half r = sampleGlass(coord + offset * 1.15).r;

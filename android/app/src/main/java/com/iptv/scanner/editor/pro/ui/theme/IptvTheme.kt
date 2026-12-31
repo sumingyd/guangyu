@@ -416,8 +416,10 @@ internal fun GlassDialogCard(
     val inWindow = com.iptv.scanner.editor.pro.ui.LocalOverlayInWindow.current
     val shape = RoundedCornerShape(cornerRadius)
     val darkTheme = isDarkTheme()
+    // 衬底一律按「整体透明度」折算：退回平台 Dialog 时也要跟着滑块走，
+    // 否则透明度 100 时卡片里还压着一层 50% 的底，字面语义就断了。
     val baseAlpha = if (enabled) {
-        if (inWindow) GlassTuning.params(darkTheme).scaledAlpha(0.50f) else 0.50f
+        GlassTuning.params(darkTheme).scaledAlpha(0.50f)
     } else 0.92f
     LiquidGlassSurface(
         enabled = enabled,
