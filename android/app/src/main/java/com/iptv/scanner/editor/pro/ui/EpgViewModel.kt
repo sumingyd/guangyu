@@ -29,6 +29,7 @@ import com.iptv.scanner.editor.pro.data.IptvSource
 import com.iptv.scanner.editor.pro.data.IptvStatus
 import com.iptv.scanner.editor.pro.data.MappingEntry
 import com.iptv.scanner.editor.pro.data.ReminderItem
+import com.iptv.scanner.editor.pro.data.ResumePolicy
 import com.iptv.scanner.editor.pro.data.RecentEntry
 import com.iptv.scanner.editor.pro.data.ResumeItem
 import com.iptv.scanner.editor.pro.data.BookmarkItem
@@ -318,14 +319,14 @@ internal fun AppViewModel.onFileLoadedForResume(url: String) {
         Log.i(AppViewModel.TAG, "resume: skip flag consumed for $url")
         return
     }
-    // 仅本地文件恢复续播位置（直播/网络流不恢复，避免 seek 到错误位置）
-    if (!ProgressHelper.isLocalFile(url)) return
     val resume = userPrefs.getResume(url) ?: return
-    if (resume.position < 5) return
-    if (resume.duration > 0 && resume.position + 3 >= resume.duration) return
+    // 仅本地文件恢复续播位置（直播/回看/网络点播不恢复，避免 seek 到错误位置）
+    val targetSec = ResumePolicy.restorePositionSec(
+        ProgressHelper.isLocalFile(url), resume.position, resume.duration
+    ) ?: return
     viewModelScope.launch {
         delay(400)
-        mpv.seekAbsolute(resume.position.toDouble())
+        mpv.seekAbsolute(targetSec.toDouble())
         Log.i(AppViewModel.TAG, "resume: restored ${resume.name} to ${resume.position}s")
         showOsd("续播", "${resume.name} · 已恢复到 ${formatDuration(resume.position)}")
     }
@@ -352,12 +353,10 @@ internal fun AppViewModel.stopResumeAutoSave() {
 
 internal fun AppViewModel.autoSaveResume() {
     if (currentPlaybackUrl.isEmpty()) return
-    // 仅本地文件保存续播位置（直播/网络流不保存）
-    if (!ProgressHelper.isLocalFile(currentPlaybackUrl)) return
     val pos = mpv.timePos.value
     val dur = mpv.duration.value
-    if (dur <= 0 || dur > 86400) return
-    if (pos < 1) return
+    // 仅本地文件保存续播位置（直播/回看/网络点播不保存）
+    if (!ResumePolicy.shouldSave(ProgressHelper.isLocalFile(currentPlaybackUrl), pos, dur)) return
 
     val item = ResumeItem(
         id = currentPlaybackUrl,

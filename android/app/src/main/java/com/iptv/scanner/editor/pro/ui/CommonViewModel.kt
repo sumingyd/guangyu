@@ -1775,6 +1775,10 @@ internal fun AppViewModel.playLocalVideo(uri: String) {
             return@launch
         }
 
+        // 换到另一个本地文件/频道前，先把当前文件的位置落盘（与 playChannel 同一理由）
+        if (currentPlaybackUrl.isNotEmpty() && currentPlaybackUrl != playUrl) {
+            runCatching { autoSaveResume() }
+        }
         _currentIdx.value = -1
         _channelDisplayInfo.value = ChannelDisplayInfo(
             name = cleanMediaTitle(sourceName).ifBlank { localGroup },

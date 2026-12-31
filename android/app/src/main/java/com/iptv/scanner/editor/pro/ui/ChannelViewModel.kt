@@ -411,6 +411,9 @@ internal fun AppViewModel.stopPlay() {
     playAttemptGeneration++
     stopBufferWatch()
     cancelTvSeekHold()
+    // 停止前先把本地文件的当前位置落盘：updateCurrentPlaybackUrl("") 之后
+    // autoSaveResume 拿不到 URL，停止动作会吃掉自动保存周期内的最后一段进度
+    runCatching { autoSaveResume() }
     // 清除当前播放 URL，防止 mpv.stop() 触发的 onFileError 回调自动重连
     updateCurrentPlaybackUrl("")
     // 先置 IDLE 再 stop：确保 mpv.stop() 触发的任何同步事件都能看到已停止状态

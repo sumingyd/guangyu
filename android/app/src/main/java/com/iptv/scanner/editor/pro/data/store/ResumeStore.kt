@@ -2,6 +2,7 @@ package com.iptv.scanner.editor.pro.data.store
 
 import android.content.SharedPreferences
 import com.iptv.scanner.editor.pro.data.ResumeItem
+import com.iptv.scanner.editor.pro.data.ResumePolicy
 import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,13 +32,13 @@ class ResumeStore(private val prefs: SharedPreferences) {
      * @return 写入后的最新列表
      */
     fun saveResume(item: ResumeItem): List<ResumeItem> {
-        if (item.duration > 0 && item.position + 3 >= item.duration) {
+        if (item.duration > 0 && item.position + ResumePolicy.END_MARGIN_SEC >= item.duration) {
             val cur = getResumeList().toMutableList()
             cur.removeAll { it.url == item.url }
             saveResumeList(cur)
             return cur
         }
-        if (item.position < MIN_RESUME_POSITION_SEC) return getResumeList()
+        if (item.position < ResumePolicy.MIN_RESUME_SEC) return getResumeList()
 
         val cur = getResumeList().toMutableList()
         cur.removeAll { it.url == item.url }
@@ -105,6 +106,5 @@ class ResumeStore(private val prefs: SharedPreferences) {
     companion object {
         private const val KEY_RESUME = "resume_positions"
         private const val MAX_RESUME_ENTRIES = 200
-        private const val MIN_RESUME_POSITION_SEC = 5L
     }
 }

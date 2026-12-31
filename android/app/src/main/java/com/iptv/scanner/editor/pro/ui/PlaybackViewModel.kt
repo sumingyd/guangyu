@@ -903,6 +903,11 @@ internal fun AppViewModel.playChannel(
         _showHome.value = false
         return
     }
+    // 换台前先把正在播的本地文件位置落盘：换台后 URL 就变了，
+    // 自动保存（10 秒一次）不会再写这条记录，最多会丢掉最后 10 秒的进度
+    if (currentPlaybackUrl.isNotEmpty() && currentPlaybackUrl != channel.url) {
+        runCatching { autoSaveResume() }
+    }
     // 用户主动换台或切到另一个频道号时，重连预算属于上一条流，必须清空；
     // 同一频道的换线与原地重连保留预算，避免在线路之间无限循环。
     val channelChanged = idx != _currentIdx.value

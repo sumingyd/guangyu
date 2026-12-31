@@ -2989,6 +2989,10 @@ internal var musicQueueRestored: Boolean = false
 
     override fun onCleared() {
         super.onCleared()
+        // 退出前保存最后一次播放位置。必须在 mpv stop/detach 之前读：
+        // detach 会把 timePos/duration 清 0，放到后面等于这条保存永远不生效
+        // （退出前最后 10 秒内的进度以及刚起播就退出的进度都会丢）。
+        try { autoSaveResume() } catch (_: Exception) {}
         // 退出前把音乐队列的当前位置落盘，下次冷启动从这一首这一段继续
         try { saveMusicQueueState(force = true) } catch (_: Throwable) {}
         // 会话先解绑并撤掉通知：随后 mpv 会被 stop/detach，避免通知停在「播放中」
@@ -3024,8 +3028,6 @@ internal var musicQueueRestored: Boolean = false
                 unregisterApkDownloadReceiver(app)
             }
         } catch (_: Throwable) {}
-        // 退出前保存最后一次位置
-        try { autoSaveResume() } catch (_: Exception) {}
         // 停止局域网管理服务器（避免退出后端口/socket 残留）
         // viewModelScope 已取消，用后台线程同步调用 Python 端 stop_admin_server
         try {
