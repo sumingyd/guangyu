@@ -941,6 +941,7 @@ async def handle_m3u(request):
         proxy_settings = None
         _rewrite_github = None
     lines = ['#EXTM3U']
+    from services.channel_dedup_service import channel_url_list
     for ch in channels:
         if valid_only and channel_tier(ch) != VALID:
             continue
@@ -950,8 +951,8 @@ async def handle_m3u(request):
         name = ch.get('name', '')
         if search and search not in name.lower() and search not in group.lower():
             continue
-        url = ch.get('url', '')
-        if not url:
+        channel_lines = channel_url_list(ch)
+        if not channel_lines:
             continue
         tvg_id = ch.get('tvg_id', '')
         tvg_chno = ch.get('tvg_chno', '')
@@ -969,7 +970,7 @@ async def handle_m3u(request):
         attrs.append(f'group-title="{group}"')
         attr_str = ' '.join(attrs)
         lines.append(f'#EXTINF:-1 {attr_str},{name}')
-        lines.append(url)
+        lines.extend(channel_lines)
     content = '\n'.join(lines) + '\n'
     return web.Response(
         text=content,

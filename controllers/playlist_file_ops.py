@@ -341,9 +341,10 @@ class PlaylistFileOpsMixin:
                 if value:
                     header += f' {key}="{value}"'
             f.write(header + '\n')
+            from services.channel_dedup_service import channel_url_list
             for ch in channels:
                 name = ch.get('name', '')
-                url = ch.get('url', '')
+                channel_lines = channel_url_list(ch)
                 group = ch.get('group', '')
                 logo = ch.get('logo', ch.get('logo_url', ''))
                 if logo and proxy_settings and rewrite_url:
@@ -386,7 +387,8 @@ class PlaylistFileOpsMixin:
                     attrs.append(f'catchup-correction="{catchup_correction}"')
 
                 f.write(' '.join(attrs) + f',{name}\n')
-                f.write(f'{url}\n')
+                for line_url in channel_lines:
+                    f.write(f'{line_url}\n')
 
     @staticmethod
     def _save_as_txt(channels: list, file_path: str):
