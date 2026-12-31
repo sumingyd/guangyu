@@ -977,11 +977,6 @@ internal fun AppViewModel.trimEpgNearNow(programs: List<IptvEpgProgram>): List<I
  */
 private const val EPG_EMPTY_TTL_MS = 60_000L
 
-/** 去掉画质后缀的频道名：EPG 源里没有 "XXX-4K"，带后缀会匹配不到或错配到别的频道 */
-private fun epgBaseName(channel: IptvChannel): String = channel.name
-    .removeSuffix("-4K").removeSuffix("-HDR").removeSuffix("-8K")
-    .removeSuffix(" 4K").removeSuffix(" HDR").removeSuffix(" 8K")
-
 /** 该频道是否在负缓存有效期内（已知没有节目单，不必再打桥接） */
 internal fun AppViewModel.isEpgKnownEmpty(idx: Int): Boolean {
     val at = epgEmptyAtMs[idx] ?: return false
@@ -1027,13 +1022,12 @@ private fun AppViewModel.ensureChannelEpgJob(idx: Int, channel: IptvChannel): Jo
  * 这一份共享任务上：同一频道不会并发重试，换台后旧任务会被取消，不再叠请求。
  */
 private suspend fun AppViewModel.requestAndStoreChannelEpg(idx: Int, channel: IptvChannel) {
-    val baseName = epgBaseName(channel)
-    val first = requestEpgOnce(idx, channel, baseName)
+    val first = requestEpgOnce(idx, channel)
     var programs = first
     if (first == null || first.isEmpty()) {
         delay(3000L)
         if (!epgCache.containsKey(idx)) {
-            val retry = requestEpgOnce(idx, channel, baseName)
+            val retry = requestEpgOnce(idx, channel)
             if (retry != null) programs = retry
         } else {
             programs = epgCache[idx]
@@ -1046,15 +1040,21 @@ private suspend fun AppViewModel.requestAndStoreChannelEpg(idx: Int, channel: Ip
     }
 }
 
-/** 打一次桥接取节目单（命中缓存直接返回）。返回 null 表示请求失败，不是"没有节目单" */
+/**
+ * 打一次桥接取节目单（命中缓存直接返回）。返回 null 表示请求失败，不是"没有节目单"。
+ *
+ * channelName 与 commaName 都传**频道原名**：4K/8K/HDR 这类变体后缀由 Python 侧
+ * 统一处理（原名匹配不到时才用剥后缀的弱名回退一次），入口不再自行剥名，
+ * 否则「CCTV16-4K」会被当成「CCTV16」直接顶掉 4K 那一路的节目单。
+ * 节目单页（EpgViewModel）走的是同一套参数，两端结果不再分叉。
+ */
 private suspend fun AppViewModel.requestEpgOnce(
     idx: Int,
     channel: IptvChannel,
-    baseName: String,
 ): List<IptvEpgProgram>? {
     epgCache[idx]?.let { return it }
     return repository.getEpg(
-        channelName = baseName,
+        channelName = channel.name,
         tvgId = channel.tvgId,
         tvgName = channel.tvgName,
         commaName = channel.name
