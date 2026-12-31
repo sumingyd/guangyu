@@ -45,8 +45,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.verticalScroll
 import kotlin.math.sqrt
 import androidx.compose.material.icons.Icons
@@ -80,7 +78,6 @@ import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material3.FilterChip
@@ -143,16 +140,16 @@ fun OpenUrlDialog(viewModel: AppViewModel) {
 
     if (isAptv) {
         // iOS APTV 风格：居中圆角卡片 + 输入框
-        // 卡片与确认弹窗/设置弹层共用 GlassDialogCard（静态玻璃 + 半透底）：
-        // 原来是 Surface 实底，压在播放页/设置页上是一块不透明的板
-        androidx.compose.ui.window.Dialog(
-            onDismissRequest = { viewModel.toggleOpenUrlDialog() },
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        // 卡片与确认弹窗/设置弹层共用 GlassDialogCard：同窗口浮层里玻璃能采样背景，
+        // 原先无论如何都是 Surface 实底或静态霜层
+        GlassDialog(
+            onDismiss = { viewModel.toggleOpenUrlDialog() },
+            cardModifier = Modifier.fillMaxWidth().padding(horizontal = 40.dp)
         ) {
             GlassDialogCard(
                 cornerRadius = 16.dp,
                 contentPadding = PaddingValues(24.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 40.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
                     Text(
                         text = "打开网络流",
@@ -356,14 +353,17 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
         kotlinx.coroutines.delay(300)
         backToExitArmed = true
     }
-    // iOS 风格玻璃退出弹窗：圆角玻璃卡片 + 居中标题 + 竖排选项（独立窗口走静态玻璃）
+    // iOS 风格玻璃退出弹窗：圆角玻璃卡片 + 居中标题 + 竖排选项。
+    // 同窗口浮层：卡片玻璃能采样背景；BACK 在浮层里仍由下面自己的 BackHandler 处理
+    // （= 立即退出），宿主兜底的那一手被 dismissOnBack=false 关掉，与原来
+    // 「dismissOnBackPress=false + 弹窗内 BackHandler」的组合一致。
         val glass = LocalLiquidGlass.current &&
             com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()
-        Dialog(
-            onDismissRequest = { viewModel.dismissExitConfirm() },
-            // BACK 在弹窗内改由下面的 BackHandler 处理（= 立即退出）：
-            // 关掉系统的「BACK 关闭弹窗」，否则弹出弹窗那一次的抬起事件会把弹窗顺手关掉
-            properties = DialogProperties(dismissOnBackPress = false)
+        val inWindow = LocalOverlayLayer.current != null
+        GlassDialog(
+            onDismiss = { viewModel.dismissExitConfirm() },
+            dismissOnBack = false,
+            cardModifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)
         ) {
             BackHandler(enabled = backToExitArmed) { viewModel.exitAppNow(activity) }
             LaunchedEffect(Unit) {
@@ -373,7 +373,7 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
             com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
                 enabled = glass,
                 cornerRadius = 22.dp,
-                staticGlass = true,
+                staticGlass = !inWindow,
                 fallbackColor = MaterialTheme.colorScheme.surface,
                 // 注意：这里不能再叠加 modifier.background —— 方角背景画在圆角裁剪之外，
                 // 会在弹窗圆角外露出黑色直角；非玻璃态由 fallbackColor 提供圆角实底
@@ -510,34 +510,27 @@ fun DlnaCastPanel(viewModel: AppViewModel) {
 
     val glass = LocalLiquidGlass.current &&
         com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()
-    Dialog(
-        onDismissRequest = { viewModel.dismissDlnaPanel() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    val inWindow = LocalOverlayLayer.current != null
+    // 同窗口浮层：遮罩由宿主统一提供（深色 0.62 / 浅色 0.42，与原来那层 scrim 一致），
+    // 点遮罩关闭也由宿主处理，卡片玻璃此时能真正采样背景。
+    GlassDialog(
+        onDismiss = { viewModel.dismissDlnaPanel() },
+        cardModifier = Modifier
+            .padding(horizontal = 24.dp)
+            .widthIn(max = 560.dp)
+            .fillMaxWidth()
     ) {
-        // 与其它面板一致的遮罩：此前投屏面板没有 scrim，底层视频/页面不压暗
-        val scrim = if (com.iptv.scanner.editor.pro.ui.theme.isDarkTheme())
-            Color.Black.copy(alpha = 0.62f) else Color.Black.copy(alpha = 0.42f)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(scrim)
-                .clickable { viewModel.dismissDlnaPanel() },
-            contentAlignment = Alignment.Center
-        ) {
         com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
             enabled = glass,
             cornerRadius = 22.dp,
-            staticGlass = true,
+            staticGlass = !inWindow,
             fallbackColor = MaterialTheme.colorScheme.surface,
             // 顺序要点：
             // 1) padding 放在最外层 —— 写在 widthIn 之后会把玻璃面本身缩掉 48dp
             //    （实测可见面板只有 512dp），只能用作屏边留白；
             // 2) widthIn 必须在 fillMaxWidth 之前 —— 顺序反过来时 fillMaxWidth
             //    已把 min/max 都钉成父宽度，widthIn 的 max 会被约束夹回父宽度而不生效
-            modifier = Modifier
-                .padding(horizontal = 24.dp)
-                .widthIn(max = 560.dp)
-                .fillMaxWidth()
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -648,7 +641,6 @@ fun DlnaCastPanel(viewModel: AppViewModel) {
                     viewModel.dismissDlnaPanel()
                 }
             }
-        }
         }
     }
 }

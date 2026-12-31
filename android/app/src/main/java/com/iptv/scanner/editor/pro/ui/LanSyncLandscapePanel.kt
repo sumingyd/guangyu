@@ -14,7 +14,6 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SyncAlt
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -440,7 +439,7 @@ private fun LanSyncPairRequestDialog(
         delay(220)
         runCatching { rejectFocus.requestFocus() }
     }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = { onResolve(request.id, false) },
         title = { Text("配对请求") },
         text = {

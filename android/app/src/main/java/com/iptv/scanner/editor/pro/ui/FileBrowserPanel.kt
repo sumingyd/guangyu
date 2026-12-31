@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -518,7 +517,7 @@ fun LocalFolderActionDialog(viewModel: AppViewModel) {
     val pending by viewModel.pendingLocalFolder.collectAsState()
     val folder = pending ?: return
     val canConfirm = !folder.loading && folder.entries.isNotEmpty()
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = { viewModel.dismissPendingLocalFolder() },
         title = { Text("打开文件夹") },
         text = {

@@ -75,7 +75,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material3.FilterChip
@@ -575,7 +574,7 @@ internal fun LanSyncSection(viewModel: AppViewModel) {
         it.pending && it.id.isNotEmpty() && it.id != handledRequestId
     }
     if (pendingRequest != null) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { },
             title = { Text("配对请求") },
             text = {

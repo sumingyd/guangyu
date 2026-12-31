@@ -10,8 +10,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -47,9 +47,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -266,17 +266,18 @@ private fun OverlayLayerView(entry: OverlayLayerEntry) {
         exit = exit,
         modifier = Modifier.fillMaxSize()
     ) {
-        // 遮罩：有 scrim 才能把底层内容压下去；点遮罩是否关闭由调用点决定
+        // 遮罩：有 scrim 才能把底层内容压下去；点遮罩是否关闭由调用点决定。
+        // 用 pointerInput 而不是 clickable —— clickable 在遥控器模式下是可聚焦节点，
+        // 焦点会先落到整屏遮罩上，第一下 OK 就成了空点。
         val scrim = Color.Black.copy(alpha = spec.scrimAlpha)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(scrim)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    if (spec.dismissOnClickOutside) entry.requestDismiss()
+                .pointerInput(spec.dismissOnClickOutside) {
+                    detectTapGestures {
+                        if (spec.dismissOnClickOutside) entry.requestDismiss()
+                    }
                 }
         ) {
             Box(
@@ -296,10 +297,9 @@ private fun OverlayLayerView(entry: OverlayLayerEntry) {
                             if (spec.animation == OverlayAnimation.Sheet) Modifier.fillMaxWidth()
                             else Modifier
                         )
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { }
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        // focusGroup：与各面板同一处理，方向键导航尽量留在浮层内部
+                        .focusGroup()
                 ) {
                     CompositionLocalProvider(
                         LocalDensity provides scope.density,
@@ -495,6 +495,8 @@ internal fun GlassAlertDialog(
         onDismiss = onDismissRequest,
         dismissOnBack = dismissOnBack,
         dismissOnClickOutside = dismissOnClickOutside,
+        // 与 Material3 AlertDialog 的系统窗口宽度一致（退回平台窗口时观感不变）
+        platformDefaultWidth = true,
         cardModifier = modifier.padding(horizontal = 24.dp).widthIn(min = 280.dp, max = 560.dp)
     ) {
         com.iptv.scanner.editor.pro.ui.theme.GlassDialogCard(

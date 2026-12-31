@@ -67,7 +67,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material3.FilterChip
@@ -150,8 +149,11 @@ fun FilterSupportDialog(viewModel: AppViewModel) {
     val cancelFocus = remember { FocusRequester() }
     val confirmFocus = remember { FocusRequester() }
 
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = { viewModel.dismissFilterSupportPrompt() }
+    // 同窗口浮层（原为独立 Dialog 窗口）：卡片玻璃能采样背景；无宿主时退回平台 Dialog
+    GlassDialog(
+        onDismiss = { viewModel.dismissFilterSupportPrompt() },
+        cardModifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+        platformDefaultWidth = true
     ) {
         // 与确认弹窗同一套玻璃卡（原为 Surface 实底）
         GlassDialogCard(

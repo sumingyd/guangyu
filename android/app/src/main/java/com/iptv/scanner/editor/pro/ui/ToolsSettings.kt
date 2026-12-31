@@ -4,8 +4,6 @@ import android.content.Context
 import android.content.res.Configuration
 import android.util.Log
 import androidx.compose.runtime.key
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -67,7 +65,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -140,7 +137,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -196,6 +192,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.luminance
 import dev.chrisbanes.haze.HazeState
+import com.iptv.scanner.editor.pro.ui.theme.GlassDialogCard
 import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
 import com.iptv.scanner.editor.pro.ui.theme.LocalHazeState
 import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
@@ -209,8 +206,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material.icons.filled.MoreVert
@@ -1451,14 +1446,19 @@ private fun SourceEditDialog(
     var url by remember { mutableStateOf(initialUrl) }
     var name by remember { mutableStateOf(initialName) }
     val canSave = if (showUrl) url.isNotBlank() else name.isNotBlank()
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp)
+    // 同窗口浮层（原为独立 Dialog 窗口 + 不透明 Surface）：卡片换成玻璃，
+    // 宿主存在时能采样背景；无宿主时退回平台 Dialog
+    GlassDialog(
+        onDismiss = onDismiss,
+        cardModifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp),
+        platformDefaultWidth = true
+    ) {
+        GlassDialogCard(
+            cornerRadius = 16.dp,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(20.dp)) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = title,
                     fontSize = 17.sp,

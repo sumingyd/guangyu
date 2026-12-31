@@ -5,8 +5,6 @@ import android.content.res.Configuration
 import android.os.Build
 import android.util.Log
 import androidx.compose.runtime.key
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -694,44 +692,34 @@ internal fun ChannelInfoDialog(viewModel: AppViewModel) {
         }
     }
 
+    // 同窗口浮层（原为独立 Dialog 窗口）：玻璃能采样背景；无宿主时退回平台 Dialog 的静态玻璃
+    val inWindow = LocalOverlayLayer.current != null
     if (wide) {
-        Dialog(
-            onDismissRequest = { viewModel.toggleChannelInfo() },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                dismissOnBackPress = true,
-                dismissOnClickOutside = false
-            )
+        GlassDialog(
+            onDismiss = { viewModel.toggleChannelInfo() },
+            dismissOnClickOutside = false,
+            cardModifier = Modifier.widthIn(max = 900.dp).fillMaxWidth()
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Color.Black.copy(
-                            alpha = if (com.iptv.scanner.editor.pro.ui.theme.isDarkTheme()) 0.62f else 0.42f
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-                    enabled = glass,
-                    cornerRadius = 20.dp,
-                    staticGlass = true,
-                    fallbackColor = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier
-                        .widthIn(max = 900.dp)
-                        .fillMaxWidth()
-                ) {
-                    body()
-                }
-            }
-        }
-    } else {
-        Dialog(onDismissRequest = { viewModel.toggleChannelInfo() }) {
             com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
                 enabled = glass,
                 cornerRadius = 20.dp,
-                staticGlass = true,
+                staticGlass = !inWindow,
+                fallbackColor = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                body()
+            }
+        }
+    } else {
+        GlassDialog(
+            onDismiss = { viewModel.toggleChannelInfo() },
+            cardModifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            platformDefaultWidth = true
+        ) {
+            com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
+                enabled = glass,
+                cornerRadius = 20.dp,
+                staticGlass = !inWindow,
                 fallbackColor = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -895,7 +883,6 @@ fun PortraitPanelDialog(
     // 此前这里用 API31 门槛，Android 10/11 的弹窗整块退化成实底，
     // 与底栏、退出确认弹窗、频道菜单的玻璃观感不一致。
     val glassSupported = com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()
-    val dialogShape = RoundedCornerShape(20.dp)
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -921,14 +908,9 @@ fun PortraitPanelDialog(
     val accentedContent: @Composable () -> Unit = {
         MaterialTheme(colorScheme = accentScheme) { scaledContent() }
     }
-    // 弹层遮罩：必须有 scrim 才能把底层频道列表/徽章压下去。
-    // 浅色主题底层更亮，0.42 足够分离；深色主题需要 0.62 才压得住白字。
+    // 弹层遮罩由浮层宿主统一提供（居中卡片 0.62/0.42、底部弹层 0.55/0.40，
+    // 与改造前各分支的取值一致），这里只留玻璃面板自身的衬底。
     val darkTheme = com.iptv.scanner.editor.pro.ui.theme.isDarkTheme()
-    val scrimAlpha = if (darkTheme) 0.62f else 0.42f
-    // 竖屏底部弹层：遮罩后面就是玻璃要「透」的那层内容。
-    // 深色沿用 0.55 压暗；浅色用 0.34 —— 太浅（0.2x）时底下的行文字会直接糊在玻璃上，
-    // 太深（0.55）又会把浅色底压成灰、玻璃看起来是一块发灰的实心板。
-    val portraitScrimAlpha = if (darkTheme) 0.55f else 0.40f
     // 玻璃面板自身的衬底：深色 0.45 底下还有 40% 的暗霜，浅色霜层只有 10%~14%，
     // 所以浅色衬底要高出一档才能同档透光。0.60 + 浅色霜层 ≈ 0.65 的不透明度，
     // 与深色档（0.45 衬底 + 40% 暗霜 ≈ 0.67）基本一致：背后内容的轮廓、色块、
@@ -936,158 +918,65 @@ fun PortraitPanelDialog(
     val sheetBaseAlpha = com.iptv.scanner.editor.pro.ui.theme.GlassTuning
         .params(darkTheme)
         .scaledAlpha(if (darkTheme) 0.45f else 0.65f)
-    if (isTv) {
-        // TV 端此前是「同窗口覆盖层」：遥控器确认键打开面板时，同一按键序列的 KeyUp
-        // 仍落回底栏按钮，一次按键被算成两次 → 面板打开即关闭；改成独立 Dialog 窗口，
-        // 与横屏分支一致后按键与焦点都留在新窗口内。
-        Dialog(
-            onDismissRequest = onDismiss,
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                dismissOnBackPress = true,
-                dismissOnClickOutside = false
-            )
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = scrimAlpha))
-            ) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth(0.75f)
-                    .fillMaxHeight(0.82f)
-            ) {
-                // TV 模式同样玻璃化：静态玻璃（独立 overlay 无法跨窗口采样，用静态光泽玻璃）
-                com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-                    enabled = LocalLiquidGlass.current && glassSupported,
-                    cornerRadius = 20.dp,
-                    staticGlass = true,
-                    overlayDark = true,
-                    fallbackColor = oc.topBarBg.copy(alpha = 0.85f),
-                    modifier = Modifier.matchParentSize()
-                ) {
-                    // 暗玻璃弹窗：文字强制白系（浅色主题下 onSurface 会变黑字不可读）
-                    com.iptv.scanner.editor.pro.ui.theme.DarkOverlayTheme { accentedContent() }
-                }
+    val glass = LocalLiquidGlass.current && glassSupported
+    // 是否落在同窗口浮层宿主里：是则玻璃能真的采样背景（满血），
+    // 否则退回平台 Dialog 独立窗口，仍走静态玻璃。
+    val inWindow = LocalOverlayLayer.current != null
+    if (isTv || isLandscape) {
+        // TV / 横屏：全屏遮罩 + 居中玻璃卡片。原本是独立 Dialog 窗口（窗口内再铺一层 scrim），
+        // 现在由浮层宿主提供遮罩，尺寸与改造前一致：TV 75%×82%、横屏 86%×88%。
+        GlassDialog(
+            onDismiss = onDismiss,
+            dismissOnClickOutside = false,
+            cardModifier = if (isTv) {
+                Modifier.fillMaxWidth(0.75f).fillMaxHeight(0.82f)
+            } else {
+                Modifier.fillMaxWidth(0.86f).widthIn(max = 1200.dp).fillMaxHeight(0.88f)
             }
-        }
-        }
-    } else if (isLandscape) {
-        Dialog(
-            onDismissRequest = onDismiss,
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                dismissOnBackPress = true,
-                dismissOnClickOutside = false
-            )
         ) {
-            // 横屏弹窗原来只有居中的 75%×82% 玻璃卡片，Dialog 窗口其余区域完全透明，
-            // 底层频道列表与徽章会直接透上来。这里补一层全屏 scrim + 居中容器。
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = scrimAlpha)),
-                contentAlignment = Alignment.Center
+            com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
+                enabled = glass,
+                cornerRadius = 20.dp,
+                staticGlass = !inWindow,
+                overlayDark = true,
+                fallbackColor = oc.topBarBg.copy(alpha = if (isTv) 0.85f else 0.80f),
+                modifier = Modifier.fillMaxSize()
             ) {
-                Box(
-                    modifier = Modifier
-                        // 横屏分屏原先 75%×82% 的卡片在 2000px 宽屏上仍然偏窄偏长的「竖屏感」，
-                        // 这里放宽到 86%×88%，并给上限避免 TV 大屏无限拉伸
-                        .fillMaxWidth(0.86f)
-                        .widthIn(max = 1200.dp)
-                        .fillMaxHeight(0.88f)
-                ) {
-                    // Dialog 为独立窗口，无法采样主窗口背景 —— 静态光泽玻璃降级
-                    com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-                        enabled = LocalLiquidGlass.current && glassSupported,
-                        cornerRadius = 20.dp,
-                        staticGlass = true,
-                        overlayDark = true,
-                        fallbackColor = oc.topBarBg.copy(alpha = 0.80f),
-                        modifier = Modifier.matchParentSize()
-                    ) {
-                        // 暗玻璃弹窗：文字强制白系（浅色主题下 onSurface 会变黑字不可读）
-                        com.iptv.scanner.editor.pro.ui.theme.DarkOverlayTheme { accentedContent() }
-                    }
-                }
+                // 暗玻璃弹窗：文字强制白系（浅色主题下 onSurface 会变黑字不可读）
+                com.iptv.scanner.editor.pro.ui.theme.DarkOverlayTheme { accentedContent() }
             }
         }
     } else {
-        // ---- 手机竖屏：APTV 式全屏 push 页（右侧滑入，实底背景，BACK 关闭） ----
-        Dialog(
-            onDismissRequest = onDismiss,
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                dismissOnBackPress = true,
-                dismissOnClickOutside = false
-            )
-        ) {
-            // 弹窗是独立窗口：Android 默认给窗口铺了一层底色，圆角卡片之外会露出
-            // 一圈矩形底（浅色主题最明显：白底 + 浅灰圆角卡，四角是方的）。
-            // 显式把窗口背景置透明，圆角外的区域只留下方 scrim。
-            val dialogView = androidx.compose.ui.platform.LocalView.current
-            DisposableEffect(dialogView) {
-                val window = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-                window?.setBackgroundDrawable(
-                    android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
-                )
-                onDispose { }
-            }
-            var pushVisible by remember { mutableStateOf(false) }
-            LaunchedEffect(Unit) { pushVisible = true }
+        // ---- 手机竖屏：底部滑入的玻璃弹层（iOS detents 风格，占屏最多 76%）----
+        GlassBottomSheet(onDismissRequest = onDismiss) {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = portraitScrimAlpha))
-                    .clickable { onDismiss() }
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.76f)
             ) {
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = pushVisible,
-                    enter = androidx.compose.animation.slideInVertically(
-                        initialOffsetY = { it },
-                        animationSpec = androidx.compose.animation.core.tween(240)
-                    ),
-                    exit = androidx.compose.animation.slideOutVertically(
-                        targetOffsetY = { it },
-                        animationSpec = androidx.compose.animation.core.tween(200)
-                    ),
+                // 底部弹出的 sheet：全圆角悬浮卡片 —— 玻璃 + 描边，底层界面透出朦胧可见
+                Box(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .fillMaxHeight(0.76f)
+                        .fillMaxSize()
+                        .padding(start = 10.dp, end = 10.dp, top = 0.dp, bottom = 8.dp)
                 ) {
-                    // 底部弹出的 sheet（iOS detents 风格）：从底部滑入，占屏最多 76%，
-                    // 全圆角悬浮卡片 —— 静态磨砂+光斑+描边，底层界面透出朦胧可见
-                    val liquidGlass = LocalLiquidGlass.current
-                    val useGlass = liquidGlass && glassSupported
-                    Box(
+                    com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
+                        enabled = glass,
+                        cornerRadius = 24.dp,
+                        staticGlass = !inWindow,
+                        fallbackColor = MaterialTheme.colorScheme.background,
                         modifier = Modifier
                             .fillMaxSize()
-                            .clickable(
-                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                indication = null
-                            ) { }
-                            .padding(start = 10.dp, end = 10.dp, top = 0.dp, bottom = 8.dp)
+                            // 先按同一圆角裁切，再垫底色：原来 background 画在圆角之外，
+                            // 浅色主题下卡片四角会露出方形底色（搜索结果页最明显）
+                            .clip(RoundedCornerShape(24.dp))
+                            // 只垫一层低不透明度的底：抬住文字对比度，
+                            // 又不至于像原来 0.82 那样把玻璃层（染色/光泽/镜面描边）整块盖实
+                            .background(
+                                if (glass) MaterialTheme.colorScheme.background.copy(alpha = sheetBaseAlpha)
+                                else MaterialTheme.colorScheme.background
+                            )
                     ) {
-                        com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
-                            enabled = useGlass,
-                            cornerRadius = 24.dp,
-                            staticGlass = true,
-                            fallbackColor = MaterialTheme.colorScheme.background,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                // 先按同一圆角裁切，再垫底色：原来 background 画在圆角之外，
-                                // 浅色主题下卡片四角会露出方形底色（搜索结果页最明显）
-                                .clip(RoundedCornerShape(24.dp))
-                                // 只垫一层低不透明度的底：抬住文字对比度，
-                                // 又不至于像原来 0.82 那样把玻璃层（染色/光泽/镜面描边）整块盖实
-                                .background(
-                                    if (useGlass) MaterialTheme.colorScheme.background.copy(alpha = sheetBaseAlpha)
-                                    else MaterialTheme.colorScheme.background
-                                )
-                        ) {
                         // APTV 风格开关：竖屏 push 页内的共用基座组件（PanelScaffold 等）切换 APTV 样式
                         // 同时覆盖 MaterialTheme primary 色为 AptvAccent，让 Switch/RadioButton/FilterChip 等自动适配
                         androidx.compose.runtime.CompositionLocalProvider(LocalAptvStyle provides true) {
@@ -1111,6 +1000,5 @@ fun PortraitPanelDialog(
                 }
             }
         }
-    }   // 底部 sheet 外层 scrim Box 闭合
-    }   // else（竖屏分支）闭合
+    }
 }

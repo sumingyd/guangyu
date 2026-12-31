@@ -393,13 +393,17 @@ internal fun GlassOverlayCard(
 /**
  * 弹窗卡片：居中/全屏 Dialog 里的玻璃卡（确认弹窗、输入弹窗、选择弹窗共用）。
  *
- * 与其它弹层走同一条渲染路径 [LiquidGlassSurface]（静态玻璃）：Dialog 是独立窗口，
- * 采不到主窗口背景，只能画霜层 + 光泽 + 镜面描边；Android 8~10 没有 GraphicsLayer 时
+ * 与其它弹层走同一条渲染路径 [LiquidGlassSurface]：落在同窗口浮层里时
+ * （[com.iptv.scanner.editor.pro.ui.LocalOverlayInWindow]）能真正采样背景，
+ * 走满血玻璃；退回平台 Dialog 时是独立窗口，采不到主窗口背景，只能画霜层 +
+ * 光泽 + 镜面描边，仍强制静态玻璃。Android 8~10 没有 GraphicsLayer 时
  * 由 fallbackColor 落回实底，不会走采样路径也不会崩。
  *
  * 玻璃层是画在内容之下的半透层，压在视频/亮画面上时正文容易发飘，因此再垫一层
  * 半透明 background（与竖屏 push 页同一档 0.5）：保住文字对比度，又不至于把霜层与
  * 描边盖成一块实心板。底色挂在 clip 之内，圆角处不会露出方角。
+ * 这一层同样按玻璃设置的「整体透明度」缩放：透明度调到 100 时整卡确实全透，
+ * 调回 0 时确实不透，字面语义不退化。
  */
 @Composable
 internal fun GlassDialogCard(
@@ -409,17 +413,20 @@ internal fun GlassDialogCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val enabled = LocalLiquidGlass.current && isLiquidGlassSupported()
+    val inWindow = com.iptv.scanner.editor.pro.ui.LocalOverlayInWindow.current
     val shape = RoundedCornerShape(cornerRadius)
+    val darkTheme = isDarkTheme()
+    val baseAlpha = if (enabled) {
+        if (inWindow) GlassTuning.params(darkTheme).scaledAlpha(0.50f) else 0.50f
+    } else 0.92f
     LiquidGlassSurface(
         enabled = enabled,
         cornerRadius = cornerRadius,
-        staticGlass = true,
+        staticGlass = !inWindow,
         fallbackColor = MaterialTheme.colorScheme.surface,
         modifier = modifier
             .clip(shape)
-            .background(
-                MaterialTheme.colorScheme.background.copy(alpha = if (enabled) 0.50f else 0.92f)
-            )
+            .background(MaterialTheme.colorScheme.background.copy(alpha = baseAlpha))
     ) {
         Column(modifier = Modifier.padding(contentPadding), content = content)
     }

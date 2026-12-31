@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -534,7 +533,8 @@ internal fun AptvMiniSwitch(
 internal fun SettingsHintIcon(title: String, hint: String) {
     var open by remember { mutableStateOf(false) }
     if (open) {
-        AlertDialog(
+        // 同窗口浮层（原为 Material3 AlertDialog 独立窗口）：卡片玻璃能采样背景
+        GlassAlertDialog(
             onDismissRequest = { open = false },
             confirmButton = {
                 TextButton(onClick = { open = false }) { Text("知道了", fontSize = 14.sp) }
@@ -774,14 +774,16 @@ internal fun AptvAlertDialog(
     onDismiss: () -> Unit,
     destructive: Boolean = false
 ) {
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    // 同窗口浮层（原来是最外层 Dialog 独立窗口）：卡片能采样背景走满血玻璃，
+    // 没有宿主（PiP / 启动屏）时 GlassDialog 自动退回平台 Dialog，观感不变。
+    GlassDialog(
+        onDismiss = onDismiss,
+        cardModifier = Modifier.fillMaxWidth(0.86f)
     ) {
         GlassDialogCard(
             cornerRadius = 16.dp,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(24.dp),
-            modifier = Modifier.fillMaxWidth(0.86f).widthIn(max = 420.dp)
+            modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp)
         ) {
                 Text(
                     text = title,
@@ -843,9 +845,14 @@ internal fun UiModePickerDialog(
 ) {
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(current) { runCatching { focusRequester.requestFocus() } }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+    // 同窗口浮层：卡片玻璃能采样背景；无宿主时 GlassDialog 退回平台 Dialog
+    GlassDialog(
+        onDismiss = onDismiss,
+        cardModifier = Modifier.widthIn(max = 340.dp),
+        platformDefaultWidth = true
+    ) {
         // 与确认弹窗同一套玻璃卡：此前是 Surface 实底，在设置页上方是一块不透明的板
-        GlassDialogCard(modifier = Modifier.width(340.dp)) {
+        GlassDialogCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "界面模式",
                     fontSize = 17.sp,

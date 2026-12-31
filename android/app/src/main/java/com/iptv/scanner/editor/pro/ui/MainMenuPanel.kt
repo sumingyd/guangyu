@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -1066,9 +1067,14 @@ internal fun ThemePickerDialog(
     )
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(current) { runCatching { focusRequester.requestFocus() } }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+    // 同窗口浮层（原为独立 Dialog 窗口）：卡片玻璃能采样背景；无宿主时退回平台 Dialog
+    GlassDialog(
+        onDismiss = onDismiss,
+        cardModifier = Modifier.widthIn(max = 340.dp),
+        platformDefaultWidth = true
+    ) {
         // 与确认弹窗同一套玻璃卡（原为 Surface 实底）
-        GlassDialogCard(modifier = Modifier.width(340.dp)) {
+        GlassDialogCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "主题",
                     fontSize = 17.sp,

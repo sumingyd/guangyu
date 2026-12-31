@@ -53,7 +53,7 @@ import kotlin.math.roundToInt
  *
  * 材质分层（自下而上）：
  * 1. backdrop：API33+ 且折射开关打开时走 AGSL 折射；API31~32 走低清采样；
- *    其余情况（开关关闭、API30 及以下、Dialog、视频覆盖层）走静态玻璃
+ *    其余情况（开关关闭、API30 及以下、采不到背景的浮层）走静态玻璃
  * 2. 染色：与音乐播放页统一，深色 tint α0.40
  * 3. 顶部光泽：gloss 0.12，避免把玻璃洗成奶白
  * 4. 边缘：1dp 镜面外沿 0.50 / 0.10 / 0.22
@@ -64,7 +64,9 @@ import kotlin.math.roundToInt
  * - 不做自绘噪点与环境彩色光斑：前者像塑料，后者与真实背景无关。
  *
  * 平台限制：
- * - Dialog 是独立窗口（RenderNode 隔离），强制静态玻璃（staticGlass = true）
+ * - 独立系统窗口（Dialog / ModalBottomSheet）是 RenderNode 隔离，采不到主窗口背景，
+ *   只能静态玻璃。对话框与底部弹层已改成同窗口浮层（ui/OverlaySurfaces.kt），
+ *   这类浮层与背景在同一棵树里，能走采样/折射；只有宿主不存在而退回平台窗口时才静态。
  * - SurfaceView 视频无法被采样，视频上方走静态暗玻璃
  */
 
@@ -99,7 +101,8 @@ internal fun Modifier.liquidGlassSource(hazeState: HazeState): Modifier =
  * 玻璃容器。
  *
  * @param enabled 液态玻璃总开关；false 时渲染为实底面板（原样式）
- * @param staticGlass 强制静态玻璃（不采样背景）。Dialog 独立窗口必须传 true
+ * @param staticGlass 强制静态玻璃（不采样背景）。独立系统窗口（平台 Dialog）必须传 true；
+ *   同窗口浮层（ui/OverlaySurfaces.kt）传 false，才能走采样/折射
  * @param fallbackColor 关闭时的实底色（保持各调用点原有观感）
  * @param cornerRadius 圆角半径
  */

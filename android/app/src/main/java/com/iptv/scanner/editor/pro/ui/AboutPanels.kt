@@ -68,7 +68,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material3.FilterChip
@@ -320,7 +319,7 @@ fun StoragePermissionDialog(viewModel: AppViewModel) {
         viewModel.onStoragePermissionResult(granted)
     }
 
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = { viewModel.dismissStoragePermissionDialog() },
         title = { Text("数据保存位置", fontWeight = FontWeight.Bold) },
         text = {
@@ -427,7 +426,7 @@ fun UpdateDialog(viewModel: AppViewModel) {
         runCatching { primaryFocus.requestFocus() }
     }
 
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = {
             // 下载中不允许点外部关闭（防止误触中断下载）
             if (!isDownloading) viewModel.dismissUpdateDialog()
