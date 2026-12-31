@@ -2331,7 +2331,7 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                 value = params.frost.toFloat(),
                 range = 0f..100f,
                 valueText = "${params.frost}%",
-                hint = "磨砂霜层的浓度。0 无霜层、100 为默认浓度。",
+                hint = "磨砂霜层的浓度。0 时完全没有霜层，100 为最浓。",
                 onValueChange = { v -> apply { it.copy(frost = v.roundToInt()) } }
             )
             CompactSlider(
@@ -2339,7 +2339,7 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                 value = params.border.toFloat(),
                 range = 0f..100f,
                 valueText = "${params.border}%",
-                hint = "玻璃边缘 1dp 受光描边与内侧高光的强度。0 时完全去掉轮廓线。",
+                hint = "玻璃边缘受光描边、顶/底沿回光与内侧高光的强度。0 时完全不画描边与高光。",
                 onValueChange = { v -> apply { it.copy(border = v.roundToInt()) } }
             )
             CompactSlider(
@@ -2347,7 +2347,7 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                 value = params.blur.toFloat(),
                 range = 0f..100f,
                 valueText = "${params.blur}%",
-                hint = "背景实时模糊的半径。0 时只保留染色，背后的内容清晰可见。",
+                hint = "背景实时模糊的半径。0 时完全不模糊，背后的内容清晰可见。",
                 enabled = blurSupported,
                 onValueChange = { v -> apply { it.copy(blur = v.roundToInt()) } }
             )
@@ -2364,7 +2364,7 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                 value = params.refraction.toFloat(),
                 range = 0f..100f,
                 valueText = "${params.refraction}%",
-                hint = "玻璃边缘把背景弯折出厚度的强度。0 时关闭实时折射采样。",
+                hint = "玻璃边缘把背景弯折出厚度的强度。0 时不弯折、不位移，并关闭实时折射采样。",
                 enabled = refractionSupported,
                 onValueChange = { v -> apply { it.copy(refraction = v.roundToInt()) } }
             )
