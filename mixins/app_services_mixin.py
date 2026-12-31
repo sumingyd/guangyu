@@ -133,6 +133,7 @@ class AppServicesMixin(PlayerContextMixin):
         if is_android():
             self._system_tray = None
             self._tray_menu = None
+            self._tray_record_action = None
             self._tray_available = False
             self._is_hidden_to_tray = False
             return
@@ -141,6 +142,7 @@ class AppServicesMixin(PlayerContextMixin):
             # 无法从托盘找回（静默失败），改为不创建托盘并降级为最小化。
             self._system_tray = None
             self._tray_menu = None
+            self._tray_record_action = None
             self._tray_available = False
             self._is_hidden_to_tray = False
             logger.warning("当前桌面环境没有可用的系统托盘，关闭窗口时将改为最小化到任务栏")
@@ -184,6 +186,11 @@ class AppServicesMixin(PlayerContextMixin):
         next_ch_action.triggered.connect(self._tray_next_channel)
         mute_action = tray_menu.addAction(tr('tray_mute', '静音'))
         mute_action.triggered.connect(self._tray_toggle_mute)
+
+        tray_menu.addSeparator()
+        # 录制状态常驻托盘：未录制时也可点击进入录制任务窗口
+        self._tray_record_action = tray_menu.addAction(tr('tray_recording_none', '未在录制'))
+        self._tray_record_action.triggered.connect(self._open_recording_tasks)
 
         tray_menu.addSeparator()
         quit_action = tray_menu.addAction(tr('tray_quit', '退出程序'))
@@ -282,6 +289,65 @@ class AppServicesMixin(PlayerContextMixin):
         if hasattr(self, 'toggle_mute'):
             self.toggle_mute()
 
+    def _open_recording_tasks(self):
+        ctrl = getattr(self, 'recording_ctrl', None)
+        if ctrl is not None:
+            ctrl.open_tasks_dialog()
+
+    def _update_recording_status(self, active: int, elapsed: float):
+        """状态栏常驻录制提示；与控制条红点、托盘文案保持同一状态。"""
+        label = getattr(self, '_status_record_label', None)
+        if label is None:
+            return
+        from services.recording_planner import format_duration
+        tr = self.language_manager.tr
+        if active:
+            text = tr('recording_status_bar', '● 录制中 {time}').replace(
+                '{time}', format_duration(elapsed))
+            if active > 1:
+                text += f" ×{active}"
+            label.setText(text)
+            label.show()
+        else:
+            label.setText('')
+            label.hide()
+
+    def _update_tray_recording(self, active: int, elapsed: float):
+        action = getattr(self, '_tray_record_action', None)
+        tr = self.language_manager.tr
+        from services.recording_planner import format_duration
+        if action is not None:
+            if active:
+                text = tr('tray_recording_n', '录制中（{n}）').replace('{n}', str(active))
+                action.setText(f"{text} {format_duration(elapsed)}")
+            else:
+                action.setText(tr('tray_recording_none', '未在录制'))
+        tray = getattr(self, '_system_tray', None)
+        if tray is not None:
+            title = tr('app_title', 'GuangYu')
+            if active:
+                tray.setToolTip(
+                    f"{title} · {tr('recording_title', '录制中')} {active} "
+                    f"{format_duration(elapsed)}")
+            else:
+                tray.setToolTip(title)
+
+    def _recording_keep_in_tray(self) -> bool:
+        ctrl = getattr(self, 'recording_ctrl', None)
+        service = getattr(ctrl, 'service', None)
+        if service is None:
+            return True
+        return bool(service.settings.get('keep_in_tray', True))
+
+    def _stop_recordings_for_tray(self):
+        """用户关掉「托盘常驻保持录制」时，最小化到托盘前停止所有录制。"""
+        ctrl = getattr(self, 'recording_ctrl', None)
+        service = getattr(ctrl, 'service', None)
+        if service is None:
+            return
+        for task in service.active_tasks():
+            service.stop_task(task.id, '已最小化到托盘，录制停止')
+
     def _do_close_minimize_tray(self):
         tray = getattr(self, '_system_tray', None)
         if tray is None or not getattr(self, '_tray_available', True):
@@ -291,6 +357,8 @@ class AppServicesMixin(PlayerContextMixin):
             return
         tr = self.language_manager.tr
         self._is_hidden_to_tray = True
+        if not self._recording_keep_in_tray():
+            self._stop_recordings_for_tray()
         pc = self.player_controller
         if pc and pc.is_playing and not pc.is_paused:
             pc.pause()

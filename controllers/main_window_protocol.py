@@ -346,6 +346,7 @@ class EpgProtocol(UiProtocol):
     catchup_ctrl: Any
     epg_parser: Any
     epg_reminder_ctrl: Any
+    recording_ctrl: Any
 
 
 

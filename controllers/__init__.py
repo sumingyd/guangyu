@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from .playback_controller import PlaybackController
     from .playback_settings_controller import PlaybackSettingsController
     from .progress_controller import ProgressController
+    from .recording_controller import RecordingController
     from .resume_playback_controller import ResumePlaybackController
     from .settings_file_ops import SettingsFileOperations
     from .skip_intro_outro_controller import SkipIntroOutroController
@@ -40,6 +41,7 @@ _CONTROLLER_MODULES = {
     'PlaybackController': '.playback_controller',
     'PlaybackSettingsController': '.playback_settings_controller',
     'ProgressController': '.progress_controller',
+    'RecordingController': '.recording_controller',
     'ResumePlaybackController': '.resume_playback_controller',
     'SettingsFileOperations': '.settings_file_ops',
     'SkipIntroOutroController': '.skip_intro_outro_controller',
@@ -75,6 +77,7 @@ __all__ = [
     'PlaybackController',
     'PlaybackSettingsController',
     'ProgressController',
+    'RecordingController',
     'ResumePlaybackController',
     'SettingsFileOperations',
     'SkipIntroOutroController',

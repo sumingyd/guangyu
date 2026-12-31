@@ -101,6 +101,17 @@ class ContextMenuController:
             tools_menu.setStyleSheet(AppStyles.player_menu_bar_style())
             tools_menu.addAction(tr("ctx_screenshot", "Screenshot\tS"), lambda *a: self._facade._take_screenshot())
             tools_menu.addAction(tr("ctx_burst_screenshot", "Burst Screenshot..."), lambda *a: self._facade._show_burst_screenshot_dialog())
+            # 录制当前频道：与截图、书签同级；录制中则变为停止
+            rec_ctrl = getattr(self._facade.window, 'recording_ctrl', None)
+            if rec_ctrl is not None:
+                if rec_ctrl.is_recording_current():
+                    tools_menu.addAction(
+                        tr("ctx_stop_recording", "停止录制"),
+                        lambda *a: rec_ctrl.stop_current())
+                else:
+                    tools_menu.addAction(
+                        tr("ctx_start_recording", "开始录制"),
+                        lambda *a: rec_ctrl.start_current())
             tools_menu.addSeparator()
             tools_menu.addAction(tr("ctx_bookmarks", "Bookmarks & Chapters..."), lambda *a: self._facade._show_bookmark_dialog())
             tools_menu.addAction(tr("ctx_av_sync", "A/V Sync Monitor..."), lambda *a: self._facade._show_av_sync_dialog())

@@ -173,6 +173,19 @@ class EPGController:
             return self.window.language_manager.tr
         return lambda key, fallback: fallback
 
+    def _recording_mark(self, program) -> str:
+        """EPG 列表里给已预约录制的节目加一个可见标记。"""
+        ctrl = getattr(self.window, 'recording_ctrl', None)
+        channel = getattr(self.window, 'current_channel', None)
+        if ctrl is None or not channel or not isinstance(program, dict):
+            return ''
+        try:
+            if ctrl.has_scheduled_for(channel.get('name', ''), program):
+                return '  ' + self.tr('recording_scheduled_mark', '⏺ 已预约')
+        except Exception as e:
+            logger.debug(f"读取录制预约标记失败: {e}")
+        return ''
+
     def _get_active_catchup_label(self, program, is_live, is_past, channel_supports_catchup, tr):
         """确定回看/时移标签，考虑当前活跃的回看/时移状态"""
         if not channel_supports_catchup:
@@ -248,6 +261,16 @@ class EPGController:
             catchup_label = self._get_active_catchup_label(
                 program, is_live, is_past_program, channel_supports_catchup, tr
             )
+            # 已预约录制的节目需要可见标记；节目单未变化时也走这里刷新，
+            # 预约/取消后标记才会立即出现或消失
+            start_display = ''
+            if start_time:
+                try:
+                    start_display = datetime.fromisoformat(start_time).strftime('%H:%M')
+                except (ValueError, TypeError):
+                    start_display = start_time[:5] if len(start_time) >= 5 else start_time
+            item.setText(f"{start_display}  {program.get('title', '')}"
+                         f"{self._recording_mark(program)}")
             item.setData(Qt.ItemDataRole.UserRole, {
                 'channel': (item.data(Qt.ItemDataRole.UserRole) or {}).get('channel', ''),
                 'program': program,
@@ -563,7 +586,7 @@ class EPGController:
                         status_text = tr("epg_status_live", "LIVE")
                         is_live = True
 
-                display_text = f"{start_display}  {title}"
+                display_text = f"{start_display}  {title}{self._recording_mark(program)}"
                 item.setText(display_text)
 
                 desc = program.get('desc', '')

@@ -7,9 +7,11 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -433,6 +435,88 @@ class SettingsPlaybackSectionsMixin:
         )
 
         return basic, advanced, cache
+
+    def _build_recording_section(self, tr):
+        """「播放」页签里的录制设置：目录、留白、并发、占用上限与托盘常驻。"""
+        from services.recording_service import load_recording_settings
+        config = getattr(getattr(self, 'window', None), 'config', None)
+        settings = load_recording_settings(config)
+        group = self._settings_card(tr('recording_settings', '录制'))
+        layout = self._settings_form(group)
+
+        dir_row = QWidget()
+        dir_layout = QHBoxLayout(dir_row)
+        dir_layout.setContentsMargins(0, 0, 0, 0)
+        dir_layout.setSpacing(6)
+        dir_edit = QLineEdit()
+        dir_edit.setObjectName('recording_dir_edit')
+        dir_edit.setText(str(settings.get('dir', '') or ''))
+        dir_edit.setPlaceholderText(tr(
+            'recording_dir_placeholder', '留空则使用导出目录下的 recordings'))
+        dir_layout.addWidget(dir_edit, 1)
+        browse_btn = QPushButton(tr('browse', '浏览…'))
+        browse_btn.setObjectName('recording_dir_browse')
+        browse_btn.clicked.connect(lambda: self._pick_recording_dir(dir_edit))
+        dir_layout.addWidget(browse_btn)
+        layout.addRow(self._form_label(tr('recording_dir_label', '保存目录:')), dir_row)
+
+        pre_spin = QSpinBox()
+        pre_spin.setObjectName('recording_pre_roll_spin')
+        pre_spin.setRange(0, 600)
+        pre_spin.setSuffix(tr('seconds_suffix', ' 秒'))
+        pre_spin.setValue(int(settings.get('pre_roll_sec', 30) or 0))
+        layout.addRow(self._form_label(tr('recording_pre_roll_label', '开始前留白:')), pre_spin)
+
+        post_spin = QSpinBox()
+        post_spin.setObjectName('recording_post_roll_spin')
+        post_spin.setRange(0, 3600)
+        post_spin.setSuffix(tr('seconds_suffix', ' 秒'))
+        post_spin.setValue(int(settings.get('post_roll_sec', 120) or 0))
+        layout.addRow(self._form_label(tr('recording_post_roll_label', '结束后延后:')), post_spin)
+
+        concurrency_spin = QSpinBox()
+        concurrency_spin.setObjectName('recording_concurrency_spin')
+        concurrency_spin.setRange(1, 3)
+        concurrency_spin.setValue(max(1, int(settings.get('max_concurrency', 1) or 1)))
+        concurrency_spin.setToolTip(tr(
+            'recording_concurrency_hint',
+            '默认只同时录一路，其余任务排队等待；调高会同时占用更多带宽与磁盘'))
+        layout.addRow(self._form_label(tr('recording_concurrency_label', '并发录制上限:')),
+                      concurrency_spin)
+
+        disk_spin = QSpinBox()
+        disk_spin.setObjectName('recording_max_disk_spin')
+        disk_spin.setRange(0, 1000000)
+        disk_spin.setSingleStep(1024)
+        disk_spin.setSuffix(' MB')
+        disk_spin.setSpecialValueText(tr('recording_max_disk_unlimited', '不限制'))
+        disk_spin.setValue(max(0, int(settings.get('max_disk_mb', 0) or 0)))
+        disk_spin.setToolTip(tr(
+            'recording_max_disk_hint',
+            'recordings 目录占用达到上限后不再开新录制；0 表示不限制'))
+        layout.addRow(self._form_label(tr('recording_max_disk_label', '录制占用上限:')),
+                      disk_spin)
+
+        keep_check = QCheckBox(tr('recording_keep_in_tray', '最小化到托盘时继续录制'))
+        keep_check.setObjectName('recording_keep_tray_check')
+        keep_check.setChecked(bool(settings.get('keep_in_tray', True)))
+        layout.addRow('', keep_check)
+
+        hint = QLabel(tr(
+            'recording_exit_hint',
+            '应用完全退出后录制会停止：关闭窗口时请选择「最小化到托盘」，'
+            '或在录制任务窗口确认任务已结束。'))
+        hint.setWordWrap(True)
+        hint.setObjectName('settingsHint')
+        hint.setStyleSheet(AppStyles.settings_hint_style())
+        layout.addRow(hint)
+        return group
+
+    def _pick_recording_dir(self, edit):
+        path = QFileDialog.getExistingDirectory(
+            getattr(self, 'window', None), self._tr('recording_dir_label', '保存目录:'))
+        if path:
+            edit.setText(path)
 
     def _build_playback_extras_groups(self, tr, playback_settings):
         """播放设置页的其余分组：循环模式、片头片尾跳过、视频/音频/字幕调整。

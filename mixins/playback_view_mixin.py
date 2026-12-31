@@ -659,6 +659,28 @@ class PlaybackViewMixin(PlayerContextMixin):
                 ch_name, prog_title, start, end, self.current_channel.get('tvg_id', '') if self.current_channel else ''))
         menu.addAction(reminder_action)
 
+        # 预约录制：与提醒并列；已预约显示取消项，正在播出的节目额外提供「录制本节目」
+        rec_ctrl = getattr(self, 'recording_ctrl', None)
+        if rec_ctrl is not None:
+            channel = self.current_channel
+            try:
+                if ch_name and rec_ctrl.has_scheduled_for(ch_name, program):
+                    rec_action = QAction(tr('recording_cancel_scheduled', '取消预约录制'), menu)
+                    rec_action.triggered.connect(
+                        lambda: rec_ctrl.cancel_scheduled_for(channel, program))
+                else:
+                    rec_action = QAction(tr('recording_schedule_program', '预约录制'), menu)
+                    rec_action.triggered.connect(
+                        lambda: rec_ctrl.schedule_program(channel, program))
+                menu.addAction(rec_action)
+                if item_data.get('is_live'):
+                    now_action = QAction(tr('recording_program_now', '录制本节目'), menu)
+                    now_action.triggered.connect(
+                        lambda: rec_ctrl.schedule_program(channel, program, record_from_now=True))
+                    menu.addAction(now_action)
+            except Exception as e:
+                logger.debug(f"添加录制右键项失败: {e}")
+
         menu.addSeparator()
 
         # 复制节目信息

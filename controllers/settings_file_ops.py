@@ -268,9 +268,10 @@ class SettingsFileOperations(
                 self._build_protocol_groups(tr, playback_settings))
             behavior_group, video_group, audio_group, subtitle_group, extras_hint = (
                 self._build_playback_extras_groups(tr, playback_settings))
+            recording_group = self._build_recording_section(tr)
             # 单列顺序排列，宽度不足时只滚动右栏，避免三列互相挤压
             for group in (protocol_basic, protocol_advanced, protocol_cache,
-                          behavior_group, video_group, audio_group,
+                          behavior_group, recording_group, video_group, audio_group,
                           subtitle_group, extras_hint):
                 playback_content_layout.addWidget(group)
             playback_content_layout.addStretch()
@@ -592,6 +593,7 @@ class SettingsFileOperations(
             self._save_server_settings(dialog)
             self._save_sync_settings(dialog)
             self._save_detailed_media_settings(dialog)
+            self._save_recording_settings(dialog)
             self._apply_playback_settings(new_playback)
             self._save_theme_choices(dialog)
 

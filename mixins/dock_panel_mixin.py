@@ -7,7 +7,7 @@
 """
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QFontMetrics, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QComboBox, QDockWidget, QFrame,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QMenu, QPushButton,
@@ -170,7 +170,7 @@ class DockPanelMixin(PlayerContextMixin):
         icon_size = QSize(metrics['icon'], metrics['icon'])
         for name in (
             'prev_ch_button', 'play_button', 'next_ch_button', 'stop_button',
-            'volume_button', 'more_button', 'fullscreen_button',
+            'record_button', 'volume_button', 'more_button', 'fullscreen_button',
         ):
             btn = getattr(self, name, None)
             if btn is None:
@@ -200,6 +200,14 @@ class DockPanelMixin(PlayerContextMixin):
         row = getattr(self, 'control_row', None)
         if row is not None and not is_android():
             row.setSpacing(metrics['spacing'])
+        # 录制按钮按状态会变宽（红点 + 计时），统一重算后按当前状态恢复
+        ctrl = getattr(self, 'recording_ctrl', None)
+        service = getattr(ctrl, 'service', None)
+        if service is not None:
+            try:
+                self._update_record_button(service.active_count(), service.elapsed_seconds())
+            except Exception as e:
+                logger.debug(f"刷新录制按钮尺寸失败: {e}")
 
     def set_control_bar_density(self, compact: bool):
         """切换控制条密度：紧凑形态隐藏媒体徽章行与简介行，只留频道信息与控制行。
@@ -478,6 +486,18 @@ class DockPanelMixin(PlayerContextMixin):
         self.stop_button.setToolTip(tr("panel_stop", "停止"))
         self.control_row.addWidget(self.stop_button)
 
+        # 录制按钮：常态是红点，录制中显示计时；点击停止当前频道的录制
+        self.record_button = QToolButton()
+        self.record_button.setIcon(QIcon(AppStyles.get_icon(
+            'record', AppStyles._get_colors().get('error', '#f44336'))))  # type: ignore[arg-type]
+        self.record_button.setIconSize(btn_icon_size)
+        self.record_button.setFixedSize(btn_w, btn_h)
+        self.record_button.setStyleSheet(AppStyles.player_button_style())
+        self.record_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.record_button.clicked.connect(self._on_record_button_clicked)
+        self.record_button.setToolTip(tr("recording_start_hint", "开始录制当前频道"))
+        self.control_row.addWidget(self.record_button)
+
         self.progress_group = QHBoxLayout()
         self.progress_group.setSpacing(4)
 
@@ -550,6 +570,38 @@ class DockPanelMixin(PlayerContextMixin):
         self.control_row.addWidget(self.fullscreen_button)
 
         self.floating_layout.addLayout(self.control_row)
+
+    def _on_record_button_clicked(self):
+        ctrl = getattr(self, 'recording_ctrl', None)
+        if ctrl is not None:
+            ctrl.toggle_current()
+
+    def _update_record_button(self, active: int, elapsed: float):
+        """按录制状态刷新控制条红点：录制中显示「00:12:34」，停止后回到单图标。"""
+        btn = getattr(self, 'record_button', None)
+        if btn is None:
+            return
+        from services.recording_planner import format_duration
+        metrics = self._control_panel_ui_metrics()
+        btn_h = metrics['button_h']
+        btn_w = metrics['button_w']
+        tr = self.language_manager.tr
+        if active:
+            red = AppStyles._get_colors().get('error', '#f44336')
+            text = format_duration(elapsed)
+            btn.setIcon(QIcon(AppStyles.get_icon('record', red)))  # type: ignore[arg-type]
+            btn.setText(f" {text}")
+            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            btn.setToolTip(tr("recording_stop_hint", "录制中 {time}，点击停止").replace('{time}', text))
+            extra = QFontMetrics(btn.font()).horizontalAdvance(text) + 10
+            btn.setFixedSize(btn_w + extra, btn_h)
+        else:
+            btn.setIcon(QIcon(AppStyles.get_icon(
+                'record', AppStyles._get_colors().get('error', '#f44336'))))  # type: ignore[arg-type]
+            btn.setText('')
+            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            btn.setToolTip(tr("recording_start_hint", "开始录制当前频道"))
+            btn.setFixedSize(btn_w, btn_h)
 
     def _update_fullscreen_button_hint(self):
         """全屏按钮的提示语跟随状态（全屏时提示退出全屏）。

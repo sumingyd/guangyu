@@ -371,6 +371,13 @@ class FavoritesController:
         play_action = menu.addAction(tr('ctx_play_now', '播放'))
         play_action.triggered.connect(lambda: self._play_channel_from_list(channel))
 
+        # 录制：不打算观看的频道也可以直接定时录制
+        rec_ctrl = getattr(w, 'recording_ctrl', None)
+        if rec_ctrl is not None:
+            record_action = menu.addAction(tr('ctx_record_channel', '录制…'))
+            record_action.triggered.connect(
+                lambda _checked=False, ch=channel: rec_ctrl.schedule_channel(ch))
+
         menu.addSeparator()
 
         # 收藏

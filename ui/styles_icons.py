@@ -147,6 +147,9 @@ class StylesIcons(StylesBase):
             'stop': (
                 f'<rect x="{p}" y="{p}" width="{s-p*2}" height="{s-p*2}" rx="2" fill="{color}"/>'
             ),
+            'record': (
+                f'<circle cx="{h}" cy="{h}" r="{ri(s*0.32)}" fill="{color}"/>'
+            ),
             'prev': (
                 f'<polygon points="{h},{p} {p},{h} {h},{s-p}" fill="{color}"/>'
                 f'<rect x="{ri(s*0.6)}" y="{p}" width="{ri(s*0.12)}" height="{s-p*2}" rx="1" fill="{color}"/>'

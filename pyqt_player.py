@@ -51,7 +51,8 @@ from controllers import (  # noqa: E402
     MediaController,
     UpdateController,
     FavoritesController,
-    EpgReminderController
+    EpgReminderController,
+    RecordingController
 )
 
 from utils.general_utils import calculate_adaptive_delay  # noqa: E402
@@ -461,6 +462,7 @@ class IPTVPlayer(
         _init('multi_screen_ctrl', MultiScreenController)
         _init('favorites_ctrl', FavoritesController)
         _init('epg_reminder_ctrl', EpgReminderController)
+        _init('recording_ctrl', RecordingController)
 
         logger.debug("业务控制器初始化完成")
 
@@ -583,6 +585,8 @@ class IPTVPlayer(
         register_cleanup(FfprobeStreamValidator.terminate_all, "ffprobe_validator_terminate_all")
         register_cleanup(MpvStreamValidator.terminate_all, "mpv_validator_terminate_all")
         register_cleanup(terminate_offscreen_probe, "offscreen_probe_terminate")
+        # 应用退出会停止录制：把采集线程与任务表落盘放到全局清理里
+        register_cleanup(self.recording_ctrl.shutdown, "recording_service_shutdown")
 
         self._theme_manager.register_window(self)
 
@@ -734,6 +738,11 @@ class IPTVPlayer(
         self._status_time_label = QLabel("")
         self._status_channel_label.setStyleSheet(AppStyles.status_channel_label_style())
         self._status_time_label.setStyleSheet(AppStyles.status_channel_label_style())
+        # 录制状态常驻提示：与控制条红点、托盘文案共用同一份状态
+        self._status_record_label = QLabel("")
+        self._status_record_label.setStyleSheet(AppStyles.status_channel_label_style())
+        self._status_record_label.hide()
+        self.status_bar.addPermanentWidget(self._status_record_label)
         self.status_bar.addPermanentWidget(self._status_channel_label)
         self.status_bar.addPermanentWidget(self._status_time_label)
 
@@ -891,6 +900,11 @@ class IPTVPlayer(
 
         self.favorites_ctrl.init_service(self.config)
         self.epg_reminder_ctrl.init_service(self.config)
+        # 录制服务：启动时加载未完成任务并整理错过/中断的任务
+        try:
+            self.recording_ctrl.init_service(self.config)
+        except Exception as e:
+            logger.error(f"初始化录制服务失败: {e}")
         try:
             from services.sync_service import init_sync_service
             init_sync_service(self.config, self.favorites_ctrl.service, self)

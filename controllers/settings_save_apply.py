@@ -483,6 +483,49 @@ class SettingsSaveApplyMixin:
             except Exception as e:
                 logger.debug(f"屏保配置热更新失败: {e}")
 
+    def _save_recording_settings(self, dialog):
+        """保存「播放 → 录制」设置并热更新录制服务。
+
+        录制页未构建时控件不存在，此时一项都不写，保留已存配置，
+        避免只在别的分类改了设置就把录制参数打回默认值。
+        """
+        config = getattr(self.window, 'config', None)
+        if config is None:
+            return
+        from services.recording_service import load_recording_settings, save_recording_settings
+        edit = dialog.findChild(QLineEdit, "recording_dir_edit")
+        # 用 isinstance 而不是 is None：测试替身/Mock 也会被 findChild 返回，
+        # 直接取 .value() 会拿到 Mock 并让整个保存流程中断
+        if not isinstance(edit, QLineEdit):
+            return
+        current = load_recording_settings(config)
+        settings = dict(current)
+        settings['dir'] = edit.text().strip()
+
+        def _spin_value(name: str, fallback: int) -> int:
+            spin = dialog.findChild(QSpinBox, name)
+            return spin.value() if isinstance(spin, QSpinBox) else fallback
+
+        settings['pre_roll_sec'] = _spin_value(
+            'recording_pre_roll_spin', int(current.get('pre_roll_sec', 30)))
+        settings['post_roll_sec'] = _spin_value(
+            'recording_post_roll_spin', int(current.get('post_roll_sec', 120)))
+        settings['max_concurrency'] = max(1, _spin_value(
+            'recording_concurrency_spin', int(current.get('max_concurrency', 1))))
+        settings['max_disk_mb'] = max(0, _spin_value(
+            'recording_max_disk_spin', int(current.get('max_disk_mb', 0))))
+        keep = dialog.findChild(QCheckBox, "recording_keep_tray_check")
+        if isinstance(keep, QCheckBox):
+            settings['keep_in_tray'] = keep.isChecked()
+        save_recording_settings(config, settings)
+        ctrl = getattr(self.window, 'recording_ctrl', None)
+        service = getattr(ctrl, 'service', None)
+        if service is not None:
+            try:
+                service.update_settings(settings)
+            except Exception as e:
+                logger.debug(f"热更新录制设置失败: {e}")
+
     def _save_download_network_settings(self, dialog):
         """写入订阅源 / M3U / EPG 的下载超时与下载证书校验。
 

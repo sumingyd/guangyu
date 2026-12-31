@@ -1699,6 +1699,10 @@ class UIController:
             reminder_manager.triggered.connect(self._show_reminder_manager)
             tools_menu.addAction(reminder_manager)
 
+            recording_tasks = QAction(tr("recording_tasks_title", "录制任务"), self.window)
+            recording_tasks.triggered.connect(self._show_recording_tasks)
+            tools_menu.addAction(recording_tasks)
+
             tools_menu.addSeparator()
 
             reload_subscription = QAction(
@@ -2027,6 +2031,11 @@ class UIController:
         if not created:
             # 复用时重新加载当前日期数据；新建时构造函数已加载，避免重复启动线程
             dialog.reload()
+
+    def _show_recording_tasks(self):
+        ctrl = getattr(self.window, 'recording_ctrl', None)
+        if ctrl is not None:
+            ctrl.open_tasks_dialog()
 
     def _show_reminder_manager(self):
         from ui.dialogs.reminder_manager_dialog import ReminderManagerDialog
