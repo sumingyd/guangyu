@@ -114,8 +114,73 @@ class GlassParamsTest {
     }
 
     @Test
-    fun `light and dark sets are independent`() {
-        try {
+    fun `second batch defaults keep the tuned look untouched`() {
+        val p = GlassParams()
+        // 新增的五项连续量默认都是满档
+        assertEquals(1f, p.scrimScale, eps)
+        assertEquals(1f, p.glossScale, eps)
+        assertEquals(1f, p.depthScale, eps)
+        assertEquals(1f, p.rimWidthScale, eps)
+        assertEquals(1f, p.tintScale, eps)
+        assertEquals(1f, p.glossGain, eps)
+        // 衬底与染色在默认下原样返回
+        tunedAlphas.forEach {
+            assertEquals(it, p.scrimAlpha(it), eps)
+            assertEquals(it, p.tintAlphaScaled(it), eps)
+        }
+        // 三个档位的默认值就是改动前写死的那一档
+        assertEquals(384f, p.sampledMaxEdge, eps)
+        assertEquals(0.15f, p.dispersionAmount, eps)
+        assertEquals(GlassTuning.TINT_TONE_MATERIAL, p.tintTone)
+        for (base in listOf(1.3f, 1.6f, 0.82f)) {
+            assertEquals(base, p.neutralTone(base), eps)
+        }
+    }
+
+    @Test
+    fun `second batch zero means the layer is gone`() {
+        val p = GlassParams(scrim = 0, gloss = 0, depth = 0, rimWidth = 0, tintStrength = 0)
+        assertEquals(0f, p.scrimScale, eps)
+        assertEquals(0f, p.glossGain, eps)
+        assertEquals(0f, p.depthScale, eps)
+        assertEquals(0f, p.rimWidthScale, eps)
+        assertEquals(0f, p.tintScale, eps)
+        // 衬底不再铺、染色层不再出现（静态玻璃的霜层也一起消失）
+        tunedAlphas.forEach {
+            assertEquals(0f, p.scrimAlpha(it), eps)
+            assertEquals(0f, p.tintAlphaScaled(it), eps)
+            assertEquals(0f, p.scaledFrostAlpha(it), eps)
+        }
+    }
+
+    @Test
+    fun `tier values are literal at both ends`() {
+        // 低清采样：低 256 / 中 384（默认）/ 高 512
+        assertEquals(256f, GlassParams(sampledTier = GlassTuning.SAMPLE_TIER_LOW).sampledMaxEdge, eps)
+        assertEquals(384f, GlassParams(sampledTier = GlassTuning.SAMPLE_TIER_MEDIUM).sampledMaxEdge, eps)
+        assertEquals(512f, GlassParams(sampledTier = GlassTuning.SAMPLE_TIER_HIGH).sampledMaxEdge, eps)
+        // RGB 色散：关 = 0（三通道同一个偏移），标准 = ±15%（改动前的写死值）
+        assertEquals(0f, GlassParams(dispersion = GlassTuning.DISPERSION_OFF).dispersionAmount, eps)
+        assertEquals(0.08f, GlassParams(dispersion = GlassTuning.DISPERSION_WEAK).dispersionAmount, eps)
+        assertEquals(0.15f, GlassParams(dispersion = GlassTuning.DISPERSION_STANDARD).dispersionAmount, eps)
+        assertEquals(0.30f, GlassParams(dispersion = GlassTuning.DISPERSION_STRONG).dispersionAmount, eps)
+    }
+
+    @Test
+    fun `any non default field breaks isDefault`() {
+        assertTrue(GlassParams().isDefault)
+        assertTrue(!GlassParams(scrim = 99).isDefault)
+        assertTrue(!GlassParams(gloss = 99).isDefault)
+        assertTrue(!GlassParams(depth = 99).isDefault)
+        assertTrue(!GlassParams(rimWidth = 99).isDefault)
+        assertTrue(!GlassParams(tintStrength = 99).isDefault)
+        assertTrue(!GlassParams(sampledTier = GlassTuning.SAMPLE_TIER_HIGH).isDefault)
+        assertTrue(!GlassParams(dispersion = GlassTuning.DISPERSION_OFF).isDefault)
+        assertTrue(!GlassParams(tintTone = GlassTuning.TINT_TONE_INK).isDefault)
+    }
+
+    @Test
+    fun `light and dark sets are independent`() {        try {
             GlassTuning.set(false, GlassParams())
             GlassTuning.set(true, GlassParams())
             // 只改深色那套：浅色必须原封不动
