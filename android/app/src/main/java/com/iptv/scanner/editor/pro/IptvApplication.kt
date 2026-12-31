@@ -354,11 +354,18 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
                 val loader = applicationContext.imageLoader
                 loader.memoryCache?.clear()
                 Log.w(TAG, "onTrimMemory: cleared memory cache (level=$level)")
-                // 后台低内存回收不是硬解崩溃：先标记非播放中，
+                // 后台低内存回收不是硬解崩溃：把播放标记清掉，
                 // 避免下次启动把系统回收误判成 MediaCodec 崩溃而拉黑硬解。
-                NativeCrashLogger.setPlaybackActive(this, false)
-                // 容器/低内存设备上进程常在这里被回收：留一条记录区分「被杀」与「崩溃」
-                TraceLog.warn("memory", "后台内存回收回调 level=$level（播放标记已置为未播放）")
+                // 但只在「没有播放会话」时清：画中画/后台继续出声时播放还在跑，
+                // 这里清掉会让随后真正的硬解崩溃被当成空闲崩溃，报告留下了却不拉黑。
+                if (com.iptv.scanner.editor.pro.ui.PlaybackScanGate.isPaused()) {
+                    Log.i(TAG, "onTrimMemory: level=$level playback session active, keep playing flag")
+                    TraceLog.warn("memory", "后台内存回收回调 level=$level（仍在播放会话中，保留播放标记）")
+                } else {
+                    NativeCrashLogger.setPlaybackActive(this, false)
+                    // 容器/低内存设备上进程常在这里被回收：留一条记录区分「被杀」与「崩溃」
+                    TraceLog.warn("memory", "后台内存回收回调 level=$level（播放标记已置为未播放）")
+                }
             }
         }
 

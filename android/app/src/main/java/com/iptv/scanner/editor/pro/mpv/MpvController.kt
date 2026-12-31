@@ -2729,7 +2729,9 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 playbackController.onEndFile()
                 // 文件已结束且没有在途换台：若随后按 Home 被系统回收，不应算作硬解崩溃。
                 // 换台时保留「播放中」，由新文件的 START_FILE/FILE_LOADED 继续维持。
-                if (!switching && !hadPendingLoad) {
+                // Surface 重建期间（suppressFileErrorFlag）也不能清：这次 END_FILE 只是
+                // VO 拆掉重来，播放马上继续，清成「空闲」会让随后真正的硬解崩溃漏判。
+                if (!switching && !hadPendingLoad && !suppressFileErrorFlag) {
                     mpvView?.asView()?.context?.applicationContext?.let {
                         NativeCrashLogger.setPlaybackActive(it, false)
                     }

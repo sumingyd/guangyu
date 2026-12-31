@@ -46,6 +46,10 @@ import java.util.Locale
  *   crash_native_*.txt，且文件时间必须晚于本会话开始时间
  *   （会话开始时在标记文件里记了 start=，早于它的崩溃文件属于更早的会话）
  *
+ * 拉黑判定还要看崩溃线程名与栈（[attributeCrashedThread]）：`probe-worker` 等应用自建线程上的
+ * 原生崩溃不参与 mpv 硬解拉黑，只有线程是 mpv 自己的、或栈里出现 mpv/ffmpeg 模块时才算
+ * 播放器侧崩溃；没有信号报告的会话保持原有判定。
+ *
  * 崩溃报告保存路径：与 app.log 同一个目录（[crashDir]，来自 AppStorage.logFile），
  * 文件名 crash_<timestamp>.txt。不再另设私有目录，也不往外部目录镜像第二份。
  *
@@ -65,6 +69,38 @@ object NativeCrashLogger {
 
     /** logcat 临时文件最大大小（512KB，超出后只保留尾部） */
     private const val MAX_LOGCAT_FILE_SIZE = 512L * 1024
+
+    /**
+     * mpv / ffmpeg 侧模块：栈里出现这些才说明崩溃落在播放器解码/渲染链上。
+     *
+     * 只作为「是不是播放器侧崩溃」的**正向**证据：探针自己用的 MediaCodec 走的是系统
+     * 媒体栈（libstagefright / libmedia_jni），不会出现这些模块。
+     */
+    private val PLAYER_LIB_MARKERS = listOf(
+        "libplayer.so",
+        "libmpv.so",
+        "libavcodec",
+        "libavformat",
+        "libavutil",
+        "libswscale",
+        "libswresample",
+        "libass.so",
+    )
+
+    /**
+     * 应用自建线程（名字前缀）。
+     *
+     * 这些线程上的原生崩溃不参与 mpv 硬解拉黑：现场（一加 PKR110 / Android 16 / c2.qti）
+     * 四份崩溃报告同一条栈，都在 `probe-worker` 上、栈里没有一个 mpv/ffmpeg 帧，
+     * 却因为会话标记里 playing=1 被算成「硬解崩溃」。
+     */
+    private val APP_WORKER_THREAD_NAMES = listOf(
+        "probe-",
+        "scan-abort",
+        "native-crash-logcat",
+        "device-profile",
+        "main-anr-watchdog",
+    )
 
     /**
      * 回退目录名：仅当日志目录写不进去（只读挂载/权限异常）时使用，
@@ -169,7 +205,9 @@ object NativeCrashLogger {
                     "hwdec=${lastHwdec.ifEmpty { "?" }} start=$sessionStart"
             )
 
-            if (!hasNativeSignalEvidence(context, sessionStart)) {
+            // 信号处理器当场写下的那半份证据：既是崩溃归因的输入，也是报告合并的来源
+            val evidence = signalEvidenceOfSession(context, sessionStart)
+            if (!hasNativeSignalEvidence(context, sessionStart, evidence)) {
                 Log.i(TAG, "previous session ended without native signal evidence " +
                     "(playing=$playingFlag), skip crash report and hwdec blacklist")
                 TraceLog.warn(
@@ -181,6 +219,24 @@ object NativeCrashLogger {
 
             // 上次会话确实是原生信号崩溃：保存日志缓冲区 + 系统缓冲区 dump
             saveCrashReport(context)
+
+            // 崩溃归因：不能只看 playing/hwdec/vo 三个标量，要结合崩溃线程名与栈。
+            // 探针线程上的 MediaCodec/ART 崩溃与 mpv 硬解无关，拉黑硬解只会让这台设备
+            // 白白退回软解，下次照样在探针里崩。
+            val attribution = attributeCrashedThread(evidence)
+            TraceLog.warn(
+                "crash",
+                "崩溃线程归因=${attribution.kind.label} thread=${evidence?.threadName?.ifEmpty { "?" } ?: "?"} " +
+                    "栈含播放器模块=${attribution.playerFrames} 报告=${evidence?.file?.name ?: "none"}"
+            )
+            if (attribution.kind == CrashedThreadKind.APP_WORKER) {
+                Log.i(TAG, "native crash on app worker thread '${evidence?.threadName}', skip hwdec blacklist")
+                TraceLog.warn(
+                    "crash",
+                    "崩溃发生在应用自建线程（${evidence?.threadName}），栈里没有播放器解码链，不拉黑硬解"
+                )
+                return
+            }
 
             if (playingFlag == "0") {
                 // 崩溃时并不在播放：硬解没有参与，拉黑硬解没有依据
@@ -228,9 +284,14 @@ object NativeCrashLogger {
      * 上次进程死亡是否有「原生信号崩溃」证据。
      *
      * @param sessionStart 上次会话开始时间（epoch 毫秒，0 表示旧格式标记文件没记）
+     * @param evidence 信号处理器写下的报告（本会话期间的那一份，没有则为 null）
      */
-    private fun hasNativeSignalEvidence(context: Context, sessionStart: Long): Boolean {
-        val report = nativeCrashReportOfSession(context, sessionStart)
+    private fun hasNativeSignalEvidence(
+        context: Context,
+        sessionStart: Long,
+        evidence: SignalEvidence?,
+    ): Boolean {
+        val report = evidence?.file
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val exit = lastExit(context, sessionStart)
             if (exit != null) {
@@ -269,6 +330,83 @@ object NativeCrashLogger {
     private fun nativeCrashReportOfSession(context: Context, sessionStart: Long): File? {
         if (sessionStart <= 0L) return null
         return newestNativeCrashReport(context)?.takeIf { it.lastModified() >= sessionStart - 2000 }
+    }
+
+    /**
+     * 信号处理器当场写下的那半份证据（`crash_native_*.txt`）。
+     *
+     * 崩溃归因与报告合并都读这一份：它由 [NativeSignalHandler] 在信号发生的同一线程上写出，
+     * 不依赖 logcat 是否可读，带信号、fault 地址、寄存器、stack scan 与实时 backtrace。
+     */
+    private class SignalEvidence(val file: File, val text: String) {
+
+        /** 崩溃线程名（报告里的 `thread:` 行），读不到时为空串 */
+        val threadName: String = text.lineSequence()
+            .firstOrNull { it.startsWith("thread:") }
+            ?.removePrefix("thread:")
+            ?.trim()
+            .orEmpty()
+    }
+
+    /** 崩溃线程归因结论 */
+    private enum class CrashedThreadKind(val label: String) {
+        /** 线程是 mpv 自己的，或栈里出现 mpv/ffmpeg 模块 */
+        PLAYER("播放器解码/渲染链"),
+
+        /** 应用自建的探针/扫描/日志线程：与 mpv 硬解无关 */
+        APP_WORKER("应用自建线程"),
+
+        /** 既不像播放器也不像自建线程 */
+        UNKNOWN("无法确定"),
+
+        /** 没有信号报告（只有系统退出原因），保持原有判定 */
+        NO_EVIDENCE("无信号报告"),
+    }
+
+    private class CrashAttribution(
+        val kind: CrashedThreadKind,
+        val playerFrames: Boolean,
+    )
+
+    /** 本会话期间信号处理器写下的证据；没有报告时返回 null */
+    private fun signalEvidenceOfSession(context: Context, sessionStart: Long): SignalEvidence? {
+        val file = nativeCrashReportOfSession(context, sessionStart) ?: return null
+        val text = try {
+            file.readText()
+        } catch (e: Exception) {
+            Log.w(TAG, "read native signal report failed: ${e.message}")
+            ""
+        }
+        return SignalEvidence(file, text)
+    }
+
+    /**
+     * 崩溃线程归因：结合崩溃线程名与栈，而不只看 playing/hwdec/vo 三个标量。
+     *
+     * 判定顺序：
+     * 1. 线程名是应用自建的（`probe-worker` / `probe-watchdog` / `scan-abort` …）→
+     *    [CrashedThreadKind.APP_WORKER]，不参与 mpv 硬解拉黑；
+     * 2. 线程名是 mpv 自己的（`mpv/…`），或栈里出现 mpv/ffmpeg 模块 →
+     *    [CrashedThreadKind.PLAYER]，可以按硬解崩溃处理；
+     * 3. 其余算 [CrashedThreadKind.UNKNOWN]：没有指向播放器的证据，也没有指向自建线程的
+     *    证据，按原规则（playing + hwdec）走，避免更早的系统版本失去兜底能力。
+     *
+     * 没有信号报告时是 [CrashedThreadKind.NO_EVIDENCE]：只有系统退出原因可用，
+     * 同样按原规则走。
+     */
+    private fun attributeCrashedThread(evidence: SignalEvidence?): CrashAttribution {
+        if (evidence == null || evidence.text.isBlank()) {
+            return CrashAttribution(CrashedThreadKind.NO_EVIDENCE, false)
+        }
+        val thread = evidence.threadName.lowercase(Locale.ROOT)
+        val text = evidence.text.lowercase(Locale.ROOT)
+        val playerFrames = PLAYER_LIB_MARKERS.any { text.contains(it) }
+        val kind = when {
+            APP_WORKER_THREAD_NAMES.any { thread.startsWith(it) } -> CrashedThreadKind.APP_WORKER
+            thread.startsWith("mpv") || playerFrames -> CrashedThreadKind.PLAYER
+            else -> CrashedThreadKind.UNKNOWN
+        }
+        return CrashAttribution(kind, playerFrames)
     }
 
     /** 读取系统记录的最近一次进程退出信息（API 30+），失败返回 null 由文件证据兜底 */
@@ -539,6 +677,10 @@ object NativeCrashLogger {
      *
      * 崩溃判定只认「播放中异常退出」：按 Home 后进程被系统回收时播放早已停止，
      * 不应被当成硬解崩溃而拉黑硬解。
+     *
+     * 反向也必须成立：已经标过正常退出（false）的会话，如果之后又起播（画中画、回到前台、
+     * 退出播放页后又点了播放），要重新标成活着的会话并补齐 vo/hwdec，否则这次播放中的
+     * 原生崩溃会被当成「上次正常退出」——报告留下了、硬解却不拉黑，下次继续崩。
      */
     fun setPlaybackActive(context: Context, active: Boolean) {
         try {
@@ -546,12 +688,19 @@ object NativeCrashLogger {
             val file = File(appContext.filesDir, SESSION_FILE)
             if (!file.exists()) return
             val content = file.readText()
-            // 已正常退出（false）后不再改写，避免把干净会话重新标成 alive
-            if (!content.startsWith("true")) return
-            val hwdec = content.substringAfter("hwdec=", "unknown").substringBefore("|").trim()
-            val vo = content.substringAfter("vo=", "unknown").substringBefore("|").trim()
+            val sessionAlive = content.startsWith("true")
+            // 已正常退出（false）后不再标记空闲，避免把干净会话重新标成 alive
+            if (!sessionAlive && !active) return
+            var hwdec = content.substringAfter("hwdec=", "").substringBefore("|").trim()
+            var vo = content.substringAfter("vo=", "").substringBefore("|").trim()
             val start = content.substringAfter("start=", "0").substringBefore("|").trim()
                 .toLongOrNull() ?: System.currentTimeMillis()
+            if (vo.isEmpty() || hwdec.isEmpty()) {
+                // 从 "false" 复活（或旧格式缺字段）时补齐当前生效的解码组合
+                val (prefVo, prefHwdec) = currentDecodePrefs(appContext)
+                if (vo.isEmpty()) vo = prefVo
+                if (hwdec.isEmpty()) hwdec = prefHwdec
+            }
             file.writeText(
                 "true|vo=${vo.ifEmpty { "unknown" }}|hwdec=${hwdec.ifEmpty { "unknown" }}" +
                     "|playing=${if (active) 1 else 0}|start=$start"
@@ -561,6 +710,25 @@ object NativeCrashLogger {
         }
     }
 
+    /** 当前生效的 vo / hwdec 设置；启动早期 UserPrefs 门面尚未 init，直接读 SharedPreferences */
+    private fun currentDecodePrefs(context: Context): Pair<String, String> {
+        val hwdec = try {
+            prefs(context)
+                .getString(PlayerSettingsStore.KEY_HWDEC, null)
+                ?.takeIf { it.isNotEmpty() } ?: "unknown"
+        } catch (e: Exception) {
+            "unknown"
+        }
+        val vo = try {
+            prefs(context)
+                .getString(PlayerSettingsStore.KEY_VO, null)
+                ?.takeIf { it.isNotEmpty() } ?: "unknown"
+        } catch (e: Exception) {
+            "unknown"
+        }
+        return vo to hwdec
+    }
+
     /**
      * 标记本次会话为 "alive"（未正常退出），并记录当前 hwdec 设置与会话开始时间。
      * 下次启动时若此标记仍以 "true" 开头，说明上次没走正常退出流程，
@@ -568,20 +736,8 @@ object NativeCrashLogger {
      */
     private fun markSessionAlive(context: Context) {
         try {
-            val hwdec = try {
-                prefs(context)
-                    .getString(PlayerSettingsStore.KEY_HWDEC, null)
-                    ?.takeIf { it.isNotEmpty() } ?: "unknown"
-            } catch (e: Exception) {
-                "unknown"
-            }
-            val vo = try {
-                prefs(context)
-                    .getString(PlayerSettingsStore.KEY_VO, null)
-                    ?.takeIf { it.isNotEmpty() } ?: "unknown"
-            } catch (e: Exception) {
-                "unknown"
-            }
+            val (vo, hwdec) = currentDecodePrefs(context)
+
             // start= 记录会话开始时间（epoch 毫秒）：下次启动判定崩溃文件是否属于本次会话
             File(context.filesDir, SESSION_FILE).writeText(
                 "true|vo=$vo|hwdec=$hwdec|playing=0|start=${System.currentTimeMillis()}"
