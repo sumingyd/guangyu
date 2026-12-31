@@ -304,7 +304,8 @@ object StreamProbe {
         // 播放中让路：同一 host:port 上再开连接，抢的是播放同一条 FCC 单播配额，
         // 所以不只是跳过「正在播放的那一条」。让路记成取消，不算这条频道失败。
         if (ProbeRuntime.sharesHostWithPlaying(url)) {
-            TraceLog.event(TAG, "播放中同一主机，本次探针让路", url)
+            // 播放中整批都会撞上这条：按类型合并成一条，别把 app.log 刷满
+            TraceLog.warnThrottled(TAG, "probe-yield-playing-host", "播放中同一主机，探针让路（同类 60s 内合并）")
             return StreamProbeResult(
                 url = url,
                 outcome = ProbeOutcome.CANCELLED,
