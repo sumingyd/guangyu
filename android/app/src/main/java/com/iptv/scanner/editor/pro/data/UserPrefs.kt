@@ -692,7 +692,9 @@ class UserPrefs private constructor() {
 
         private const val KEY_LAST_CHANNEL_URL = "last_channel_url"
         private const val KEY_AUTO_RESUME = "auto_resume_on_start"
-        private const val DEFAULT_AUTO_RESUME = false
+        // 启动自动续播默认打开：新装用户与配置里没有该键的升级用户都按开启处理。
+        // 只有用户自己在设置里关过（键已写为 false）才按关闭走，读取时不会被默认值覆盖。
+        private const val DEFAULT_AUTO_RESUME = true
 
         private const val KEY_BOOT_START = "boot_start"
         private const val KEY_SPLIT_MODE = "split_mode"
