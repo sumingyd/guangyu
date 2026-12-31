@@ -24,6 +24,11 @@ EPG_DOWNLOAD_REUSE_SECONDS = 60
 # 旧缓存是按「整块先到先得」写的，没有逐条来源与排序，整份重建。
 EPG_CACHE_VERSION = 3
 
+# 整次全量加载的总时限（秒）。单个源是 3 次重试 × 每次 120 秒超时再加退避，
+# 没有总上限时一个死源就能拖住后面所有源；到点后收尾：已拿到的数据照常发布，
+# 没跑完的源按「本轮失败」处理（有上一轮数据就沿用）。
+EPG_LOAD_TOTAL_TIMEOUT_SECONDS = 300
+
 # 流式读取 EPG 缓存时的块大小：缓冲区只需容纳"单个频道的节目数组"，
 # 不必把整份文件文本（几十 MB）驻留内存。
 EPG_CACHE_CHUNK_BYTES = 256 * 1024
@@ -256,6 +261,14 @@ def merge_source_epg(target: dict, source_data: dict, source_info: dict,
             target[channel_id] = _sorted_programs(existing + extra)
             added += len(extra)
     return added
+
+
+def _retry_pause(seconds: float, deadline: float | None) -> bool:
+    """重试前等待；剩余总时限不足时返回 False，调用方应停止重试。"""
+    if deadline is not None and deadline - _time.monotonic() <= seconds:
+        return False
+    _time.sleep(seconds)
+    return True
 
 
 class SubscriptionManager(Singleton):
@@ -772,6 +785,9 @@ class SubscriptionManager(Singleton):
         每合并完一个源就发布一次快照并通知 UI 重绘，用户先看到第一个源的
         节目单，不必等全部源下载解析完。某个源本轮失败时沿用它上一轮的节目
         与台标，不会因为别的源成功就把这个源的数据静默丢掉。
+
+        整次加载受 EPG_LOAD_TOTAL_TIMEOUT_SECONDS 总时限约束：到点即收尾，
+        已拿到的数据照常发布，没跑完的源按本轮失败处理（有上一轮数据就沿用）。
         """
         sources = self.get_epg_sources()
         
@@ -803,6 +819,7 @@ class SubscriptionManager(Singleton):
         with self._epg_lock:
             old_icons = dict(self._epg_channel_icons)
             self._epg_channel_icons = {}
+        deadline = _time.monotonic() + EPG_LOAD_TOTAL_TIMEOUT_SECONDS
         # 本轮是否至少有一个源取到了新数据。全部失败时沿用"保留现有缓存并报失败"，
         # 不能把"沿用上次数据"当成加载成功。
         any_fresh = False
@@ -854,16 +871,22 @@ class SubscriptionManager(Singleton):
 
                 data = None
                 reason = ''
-                try:
-                    data = (self._load_single_epg(source['url'], force_download=True)
-                            if force_download else self._load_single_epg(source['url']))
-                except Exception as e:
-                    data = None
-                    reason = f'异常 {e}'
-                    logger.error(f"加载EPG源异常: {source.get('name', '')} - {str(e)}")
-                if not data:
-                    reason = reason or (self._last_epg_error or '源无可用数据')
-                    logger.warning(f"EPG源加载失败或无数据: {source.get('name', '')} - {reason}")
+                if deadline - _time.monotonic() <= 0:
+                    reason = f'已到本次加载总时限({EPG_LOAD_TOTAL_TIMEOUT_SECONDS}s)，未加载'
+                    logger.warning(f"EPG源未加载: {source_name} - {reason}")
+                else:
+                    try:
+                        data = (self._load_single_epg(source['url'], force_download=True,
+                                                      deadline=deadline)
+                                if force_download else
+                                self._load_single_epg(source['url'], deadline=deadline))
+                    except Exception as e:
+                        data = None
+                        reason = f'异常 {e}'
+                        logger.error(f"加载EPG源异常: {source.get('name', '')} - {str(e)}")
+                    if not data:
+                        reason = reason or (self._last_epg_error or '源无可用数据')
+                        logger.warning(f"EPG源加载失败或无数据: {source.get('name', '')} - {reason}")
 
                 if not data:
                     failed_sources += 1
@@ -1087,7 +1110,8 @@ class SubscriptionManager(Singleton):
         finally:
             self._set_epg_loading(False)
     
-    def _load_single_epg(self, epg_url: str, force_download: bool = False) -> dict:
+    def _load_single_epg(self, epg_url: str, force_download: bool = False,
+                         deadline: float | None = None) -> dict:
         """加载单个EPG源的数据（同一 URL 单飞 + 结果复用）
 
         - 同一 URL 同时只允许一个下载+解析任务；
@@ -1101,6 +1125,8 @@ class SubscriptionManager(Singleton):
         Args:
             epg_url: EPG源URL
             force_download: 是否强制重新下载解析
+            deadline: 整次加载的总时限（time.monotonic 时间戳）；到点后不再重试，
+                单次请求超时也会被压到剩余时间里
 
         Returns:
             EPG数据字典
@@ -1136,7 +1162,8 @@ class SubscriptionManager(Singleton):
             signature = self.current_channel_table_signature()
             reusable = self._epg_reusable_snapshot(url_key, signature)
             data = self._download_single_epg(epg_url, reusable=reusable,
-                                             signature=signature, cache_key=url_key)
+                                             signature=signature, cache_key=url_key,
+                                             deadline=deadline)
             if data:
                 entry['data'] = data
                 entry['ts'] = _time.time()
@@ -1172,7 +1199,8 @@ class SubscriptionManager(Singleton):
         return timeout, verify
 
     def _download_single_epg(self, epg_url: str, reusable: dict | None = None,
-                             signature: str = '', cache_key: str = '') -> dict:
+                             signature: str = '', cache_key: str = '',
+                             deadline: float | None = None) -> dict:
         """实际执行单个 EPG 源的下载与解析（调用方需持该 URL 的单飞锁）
 
         落盘的 ETag / Last-Modified 会作为条件请求头发出去：服务端回 304 时
@@ -1183,6 +1211,8 @@ class SubscriptionManager(Singleton):
             reusable: 304 时可复用的解析结果；为 None 时不发条件请求
             signature: reusable 对应的频道表指纹
             cache_key: 缓存与指纹使用的归一化地址，缺省按 epg_url 归一化
+            deadline: 整次加载的总时限（time.monotonic 时间戳）。到点后不再重试、
+                不等待退避，单次请求超时也压到剩余时间里，避免一个死源拖住后续源
         """
         if not epg_url:
             self._last_epg_error = '未配置EPG地址'
@@ -1211,10 +1241,18 @@ class SubscriptionManager(Singleton):
         epg_timeout, epg_verify = self._epg_request_options()
         for attempt in range(1, max_retries + 1):
             attempts = attempt
+            request_timeout = epg_timeout
+            if deadline is not None:
+                remaining = deadline - _time.monotonic()
+                if remaining <= 0:
+                    self._last_epg_error = f'已到本次加载总时限({EPG_LOAD_TOTAL_TIMEOUT_SECONDS}s)'
+                    logger.warning(f"EPG下载已超出本次加载总时限，停止重试: {epg_url}")
+                    break
+                request_timeout = max(1, min(epg_timeout, int(remaining)))
             try:
                 logger.info(f"正在下载EPG数据: {epg_url}" + (f" (第{attempt}次尝试)" if attempt > 1 else ""))
-                # 标量超时：连接与读取各自最多 epg_timeout 秒（http_session 统一按标量处理）
-                response = _http_get(epg_url, timeout=epg_timeout,
+                # 标量超时：连接与读取各自最多 request_timeout 秒（http_session 统一按标量处理）
+                response = _http_get(epg_url, timeout=request_timeout,
                                      headers={**headers, **conditional},
                                      allow_redirects=True, stream=True,
                                      verify=epg_verify)
@@ -1250,6 +1288,11 @@ class SubscriptionManager(Singleton):
                         if len(buf) > EPG_MAX_BYTES:
                             self._last_epg_error = f"文件超过{EPG_MAX_MB}MB上限"
                             logger.error(f"EPG文件超过 {EPG_MAX_BYTES} 字节上限，已中止下载: {epg_url}")
+                            return {}
+                        # 服务器一点一点往回吐时单次 socket 超时拦不住，按总时限兜底
+                        if deadline is not None and _time.monotonic() > deadline:
+                            self._last_epg_error = f'已到本次加载总时限({EPG_LOAD_TOTAL_TIMEOUT_SECONDS}s)'
+                            logger.warning(f"EPG下载已超出本次加载总时限，已中止: {epg_url}")
                             return {}
                     content = bytes(buf)
                     downloaded_size = len(content)
@@ -1303,30 +1346,26 @@ class SubscriptionManager(Singleton):
                 logger.warning(f"EPG数据请求返回 HTTP {status}: {epg_url}")
                 if 400 <= status < 500 and status != 429:
                     break
-                if attempt < max_retries:
-                    import time
-                    time.sleep(2)
+                if attempt < max_retries and not _retry_pause(2, deadline):
+                    break
             except requests.exceptions.Timeout as e:
                 last_error = e
-                self._last_epg_error = f'请求超时({epg_timeout}s)'
+                self._last_epg_error = f'请求超时({request_timeout}s)'
                 logger.warning(f"EPG数据下载超时(第{attempt}次): {e}")
-                if attempt < max_retries:
-                    import time
-                    time.sleep(2)
+                if attempt < max_retries and not _retry_pause(2, deadline):
+                    break
             except requests.exceptions.RequestException as e:
                 last_error = e
                 self._last_epg_error = f"网络请求失败: {e}"
                 logger.warning(f"EPG数据下载失败(第{attempt}次): {e}")
-                if attempt < max_retries:
-                    import time
-                    time.sleep(2)
+                if attempt < max_retries and not _retry_pause(2, deadline):
+                    break
             except Exception as e:
                 last_error = e
                 self._last_epg_error = f"处理异常: {e}"
                 logger.error(f"加载EPG数据失败(第{attempt}次): {e}")
-                if attempt < max_retries:
-                    import time
-                    time.sleep(2)
+                if attempt < max_retries and not _retry_pause(2, deadline):
+                    break
         
         logger.error(f"EPG数据下载最终失败(共{attempts}次): {last_error}")
         return {}

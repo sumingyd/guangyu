@@ -223,7 +223,7 @@ def test_load_all_surfaces_failure_reason(manager):
     """全部源失败时，status_callback 必须带出真实原因。"""
     manager.get_epg_sources = lambda: [{"url": "https://example.com/epg.xml.gz", "name": "EPG 1"}]
 
-    def fake_load(url):
+    def fake_load(url, **kwargs):
         manager._last_epg_error = "解压后120.0MB，超过256MB上限"
         return {}
 
@@ -275,7 +275,7 @@ def test_load_all_skips_proxy_duplicate_sources(manager):
     manager._save_epg_cache = lambda _data: None
     calls = []
 
-    def fake_load(url, force_download=False):
+    def fake_load(url, force_download=False, **kwargs):
         calls.append(url)
         return {"C1": [{"title": "节目"}]}
 
@@ -289,7 +289,7 @@ def test_load_single_epg_shares_result_between_proxy_variants(manager):
     """直链与代理写法共用一条在途任务与一份解析结果。"""
     calls = []
 
-    def fake_download(url, reusable=None, signature='', cache_key=''):
+    def fake_download(url, reusable=None, signature='', cache_key='', deadline=None):
         calls.append(cache_key)
         return {"C1": [{"title": "节目"}]}
 
@@ -908,6 +908,67 @@ def test_merged_sources_split_back_by_program_attribution(manager):
     slices, _icons = manager._split_epg_by_source()
     assert [p['title'] for p in slices['https://a.test/epg.xml']['CCTV1']] == ['A12']
     assert [p['title'] for p in slices['https://b.test/epg.xml']['CCTV1']] == ['B13']
+
+
+# ---------- 整次加载的总时限 ----------
+
+def test_load_all_stops_at_total_deadline_and_keeps_loaded_data(manager, monkeypatch):
+    """一个源拖过总时限后，后续源不再开始，已拿到的数据照常发布并给出状态。"""
+    monkeypatch.setattr(sm_module, 'EPG_LOAD_TOTAL_TIMEOUT_SECONDS', 0.05)
+    manager.get_epg_sources = lambda: [
+        {'url': 'https://a.test/epg.xml', 'name': '源A'},
+        {'url': 'https://b.test/epg.xml', 'name': '源B'},
+    ]
+    _stub_load_all(manager)
+
+    def fake_load(url, **kwargs):
+        if 'a.test' in url:
+            import time
+            time.sleep(0.2)  # 拖过总时限
+            return {'A1': [_epg_prog('A节目', '2026-12-19T12:00:00', '2026-12-19T13:00:00')]}
+        raise AssertionError('总时限已到，不应再加载后续源')
+
+    manager._load_single_epg = fake_load
+    messages = []
+
+    assert manager.load_all_epg_data(messages.append) is True
+    assert 'A1' in manager.get_epg_data_copy()
+    assert any('总时限' in m for m in messages)
+
+
+def test_download_deadline_caps_request_timeout(manager, monkeypatch):
+    """单次请求超时不能超过总时限剩余时间。"""
+    import time
+
+    captured = {}
+    resp = requests.Response()
+    resp.status_code = 404
+
+    def fake_get(url, **kwargs):
+        captured.update(kwargs)
+        raise requests.exceptions.HTTPError('404 Client Error', response=resp)
+
+    monkeypatch.setattr('utils.http_session.get', fake_get)
+
+    manager._download_single_epg('https://example.com/epg.xml',
+                                 deadline=time.monotonic() + 5)
+
+    assert 1 <= captured['timeout'] <= 5
+
+
+def test_download_deadline_expired_makes_no_request(manager, monkeypatch):
+    """总时限已过时直接收尾，不再发请求。"""
+    import time
+
+    calls = []
+    monkeypatch.setattr('utils.http_session.get', lambda url, **kw: calls.append(url))
+
+    result = manager._download_single_epg('https://example.com/epg.xml',
+                                         deadline=time.monotonic() - 1)
+
+    assert result == {}
+    assert calls == []
+    assert '总时限' in manager._last_epg_error
 
 
 # ---------- 失败源沿用上一轮数据 ----------
