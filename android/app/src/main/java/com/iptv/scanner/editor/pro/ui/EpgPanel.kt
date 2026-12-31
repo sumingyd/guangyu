@@ -299,6 +299,8 @@ private fun EpgPanelBody(viewModel: AppViewModel) {
  */
 @Composable
 fun PortraitEpgBottomSheet(viewModel: AppViewModel) {
+    // 底部弹层压在一级界面上：底栏整条让位（含滑入/退出转场）
+    RegisterHomePageLayer()
     val liquidGlass = LocalLiquidGlass.current
     // 静态玻璃不依赖采样，API29+ 即可渲染
     val useGlass = liquidGlass && isLiquidGlassSupported()

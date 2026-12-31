@@ -1323,10 +1323,15 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
                                         }
                                     }
                                 }
-                                // 悬浮底部 tab 栏：提供 HazeState 以启用背后内容的实时真模糊
-                                Box(modifier = Modifier.align(Alignment.BottomCenter)) {
-                                    androidx.compose.runtime.CompositionLocalProvider(LocalHazeState provides hazeState) {
-                                        PortraitBottomTabBar(viewModel = viewModel)
+                                // 悬浮底部 tab 栏：提供 HazeState 以启用背后内容的实时真模糊。
+                                // 有页面层压在上面（整页二级页 / 设置推入页 / 面板弹层）时整条不显示：
+                                // 判定只看「页面层是否打开」，跟着页面的进出组合自动切换，
+                                // 页面滑入 / 退出的整段转场里底栏都不会从下面闪出来。
+                                if (!HomePageLayer.isOpen && !overlayLayers.isOpen) {
+                                    Box(modifier = Modifier.align(Alignment.BottomCenter)) {
+                                        androidx.compose.runtime.CompositionLocalProvider(LocalHazeState provides hazeState) {
+                                            PortraitBottomTabBar(viewModel = viewModel)
+                                        }
                                     }
                                 }
                             }

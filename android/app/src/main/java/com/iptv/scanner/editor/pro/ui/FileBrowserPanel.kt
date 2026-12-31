@@ -89,6 +89,8 @@ private val MEDIA_EXTS = MEDIA_FILE_EXTS
  */
 @Composable
 fun FileBrowserPanel(viewModel: AppViewModel) {
+    // 全屏页面：一级底栏整条让位（跟着本页进出组合，不需要底栏侧再判断）
+    RegisterHomePageLayer()
     val mode by viewModel.fileBrowserMode.collectAsState()
     val context = LocalContext.current
     // 共享存储权限：Android 11+ 是「所有文件访问」，8.0~10 是旧的写外部存储运行时权限。

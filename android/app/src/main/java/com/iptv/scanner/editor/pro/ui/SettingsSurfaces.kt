@@ -373,6 +373,12 @@ internal fun SettingsPageHost(
             CompositionLocalProvider(LocalSettingsPushedPage provides true) { page() }
         }
     }
+    // 推入页存在期间一级底栏让位：按栈是否为空判定，不依赖某一页手动隐藏
+    val pageOpen = controller.isOpen
+    DisposableEffect(pageOpen) {
+        if (pageOpen) HomePageLayer.enter()
+        onDispose { if (pageOpen) HomePageLayer.exit() }
+    }
     BackHandler(enabled = controller.stack.isNotEmpty()) { controller.pop() }
     LaunchedEffect(controller.stack.size) {
         if (controller.stack.isEmpty()) {
@@ -611,6 +617,41 @@ internal object SettingsFullPageLayer {
 }
 
 /**
+ * 一级界面（竖屏悬浮底栏）需要让位的「页面层」计数。
+ *
+ * 整页二级页（[SettingsFullPage]）、面板/推入页（[SettingsPageHost] 有页时）、
+ * 以及各类全屏面板打开时，底栏整条不显示——它们是页面，不该压着一级底栏。
+ *
+ * - 用计数而不是单个布尔：弹层里再开确认框时，关掉上层不会让底栏提前冒出来；
+ * - 计数是 Compose 状态，底栏按它重组，页面滑入 / 退出的整段转场里都不会闪；
+ * - 登记与释放落在页面自己的 [DisposableEffect] 上（跟着页面进出组合），
+ *   调用点不需要知道底栏存在，也就不存在「某个页面忘了手动隐藏」的漏网。
+ */
+internal object HomePageLayer {
+    private val depth = mutableStateOf(0)
+
+    /** 有页面层压在上面时为 true；底栏在组合里直接读它决定显隐 */
+    val isOpen: Boolean get() = depth.value > 0
+
+    fun enter() {
+        depth.value += 1
+    }
+
+    fun exit() {
+        depth.value = (depth.value - 1).coerceAtLeast(0)
+    }
+}
+
+/** 页面层登记：跟着本页进出组合自动加重 / 释放，调用点只写一行。 */
+@Composable
+internal fun RegisterHomePageLayer() {
+    DisposableEffect(Unit) {
+        HomePageLayer.enter()
+        onDispose { HomePageLayer.exit() }
+    }
+}
+
+/**
  * 设置类面板 / 二级页的整页容器。
  *
  * 与 [PortraitPanelDialog]（底部弹层：76% 高、圆角悬浮卡、遮罩）刻意区分：
@@ -668,6 +709,8 @@ internal fun SettingsFullPage(
         SettingsFullPageLayer.enter()
         onDispose { SettingsFullPageLayer.exit() }
     }
+    // 整页二级页压在一级界面上：底栏整条让位（含滑入/退出转场，跟着组合进出）
+    RegisterHomePageLayer()
     androidx.compose.animation.AnimatedVisibility(
         visible = visible,
         enter = androidx.compose.animation.slideInHorizontally(
