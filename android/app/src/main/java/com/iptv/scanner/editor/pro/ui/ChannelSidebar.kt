@@ -129,7 +129,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
-import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -180,8 +179,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material.icons.filled.MoreVert
@@ -700,17 +697,13 @@ internal fun PortraitListScreen(
 
         // 视图模式选择底部弹窗：频道列表 / 电视节目单 / 音乐播放（+ 频道列表样式）
         if (showViewSheet) {
-            val viewSheetState = rememberModalBottomSheetState()
-            ModalBottomSheet(
-                onDismissRequest = { showViewSheet = false },
-                sheetState = viewSheetState,
-                containerColor = Color.Transparent
-            ) {
+            // 同窗口底部浮层（原为 ModalBottomSheet 独立窗口）：玻璃能采样背景
+            GlassBottomSheet(onDismissRequest = { showViewSheet = false }) {
                 com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
                     enabled = com.iptv.scanner.editor.pro.ui.LocalLiquidGlass.current &&
                         com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                     cornerRadius = 28.dp,
-                    staticGlass = true,
+                    staticGlass = LocalOverlayLayer.current == null,
                     fallbackColor = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -814,18 +807,14 @@ internal fun PortraitListScreen(
 
         // 分组选择底部弹窗（对齐 APTV：全部强调卡 + 图标/名称/计数行）
         if (showGroupSheet) {
-            val sheetState = rememberModalBottomSheetState()
-            ModalBottomSheet(
-                onDismissRequest = { showGroupSheet = false },
-                sheetState = sheetState,
-                containerColor = Color.Transparent
-            ) {
-                // 底部弹窗玻璃化：独立窗口走静态玻璃（磨砂+光斑+描边）
+            // 同窗口底部浮层（原为 ModalBottomSheet 独立窗口）：玻璃能采样背景
+            GlassBottomSheet(onDismissRequest = { showGroupSheet = false }) {
+                // 底部弹窗玻璃化：同窗口浮层可采样背景，无宿主时退回静态玻璃（磨砂+光斑+描边）
                 com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
                     enabled = com.iptv.scanner.editor.pro.ui.LocalLiquidGlass.current &&
                         com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                     cornerRadius = 28.dp,
-                    staticGlass = true,
+                    staticGlass = LocalOverlayLayer.current == null,
                     fallbackColor = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -942,23 +931,19 @@ internal fun PortraitListScreen(
 
         // 订阅源选择底部弹窗
         if (showSourceSheet) {
-            val sourceSheetState = rememberModalBottomSheetState()
             val sourceChannelCounts = remember(channels, sources) {
                 sources.associate { src ->
                     src.url to channels.count { it.source == src.url }
                 }
             }
-            ModalBottomSheet(
-                onDismissRequest = { showSourceSheet = false },
-                sheetState = sourceSheetState,
-                containerColor = Color.Transparent
-            ) {
-                // 底部弹窗玻璃化：独立窗口走静态玻璃（磨砂+光斑+描边）
+            // 同窗口底部浮层（原为 ModalBottomSheet 独立窗口）：玻璃能采样背景
+            GlassBottomSheet(onDismissRequest = { showSourceSheet = false }) {
+                // 底部弹窗玻璃化：同窗口浮层可采样背景，无宿主时退回静态玻璃（磨砂+光斑+描边）
                 com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
                     enabled = com.iptv.scanner.editor.pro.ui.LocalLiquidGlass.current &&
                         com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                     cornerRadius = 28.dp,
-                    staticGlass = true,
+                    staticGlass = LocalOverlayLayer.current == null,
                     fallbackColor = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1035,18 +1020,14 @@ internal fun PortraitListScreen(
 
         // 视图菜单底部弹窗（iOS APTV 风格）
         if (viewMenuExpanded) {
-            val viewSheetState = rememberModalBottomSheetState()
-            ModalBottomSheet(
-                onDismissRequest = { viewMenuExpanded = false },
-                sheetState = viewSheetState,
-                containerColor = Color.Transparent
-            ) {
-                // 底部弹窗玻璃化：独立窗口走静态玻璃（磨砂+光斑+描边）
+            // 同窗口底部浮层（原为 ModalBottomSheet 独立窗口）：玻璃能采样背景
+            GlassBottomSheet(onDismissRequest = { viewMenuExpanded = false }) {
+                // 底部弹窗玻璃化：同窗口浮层可采样背景，无宿主时退回静态玻璃（磨砂+光斑+描边）
                 com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
                     enabled = com.iptv.scanner.editor.pro.ui.LocalLiquidGlass.current &&
                         com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                     cornerRadius = 28.dp,
-                    staticGlass = true,
+                    staticGlass = LocalOverlayLayer.current == null,
                     fallbackColor = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1381,7 +1362,8 @@ internal fun DestructiveConfirmDialog(
     onConfirmChecked: ((Boolean) -> Unit)? = null
 ) {
     var checked by remember { mutableStateOf(false) }
-    AlertDialog(
+    // 同窗口浮层（原为 Material3 AlertDialog 独立窗口）：卡片玻璃能采样背景
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {

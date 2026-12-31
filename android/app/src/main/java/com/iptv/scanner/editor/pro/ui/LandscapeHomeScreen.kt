@@ -37,12 +37,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -725,18 +723,13 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                 )
             }
 
-            // 分组选择弹窗（与竖屏同款静态玻璃底部弹窗）
+            // 分组选择弹窗（与竖屏同款玻璃底部弹层；同窗口浮层能采样背景）
             if (showGroupSheet) {
-                val sheetState = rememberModalBottomSheetState()
-                ModalBottomSheet(
-                    onDismissRequest = { showGroupSheet = false },
-                    sheetState = sheetState,
-                    containerColor = Color.Transparent
-                ) {
+                GlassBottomSheet(onDismissRequest = { showGroupSheet = false }) {
                     com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
                         enabled = LocalLiquidGlass.current && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                         cornerRadius = 28.dp,
-                        staticGlass = true,
+                        staticGlass = LocalOverlayLayer.current == null,
                         fallbackColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -791,21 +784,16 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                 }
             }
 
-            // 订阅源切换弹窗
+            // 订阅源切换弹窗（同窗口浮层能采样背景）
             if (showSourceSheet) {
-                val sourceSheetState = rememberModalBottomSheetState()
                 val sourceChannelCounts = remember(channels, sources) {
                     sources.associate { src -> src.url to channels.count { it.source == src.url } }
                 }
-                ModalBottomSheet(
-                    onDismissRequest = { showSourceSheet = false },
-                    sheetState = sourceSheetState,
-                    containerColor = Color.Transparent
-                ) {
+                GlassBottomSheet(onDismissRequest = { showSourceSheet = false }) {
                     com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface(
                         enabled = LocalLiquidGlass.current && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported(),
                         cornerRadius = 28.dp,
-                        staticGlass = true,
+                        staticGlass = LocalOverlayLayer.current == null,
                         fallbackColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier
                             .fillMaxWidth()
