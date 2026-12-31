@@ -55,6 +55,9 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
         /** Coil 请求参数键：记录被加速代理改写前的原始台标 URL */
         private const val GITHUB_PROXY_ORIGINAL_URL_PARAM = "github_proxy_original_url"
 
+        /** app.log 轮转备份份数：与 core/log_manager.py 的 backup_count 一致（app.log.1~.5） */
+        private const val LOG_ROTATION_BACKUPS = 5
+
         /** volatile 标记：上次崩溃报告路径，供 UI 检测并提示用户 */
         @Volatile
         var lastCrashReportPath: String? = null
@@ -446,19 +449,73 @@ class IptvApplication : PyApplication(), ImageLoaderFactory {
                     }
                 }
             }
-            // 复制 app.log（共享目录/私有目录的 logs/，兼容旧版 ISEP 路径）
+            // 复制 app.log 与轮转文件：只拷 app.log 会丢掉更早一段，
+            // 现场最常见的就是「刚轮转过，崩溃前的那段在 app.log.1 里」
             val appLogCandidates = listOf(
                 com.iptv.scanner.editor.pro.data.AppStorage.logFile(this),
                 File(filesDir, "ISEP/app.log")
             )
             val appLog = appLogCandidates.firstOrNull { it.exists() }
             if (appLog != null) {
-                appLog.copyTo(File(destDir, "app.log"), overwrite = true)
+                copyLogWithRotation(appLog, destDir)
                 count++
             }
         } catch (e: Exception) {
             Log.e(TAG, "exportCrashReports failed", e)
         }
         return count
+    }
+
+    /**
+     * 复制 app.log 及其轮转文件（app.log.1~app.log.5），并写说明标注轮转关系。
+     *
+     * 单文件超过 5MB 时轮转：app.log 是最新一段，app.log.1 是紧邻的上一段，
+     * 序号越大时间越早。只拷 app.log 会在「刚轮转过」的现场丢掉崩溃前那段。
+     */
+    private fun copyLogWithRotation(appLog: File, destDir: File) {
+        val copied = mutableListOf<String>()
+        try {
+            appLog.copyTo(File(destDir, "app.log"), overwrite = true)
+            copied.add("app.log")
+        } catch (e: Exception) {
+            Log.w(TAG, "export app.log failed: ${e.message}")
+        }
+        val srcDir = appLog.parentFile
+        if (srcDir != null) {
+            for (i in 1..LOG_ROTATION_BACKUPS) {
+                val rotated = File(srcDir, "app.log.$i")
+                if (!rotated.exists()) continue
+                try {
+                    rotated.copyTo(File(destDir, "app.log.$i"), overwrite = true)
+                    copied.add("app.log.$i")
+                } catch (e: Exception) {
+                    Log.w(TAG, "export ${rotated.name} failed: ${e.message}")
+                }
+            }
+        }
+        if (copied.size <= 1) return
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+            .format(java.util.Date())
+        val note = buildString {
+            appendLine("日志文件说明（导出时间 $stamp）")
+            appendLine("来源目录：${srcDir?.absolutePath ?: ""}")
+            appendLine()
+            appendLine("app.log    最新一段（导出时正在写入）")
+            if ("app.log.1" in copied) appendLine("app.log.1  紧邻的上一段")
+            val older = (2..LOG_ROTATION_BACKUPS).filter { "app.log.$it" in copied }
+            if (older.isNotEmpty()) {
+                appendLine("app.log.${older.first()}" +
+                    (if (older.size > 1) "~app.log.${older.last()}" else "") +
+                    "  更早的段（序号越大时间越早）")
+            }
+            appendLine()
+            appendLine("轮转规则：单文件超过 5MB 时轮转，最多保留 $LOG_ROTATION_BACKUPS 份备份。")
+            appendLine("查看顺序：先看 app.log，不够再按 app.log.1、app.log.2 往前翻。")
+        }
+        try {
+            File(destDir, "日志文件说明.txt").writeText(note)
+        } catch (e: Exception) {
+            Log.w(TAG, "export log note failed: ${e.message}")
+        }
     }
 }
