@@ -1561,6 +1561,8 @@ internal fun updateCurrentPlaybackUrl(url: String) {
     } else {
         PlaybackScanGate.resume("playback-ended")
     }
+    // 探针让路要按主机判定：同一条 FCC 来源上除了正在播的那一条，其它频道也得让开
+    com.iptv.scanner.editor.pro.player.probe.ProbeRuntime.setPlayingUrl(url)
 }
 
 /** 播放内核确认纯音频（无扩展名的电台流等）后回填分类 */

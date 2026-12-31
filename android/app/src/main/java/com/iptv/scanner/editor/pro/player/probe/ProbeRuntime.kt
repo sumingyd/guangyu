@@ -25,6 +25,50 @@ object ProbeRuntime {
     /** 播放会话是否正在进行（含起播阶段）；true 时探针降级 */
     @Volatile
     var playbackActive: Boolean = false
+        private set
+
+    /** 正在播放的地址（空 = 没有播放会话）：探针对同一主机让路用 */
+    @Volatile
+    private var playingUrl: String = ""
+
+    /**
+     * 播放器上报的播放会话状态（起播/停止）。
+     *
+     * 与扫描闸门写的是同一份状态：闸门只在播放 URL 变化时写一次，播放器自己的
+     * 起播/停止更及时，探针并发不会因为闸门漏写而一直停在空闲档（4 路）。
+     */
+    fun setPlaybackSessionActive(active: Boolean) {
+        playbackActive = active
+        if (!active) playingUrl = ""
+    }
+
+    /** 记录/清除正在播放的地址（播放会话入口写入，与 [setPlaybackSessionActive] 配合） */
+    fun setPlayingUrl(url: String) {
+        playingUrl = url
+    }
+
+    /**
+     * 这条地址与正在播放的地址是否同一主机（host:port 粒度）。
+     *
+     * 播放中只跳过「正在播的那一条」压不住问题：同一条 FCC 单播来源上再开探针连接，
+     * 抢的是同一份配额，画面照样会卡。所以按主机让路，等播放结束再补这一批。
+     */
+    fun sharesHostWithPlaying(url: String): Boolean {
+        if (!playbackActive) return false
+        val playing = playingUrl
+        if (playing.isEmpty()) return false
+        val playingHost = hostKey(playing) ?: return false
+        val targetHost = hostKey(url) ?: return false
+        return playingHost == targetHost
+    }
+
+    private fun hostKey(url: String): String? = try {
+        val uri = java.net.URI(url)
+        val host = uri.host?.lowercase() ?: return null
+        if (uri.port > 0) "$host:${uri.port}" else host
+    } catch (_: Throwable) {
+        null
+    }
 
     /** 当前允许的并发条数（播放期间自动降到 [PLAYBACK_CONCURRENCY]） */
     fun concurrency(): Int = if (playbackActive) PLAYBACK_CONCURRENCY else IDLE_CONCURRENCY
@@ -43,5 +87,6 @@ object ProbeRuntime {
     /** 仅供单测：复位 */
     internal fun resetForTest() {
         playbackActive = false
+        playingUrl = ""
     }
 }

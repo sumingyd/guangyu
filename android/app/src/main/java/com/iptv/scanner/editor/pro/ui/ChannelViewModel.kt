@@ -1686,6 +1686,9 @@ private fun AppViewModel.startThumbnailGeneration(
                 // 这一路的预览图由 captureChannelThumbnail（播放器抓帧）负责。
                 // 主机正在熔断期的也先跳过：否则这一批 40 条会全被跳过、白占一次配额。
                 ch.url != currentPlaybackUrl &&
+                    // 同一主机上的其它频道也让路：抢的是同一份 FCC 单播配额，
+                    // 只精确跳过当前那一条压不住（这条来源上的探针会把正在播的画面拖卡）
+                    !com.iptv.scanner.editor.pro.player.probe.ProbeRuntime.sharesHostWithPlaying(ch.url) &&
                     ThumbnailStore.shouldProbe(index[ch.url], now) &&
                     !ProbeHostBreaker.isTripped(ch.url)
             }

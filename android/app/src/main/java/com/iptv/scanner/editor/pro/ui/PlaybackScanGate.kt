@@ -62,7 +62,7 @@ internal object PlaybackScanGate {
         if (pausedState.value) return false
         pausedState.value = true
         // 探针降级信号：播放期间只取元数据、不建解码器（不走闸门的零散调用也受这条约束）
-        ProbeRuntime.playbackActive = true
+        ProbeRuntime.setPlaybackSessionActive(true)
         sessionId++
         val remaining = try {
             remainingProvider?.invoke() ?: -1
@@ -86,7 +86,7 @@ internal object PlaybackScanGate {
     fun resume(reason: String): Boolean {
         if (!pausedState.value) return false
         pausedState.value = false
-        ProbeRuntime.playbackActive = false
+        ProbeRuntime.setPlaybackSessionActive(false)
         // 与 [pause] 配对；remaining 由扫描循环在真正继续时补一条带 sid 的记录，
         // 没有存活的扫描任务时这里就是唯一一条恢复记录。
         TraceLog.event("scan", "后台扫描恢复信号 reason=$reason sid=$sessionId")
@@ -118,6 +118,6 @@ internal object PlaybackScanGate {
     /** 仅供单测：把状态复位成「运行中」 */
     internal fun resetForTest() {
         pausedState.value = false
-        ProbeRuntime.playbackActive = false
+        ProbeRuntime.setPlaybackSessionActive(false)
     }
 }

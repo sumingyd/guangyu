@@ -1974,9 +1974,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         _timePos.value = 0.0
         // 从发起加载起就标记「播放中」：硬解崩溃可能发生在 FILE_LOADED 之前的解码器初始化阶段，
         // 等到 FILE_LOADED 再写会漏判成后台回收，导致黑名单兜底失效。
-        mpvView?.asView()?.context?.applicationContext?.let {
-            NativeCrashLogger.setPlaybackActive(it, true)
-        }
+        reportPlaybackState(true)
         ensureAudioFocus()?.onUserResume()
         // 起播前判定自适应渲染路径（有滤镜/上一台因字幕切过 GPU）：在 loadfile 之前切换，避免起播闪断
         val plan = adaptivePreSwitchPlan()
@@ -2113,10 +2111,21 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
         SwitchPerf.markAbort("user-stop")
         audioFocusHelper?.abandon()
         // 停止后标记空闲：按 Home/退出播放页再被系统回收，不再误判成硬解崩溃
-        mpvView?.asView()?.context?.applicationContext?.let {
-            NativeCrashLogger.setPlaybackActive(it, false)
-        }
+        reportPlaybackState(false)
         playbackController.stop()
+    }
+
+    /**
+     * 上报「播放中 / 已停止」：崩溃标记与探针降级共用这一个入口。
+     *
+     * 过去只有扫描闸门在播放 URL 变化时写探针的播放态，播放器自己起播/停止不写，
+     * 两边一旦不同步，探针就会在全速档（4 路）继续和播放抢 FCC 配额。
+     */
+    private fun reportPlaybackState(active: Boolean) {
+        com.iptv.scanner.editor.pro.player.probe.ProbeRuntime.setPlaybackSessionActive(active)
+        mpvView?.asView()?.context?.applicationContext?.let {
+            NativeCrashLogger.setPlaybackActive(it, active)
+        }
     }
     override fun togglePause() {
         // 记录用户意图：暂停后焦点恢复不得覆盖；恢复播放时重新申请音频焦点
@@ -2594,9 +2603,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 _eofReached.value = false
                 userStopped = false
                 // 新文件开始加载即视为播放中（解码器初始化阶段的硬解崩溃要能被黑名单捕获）
-                mpvView?.asView()?.context?.applicationContext?.let {
-                    NativeCrashLogger.setPlaybackActive(it, true)
-                }
+                reportPlaybackState(true)
                 playbackController.onStartFile()
                 SwitchPerf.markStartFile()
                 cancelPendingFileError()
@@ -2732,9 +2739,7 @@ class MpvController : MPVLib.EventObserver, Player, MpvControllerHost {
                 // Surface 重建期间（suppressFileErrorFlag）也不能清：这次 END_FILE 只是
                 // VO 拆掉重来，播放马上继续，清成「空闲」会让随后真正的硬解崩溃漏判。
                 if (!switching && !hadPendingLoad && !suppressFileErrorFlag) {
-                    mpvView?.asView()?.context?.applicationContext?.let {
-                        NativeCrashLogger.setPlaybackActive(it, false)
-                    }
+                    reportPlaybackState(false)
                     SwitchPerf.markAbort("end-file")
                 }
             }

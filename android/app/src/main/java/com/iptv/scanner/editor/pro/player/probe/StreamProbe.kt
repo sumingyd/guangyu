@@ -301,6 +301,16 @@ object StreamProbe {
         if (url.isBlank()) {
             return StreamProbeResult(url, ProbeOutcome.UNSUPPORTED, error = "空地址")
         }
+        // 播放中让路：同一 host:port 上再开连接，抢的是播放同一条 FCC 单播配额，
+        // 所以不只是跳过「正在播放的那一条」。让路记成取消，不算这条频道失败。
+        if (ProbeRuntime.sharesHostWithPlaying(url)) {
+            TraceLog.event(TAG, "播放中同一主机，本次探针让路", url)
+            return StreamProbeResult(
+                url = url,
+                outcome = ProbeOutcome.CANCELLED,
+                error = "正在播放同一主机，本次让路",
+            )
+        }
         val degraded = ProbeRuntime.playbackActive
         // 降级只作用于「并发」；播放期间照样取帧，否则电视端永远补不齐预览图
         val grabFrame = wantFrame && ProbeRuntime.allowFrameGrab()
