@@ -605,7 +605,9 @@ private fun SplitSidePanel(
         val target = pendingContentFocus ?: return@LaunchedEffect
         if (target != selectedTab) return@LaunchedEffect
         kotlinx.coroutines.delay(80)
-        kotlin.runCatching { contentFocusRequesters.getOrNull(target)?.requestFocus() }
+        // 列表首帧的滚动定位（落在正在播的那条）可能还没完成，单次请求会落空，
+        // 表现为按 DOWN 没反应；与其它初焦一致走有限重试。
+        contentFocusRequesters.getOrNull(target)?.let { requestFocusWithRetry(it) }
         pendingContentFocus = null
     }
     val firstTabRequester = firstTabFocus

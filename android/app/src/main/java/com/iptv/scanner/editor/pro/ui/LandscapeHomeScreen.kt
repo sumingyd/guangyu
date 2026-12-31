@@ -374,7 +374,9 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
         if (selectedGroup.isEmpty()) filteredChannels
         else filteredChannels.filter { it.group == selectedGroup }
     }
-    // TV 遥控器初始焦点：只在「首次进入首页宫格」且当前焦点树上确实没有任何焦点时，才请求到第一张卡。
+    // TV 遥控器初始焦点：只在「首次进入首页宫格」且当前焦点树上确实没有任何焦点时，才请求到宫格入口卡。
+    // 入口卡由 ChannelThumbnailPanel 挂在"落点"上（正在播的频道；没有在播时才是首卡），
+    // 因此从播放页返回首页时焦点落在正在播的那条，而不是列表顶部。
     // - 用一次性标记代替 Boolean key：频道列表从空变非空不再重新触发，避免在播放/其它区域时焦点被拽走；
     // - 600ms 内用户可能已把焦点移到别的卡片或面板，请求前先确认宫格焦点树没有焦点，有则不抢。
     val firstCardFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -643,7 +645,7 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                         mediaInfoMap = mediaInfoMap,
                         // 横屏 TAB 悬浮于内容之上，底部预留让最后一张卡可滚出遮挡区
                         bottomContentPadding = if (selecting) 120.dp else 64.dp,
-                        // TV 遥控器：首页组合后把初始焦点请求到宫格第一张卡，
+                        // TV 遥控器：首页组合后把初始焦点请求到宫格落点卡（正在播的那条），
                         // 方向键即可直接在卡片间导航（否则首焦点会落到顶栏按钮上）
                         firstCardFocusRequester = firstCardFocus
                     )

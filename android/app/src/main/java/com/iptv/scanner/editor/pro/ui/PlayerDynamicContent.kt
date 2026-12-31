@@ -117,6 +117,7 @@ import com.iptv.scanner.editor.pro.ui.ChannelTab
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
+import com.iptv.scanner.editor.pro.ui.tv.resolveChannelLandingIndex
 import androidx.media3.ui.PlayerView
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -710,13 +711,18 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
         // 列表 key：以频道 URL 作为稳定身份，频道增删/过滤后组合状态不会错位
         val channelItemKeys = remember(filteredChannels) { buildChannelItemKeys(filteredChannels) }
         val listState = rememberLazyListState()
-        LaunchedEffect(filteredChannels, currentIdx) {
-            if (currentIdx >= 0) {
-                val scrollTarget = filteredChannels.indexOfFirst { (_, idx) -> idx == currentIdx }
-                if (scrollTarget >= 0) {
-                    listState.scrollToItem(scrollTarget)
-                }
-            }
+        // 呼出落点：正在播的那条；被当前分组/页签挡掉时退到同分组首条
+        val landingIndex = remember(filteredChannels, currentIdx) {
+            resolveChannelLandingIndex(
+                itemIndices = filteredChannels.map { it.second },
+                itemGroups = filteredChannels.map { it.first.group },
+                currentIdx = currentIdx,
+                currentGroup = channels.getOrNull(currentIdx)?.group.orEmpty()
+            )
+        }
+        // 列表出现（切到本页签）/ 频道或列表变化时：先滚到落点，外层随后请求的焦点就落在这一条上
+        LaunchedEffect(landingIndex, filteredChannels) {
+            if (landingIndex >= 0) listState.scrollToItem(landingIndex)
         }
         val localTab = channelsTab == ChannelTab.LOCAL
         val tabTitle = when (channelsTab) {
@@ -756,8 +762,8 @@ internal fun PortraitChannelOnlyList(viewModel: AppViewModel, firstItemFocus: Fo
 
                             viewModel = viewModel,
                             epgCacheVersion = epgCacheVersion,
-                            // 平板遥控器：从页签 DOWN 进来时直接落在第一条频道
-                            focusRequester = if (index == 0) firstItemFocus else null,
+                            // 遥控器从页签 DOWN 进来时直接落在正在播的那条（不在当前列表里则落同分组首条）
+                            focusRequester = if (index == landingIndex) firstItemFocus else null,
                             selectionMode = selectionMode,
                             selected = selectedChannelIndices.contains(idx),
                             onToggleSelect = { viewModel.toggleSelection(idx) },

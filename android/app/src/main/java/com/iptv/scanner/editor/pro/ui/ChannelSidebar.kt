@@ -111,6 +111,7 @@ import com.iptv.scanner.editor.pro.ui.ChannelTab
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
+import com.iptv.scanner.editor.pro.ui.tv.resolveChannelLandingIndex
 import androidx.media3.ui.PlayerView
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -1482,13 +1483,18 @@ private fun ChannelListPanel(
         buildChannelItemKeys(displayChannels.map { it to (channelIndexMap[it] ?: -1) })
     }
     val listState = rememberLazyListState()
-    LaunchedEffect(displayChannels, currentIdx) {
-        if (currentIdx >= 0) {
-            val scrollTarget = displayChannels.indexOfFirst { it == channels.getOrNull(currentIdx) }
-            if (scrollTarget >= 0) {
-                listState.scrollToItem(scrollTarget)
-            }
-        }
+    // 列表出现时的落点：正在播的那条；它被当前分组/搜索挡掉时退到同分组首条，
+    // 不再停在无关的顶部（见 resolveChannelLandingIndex）
+    val landingIndex = remember(displayChannels, currentIdx) {
+        resolveChannelLandingIndex(
+            itemIndices = displayChannels.map { channelIndexMap[it] ?: -1 },
+            itemGroups = displayChannels.map { it.group },
+            currentIdx = currentIdx,
+            currentGroup = channels.getOrNull(currentIdx)?.group.orEmpty()
+        )
+    }
+    LaunchedEffect(landingIndex, displayChannels) {
+        if (landingIndex >= 0) listState.scrollToItem(landingIndex)
     }
     LazyColumn(
         state = listState,
@@ -1728,7 +1734,8 @@ internal fun ChannelThumbnailPanel(
     groupList: List<Pair<String, Int>> = emptyList(),
     mediaInfoMap: Map<String, String> = emptyMap(),
     bottomContentPadding: androidx.compose.ui.unit.Dp = 130.dp,
-    // TV 首页初始焦点：非空时请求到宫格第一张卡（遥控器打开首页即可直接方向键导航）
+    // 宫格焦点入口：非空时挂在"落点卡"上（正在播的那张；没有在播或不在列表里时是首张），
+    // 遥控器打开首页即可直接停在正在播的频道，方向键从这一张开始导航
     firstCardFocusRequester: FocusRequester? = null
 ) {
     val epgCacheVersion by viewModel.epgCacheVersion.collectAsState()
@@ -1760,6 +1767,19 @@ internal fun ChannelThumbnailPanel(
     val showPreview by viewModel.channelShowThumbnail.collectAsState()
     val itemKeys = remember(displayChannels, channelIndexMap) {
         buildChannelItemKeys(displayChannels.map { it to (channelIndexMap[it] ?: -1) })
+    }
+    // 宫格出现时的落点：正在播的那张卡；它被当前分组/搜索挡掉时退到同分组首张卡
+    val landingIndex = remember(displayChannels, currentIdx) {
+        resolveChannelLandingIndex(
+            itemIndices = displayChannels.map { channelIndexMap[it] ?: -1 },
+            itemGroups = displayChannels.map { it.group },
+            currentIdx = currentIdx,
+            currentGroup = channels.getOrNull(currentIdx)?.group.orEmpty()
+        )
+    }
+    // 进入首页 / 从播放页返回 / 搜索与分组变化后都滚到落点，焦点入口也挂在这一张上
+    LaunchedEffect(landingIndex, displayChannels) {
+        if (landingIndex >= 0) gridState.scrollToItem(landingIndex)
     }
     LazyVerticalGrid(
         state = gridState,
@@ -1797,7 +1817,7 @@ internal fun ChannelThumbnailPanel(
                 },
                 modifier = Modifier
                     .then(
-                        if (firstCardFocusRequester != null && cardIndex == 0)
+                        if (firstCardFocusRequester != null && cardIndex == landingIndex)
                             Modifier.focusRequester(firstCardFocusRequester) else Modifier
                     )
                     .background(

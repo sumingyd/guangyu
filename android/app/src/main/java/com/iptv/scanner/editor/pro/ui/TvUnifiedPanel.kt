@@ -102,6 +102,7 @@ import com.iptv.scanner.editor.pro.ui.theme.DarkOverlayTheme
 import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
 import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
 import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
+import com.iptv.scanner.editor.pro.ui.tv.resolveChannelLandingIndex
 import java.util.Locale
 
 // 侧边栏风格配色（主色统一为竖屏 APTV 蓝 AptvAccent）
@@ -246,7 +247,6 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
         }
     }
 
-    val channelListFocus = remember { FocusRequester() }
     // 「全部」分组项焦点：未选择频道时初始焦点落在「全部」，避免 DPAD 几何聚焦到分组列中间项
     val allGroupFocus = remember { FocusRequester() }
     LaunchedEffect(sidebarVisible) {
@@ -256,9 +256,10 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
             if (focusedChannelIdx < 0 && currentIdx >= 0) {
                 focusedChannelIdx = currentIdx
             }
-            if (currentIdx >= 0) {
-                requestFocusWithRetry(channelListFocus)
-            } else {
+            // 有正在播放的频道时不在这里对整列请求焦点：整列请求会落到视口第一条，
+            // 把 ChannelsColumn 已经放到播放频道上的焦点又拽回列表顶部。
+            // 落点由 ChannelsColumn 自己算（含"播放频道不在当前列表里"的回退）。
+            if (currentIdx < 0) {
                 // 未选择频道：默认聚焦「全部」分组（分组筛选保持默认全部）
                 if (selectedGroup.isNotEmpty()) viewModel.setSelectedGroup("")
                 requestFocusWithRetry(allGroupFocus)
@@ -435,7 +436,7 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                                     )
                                 },
                                 onLongPressChannel = { viewModel.openChannelMenu(it) },
-                                modifier = Modifier.width(260.dp).focusRequester(channelListFocus)
+                                modifier = Modifier.width(260.dp)
                             )
 
                             // 栏间分隔条
@@ -538,7 +539,7 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                             openThemePicker = { showThemePicker = true },
                             openUiModePicker = { showUiModePicker = true }
                         ),
-                        modifier = Modifier.width(360.dp).focusRequester(channelListFocus)
+                        modifier = Modifier.width(360.dp)
                     )
                     // 第三~五列占位
                     Spacer(modifier = Modifier.width(300.dp))
@@ -943,30 +944,49 @@ private fun ChannelsColumn(
         duplicateChannelNames(filteredChannels.map { it.first })
     }
 
-    // 滚动状态：用于面板打开时自动滚动到当前频道
+    // 滚动状态：用于面板打开时自动滚动到落点频道
     val listState = rememberLazyListState()
-    // 当前频道项的焦点请求器（面板打开时将 DPAD 焦点移到当前播放频道）
-    val currentChannelFocus = remember { FocusRequester() }
+    // 落点条目的焦点请求器（呼出面板时把 DPAD 焦点直接放到正在播的那条上）
+    val landingFocus = remember { FocusRequester() }
+    // 整列兜底焦点：当前页签/分组下一条频道都没有时没有落点条目可挂，
+    // 退到整列请求，焦点仍然留在面板里（否则遥控器进不了这个面板）
+    val columnFocus = remember { FocusRequester() }
+    // 呼出落点：正在播的那条；被当前分组/搜索挡掉时退到同分组首条（见 resolveChannelLandingIndex）
+    val landingIndex = remember(filteredChannels, currentIdx) {
+        resolveChannelLandingIndex(
+            itemIndices = filteredChannels.map { it.second },
+            itemGroups = filteredChannels.map { it.first.group },
+            currentIdx = currentIdx,
+            currentGroup = channels.getOrNull(currentIdx)?.group.orEmpty()
+        )
+    }
 
-    // 面板打开时自动滚动到当前频道（居中显示）并将焦点移到当前频道
-    LaunchedEffect(currentIdx, filteredChannels) {
-        if (filteredChannels.isNotEmpty() && currentIdx >= 0) {
-            val pos = filteredChannels.indexOfFirst { (_, idx) -> idx == currentIdx }
-            if (pos >= 0) {
-                // 第一阶段：先跳到目标位置（无动画），强制列表布局更新
-                listState.scrollToItem(pos)
-                kotlinx.coroutines.delay(50)
-                // 第二阶段：根据视口高度和列表项高度计算居中偏移
-                val layoutInfo = listState.layoutInfo
-                val viewportHeight = layoutInfo.viewportSize.height
-                val itemHeight = layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 56
-                val visibleCount = if (itemHeight > 0) viewportHeight / itemHeight else 7
-                val centeredPos = (pos - visibleCount / 2).coerceAtLeast(0)
-                listState.scrollToItem(centeredPos)
-                // 第三阶段：将焦点移到当前频道项
-                kotlinx.coroutines.delay(30)
-                requestFocusWithRetry(currentChannelFocus)
+    // 呼出 / 频道或列表变化时：先滚到落点（居中显示），再把焦点请求到落点这一条。
+    // 焦点必须在这里按条目请求：外层 LaunchedEffect(sidebarVisible) 是对整列请求的，
+    // 整列请求会落到"当前视口里的第一条"，正是呼出后焦点不在播放频道上的原因。
+    LaunchedEffect(landingIndex, filteredChannels) {
+        if (landingIndex < 0) {
+            if (currentIdx >= 0) {
+                kotlinx.coroutines.delay(80)
+                requestFocusWithRetry(columnFocus)
             }
+            return@LaunchedEffect
+        }
+        // 第一阶段：先跳到目标位置（无动画），强制列表布局更新
+        listState.scrollToItem(landingIndex)
+        kotlinx.coroutines.delay(50)
+        // 第二阶段：根据视口高度和列表项高度计算居中偏移
+        val layoutInfo = listState.layoutInfo
+        val viewportHeight = layoutInfo.viewportSize.height
+        val itemHeight = layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 56
+        val visibleCount = if (itemHeight > 0) viewportHeight / itemHeight else 7
+        val centeredPos = (landingIndex - visibleCount / 2).coerceAtLeast(0)
+        if (centeredPos != landingIndex) listState.scrollToItem(centeredPos)
+        // 第三阶段：将焦点移到落点条目。
+        // 没有正在播放的频道时不抢焦点——那种情况下初始焦点按外层逻辑落在「全部」分组上。
+        if (currentIdx >= 0) {
+            kotlinx.coroutines.delay(30)
+            requestFocusWithRetry(landingFocus)
         }
     }
 
@@ -974,7 +994,8 @@ private fun ChannelsColumn(
         color = Color.Transparent,
         modifier = modifier.fillMaxHeight()
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        // focusRequester 挂在整列上：请求时落到列内第一个可聚焦节点（列表为空时的兜底）
+        Column(modifier = Modifier.fillMaxSize().focusRequester(columnFocus)) {
 
             // 本地频道操作条：多选/清空（与竖屏、平板保持同一套操作语义）
             // 批量选择顶栏：「退出 / 当前列表名 / 操作 N 项 / 全选」；
@@ -1047,7 +1068,7 @@ private fun ChannelsColumn(
                     itemsIndexed(
                         items = filteredChannels,
                         key = { index, _ -> channelItemKeys[index] }
-                    ) { _, (channel, idx) ->
+                    ) { index, (channel, idx) ->
                         // 当前节目名按频道 URL 缓存：同一频道换位置时不重复取 EPG
                         val currentEpgTitle = remember(epgCacheVersion, channel.url) {
                             if (disableEpg) "" else getCachedCurrentProgram(idx)?.title ?: ""
@@ -1061,7 +1082,7 @@ private fun ChannelsColumn(
                             currentEpgTitle = currentEpgTitle,
                             hideChannelNum = hideChannelNum,
                             health = probeHealth[channel.url],
-                            focusRequester = if (idx == currentIdx) currentChannelFocus else null,
+                            focusRequester = if (index == landingIndex) landingFocus else null,
                             selectionMode = selectionMode,
                             selected = selectedIndices.contains(idx),
                             onToggleSelect = { onToggleSelect(idx) },

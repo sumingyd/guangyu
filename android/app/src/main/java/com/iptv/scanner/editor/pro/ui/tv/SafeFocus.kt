@@ -40,6 +40,37 @@ object FocusRecovery {
 }
 
 /**
+ * 频道列表"呼出时该停在哪一条"的落点计算（纯逻辑，便于单测）。
+ *
+ * 优先落在正在播放的那一条；它不在当前列表里（分组筛选、页签、搜索词把这条挡掉）时，
+ * 退到**同一分组的第一条**——也就是那条频道附近的合理位置；连分组都对不上才回到顶部，
+ * 避免呼出后停在和正在播的频道毫无关系的位置。
+ *
+ * @param itemIndices 列表每一项对应的原始频道下标（顺序与列表一致）
+ * @param itemGroups 列表每一项的分组（与 [itemIndices] 一一对应）
+ * @param currentIdx 正在播放的频道下标，-1 表示没有在播
+ * @param currentGroup 正在播放频道的分组（为空表示未分组，不做分组回退）
+ * @return 目标条目下标；列表为空时返回 -1
+ */
+fun resolveChannelLandingIndex(
+    itemIndices: List<Int>,
+    itemGroups: List<String>,
+    currentIdx: Int,
+    currentGroup: String
+): Int {
+    if (itemIndices.isEmpty()) return -1
+    if (currentIdx >= 0) {
+        val exact = itemIndices.indexOf(currentIdx)
+        if (exact >= 0) return exact
+        if (currentGroup.isNotEmpty()) {
+            val sameGroup = itemGroups.indexOf(currentGroup)
+            if (sameGroup >= 0) return sameGroup
+        }
+    }
+    return 0
+}
+
+/**
  * 有限次重试地请求焦点。
  *
  * TV 上初次组合/异步加载时节点可能还没 attach，`requestFocus()` 会抛
