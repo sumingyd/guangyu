@@ -11,6 +11,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,6 +20,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -45,6 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.drawWithContent
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -292,6 +296,19 @@ fun Modifier.tvTextField(): Modifier = composed {
             false
         }
     }
+}
+
+/**
+ * 滚动容器（设置页的 verticalScroll / Lazy 列）里的可聚焦项：获得焦点时把自己滚进可视区。
+ * 遥控器沿方向键走到视口以下的内容时，焦点框会落在屏幕外，看起来像「按下去没反应」。
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+fun Modifier.tvFocusBringIntoView(): Modifier = composed {
+    val bring = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    this
+        .bringIntoViewRequester(bring)
+        .onFocusChanged { if (it.isFocused) scope.launch { bring.bringIntoView() } }
 }
 
 /**

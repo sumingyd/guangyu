@@ -43,6 +43,7 @@ import com.iptv.scanner.editor.pro.data.SyncPeer
 import com.iptv.scanner.editor.pro.data.SyncStatus
 import com.iptv.scanner.editor.pro.sync.SyncService
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
+import com.iptv.scanner.editor.pro.ui.theme.tvFocusBringIntoView
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -236,7 +237,8 @@ private fun LanSyncSettingsCard(
         OutlinedButton(
             onClick = onSave,
             enabled = !saving,
-            modifier = Modifier.fillMaxWidth().tvFocusBorder()
+            // 左栏下半段常被折叠在可视区外，走到这里时把按钮滚进视野
+            modifier = Modifier.fillMaxWidth().tvFocusBringIntoView().tvFocusBorder()
         ) {
             Text(
                 text = if (saving) "保存中…" else "保存并应用",
@@ -315,12 +317,35 @@ private fun LanSyncStatusCard(
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
+        // 服务没启动时按钮原先直接禁用，遥控器按「下」到「保存并应用」就没有下一个落点了，
+        // 看起来像焦点坏了。现在按钮始终可聚焦（方向键顺序完整），点它给出「先开启同步」的说明。
+        var needEnableHint by remember { mutableStateOf(false) }
+        val running = status.running
+        if (!running) {
+            // 提示放在按钮上方：按钮在页面底部，追加在下方会落到可视区外
+            DescText(
+                if (needEnableHint) "请先开启同步并保存，再点这里。"
+                else "同步服务未运行，先在左边开启「开启同步」并保存，这里才可用。"
+            )
+        }
         OutlinedButton(
-            onClick = onSyncNow,
-            enabled = status.running,
-            modifier = Modifier.fillMaxWidth().tvFocusBorder()
+            onClick = {
+                if (running) {
+                    needEnableHint = false
+                    onSyncNow()
+                } else {
+                    needEnableHint = true
+                }
+            },
+            // 状态卡片常在可视区以下，焦点走到这里时滚进视野，避免「看不见的焦点」
+            modifier = Modifier.fillMaxWidth().tvFocusBringIntoView().tvFocusBorder()
         ) {
-            Text("立即同步", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
+            Text(
+                "立即同步",
+                color = if (running) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 15.sp
+            )
         }
     }
 }
