@@ -72,8 +72,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PointMode
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -106,6 +110,8 @@ import com.iptv.scanner.editor.pro.player.ProgressHelper
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.GlassPanel
+import com.iptv.scanner.editor.pro.ui.theme.GlassTuning
+import com.iptv.scanner.editor.pro.ui.theme.isDarkTheme
 import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
 import com.iptv.scanner.editor.pro.ui.theme.staticGlass
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
@@ -115,6 +121,7 @@ import com.iptv.scanner.editor.pro.ui.tv.TvZeroChannelInput
 import com.iptv.scanner.editor.pro.ui.tv.openTvSettings
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import kotlin.math.max
 
 /**
  * 根据点击位置计算多画面视口索引。
@@ -412,7 +419,6 @@ private fun TvEmptyGuide(viewModel: AppViewModel, modifier: Modifier = Modifier)
     // 引导页（入口宫格 + 设置直达胶囊）当前是否还有焦点：遥控器方向键能不能在卡片间走，
     // 全看这一份状态。
     var guideFocused by remember { mutableStateOf(false) }
-    // 遮挡层在场时不能抢焦点：屏保、侧栏/主菜单/统一面板弹层压在上面时，焦点属于它们。
     val screenSaverVisible by viewModel.screenSaverVisible.collectAsState()
     val panelOpen by viewModel.anyPanelOpenFlow.collectAsState()
     // 闸门判的是「引导页现在是不是最上面的可交互层」，而不是「某几种遮挡在不在场」。
@@ -471,11 +477,24 @@ private fun TvEmptyGuide(viewModel: AppViewModel, modifier: Modifier = Modifier)
         // 引导卡本体与里面的入口卡一起走全应用玻璃：同一份材质、同一组「玻璃效果」参数，
         // 避免出现「外层实底、内层玻璃」的两套观感。关闭或 API29 以下回落原来的半透实底。
         val shape = RoundedCornerShape(20.dp)
-        Box(
-            modifier = Modifier
-                .width(cardWidth)
-                .then(
-                    if (LocalLiquidGlass.current && isLiquidGlassSupported()) {
+        val glass = LocalLiquidGlass.current && isLiquidGlassSupported()
+        // 衬底参数在这里取一次：主题明暗与「整体透明度」淡出系数都不随每帧重算。
+        val substrateDark = isDarkTheme()
+        val substrateFade = GlassTuning.params(substrateDark).fadeScale
+        Box(modifier = Modifier.width(cardWidth)) {
+            // 衬底先画、卡片玻璃后画：衬底是「卡片自己的底」，玻璃仍压在它上面。
+            // 严格裁在卡片圆角以内（不放卡片外缘、更不铺到视频区），只在卡内提供明暗过渡。
+            if (glass) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(shape)
+                        .drawBehind { drawTvGuideSubstrate(substrateDark, substrateFade) }
+                )
+            }
+            Box(
+                modifier = Modifier.then(
+                    if (glass) {
                         Modifier.staticGlass(shape)
                     } else {
                         Modifier
@@ -484,40 +503,184 @@ private fun TvEmptyGuide(viewModel: AppViewModel, modifier: Modifier = Modifier)
                             .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f), shape)
                     }
                 )
-        ) {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = cardMaxHeight)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    text = "还没有频道",
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "添加订阅源，或直接导入本机的播放列表、音乐与视频",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                // 八个入口原样保留（5 个内容导入 + 同步 / WEB 管理 / 设置），
-                // 只把卡片尺寸收一档：字号仍是电视可读的 16sp，焦点框仍是 2dp 主题色描边
-                EmptyStateActionGrid(
-                    actions = actions,
-                    columns = columns,
-                    compact = true,
-                    firstActionFocusRequester = firstFocus
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                TvQuickSettingsRow(onOpen = { sectionId -> viewModel.openTvSettings(sectionId) })
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = cardMaxHeight)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 22.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "还没有频道",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "添加订阅源，或直接导入本机的播放列表、音乐与视频",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    // 八个入口原样保留（5 个内容导入 + 同步 / WEB 管理 / 设置），
+                    // 只把卡片尺寸收一档：字号仍是电视可读的 16sp，焦点框仍是 2dp 主题色描边
+                    EmptyStateActionGrid(
+                        actions = actions,
+                        columns = columns,
+                        compact = true,
+                        firstActionFocusRequester = firstFocus
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    TvQuickSettingsRow(onOpen = { sectionId -> viewModel.openTvSettings(sectionId) })
+                }
             }
         }
+    }
+}
+
+/**
+ * 引导卡衬底：只属于引导卡自己的一块底，边界严格跟着卡片的圆角走。
+ *
+ * 零频道时整屏是黑的，卡里的入口卡与设置直达胶囊都是静态玻璃：霜层直接压在纯黑上，
+ * 没有任何明暗可采，玻璃看起来就是平涂。这里在卡片圆角以内垫一块"有细节的底"，
+ * 而不是一块纯色：斜向缓变（左上亮 → 右下暗）＋顶部一层淡雾带＋四团大小不一的柔和光斑
+ * ＋四角暗角＋颗粒；卡片之外（视频区）一点不铺，保持原来的黑。
+ *
+ * 每一团光斑都压在入口卡下面，所以单张卡内部也有自己的明暗过渡（玻璃有东西可采），
+ * 而不是整块底只有一个大渐变；霜层按 40% 压下来之后这些过渡仍然分得出来。
+ * 颗粒这一层专门用来打散色带：电视上大面积近黑渐变用 8 位色深很容易出横带。
+ *
+ * 与「玻璃效果」五项的关系：
+ * - 只跟「整体透明度」联动：走 GlassTuning.params(...).fadeScale，默认档不变，
+ *   拖到 100 时衬底随玻璃一起消失（那时玻璃本体已全透，留一块亮底反而像 bug）；
+ *   拖到 0 时卡片霜层已近乎不透，衬底自然被盖住；
+ * - 雾面决定卡片自己的霜层压多少、衬底透过多少，属于同一块观感的两个方向；
+ * - 描边 / 模糊 / 折射不作用在这一层，因此任何一项拉到端点都不会把这块底打塌。
+ *
+ * @param dark 当前是否深色主题。浅色主题的卡片玻璃更薄（霜层 14% 白 + 顶部光泽），
+ *   衬底只比深色那套略微提亮、降一点彩度：再亮就会在黑屏上顶出一块发白的大板，
+ *   也会把浅色主题那圈深灰蓝描边冲淡；两套都走暗底，卡片在任何主题下都是"黑底上一块浮起的板"。
+ * @param fade 整体透明度淡出系数：1 = 调优档，0 = 玻璃已全透，衬底一并消失。
+ */
+private fun DrawScope.drawTvGuideSubstrate(dark: Boolean, fade: Float) {
+    val w = size.width
+    val h = size.height
+    if (fade <= 0f || w <= 2f || h <= 2f) return
+    val k = fade.coerceIn(0f, 1f)
+    // 光斑按卡片长边取半径：竖屏/横屏、三列/两列下都从卡片内部柔和衰减到透明
+    val longest = max(w, h)
+
+    // ① 斜向底色：左上受光、右下压暗，横向与纵向各有一半过渡，
+    //    单张卡的东西两侧也有明暗差，不是只有上下两段
+    drawRect(
+        brush = Brush.linearGradient(
+            0f to (if (dark) Color(0xFF1A2440) else Color(0xFF1A2130)).copy(alpha = 0.95f * k),
+            0.48f to (if (dark) Color(0xFF10182A) else Color(0xFF141A26)).copy(alpha = 0.96f * k),
+            1f to (if (dark) Color(0xFF070A10) else Color(0xFF0A0D13)).copy(alpha = 0.98f * k),
+            start = Offset(0f, 0f),
+            end = Offset(w, h)
+        )
+    )
+
+    // ② 顶部雾带：上沿一层很淡的横向雾，卡顶不至于是一条硬渐变，
+    //    也给标题区一点"顶上有光"的体积感
+    val mist = if (dark) Color(0xFF9DB4DE) else Color(0xFFCBD6E8)
+    drawRect(
+        brush = Brush.verticalGradient(
+            0f to mist.copy(alpha = (if (dark) 0.055f else 0.070f) * k),
+            0.34f to mist.copy(alpha = (if (dark) 0.030f else 0.040f) * k),
+            0.68f to Color.Transparent
+        )
+    )
+
+    // ③ 主光斑（左上）：横跨前两行入口卡，同一张卡上下沿才有明暗差可采
+    val mainGlow = if (dark) Color(0xFF40619F) else Color(0xFF4C6690)
+    drawRect(
+        brush = Brush.radialGradient(
+            0f to mainGlow.copy(alpha = (if (dark) 0.32f else 0.25f) * k),
+            0.46f to mainGlow.copy(alpha = (if (dark) 0.13f else 0.10f) * k),
+            1f to Color.Transparent,
+            center = Offset(w * 0.14f, h * 0.02f),
+            radius = longest * 0.84f
+        )
+    )
+
+    // ④ 中部雾团（偏右）：给中间两行入口卡的右侧一点自己的明暗
+    val midHaze = if (dark) Color(0xFF6A87B8) else Color(0xFF7A87A0)
+    drawRect(
+        brush = Brush.radialGradient(
+            0f to midHaze.copy(alpha = (if (dark) 0.11f else 0.09f) * k),
+            1f to Color.Transparent,
+            center = Offset(w * 0.84f, h * 0.38f),
+            radius = longest * 0.34f
+        )
+    )
+
+    // ⑤ 左下雾团：体积感的第二团，和第二行卡片错开，避免整块底只有一个光源
+    val lowHaze = if (dark) Color(0xFF4E7391) else Color(0xFF64748C)
+    drawRect(
+        brush = Brush.radialGradient(
+            0f to lowHaze.copy(alpha = (if (dark) 0.09f else 0.07f) * k),
+            1f to Color.Transparent,
+            center = Offset(w * 0.20f, h * 0.84f),
+            radius = longest * 0.30f
+        )
+    )
+
+    // ⑥ 右下弱回光：一点冷青，避免整块底是单色蓝
+    val backGlow = if (dark) Color(0xFF2A5A66) else Color(0xFF2C5860)
+    drawRect(
+        brush = Brush.radialGradient(
+            0f to backGlow.copy(alpha = (if (dark) 0.16f else 0.13f) * k),
+            1f to Color.Transparent,
+            center = Offset(w * 0.92f, h * 0.92f),
+            radius = longest * 0.58f
+        )
+    )
+
+    // ⑦ 暗角：四角压暗，卡片外缘不会顶到和黑底脱开
+    drawRect(
+        brush = Brush.radialGradient(
+            0f to Color.Transparent,
+            0.58f to Color.Transparent,
+            1f to Color.Black.copy(alpha = 0.42f * k),
+            center = Offset(w / 2f, h / 2f),
+            radius = longest * 0.74f
+        )
+    )
+
+    // ⑧ 颗粒：给近黑的大面积渐变做抖动（电视 8 位色深很容易出横带），
+    // 顺带一点磨砂颗粒；1.5dp 一颗、3% 量级，十尺外只表现为"有底"，不表现为点点
+    val step = 13.dp.toPx()
+    if (step > 0f && w > step && h > step) {
+        var seed = 0x2F6E2B1
+        val points = ArrayList<Offset>(((w / step).toInt() + 1) * ((h / step).toInt() + 1))
+        var y = step * 0.5f
+        while (y < h) {
+            var x = step * 0.5f
+            while (x < w) {
+                seed = seed * 1103515245 + 12345
+                val jx = ((seed ushr 16) and 0xFF) / 255f
+                seed = seed * 1103515245 + 12345
+                val jy = ((seed ushr 16) and 0xFF) / 255f
+                points += Offset(
+                    x + (jx - 0.5f) * step * 0.8f,
+                    y + (jy - 0.5f) * step * 0.8f
+                )
+                x += step
+            }
+            y += step
+        }
+        drawPoints(
+            points = points,
+            pointMode = PointMode.Points,
+            color = Color.White.copy(alpha = 0.030f * k),
+            strokeWidth = 1.5.dp.toPx(),
+            cap = StrokeCap.Round
+        )
     }
 }
 
