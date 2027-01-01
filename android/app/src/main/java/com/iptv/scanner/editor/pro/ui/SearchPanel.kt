@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.iptv.scanner.editor.pro.ui.theme.TvOutlinedTextField
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 import java.text.SimpleDateFormat
@@ -87,7 +88,7 @@ private fun SearchPanelBody(viewModel: AppViewModel) {
     var query by remember { mutableStateOf("") }
 
     // TV 焦点管理：面板打开时请求焦点到关闭按钮，确保 DPAD 可操作。
-    // 不请求到搜索框，因为 OutlinedTextField 获得焦点会弹出软键盘，阻碍 DPAD 导航。
+    // 不请求到搜索框：面板一打开就把焦点压在输入框上，用户还得先移出来才能用方向键。
     val closeFocusRequester = remember { FocusRequester() }
     // 搜索框与结果列表都会横向铺满，默认二维搜索会跳过左侧的筛选 chip，
     // 导致遥控器无法把范围切到「频道 / 节目」；显式串起 输入框 → chip → 结果。
@@ -132,7 +133,7 @@ private fun SearchPanelBody(viewModel: AppViewModel) {
             // -----------------------------------------------------------------
             // 搜索框
             // -----------------------------------------------------------------
-            OutlinedTextField(
+            TvOutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = {
@@ -278,7 +279,7 @@ private fun SearchPanelAptv(viewModel: AppViewModel) {
             )
 
             // 搜索框
-            OutlinedTextField(
+            TvOutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = {

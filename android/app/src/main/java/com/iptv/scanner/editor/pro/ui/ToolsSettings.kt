@@ -123,6 +123,8 @@ import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
+import com.iptv.scanner.editor.pro.ui.theme.TvOutlinedTextField
+import com.iptv.scanner.editor.pro.ui.theme.TvTextField
 import androidx.media3.ui.PlayerView
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -1035,7 +1037,7 @@ internal fun PortraitConfigScreen(
                 )
             }
             if (showEpgAddForm) {
-                androidx.compose.material3.TextField(
+                TvTextField(
                     value = newEpgUrl,
                     onValueChange = { newEpgUrl = it },
                     placeholder = { Text(stringResource(R.string.aptv_epg_url_hint), fontSize = 14.sp) },
@@ -1052,7 +1054,7 @@ internal fun PortraitConfigScreen(
                     ),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).tvTextField()
                 )
-                androidx.compose.material3.TextField(
+                TvTextField(
                     value = newEpgName,
                     onValueChange = { newEpgName = it },
                     placeholder = { Text(stringResource(R.string.aptv_epg_name_hint), fontSize = 14.sp) },
@@ -1467,7 +1469,7 @@ internal fun SourceEditDialog(
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 if (showUrl) {
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = url,
                         onValueChange = { url = it },
                         label = { Text("URL") },
@@ -1476,7 +1478,7 @@ internal fun SourceEditDialog(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                 }
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("名称") },

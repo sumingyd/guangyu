@@ -110,6 +110,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.iptv.scanner.editor.pro.data.MappingEntry
+import com.iptv.scanner.editor.pro.ui.theme.TvOutlinedTextField
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
@@ -548,7 +549,7 @@ fun SubtitleSearchPanel(viewModel: AppViewModel) {
         scrollable = false
     ) {
         // 搜索框
-        OutlinedTextField(
+        TvOutlinedTextField(
             value = query,
             onValueChange = { query = it },
             placeholder = { Text("输入片名或关键词...", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) },

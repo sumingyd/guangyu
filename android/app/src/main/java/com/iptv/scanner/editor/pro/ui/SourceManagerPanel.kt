@@ -45,7 +45,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -78,8 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.iptv.scanner.editor.pro.data.IptvEpgSource
 import com.iptv.scanner.editor.pro.data.IptvSource
-import com.iptv.scanner.editor.pro.ui.theme.rememberTvFieldEditState
-import com.iptv.scanner.editor.pro.ui.theme.tvFieldEditKeys
+import com.iptv.scanner.editor.pro.ui.theme.TvOutlinedTextField
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
@@ -414,7 +413,7 @@ private fun AddSourceRow(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        OutlinedTextField(
+        TvOutlinedTextField(
             value = url,
             onValueChange = { url = it },
             placeholder = { Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant) },
@@ -425,7 +424,7 @@ private fun AddSourceRow(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             shape = RoundedCornerShape(8.dp)
         )
-        OutlinedTextField(
+        TvOutlinedTextField(
             value = name,
             onValueChange = { name = it },
             placeholder = { Text("名称（可选）", color = MaterialTheme.colorScheme.onSurfaceVariant) },
@@ -531,14 +530,14 @@ private fun SourceItem(
             }
             if (editing) {
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = editUrl, onValueChange = { editUrl = it },
                     label = { Text("URL") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().tvTextField()
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = editName, onValueChange = { editName = it },
                     label = { Text("名称") },
                     singleLine = true,
@@ -607,14 +606,14 @@ private fun EpgSourceItem(
             }
             if (editing) {
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = editUrl, onValueChange = { editUrl = it },
                     label = { Text("URL") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().tvTextField()
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = editName, onValueChange = { editName = it },
                     label = { Text("名称") },
                     singleLine = true,
@@ -835,8 +834,6 @@ internal fun LanAdminTokenInput(viewModel: AppViewModel) {
     val adminToken by viewModel.adminServerToken.collectAsState()
     var tokenInput by remember { mutableStateOf("") }
     var showInput by remember { mutableStateOf(false) }
-    // 电视上聚焦输入框只高亮，按 OK 才进入编辑并弹输入法；触屏形态点进来即可输入
-    val edit = rememberTvFieldEditState()
 
     Column {
         Row(
@@ -873,7 +870,7 @@ internal fun LanAdminTokenInput(viewModel: AppViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = tokenInput,
                     onValueChange = { input ->
                         tokenInput = input.filter { it.isDigit() }.take(6)
@@ -881,9 +878,7 @@ internal fun LanAdminTokenInput(viewModel: AppViewModel) {
                     placeholder = { Text("6 位数字，留空自动生成", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp) },
                     modifier = Modifier
                         .weight(1f)
-                        .tvFieldEditKeys(edit)
                         .tvTextField(),
-                    readOnly = !edit.editing,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     shape = RoundedCornerShape(8.dp)
@@ -1487,7 +1482,7 @@ internal fun SourceEditFormPanel(
 
                 // ① 必填区
                 SettingsGroup("必填") {
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = url,
                         onValueChange = { url = it; urlTouched = true },
                         label = { Text("配置链接") },
@@ -1535,7 +1530,7 @@ internal fun SourceEditFormPanel(
                         Text("从剪贴板读取链接", fontSize = 12.sp, color = tvPalette.accentText)
                     }
                     Spacer(modifier = Modifier.height(4.dp))
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = name,
                         onValueChange = { name = it; nameTouched = true },
                         label = { Text("配置名称") },
@@ -1553,7 +1548,7 @@ internal fun SourceEditFormPanel(
                         )
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = epgUrl,
                         onValueChange = { epgUrl = it },
                         label = { Text("节目单地址（可选）") },

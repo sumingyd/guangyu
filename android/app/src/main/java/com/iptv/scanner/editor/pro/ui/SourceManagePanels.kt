@@ -108,6 +108,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.iptv.scanner.editor.pro.R
 import com.iptv.scanner.editor.pro.data.MappingEntry
+import com.iptv.scanner.editor.pro.ui.theme.TvOutlinedTextField
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
@@ -160,7 +161,7 @@ fun MappingPanel(viewModel: AppViewModel) {
         Text(text = statusText, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
 
         SettingsGroup("搜索过滤") {
-            OutlinedTextField(
+            TvOutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 label = { Text("搜索（标准名 / 原始名 / 分组）") },
@@ -289,26 +290,26 @@ private fun AddMappingDialog(
                     .verticalScroll(rememberScrollState())
                     .imePadding()
             ) {
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = rawName, onValueChange = { rawName = it },
                     label = { Text("原始频道名") },
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                         .tvTextField().focusRequester(firstFieldFocus),
                     singleLine = true
                 )
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = standardName, onValueChange = { standardName = it },
                     label = { Text("标准频道名") },
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).tvTextField(),
                     singleLine = true
                 )
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = logoUrl, onValueChange = { logoUrl = it },
                     label = { Text("Logo URL（可选）") },
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).tvTextField(),
                     singleLine = true
                 )
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = groupName, onValueChange = { groupName = it },
                     label = { Text("分组名（可选）") },
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).tvTextField(),
@@ -391,7 +392,7 @@ fun ScanPanel(viewModel: AppViewModel) {
     ) {
         // 参数表单
         SettingsGroup("扫描参数") {
-            OutlinedTextField(
+            TvOutlinedTextField(
                 value = baseUrl,
                 onValueChange = { baseUrl = it },
                 label = { Text("基础 URL") },

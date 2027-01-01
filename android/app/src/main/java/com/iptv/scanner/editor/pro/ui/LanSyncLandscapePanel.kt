@@ -15,7 +15,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SyncAlt
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,6 +41,7 @@ import com.iptv.scanner.editor.pro.data.SyncPairRequest
 import com.iptv.scanner.editor.pro.data.SyncPeer
 import com.iptv.scanner.editor.pro.data.SyncStatus
 import com.iptv.scanner.editor.pro.sync.SyncService
+import com.iptv.scanner.editor.pro.ui.theme.TvOutlinedTextField
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBringIntoView
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
@@ -217,7 +217,9 @@ private fun LanSyncSettingsCard(
             checked = enabled,
             onCheckedChange = onEnabledChange
         )
-        OutlinedTextField(
+        // 遥控器聚焦只高亮，按 OK 才进编辑并弹输入法（TvOutlinedTextField 内部接管），
+        // 方向键上/下仍由 tvTextField 交给焦点系统，不会卡在输入框里
+        TvOutlinedTextField(
             value = deviceName,
             onValueChange = onDeviceNameChange,
             label = { Text("设备名（留空使用默认名）") },
@@ -225,7 +227,7 @@ private fun LanSyncSettingsCard(
             singleLine = true
         )
         Spacer(modifier = Modifier.height(10.dp))
-        OutlinedTextField(
+        TvOutlinedTextField(
             value = portText,
             onValueChange = onPortChange,
             label = { Text("端口（默认 8787）") },

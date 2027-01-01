@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.iptv.scanner.editor.pro.ui.theme.TvTextField
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 
 /**
@@ -119,7 +120,7 @@ internal fun PortraitFavoritesScreen(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                androidx.compose.material3.TextField(
+                TvTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     placeholder = {

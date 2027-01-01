@@ -394,6 +394,12 @@ class MainActivityCompose : ComponentActivity() {
                     }
                 }
                 val initState by viewModel.initState.collectAsState()
+                // 遥控器形态（电视）全局只有这一处判断：所有页面的输入框都从这里知道
+                // 「聚焦只高亮、按 OK 才进入编辑」，手机 / 平板照旧点进即可输入。
+                val uiMode by viewModel.uiMode.collectAsState()
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.iptv.scanner.editor.pro.ui.theme.LocalTvRemoteInput provides uiMode.isTV
+                ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     when (initState) {
                         is InitState.Ready -> MainPlayerScreen(viewModel)
@@ -401,6 +407,7 @@ class MainActivityCompose : ComponentActivity() {
                     }
                     // 屏保覆盖层：未激活时内部直接 return，不采样、不占帧
                     ScreenSaverOverlay(viewModel)
+                }
                 }
             }
         }

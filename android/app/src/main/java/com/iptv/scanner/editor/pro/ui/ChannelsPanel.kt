@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import com.iptv.scanner.editor.pro.data.IptvChannel
 import com.iptv.scanner.editor.pro.player.ProgressHelper
 import com.iptv.scanner.editor.pro.ui.ChannelTab
+import com.iptv.scanner.editor.pro.ui.theme.TvOutlinedTextField
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 
 /**
@@ -121,10 +122,11 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
     val searchFocusRequester = remember { FocusRequester() }
     var listFocusSignal by remember { mutableStateOf(0) }
     val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     val uiMode by viewModel.uiMode.collectAsState()
-    // 仅 TV 且用户按过 OK 时才允许输入，避免聚焦即弹键盘
-    var searchTyping by remember { mutableStateOf(false) }
+    // 编辑态（遥控器聚焦只高亮、按 OK 才进编辑；触屏点进即可输入）由统一机制接管
+    val searchEdit = com.iptv.scanner.editor.pro.ui.theme.rememberTvFieldEditState(
+        remoteMode = uiMode == UiMode.TV
+    )
 
     // 批量选择状态跨页签保留：切页签不强制退出（顶栏有「退出」，返回键也先退批量）
 
@@ -192,10 +194,9 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
             // 搜索框（compact 和 noSearch 模式不显示）
             // -----------------------------------------------------------------
             if (!compact && !noSearch) {
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = searchQuery,
                     onValueChange = { viewModel.setSearchQuery(it) },
-                    readOnly = uiMode == UiMode.TV && !searchTyping,
                     placeholder = { Text("搜索频道...", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                     trailingIcon = {
@@ -205,20 +206,18 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
                             }
                         }
                     },
+                    // 遥控器：聚焦只高亮、按 OK 进编辑；触屏：点进即可输入（统一机制接管）
+                    state = searchEdit,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                         .focusRequester(searchFocusRequester)
-                        .onFocusChanged { if (!it.isFocused) searchTyping = false }
                         // 搜索框自己会消费方向键，这里显式接管：
-                        // 下/右进右侧列表、上回上一行、OK 切成可编辑并唤出软键盘
+                        // 下/右进右侧列表、上回上一行（OK 进编辑由 tvFieldEditKeys 负责）
                         .onPreviewKeyEvent { event ->
                             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             when (event.key) {
                                 Key.DirectionDown, Key.DirectionRight -> {
-                                    // 输入态下键盘窗口会吃掉方向键，能走到这里的按键一定不在输入态，
-                                    // 直接退出输入态并把焦点交给列表
-                                    searchTyping = false
                                     // 不能依赖 moveFocus 的几何搜索：搜索框横跨整行，
                                     // 右/下会先命中上方的 tab 行，而不是右侧频道列表
                                     if (filteredChannels.isNotEmpty()) {
@@ -233,18 +232,8 @@ fun ChannelsPanel(viewModel: AppViewModel, inline: Boolean = false, compact: Boo
                                     }
                                 }
                                 Key.DirectionUp -> {
-                                    searchTyping = false
                                     focusManager.moveFocus(FocusDirection.Up)
                                     true
-                                }
-                                Key.DirectionCenter, Key.Enter -> {
-                                    if (uiMode == UiMode.TV && !searchTyping) {
-                                        searchTyping = true
-                                        keyboardController?.show()
-                                        true
-                                    } else {
-                                        false
-                                    }
                                 }
                                 else -> false
                             }

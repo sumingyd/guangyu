@@ -75,6 +75,7 @@ import com.iptv.scanner.editor.pro.ui.theme.LocalHazeState
 import com.iptv.scanner.editor.pro.ui.theme.liquidGlassSource
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
+import com.iptv.scanner.editor.pro.ui.theme.TvTextField
 import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
 import dev.chrisbanes.haze.HazeState
 import java.io.File
@@ -395,12 +396,13 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
         requestFocusWithRetry(firstCardFocus, attempts = 8)
     }
     var searchQuery by remember { mutableStateOf("") }
-    // 无触屏设备（电视/盒子切到平板模式）：搜索框默认只读，避免平台输入框吞掉方向键
+    // 无触屏设备（电视/盒子切到平板模式）：搜索框默认只读，避免平台输入框吞掉方向键。
+    // 编辑态与 OK / BACK 的处理统一由 TvTextField + tvFieldEditKeys 负责（与其它页面同一套机制）。
     val homeCtx = androidx.compose.ui.platform.LocalContext.current
     val homeRemoteOnly = remember(homeCtx) {
         !homeCtx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
     }
-    var searchTyping by remember { mutableStateOf(false) }
+    val searchEdit = com.iptv.scanner.editor.pro.ui.theme.rememberTvFieldEditState(remoteMode = homeRemoteOnly)
     val searchedChannels = remember(displayChannels, searchQuery) {
         if (searchQuery.isBlank()) displayChannels
         else displayChannels.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
@@ -542,13 +544,9 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                 ) {
                     Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    TextField(
+                    TvTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        // 无触屏设备（电视上切平板）：搜索框默认只读，方向键交给 Compose 焦点系统；
-                        // 按 OK 才进入输入态。可编辑的输入框会由平台 EditText 直接吃掉方向键，
-                        // 遥控器会一直卡在搜索框里出不来。
-                        readOnly = homeRemoteOnly && !searchTyping,
                         placeholder = { Text("搜索频道", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) },
                         singleLine = true,
                         colors = TextFieldDefaults.colors(
@@ -559,12 +557,14 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                             cursorColor = AptvAccent
                         ),
                         textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp),
+                        // 无触屏设备上聚焦只高亮，按 OK 才进入输入态并弹输入法；
+                        // 有触屏设备点进输入框即可输入（编辑态统一由 tvFieldEditKeys 接管）
+                        state = searchEdit,
                         // TV 焦点导航：搜索框内按 UP/DOWN 直接移出焦点（否则方向键被输入框吞掉，遥控器切不出来）
                         // 平板/电视上 DOWN 显式落到宫格首卡：几何搜索在输入框内会失败，
                         // 之前焦点会一直卡在搜索框，整页方向键看起来"没反应"。
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { if (!it.isFocused) searchTyping = false }
                             // 预览键事件由外层先收到：显式 DOWN 必须先于 tvTextField 的 moveFocus(Down)，
                             // 否则焦点的几何搜索在输入框内失败，事件被吞在搜索框里出不来。
                             .onPreviewKeyEvent { e ->
@@ -575,16 +575,12 @@ private fun LandscapeChannelSplitContent(viewModel: AppViewModel) {
                                         true
                                     }
                                     // 只读搜索框横向没有几何候选，LEFT/RIGHT 会被吞在输入框里。
-                                    // 遥控器（无触屏）且未进入输入态时，横向也交给顶栏分组入口，
-                                    // 保证「焦点进去了还能自己出来」；进入输入态后左右留给光标移动。
+                                    // 遥控器（无触屏）且未进入编辑态时，横向也交给顶栏分组入口，
+                                    // 保证「焦点进去了还能自己出来」；进入编辑态后左右留给光标移动。
                                     Key.DirectionLeft, Key.DirectionRight -> {
-                                        if (!homeRemoteOnly || searchTyping) return@onPreviewKeyEvent false
+                                        if (!homeRemoteOnly || searchEdit.editing) return@onPreviewKeyEvent false
                                         kotlin.runCatching { headerFocus.requestFocus() }
                                         true
-                                    }
-                                    Key.DirectionCenter, Key.Enter -> {
-                                        // 只读态按 OK 进入输入（仅无触屏设备需要）
-                                        if (homeRemoteOnly) { searchTyping = true; true } else false
                                     }
                                     else -> false
                                 }

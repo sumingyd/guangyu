@@ -111,6 +111,7 @@ import com.iptv.scanner.editor.pro.ui.ChannelTab
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.logoPlateGlass
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
+import com.iptv.scanner.editor.pro.ui.theme.tvFieldEditKeys
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.tv.resolveChannelLandingIndex
 import androidx.media3.ui.PlayerView
@@ -395,16 +396,19 @@ internal fun PortraitListScreen(
     val searchFieldFocus = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    // 电视上聚焦只高亮，按 OK 才进入编辑并弹输入法；触屏形态点进来即可输入
+    val searchEdit = com.iptv.scanner.editor.pro.ui.theme.rememberTvFieldEditState()
     // 收起：清空关键词恢复完整列表，按钮态、键盘与焦点一并收回。
     // 展开态是 ViewModel 的值，所以「收起」按钮、点空白、返回键三条路都只改同一个值，
     // 清空关键词等收尾动作由下面的 LaunchedEffect(searchExpanded) 统一执行。
     val collapseSearch: () -> Unit = { viewModel._channelSearchExpanded.value = false }
     LaunchedEffect(searchExpanded) {
         if (searchExpanded) {
-            // 展开后输入框自动获取焦点并拉起键盘（等它进入组合再请求，否则 requester 还没挂上节点）
+            // 展开后输入框自动获取焦点（等它进入组合再请求，否则 requester 还没挂上节点）。
+            // 触屏设备顺手拉起键盘；遥控器形态只高亮，按 OK 才进编辑并弹输入法。
             kotlinx.coroutines.delay(60)
             kotlin.runCatching { searchFieldFocus.requestFocus() }
-            keyboardController?.show()
+            if (!searchEdit.remoteMode) keyboardController?.show()
         } else {
             searchQuery = ""
             keyboardController?.hide()
@@ -636,6 +640,8 @@ internal fun PortraitListScreen(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
                                 singleLine = true,
+                                // 遥控器形态下重新展开时不直接弹输入法，按 OK 才进编辑
+                                readOnly = !searchEdit.editing,
                                 textStyle = androidx.compose.ui.text.TextStyle(
                                     color = MaterialTheme.colorScheme.onSurface,
                                     fontSize = 14.sp
@@ -644,6 +650,7 @@ internal fun PortraitListScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(searchFieldFocus)
+                                    .tvFieldEditKeys(searchEdit)
                             )
                         }
                         // 清除：只清关键词、保持展开，列表随之回到完整状态

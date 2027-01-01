@@ -9,11 +9,19 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldColors
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -23,14 +31,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.GraphicsLayerScope
@@ -39,11 +51,13 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -334,9 +348,9 @@ class TvFieldEditState internal constructor(
     var editing by mutableStateOf(!remoteMode)
         private set
 
-    /** OK / 确认键：进入编辑态并弹出输入法 */
+    /** OK / 确认键、或手指点按：进入编辑态并弹出输入法 */
     internal fun beginEdit() {
-        if (!remoteMode || editing) return
+        if (!remoteMode) return
         editing = true
         keyboard?.show()
     }
@@ -365,9 +379,11 @@ fun rememberTvFieldEditState(remoteMode: Boolean = LocalTvRemoteInput.current): 
  * 把遥控器输入框的行为挂到 TextField 上（与 [tvTextField] 叠加使用）：
  * - OK / 确认键进入编辑并弹输入法（聚焦本身不弹）；
  * - 编辑态 BACK 只收起输入法（再按一次才离开输入框）；
- * - 焦点移走（方向键经过下一个输入框）或输入法被系统收起时退出编辑态。
+ * - 焦点移走（方向键经过下一个输入框）或输入法被系统收起时退出编辑态；
+ * - 手指 / 鼠标点进输入框直接进入编辑并弹输入法（遥控器不会产生指针事件，
+ *   所以触摸与遥控器两条路径互不干扰，混合输入设备上不会被只读态挡住）。
  *
- * 触屏形态直接原样返回，不改变手机 / 平板上的行为。
+ * 触屏形态（[TvFieldEditState.remoteMode] 为 false）直接原样返回，不改变手机 / 平板上的行为。
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
@@ -377,9 +393,16 @@ fun Modifier.tvFieldEditKeys(state: TvFieldEditState): Modifier {
     // 否则第二次 BACK 会被当成「还在编辑」再收一次输入法，用户要多按一下才离开输入框
     val imeVisible = androidx.compose.foundation.layout.WindowInsets.isImeVisible
     LaunchedEffect(imeVisible) { state.syncImeVisible(imeVisible) }
-    // BACK 在电视上由 Activity 交回 Compose 返回链，这里只接住「正在编辑」这一级
-    androidx.activity.compose.BackHandler(enabled = state.editing) { state.endEdit() }
+    // 只在输入法确实弹着的时候接 BACK：先收键盘、焦点留在输入框。
+    // 输入法已收起时这里必须让路，否则页面级 BACK（关面板 / 退页）会被白白吃掉一次。
+    androidx.activity.compose.BackHandler(enabled = state.editing && imeVisible) {
+        state.endEdit()
+    }
+    // 触摸时自己先把焦点落到输入框上：只读态下点按的行为各版本不一致，不依赖它
+    val touchFocus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
     return this
+        .focusRequester(touchFocus)
         .onFocusChanged { if (!it.isFocused) state.endEdit() }
         .onPreviewKeyEvent { event ->
             if (event.type != KeyEventType.KeyDown || state.editing) {
@@ -394,4 +417,111 @@ fun Modifier.tvFieldEditKeys(state: TvFieldEditState): Modifier {
                 }
             }
         }
+        .pointerInput(state) {
+            awaitPointerEventScope {
+                while (true) {
+                    awaitFirstDown(requireUnconsumed = false)
+                    if (!state.editing) {
+                        runCatching { touchFocus.requestFocus() }
+                        // 第一次只是把 readOnly 置 false：落焦这一帧输入框仍只读，
+                        // 等重组把 readOnly 写进去后（下一帧）再拉一次输入法
+                        scope.launch {
+                            state.beginEdit()
+                            withFrameNanos { }
+                            state.beginEdit()
+                        }
+                    }
+                }
+            }
+        }
+}
+
+/**
+ * 遥控器形态统一输入框（[OutlinedTextField] 版本）：所有电视可见的文本输入都走这里，
+ * 页面不用再关心 `readOnly` / OK 进编辑 / BACK 收键盘这些细节。
+ *
+ * 手机 / 平板（[LocalTvRemoteInput] 为 false）时 `readOnly` 恒为 false，
+ * 点进输入框即可输入，行为与直接使用 Material3 输入框完全一致。
+ *
+ * 页面需要读「是否正在编辑」时，自行 [rememberTvFieldEditState] 并传 [state]。
+ */
+@Composable
+fun TvOutlinedTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    label: @Composable (() -> Unit)? = null,
+    placeholder: @Composable (() -> Unit)? = null,
+    leadingIcon: @Composable (() -> Unit)? = null,
+    trailingIcon: @Composable (() -> Unit)? = null,
+    supportingText: @Composable (() -> Unit)? = null,
+    isError: Boolean = false,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    singleLine: Boolean = false,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    minLines: Int = 1,
+    shape: Shape = OutlinedTextFieldDefaults.shape,
+    colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
+    textStyle: TextStyle = LocalTextStyle.current,
+    state: TvFieldEditState = rememberTvFieldEditState(),
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        // 遥控器形态由 state 接管只读，触屏形态 editing 恒为 true（可编辑）
+        readOnly = !state.editing,
+        modifier = modifier.tvFieldEditKeys(state),
+        enabled = enabled,
+        label = label,
+        placeholder = placeholder,
+        leadingIcon = leadingIcon,
+        trailingIcon = trailingIcon,
+        supportingText = supportingText,
+        isError = isError,
+        keyboardOptions = keyboardOptions,
+        singleLine = singleLine,
+        maxLines = maxLines,
+        minLines = minLines,
+        shape = shape,
+        colors = colors,
+        textStyle = textStyle
+    )
+}
+
+/**
+ * 遥控器形态统一输入框（[TextField] 填充样式版本）：行为与 [TvOutlinedTextField] 一致，
+ * 只换成 APTV 玻璃底上常用的无边框填充样式。
+ */
+@Composable
+fun TvTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    placeholder: @Composable (() -> Unit)? = null,
+    leadingIcon: @Composable (() -> Unit)? = null,
+    trailingIcon: @Composable (() -> Unit)? = null,
+    singleLine: Boolean = false,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    colors: TextFieldColors = TextFieldDefaults.colors(),
+    textStyle: TextStyle = LocalTextStyle.current,
+    state: TvFieldEditState = rememberTvFieldEditState(),
+) {
+    TextField(
+        value = value,
+        onValueChange = onValueChange,
+        readOnly = !state.editing,
+        modifier = modifier.tvFieldEditKeys(state),
+        enabled = enabled,
+        placeholder = placeholder,
+        leadingIcon = leadingIcon,
+        trailingIcon = trailingIcon,
+        keyboardOptions = keyboardOptions,
+        singleLine = singleLine,
+        maxLines = maxLines,
+        colors = colors,
+        textStyle = textStyle
+    )
 }

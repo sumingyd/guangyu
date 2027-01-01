@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import coil.imageLoader
 import com.iptv.scanner.editor.pro.data.IptvRepository
 import com.iptv.scanner.editor.pro.data.LogoSourceOption
+import com.iptv.scanner.editor.pro.ui.theme.tvFieldEditKeys
 import kotlinx.coroutines.launch
 
 /**
@@ -68,6 +69,8 @@ internal fun LogoSourcePanel(
     var loading by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
+    // 电视上聚焦只高亮，按 OK 才进入编辑并弹输入法；触屏形态点进来即可输入
+    val templateEdit = com.iptv.scanner.editor.pro.ui.theme.rememberTvFieldEditState()
 
     LaunchedEffect(Unit) {
         repo.getLogoSettings().fold(
@@ -172,12 +175,15 @@ internal fun LogoSourcePanel(
                     value = template,
                     onValueChange = { template = it },
                     singleLine = true,
+                    readOnly = !templateEdit.editing,
                     textStyle = TextStyle(
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 13.sp,
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvFieldEditKeys(templateEdit),
                 )
             }
             Row(

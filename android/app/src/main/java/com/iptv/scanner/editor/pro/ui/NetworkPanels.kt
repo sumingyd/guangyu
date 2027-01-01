@@ -118,6 +118,7 @@ import androidx.compose.ui.unit.sp
 import com.iptv.scanner.editor.pro.data.MappingEntry
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
+import com.iptv.scanner.editor.pro.ui.theme.TvOutlinedTextField
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -151,7 +152,7 @@ fun NetworkPanel(viewModel: AppViewModel) {
     ) {
         SettingsGroup("HTTP Referer") {
             DescText("用于绕过防盗链（mpv referrer 属性）")
-            OutlinedTextField(
+            TvOutlinedTextField(
                 value = referer, onValueChange = { referer = it },
                 label = { Text("如 https://example.com/") },
                 modifier = Modifier.fillMaxWidth().tvTextField(),
@@ -161,7 +162,7 @@ fun NetworkPanel(viewModel: AppViewModel) {
 
         SettingsGroup("HTTP/HTTPS 代理") {
             DescText("仅支持 http:// / https://（mpv http-proxy）；SOCKS5 不被 mpv 的 HTTP 协议栈支持，socks5:// 不会生效。只有 SOCKS5 时请在本机用 gost/Privoxy 转成本地 HTTP 端口后再填。")
-            OutlinedTextField(
+            TvOutlinedTextField(
                 value = proxy, onValueChange = { proxy = it },
                 label = { Text("如 http://127.0.0.1:8080") },
                 modifier = Modifier.fillMaxWidth().tvTextField(),
@@ -171,7 +172,7 @@ fun NetworkPanel(viewModel: AppViewModel) {
 
         SettingsGroup("HTTP Headers") {
             DescText("每行一个，格式 Key: Value；保存时整体一次写入（多行都会保留）")
-            OutlinedTextField(
+            TvOutlinedTextField(
                 value = headers, onValueChange = { headers = it },
                 label = { Text("User-Agent: Mozilla/5.0\nAuthorization: Bearer xxx") },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp).tvTextField(),
@@ -371,7 +372,7 @@ internal fun LanSyncSection(viewModel: AppViewModel) {
             checked = enabledInput,
             onCheckedChange = { enabledInput = it }
         )
-        OutlinedTextField(
+        TvOutlinedTextField(
             value = deviceNameInput,
             onValueChange = { deviceNameInput = it },
             label = { Text("设备名（留空使用默认名）") },
@@ -379,7 +380,7 @@ internal fun LanSyncSection(viewModel: AppViewModel) {
             singleLine = true
         )
         Spacer(modifier = Modifier.height(8.dp))
-        OutlinedTextField(
+        TvOutlinedTextField(
             value = portInput,
             onValueChange = { text -> portInput = text.filter { it.isDigit() }.take(5) },
             label = { Text("端口（默认 8787）") },

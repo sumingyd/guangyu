@@ -119,6 +119,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.iptv.scanner.editor.pro.data.MappingEntry
 import com.iptv.scanner.editor.pro.ui.theme.GlassDialogCard
+import com.iptv.scanner.editor.pro.ui.theme.TvOutlinedTextField
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
@@ -164,7 +165,7 @@ fun OpenUrlDialog(viewModel: AppViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = url,
                         onValueChange = { url = it },
                         placeholder = { Text("https://example.com/stream.m3u8") },
@@ -226,7 +227,7 @@ fun OpenUrlDialog(viewModel: AppViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = url,
                         onValueChange = { url = it },
                         placeholder = { Text("https://example.com/stream.m3u8") },
@@ -270,7 +271,7 @@ fun OpenUrlPanelContent(viewModel: AppViewModel) {
         onClose = { viewModel.toggleOpenUrlDialog() }
     ) {
         SettingsGroup("流地址") {
-            OutlinedTextField(
+            TvOutlinedTextField(
                 value = url,
                 onValueChange = { url = it },
                 placeholder = { Text("https://example.com/stream.m3u8") },
@@ -633,7 +634,7 @@ fun DlnaCastPanel(viewModel: AppViewModel) {
                 // 手动输入电视 IP：组播被路由器/模拟器 NAT 拦截时的兜底搜索
                 if (manualMode) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = manualIp,
                         onValueChange = { manualIp = it.filter { c -> c.isDigit() || c == '.' } },
                         singleLine = true,

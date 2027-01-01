@@ -107,6 +107,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
 import com.iptv.scanner.editor.pro.data.MappingEntry
 import com.iptv.scanner.editor.pro.ui.theme.GlassDialogCard
+import com.iptv.scanner.editor.pro.ui.theme.TvOutlinedTextField
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
@@ -1289,7 +1290,7 @@ fun ClipExportPanel(viewModel: AppViewModel) {
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = startTimeText,
                     onValueChange = { startTimeText = it.filter { c -> c.isDigit() || c == '.' } },
                     placeholder = { Text("${timePos.toInt()}") },
@@ -1308,7 +1309,7 @@ fun ClipExportPanel(viewModel: AppViewModel) {
 
             // 持续时间输入
             Text("持续时间（秒）", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-            OutlinedTextField(
+            TvOutlinedTextField(
                 value = durationText,
                 onValueChange = { durationText = it.filter { c -> c.isDigit() || c == '.' } },
                 modifier = Modifier.fillMaxWidth().tvTextField(),
