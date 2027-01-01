@@ -106,6 +106,7 @@ import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.player.ProgressHelper
 import com.iptv.scanner.editor.pro.ui.ChannelTab
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
+import com.iptv.scanner.editor.pro.ui.theme.logoPlateGlass
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
 import androidx.media3.ui.PlayerView
 import androidx.compose.foundation.lazy.LazyColumn
@@ -245,17 +246,14 @@ internal fun MiniPlayerBar(
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
-            // 频道 logo（带自适应背景色，确保浅色台标在浅色模式下可见）
+            // 频道 logo（带自适应底板色，确保浅色台标在浅色模式下可见）
             if (channelLogo.isNotEmpty()) {
                 // 很多台标本身是白色 PNG：浅色胶囊 + 浅灰底 = 几乎不可见。
-                // 浅色主题用中性深灰衬底 + 1dp 描边；深色主题维持深底。
-                val logoBg = if (com.iptv.scanner.editor.pro.ui.theme.isDarkTheme()) Color(0xFF2A2A2A) else Color(0xFF8A8F98)
+                // 底板仍按主题取反差的实色，光泽与断面描边走统一玻璃参数。
                 Box(
                     modifier = Modifier
                         .size(28.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(logoBg)
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), RoundedCornerShape(4.dp)),
+                        .logoPlateGlass(RoundedCornerShape(4.dp), borderWidth = 1.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     AsyncImage(

@@ -109,6 +109,7 @@ import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.player.ProgressHelper
 import com.iptv.scanner.editor.pro.ui.ChannelTab
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
+import com.iptv.scanner.editor.pro.ui.theme.logoPlateGlass
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.tv.resolveChannelLandingIndex
@@ -1994,14 +1995,7 @@ internal fun ChannelThumbnailPanel(
                             Box(
                                 modifier = Modifier
                                     .size(width = 42.dp, height = 26.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(tvPalette.glassFillSoft)
-                                    .then(
-                                        com.iptv.scanner.editor.pro.ui.glassRimBorder(
-                                            tvPalette.glassBorder.copy(alpha = 0.45f),
-                                            RoundedCornerShape(3.dp)
-                                        )
-                                    ),
+                                    .logoPlateGlass(RoundedCornerShape(3.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 AsyncImage(
@@ -2284,8 +2278,7 @@ internal fun ChannelEpgGuidePanel(
                     Box(
                         modifier = Modifier
                             .size(width = 44.dp, height = 26.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(tvPalette.glassFillSoft),
+                            .logoPlateGlass(RoundedCornerShape(4.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         if (channel.logo.isNotEmpty()) {
