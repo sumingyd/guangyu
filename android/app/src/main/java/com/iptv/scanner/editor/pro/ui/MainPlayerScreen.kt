@@ -1232,8 +1232,15 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
                             // 液态玻璃采样源只挂内容 Box：hazeEffect（tab 栏）必须不在 source 子树内
                             // 注意：不可挂到视频宿主上 —— 视频是 SurfaceView，采样不到画面，
                             // 且会让 Haze 节点跨方向重新注册
+                            // 宽度必须自己撑满：本 Box 里只有「内容」是 matchParentSize（不参与定尺寸），
+                            // 另一个子项是条件显示的悬浮底栏。底栏一旦隐藏（整页二级页/推入页/面板
+                            // 打开时 HomePageLayer.isOpen 为真），就没有任何子项再给出尺寸，Box 的宽度
+                            // 会塌成 0，导致被 matchParentSize 撑开的内容区——画布与整个 Crossfade 内容
+                            // ——一起变成 0 宽，二级页表现为整页空白、只剩外层背景色。
                             Box(
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
                             ) {
                                 Box(
                                     modifier = Modifier
