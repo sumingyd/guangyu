@@ -116,3 +116,39 @@ object TvKeyPolicy {
         else -> BackAction.ReturnHome
     }
 }
+
+/**
+ * 订阅源管理页（左列条目 + 右列详情）的 BACK 层级输入快照。
+ *
+ * 右列详情的「展开区」是就地展开的（局域网管理的二维码），不属于页面层，
+ * 也不能当成新页面：BACK 必须在「展开区 → 展开它的那一行 → 左列条目」之间逐级退回，
+ * 最后一级才交给外层（关整页 / 回上一级）。
+ */
+data class SourceManageBackInput(
+    /** 右列当前条目的就地展开区已展开（二维码区） */
+    val inlineExpanded: Boolean = false,
+    /** 焦点当前停在左列条目上（本页最上一级） */
+    val railFocused: Boolean = false
+)
+
+/** 订阅源管理页 BACK 的落点 */
+sealed interface SourceManageBackAction {
+    /** 收起就地展开区，焦点回到展开它的那一行 */
+    data object CollapseInline : SourceManageBackAction
+    /** 焦点从右列详情退回左列条目 */
+    data object BackToRail : SourceManageBackAction
+    /** 本页已无更内层可退：交给外层（关整页 / 上一级） */
+    data object LeavePage : SourceManageBackAction
+}
+
+/**
+ * 订阅源管理页 BACK 的纯策略：只按"展开区 → 该行 → 左列"的层级给结论，
+ * 不碰焦点与组合，便于单测（见 TvKeyPolicyTest）。
+ */
+object SourceManageBackPolicy {
+    fun decide(input: SourceManageBackInput): SourceManageBackAction = when {
+        input.inlineExpanded -> SourceManageBackAction.CollapseInline
+        !input.railFocused -> SourceManageBackAction.BackToRail
+        else -> SourceManageBackAction.LeavePage
+    }
+}

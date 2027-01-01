@@ -9,12 +9,17 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.focus.FocusDirection
@@ -34,6 +39,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -285,4 +292,89 @@ fun Modifier.tvTextField(): Modifier = composed {
             false
         }
     }
+}
+
+/**
+ * 当前是否遥控器形态（电视）。为 true 时输入框的焦点只负责高亮，
+ * 不会一聚焦就弹出输入法；由所在页面（源管理左右分栏）在内容外层提供。
+ */
+val LocalTvRemoteInput = staticCompositionLocalOf { false }
+
+/**
+ * 遥控器形态下的输入框编辑态。
+ *
+ * 电视上遥控器把焦点移到输入框时不应直接弹输入法：焦点只高亮，按 OK 才进入编辑并弹出输入法；
+ * 编辑态按返回先收起输入法，再按一次才离开输入框；方向键依次经过多个输入框时都不会自动弹。
+ * 手机 / 平板（触屏）不接管：点进输入框即可输入，行为与原来完全一致。
+ */
+@Stable
+class TvFieldEditState internal constructor(
+    /** 遥控器形态；false 时始终可编辑（触屏原行为） */
+    val remoteMode: Boolean,
+    private val keyboard: SoftwareKeyboardController?
+) {
+    /** 是否处于编辑态；遥控器形态初始为 false（焦点只是高亮） */
+    var editing by mutableStateOf(!remoteMode)
+        private set
+
+    /** OK / 确认键：进入编辑态并弹出输入法 */
+    internal fun beginEdit() {
+        if (!remoteMode || editing) return
+        editing = true
+        keyboard?.show()
+    }
+
+    /** 返回：收起输入法并退出编辑态，焦点仍留在输入框上 */
+    internal fun endEdit() {
+        if (!editing) return
+        editing = false
+        if (remoteMode) keyboard?.hide()
+    }
+
+    /** 输入法被系统收起（BACK 被输入法自己吃掉 / 点了别处）：同步退出编辑态 */
+    internal fun syncImeVisible(visible: Boolean) {
+        if (remoteMode && editing && !visible) editing = false
+    }
+}
+
+/** 记住一个输入框编辑态；遥控器形态由 [LocalTvRemoteInput] 决定 */
+@Composable
+fun rememberTvFieldEditState(remoteMode: Boolean = LocalTvRemoteInput.current): TvFieldEditState {
+    val keyboard = LocalSoftwareKeyboardController.current
+    return remember(remoteMode, keyboard) { TvFieldEditState(remoteMode, keyboard) }
+}
+
+/**
+ * 把遥控器输入框的行为挂到 TextField 上（与 [tvTextField] 叠加使用）：
+ * - OK / 确认键进入编辑并弹输入法（聚焦本身不弹）；
+ * - 编辑态 BACK 只收起输入法（再按一次才离开输入框）；
+ * - 焦点移走（方向键经过下一个输入框）或输入法被系统收起时退出编辑态。
+ *
+ * 触屏形态直接原样返回，不改变手机 / 平板上的行为。
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun Modifier.tvFieldEditKeys(state: TvFieldEditState): Modifier {
+    if (!state.remoteMode) return this
+    // 输入法被系统收起（BACK 由输入法消费）时同步退出编辑态，
+    // 否则第二次 BACK 会被当成「还在编辑」再收一次输入法，用户要多按一下才离开输入框
+    val imeVisible = androidx.compose.foundation.layout.WindowInsets.isImeVisible
+    LaunchedEffect(imeVisible) { state.syncImeVisible(imeVisible) }
+    // BACK 在电视上由 Activity 交回 Compose 返回链，这里只接住「正在编辑」这一级
+    androidx.activity.compose.BackHandler(enabled = state.editing) { state.endEdit() }
+    return this
+        .onFocusChanged { if (!it.isFocused) state.endEdit() }
+        .onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown || state.editing) {
+                false
+            } else {
+                when (event.key) {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        state.beginEdit()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
 }

@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
@@ -338,6 +340,12 @@ internal fun AptvRow(
     /** 标题下方的补充说明（固定一行，超出省略；长按整行可看全文） */
     subtitle: String = "",
     disabled: Boolean = false,
+    /**
+     * 就地展开行的行尾指示：null（默认）画右箭头，表示进入下一页；
+     * true / false 画上 / 下箭头，表示下方展开区「已展开 / 可展开」。
+     * 就地展开的行不能用右箭头——那会让用户以为按下去会进入新页面。
+     */
+    expanded: Boolean? = null,
     trailing: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit = {}
@@ -431,7 +439,15 @@ internal fun AptvRow(
             trailing()
             Spacer(modifier = Modifier.width(4.dp))
         }
-        if (!disabled) {
+        if (expanded != null) {
+            // 就地展开：上下箭头表示下方展开区是收着的还是已展开的，不暗示跳页
+            Icon(
+                if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = if (expanded) "已展开" else "展开",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.size(18.dp)
+            )
+        } else if (!disabled) {
             Icon(
                 Icons.Default.ChevronRight,
                 contentDescription = null,

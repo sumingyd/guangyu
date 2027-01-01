@@ -1,5 +1,6 @@
 package com.iptv.scanner.editor.pro.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -75,8 +76,14 @@ import androidx.compose.ui.unit.sp
 import com.iptv.scanner.editor.pro.data.IptvEpgSource
 import com.iptv.scanner.editor.pro.data.IptvLocalSource
 import com.iptv.scanner.editor.pro.data.IptvSource
+import com.iptv.scanner.editor.pro.ui.theme.LocalTvRemoteInput
+import com.iptv.scanner.editor.pro.ui.theme.rememberTvFieldEditState
+import com.iptv.scanner.editor.pro.ui.theme.tvFieldEditKeys
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
+import com.iptv.scanner.editor.pro.ui.tv.SourceManageBackAction
+import com.iptv.scanner.editor.pro.ui.tv.SourceManageBackInput
+import com.iptv.scanner.editor.pro.ui.tv.SourceManageBackPolicy
 import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -188,6 +195,17 @@ internal fun SourceManageSplitLayout(
         rowRequesters.getOrPut(key) { FocusRequester() }
     val detailFirstFocus = remember { FocusRequester() }
     val leftTarget = rowRequester(selectedKey)
+    // 焦点是否停在左列条目上（BACK 的「上一级」判据）：记录是哪一条拿着焦点，
+    // 避免焦点从 A 行移到 B 行时 A 的「失去焦点」回调后到，把状态误置回未聚焦
+    var railFocusedKey by remember { mutableStateOf<String?>(null) }
+    // 右列「局域网管理」的就地展开区（二维码）状态：BACK 要在
+    // 「展开区 → 展开它的那一行 → 左列条目」之间逐级退回，所以放在布局层而不是右列里，
+    // 右列只负责渲染与回调
+    var lanQrExpanded by remember { mutableStateOf(false) }
+    // 展开它的那一行（信息栏里的二维码按钮）：收起后焦点回到这里，不留在被移除的展开区里
+    val lanQrFocus = remember { FocusRequester() }
+    val uiMode by viewModel.uiMode.collectAsState()
+
     val firstModifier = Modifier
         .focusRequester(detailFirstFocus)
         .focusProperties { left = leftTarget }
@@ -212,7 +230,14 @@ internal fun SourceManageSplitLayout(
                 if (pos > 0) up = rowRequester(railFocusKeys[pos - 1])
                 if (pos >= 0 && pos < railFocusKeys.lastIndex) down = rowRequester(railFocusKeys[pos + 1])
             }
-            .onFocusChanged { if (it.isFocused) selectedKey = key }
+            .onFocusChanged {
+                if (it.isFocused) {
+                    railFocusedKey = key
+                    selectedKey = key
+                } else if (railFocusedKey == key) {
+                    railFocusedKey = null
+                }
+            }
     }
 
     if (registerHomeEntry) {
@@ -232,6 +257,39 @@ internal fun SourceManageSplitLayout(
     }
 
     val listState = rememberLazyListState()
+
+    // ---------------- BACK：展开区 → 展开它的那一行 → 左列条目 → 外层 ----------------
+    // 这一段注册在页面内容之前：更内层注册的 BackHandler（输入框编辑态的「先收输入法」）
+    // 后进返回链、优先级更高，BACK 会先被内层接住，这里只负责本页自有的这两级。
+    // 不做这一层的话，展开二维码后按 BACK 会一步退出整页，回到进来源的那一屏。
+    // 触屏形态没有「焦点层级」这一概念，BACK 仍由外层统一处理（返回上一屏），这里不拦
+    val manageBackAction = if (!uiMode.isTV) {
+        SourceManageBackAction.LeavePage
+    } else {
+        SourceManageBackPolicy.decide(
+            SourceManageBackInput(
+                inlineExpanded = lanQrExpanded,
+                railFocused = railFocusedKey != null
+            )
+        )
+    }
+    BackHandler(enabled = manageBackAction != SourceManageBackAction.LeavePage) {
+        when (manageBackAction) {
+            SourceManageBackAction.CollapseInline -> {
+                // 收起二维码展开区，焦点落回展开它的那一行（信息栏），
+                // 再按一次才退回左列，不会因为展开区消失而失去焦点
+                lanQrExpanded = false
+                runCatching { lanQrFocus.requestFocus() }
+            }
+            SourceManageBackAction.BackToRail -> scope.launch {
+                // 左列条目可能已滚出视口：先滚回选中项，再把焦点交过去
+                val pos = railItems.indexOfFirst { it.key == selectedKey }
+                if (pos >= 0) listState.scrollToItem(pos)
+                requestFocusWithRetry(leftTarget)
+            }
+            SourceManageBackAction.LeavePage -> Unit
+        }
+    }
 
     // ---------------- 批量编辑 / 批量删除 / 导出 ----------------
     var editMode by remember { mutableStateOf(false) }
@@ -302,7 +360,11 @@ internal fun SourceManageSplitLayout(
         localSources.all { it.localSourceId in selectedLocalIds } &&
         sources.all { subSourceKey(it) in selectedSubKeys }
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalLiquidGlass provides liquidGlass) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalLiquidGlass provides liquidGlass,
+        // 遥控器形态：输入框焦点只高亮，按 OK 才进入编辑并弹输入法；触屏形态行为不变
+        LocalTvRemoteInput provides uiMode.isTV
+    ) {
         Column(modifier = modifier.fillMaxSize()) {
             // 刷新失败但已经用缓存频道：提示数据未丢失，占一行固定高度，不参与滚动
             val warn = iptvStatus?.sourceWarning.orEmpty()
@@ -556,7 +618,14 @@ internal fun SourceManageSplitLayout(
                                     onDelete = { deleteEpgIndex = current.index },
                                     viewModel = viewModel
                                 )
-                                is RailItem.WebAdmin -> WebAdminDetail(viewModel, firstModifierExitLeft)
+                                is RailItem.WebAdmin -> WebAdminDetail(
+                                    viewModel = viewModel,
+                                    firstModifier = firstModifierExitLeft,
+                                    qrExpanded = lanQrExpanded,
+                                    onQrExpandedChange = { lanQrExpanded = it },
+                                    qrToggleFocus = lanQrFocus,
+                                    firstRowFocus = detailFirstFocus
+                                )
                                 is RailItem.Backup -> BackupDetail(viewModel, firstModifierExitLeft)
                                 else -> EmptyStateView(
                                     title = "选一条源查看详情",
@@ -870,16 +939,22 @@ private fun RailIconAction(
         destructive -> MaterialTheme.colorScheme.error
         else -> tvPalette.accentGraphic
     }
-    Icon(
-        icon,
-        contentDescription = label,
-        tint = tint,
+    // 玻璃底座：与「编辑 / 完成」胶囊及页面其它图标按钮共用同一套静态玻璃
+    // （AptvGlassChip 内部即 Modifier.staticGlass + GlassMaterials / GlassTuning，跟随玻璃设置降级）
+    AptvGlassChip(
+        cornerRadius = 14.dp,
         modifier = Modifier
             .size(28.dp)
             .then(if (enabled) Modifier.tvFocusBorder(cornerRadius = 14) else Modifier)
             .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(5.dp)
-    )
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.fillMaxSize().padding(5.dp)
+        )
+    }
     Spacer(modifier = Modifier.width(4.dp))
 }
 
@@ -1021,6 +1096,9 @@ private fun AddEpgDetail(
  * 表单输入框：光标已在最左时按遥控器左键，把焦点交回左侧条目列表。
  * 输入框会自己消费 LEFT/RIGHT 做光标移动，不加这一层的话焦点会被输入框吃住、
  * 遥控器回不到左列（电视上尤其明显）。
+ *
+ * 电视上聚焦只是高亮，按 OK 才进入编辑并弹出输入法；编辑态按返回先收起输入法，
+ * 再按一次才离开输入框（[tvFieldEditKeys]）。手机 / 平板点进输入框即可输入。
  */
 @Composable
 private fun TvFormField(
@@ -1030,14 +1108,17 @@ private fun TvFormField(
     leftTarget: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
+    val edit = rememberTvFieldEditState()
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         placeholder = { Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant) },
         singleLine = true,
+        readOnly = !edit.editing,
         shape = RoundedCornerShape(8.dp),
         modifier = modifier
             .fillMaxWidth()
+            .tvFieldEditKeys(edit)
             .tvTextField()
             .onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft &&
@@ -1280,17 +1361,40 @@ private fun EpgDetail(
 // 右列：服务（局域网管理 / 备份与恢复）
 // -----------------------------------------------------------------
 
+/**
+ * 右列：局域网管理。
+ *
+ * 二维码展开态由布局层持有（[qrExpanded] / [onQrExpandedChange]）：BACK 要按
+ * 「展开区 → 展开它的那一行 → 左列条目」逐级退回，状态放在这里就只能二选一
+ * （就地收起或直接退出整页）。这里只负责渲染与回调。
+ */
 @Composable
-private fun WebAdminDetail(viewModel: AppViewModel, firstModifier: Modifier) {
+private fun WebAdminDetail(
+    viewModel: AppViewModel,
+    firstModifier: Modifier,
+    qrExpanded: Boolean,
+    onQrExpandedChange: (Boolean) -> Unit,
+    qrToggleFocus: FocusRequester,
+    firstRowFocus: FocusRequester,
+) {
     val adminUrl by viewModel.adminServerUrl.collectAsState()
     val adminToken by viewModel.adminServerToken.collectAsState()
     val adminRunning by viewModel.adminServerRunning.collectAsState()
     val adminCountdown by viewModel.adminCountdown.collectAsState()
-    var showQrCode by remember { mutableStateOf(false) }
     var autoStop by remember { mutableStateOf(viewModel.getAdminAutoStop()) }
+    // 首次进这一条时由布局的初焦逻辑决定落点，这里只在「启停切换」时补焦点
+    var lastRunning by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(adminRunning) {
-        if (adminRunning) showQrCode = true
         autoStop = viewModel.getAdminAutoStop()
+        if (adminRunning) onQrExpandedChange(true)
+        val previous = lastRunning
+        lastRunning = adminRunning
+        if (previous != null && previous != adminRunning) {
+            // 启停会把「启动 / 停止」这一行整块换成信息栏（或反过来），原来拿着焦点的节点
+            // 随之被移出组合，遥控器焦点凭空消失、方向键全无反应。这里把焦点落到新分支的
+            // 首个可操作项：启动后是二维码按钮，停止后是「启动局域网管理」行。
+            requestFocusWithRetry(if (adminRunning) qrToggleFocus else firstRowFocus)
+        }
     }
 
     AptvSectionHeader("局域网管理")
@@ -1300,20 +1404,24 @@ private fun WebAdminDetail(viewModel: AppViewModel, firstModifier: Modifier) {
                 LanAdminInfoBar(
                     url = adminUrl,
                     token = adminToken,
-                    showQrCode = showQrCode,
-                    onToggleQr = { showQrCode = it },
-                    countdown = adminCountdown
+                    showQrCode = qrExpanded,
+                    onToggleQr = onQrExpandedChange,
+                    countdown = adminCountdown,
+                    qrToggleModifier = Modifier.focusRequester(qrToggleFocus)
                 )
             }
             AptvRowDivider()
-            SwitchRow(
-                title = "5 分钟自动关闭",
-                checked = autoStop,
-                onCheckedChange = {
-                    autoStop = it
-                    viewModel.setAdminAutoStop(it)
-                }
-            )
+            // 开关行、令牌行与卡片内其它行同一档内边距（12dp），不再贴着玻璃边缘
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                SwitchRow(
+                    title = "5 分钟自动关闭",
+                    checked = autoStop,
+                    onCheckedChange = {
+                        autoStop = it
+                        viewModel.setAdminAutoStop(it)
+                    }
+                )
+            }
             AptvRowDivider()
             AptvRow(
                 icon = Icons.Default.Language,
@@ -1326,20 +1434,27 @@ private fun WebAdminDetail(viewModel: AppViewModel, firstModifier: Modifier) {
                 icon = Icons.Default.Language,
                 title = "启动局域网管理",
                 subtitle = "TV 端遥控器输入不便，启动后用手机浏览器扫码管理",
+                // 这一行按下去是就地把局域网管理展开（就地出现地址与二维码），不是进入新页面：
+                // 用下箭头表示可展开，避免右箭头让人以为会跳页
+                expanded = false,
                 modifier = firstModifier,
                 onClick = { viewModel.toggleAdminServer() }
             )
             AptvRowDivider()
-            LanAdminTokenInput(viewModel = viewModel)
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                LanAdminTokenInput(viewModel = viewModel)
+            }
             AptvRowDivider()
-            SwitchRow(
-                title = "5 分钟自动关闭",
-                checked = autoStop,
-                onCheckedChange = {
-                    autoStop = it
-                    viewModel.setAdminAutoStop(it)
-                }
-            )
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                SwitchRow(
+                    title = "5 分钟自动关闭",
+                    checked = autoStop,
+                    onCheckedChange = {
+                        autoStop = it
+                        viewModel.setAdminAutoStop(it)
+                    }
+                )
+            }
         }
     }
 }

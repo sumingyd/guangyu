@@ -78,6 +78,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.iptv.scanner.editor.pro.data.IptvEpgSource
 import com.iptv.scanner.editor.pro.data.IptvSource
+import com.iptv.scanner.editor.pro.ui.theme.rememberTvFieldEditState
+import com.iptv.scanner.editor.pro.ui.theme.tvFieldEditKeys
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
 import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
@@ -689,7 +691,9 @@ internal fun LanAdminInfoBar(
     token: String,
     showQrCode: Boolean,
     onToggleQr: (Boolean) -> Unit,
-    countdown: Int = 0
+    countdown: Int = 0,
+    /** 二维码按钮的额外修饰（源管理页用它挂 FocusRequester，收起展开区后把焦点还回来） */
+    qrToggleModifier: Modifier = Modifier
 ) {
     Column {
         // 半透明白替代 surfaceVariant 实底：叠加在暗玻璃弹窗上不突兀
@@ -729,7 +733,10 @@ internal fun LanAdminInfoBar(
                         modifier = Modifier.padding(end = 4.dp)
                     )
                 }
-                IconButton(onClick = { onToggleQr(!showQrCode) }, modifier = Modifier.tvFocusBorder().rowOnlyFocus()) {
+                IconButton(
+                    onClick = { onToggleQr(!showQrCode) },
+                    modifier = qrToggleModifier.tvFocusBorder().rowOnlyFocus()
+                ) {
                     Icon(
                         Icons.Default.QrCode,
                         contentDescription = "二维码",
@@ -828,6 +835,8 @@ internal fun LanAdminTokenInput(viewModel: AppViewModel) {
     val adminToken by viewModel.adminServerToken.collectAsState()
     var tokenInput by remember { mutableStateOf("") }
     var showInput by remember { mutableStateOf(false) }
+    // 电视上聚焦输入框只高亮，按 OK 才进入编辑并弹输入法；触屏形态点进来即可输入
+    val edit = rememberTvFieldEditState()
 
     Column {
         Row(
@@ -870,7 +879,11 @@ internal fun LanAdminTokenInput(viewModel: AppViewModel) {
                         tokenInput = input.filter { it.isDigit() }.take(6)
                     },
                     placeholder = { Text("6 位数字，留空自动生成", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp) },
-                    modifier = Modifier.weight(1f).tvTextField(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .tvFieldEditKeys(edit)
+                        .tvTextField(),
+                    readOnly = !edit.editing,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     shape = RoundedCornerShape(8.dp)

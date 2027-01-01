@@ -198,4 +198,63 @@ class TvKeyPolicyTest {
             assertFalse("mask=$mask leaked to system", action is BackAction.ReturnHome && input.tvMode)
         }
     }
+
+    // -----------------------------------------------------------------
+    // 订阅源管理页：展开区 → 展开它的那一行 → 左列条目 → 外层
+    // -----------------------------------------------------------------
+
+    /** 二维码展开区打开：BACK 只就地收起，先把焦点还给展开它的那一行。 */
+    @Test
+    fun `source manage inline area collapses before anything else`() {
+        val input = SourceManageBackInput(inlineExpanded = true, railFocused = false)
+        assertEquals(SourceManageBackAction.CollapseInline, SourceManageBackPolicy.decide(input))
+        // 焦点已经退回左列时展开区早已收起，同样先按展开区处理，不会一跳退出整页
+        val stillExpanded = SourceManageBackInput(inlineExpanded = true, railFocused = true)
+        assertEquals(SourceManageBackAction.CollapseInline, SourceManageBackPolicy.decide(stillExpanded))
+    }
+
+    /** 焦点在右列详情：BACK 先退回左列条目，不能一步关掉整页。 */
+    @Test
+    fun `source manage detail focus returns to the rail`() {
+        val input = SourceManageBackInput(inlineExpanded = false, railFocused = false)
+        assertEquals(SourceManageBackAction.BackToRail, SourceManageBackPolicy.decide(input))
+    }
+
+    /** 焦点已在左列（本页最上一级）：这才交给外层关页 / 回上一级。 */
+    @Test
+    fun `source manage rail focus hands back to the outer layer`() {
+        val input = SourceManageBackInput(inlineExpanded = false, railFocused = true)
+        assertEquals(SourceManageBackAction.LeavePage, SourceManageBackPolicy.decide(input))
+    }
+
+    /**
+     * 连按 BACK 的层级顺序：展开区 → 该行 → 左列 → 外层，
+     * 每一步只退一级，不存在"从展开区一步退出整页"的跳层。
+     */
+    @Test
+    fun `source manage back walks one level at a time`() {
+        var expanded = true
+        var railFocused = false
+        val steps = mutableListOf<SourceManageBackAction>()
+        repeat(4) {
+            val action = SourceManageBackPolicy.decide(
+                SourceManageBackInput(inlineExpanded = expanded, railFocused = railFocused)
+            )
+            steps.add(action)
+            when (action) {
+                SourceManageBackAction.CollapseInline -> expanded = false
+                SourceManageBackAction.BackToRail -> railFocused = true
+                SourceManageBackAction.LeavePage -> Unit
+            }
+        }
+        assertEquals(
+            listOf(
+                SourceManageBackAction.CollapseInline,
+                SourceManageBackAction.BackToRail,
+                SourceManageBackAction.LeavePage,
+                SourceManageBackAction.LeavePage
+            ),
+            steps
+        )
+    }
 }
