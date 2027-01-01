@@ -687,21 +687,14 @@ fun MainPlayerScreen(viewModel: AppViewModel) {
     // （侧边栏 / 控制层 / 钉住），视频层快捷按钮跟随它显隐，不另立状态
     val landscapeChromeVisible = landscapeSidebarVisible || controlsVisible || controlsPinned
 
-    // 横屏/TV 模式：启动时若无频道加载且无面板打开，自动弹出频道列表面板供用户选择
-    // 修复：关闭自动续播后横屏启动直接进入空白播放页面的问题
-    // 使用 landscapeSidebarVisible（与触控分区一致），避免 tvUnifiedPanelOpen 造成双重侧边栏
-    // 仅在首次进入时触发一次，用户关闭后不再自动弹出
-    // 首页（showHome）可见时不弹：首页左右双屏已提供频道选择（TV 无首页概念，不受此限制）
-    val currentIdx by viewModel.currentIdx.collectAsState()
-    var autoSidebarTriggered by remember { mutableStateOf(false) }
-    LaunchedEffect(isLandscape, fileLoaded, currentIdx) {
-        // PiP 小窗不渲染 chrome：这里若把侧边栏拉起来，退出小窗后会凭空多出一个面板
-        if (pipActive) return@LaunchedEffect
-        if (!autoSidebarTriggered && isLandscape && currentIdx < 0 && !fileLoaded && !multiViewState.active && (!showHome || uiMode.isTV)) {
-            autoSidebarTriggered = true
-            viewModel.setLandscapeSidebarVisible(true)
-        }
-    }
+    // 启动时不再自动弹出频道列表侧边栏。
+    // 原先这里在「未选台且未加载视频」时无条件 setLandscapeSidebarVisible(true)：
+    // 冷启动前几帧 channels 还是空列表、零频道判定也尚无结论，这时组合出来的只是频道列表的
+    // 空态/加载占位；同一帧里 TV 还会把 showHome 纠正为 false 并 closeAllPanels()，这份列表
+    // 刚组合出来就被收掉 —— 屏幕上就是「零频道引导出现前闪一下频道列表」，且没人触发它。
+    // 这条自动弹出也已无适用场景：横屏/TV 启动必然自动起播（见 MainActivityCompose 的
+    // autoPlayFirstFallback），零频道由 TvEmptyGuide 承接，它能弹出来的只有空列表。
+    // 需要列表时遥控器按 OK / MENU 手动打开，行为不变。
 
     // 旋转到竖屏时关闭横屏专属侧边栏：landscapeSidebarVisible 在 anyPanelOpen
     // 组合列表里，横屏开着侧边栏旋转到竖屏后该 flag 卡在 true（竖屏 UI 不渲染
