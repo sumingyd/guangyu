@@ -278,6 +278,8 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
     var groupFocusRequest by remember { mutableIntStateOf(0) }
     // 节目单列落点请求：从频道列按右进入时，由 EpgListColumn 落到当前直播/正在回看的节目上
     var epgFocusRequest by remember { mutableIntStateOf(0) }
+    // 频道列落点请求：从分组列按右、或从节目单列按左回来时，由 ChannelsColumn 落回当前聚焦的频道
+    var channelFocusRequest by remember { mutableIntStateOf(0) }
     LaunchedEffect(sidebarVisible) {
         if (sidebarVisible) {
             kotlinx.coroutines.delay(300)
@@ -412,6 +414,11 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                                     groups = groups,
                                     selectedGroup = selectedGroup,
                                     onGroupSelected = { viewModel.setSelectedGroup(it) },
+                                    onEnterChannels = if (channels.isNotEmpty()) {
+                                        { channelFocusRequest++ }
+                                    } else {
+                                        null
+                                    },
                                     modifier = Modifier.width(180.dp),
                                     focusRequest = groupFocusRequest
                                 )
@@ -472,6 +479,7 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                                 onLongPressChannel = { viewModel.openChannelMenu(it) },
                                 onExitToGroups = if (showGroups) { { groupFocusRequest++ } } else null,
                                 onEnterEpg = if (showEpg) { { epgFocusRequest++ } } else null,
+                                focusRequest = channelFocusRequest,
                                 modifier = Modifier.width(260.dp)
                             )
 
@@ -514,6 +522,7 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                                         replayProgram = replayProgram,
                                         replayLabel = replayLabel,
                                         focusRequest = epgFocusRequest,
+                                        onExitToChannels = { channelFocusRequest++ },
                                         modifier = Modifier.width(260.dp)
                                     )
                                 } else {
@@ -752,6 +761,8 @@ private fun GroupColumn(
     selectedGroup: String,
     onGroupSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** 按右进入频道列：由频道列落回当前聚焦的频道；为空表示没有频道列 */
+    onEnterChannels: (() -> Unit)? = null,
     /** 落点请求次数（>0 时执行一次「滚到来源分组 + 请求焦点」），0 表示不请求 */
     focusRequest: Int = 0
 ) {
@@ -798,6 +809,7 @@ private fun GroupColumn(
                             label = "全部",
                             selected = selectedGroup.isEmpty(),
                             onClick = { onGroupSelected("") },
+                            onEnterChannels = onEnterChannels,
                             focusRequester = if (returnIndex == 0) returnFocus else null
                         )
                     }
@@ -807,6 +819,7 @@ private fun GroupColumn(
                             label = group,
                             selected = selectedGroup == group,
                             onClick = { onGroupSelected(group) },
+                            onEnterChannels = onEnterChannels,
                             focusRequester = if (returnIndex == index + 1) returnFocus else null
                         )
                     }
@@ -906,12 +919,26 @@ private fun GroupItemRow(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    /** 按右：进入频道列（由频道列落回当前聚焦的频道） */
+    onEnterChannels: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .onPreviewKeyEvent { event ->
+                // 按右进频道列：几何焦点搜索会落到"最近的一格"甚至没有候选（事件不消费），
+                // 电视上表现为「在分组列按右毫无反应」，所以改成由频道列按来源落点。
+                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight &&
+                    onEnterChannels != null
+                ) {
+                    onEnterChannels.invoke()
+                    true
+                } else {
+                    false
+                }
+            }
             .then(if (selected) Modifier.tvGlassSelected(8) else Modifier)
             .tvFocusBorder(8)
             .clickable { onClick() }
@@ -979,6 +1006,8 @@ private fun ChannelsColumn(
     onExitToGroups: (() -> Unit)? = null,
     /** 按右进入节目单列：由节目单列落到当前直播/正在回看的节目；为空表示没有节目单列 */
     onEnterEpg: (() -> Unit)? = null,
+    /** 落点请求次数（>0 时执行一次「滚到当前聚焦的频道 + 请求焦点」），0 表示不请求 */
+    focusRequest: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val localTab = channelsTab == ChannelTab.LOCAL
@@ -1005,8 +1034,12 @@ private fun ChannelsColumn(
 
     // 滚动状态：用于面板打开时自动滚动到落点频道
     val listState = rememberLazyListState()
-    // 落点条目的焦点请求器（呼出面板时把 DPAD 焦点直接放到正在播的那条上）
-    val landingFocus = remember { FocusRequester() }
+    // 落点条目的焦点请求器（呼出面板 / 从别的列进来时把 DPAD 焦点直接放到目标那条上）。
+    // 行下标放状态里而不是每行各挂一个请求器：落点会随场景变（呼出时是在播的那条，
+    // 从分组列/节目单列进来时是当前聚焦的那条），单槽位不会出现"请求器挂在别行、
+    // 请求落空"的互相覆盖。
+    val rowFocus = remember { FocusRequester() }
+    var focusRowIndex by remember { mutableIntStateOf(-1) }
     // 整列兜底焦点：当前页签/分组下一条频道都没有时没有落点条目可挂，
     // 退到整列请求，焦点仍然留在面板里（否则遥控器进不了这个面板）
     val columnFocus = remember { FocusRequester() }
@@ -1045,8 +1078,32 @@ private fun ChannelsColumn(
         // 没有正在播放的频道时不抢焦点——那种情况下初始焦点按外层逻辑落在「全部」分组上。
         if (currentIdx >= 0) {
             kotlinx.coroutines.delay(30)
-            requestFocusWithRetry(landingFocus)
+            focusRowIndex = landingIndex
+            requestFocusWithRetry(rowFocus)
         }
+    }
+
+    // 从分组列按右、或从节目单列按左回来时的落点：落回当前聚焦的那个频道
+    // （不在当前列表里时退首条，见 resolveChannelLandingIndex）。
+    // 落点由本列自己算，不看 EPG 加载到哪一步，也不会把用户已经移到的行挪走。
+    LaunchedEffect(focusRequest) {
+        if (focusRequest <= 0) return@LaunchedEffect
+        if (filteredChannels.isEmpty()) {
+            // 一条频道都没有（本地页签为空等）：焦点仍然要进得来，落在空态的操作按钮上，
+            // 不能把按键吃掉——那正是「按右没反应」的观感来源。
+            requestFocusWithRetry(columnFocus)
+            return@LaunchedEffect
+        }
+        val target = resolveChannelLandingIndex(
+            itemIndices = filteredChannels.map { it.second },
+            itemGroups = filteredChannels.map { it.first.group },
+            currentIdx = focusedChannelIdx,
+            currentGroup = ""
+        )
+        if (target < 0) return@LaunchedEffect
+        listState.scrollToItem(target)
+        focusRowIndex = target
+        requestFocusWithRetry(rowFocus)
     }
 
     Surface(
@@ -1141,7 +1198,7 @@ private fun ChannelsColumn(
                             currentEpgTitle = currentEpgTitle,
                             hideChannelNum = hideChannelNum,
                             health = probeHealth[channel.url],
-                            focusRequester = if (index == landingIndex) landingFocus else null,
+                            focusRequester = if (index == focusRowIndex) rowFocus else null,
                             selectionMode = selectionMode,
                             selected = selectedIndices.contains(idx),
                             onToggleSelect = { onToggleSelect(idx) },
@@ -1660,6 +1717,8 @@ private fun EpgListColumn(
     replayLabel: String = "回看中",
     /** 落点请求次数（>0 时执行一次「滚到落点 + 请求焦点」），0 表示不请求 */
     focusRequest: Int = 0,
+    /** 按左：回到频道列（由频道列落回当前聚焦的频道） */
+    onExitToChannels: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -1782,6 +1841,7 @@ private fun EpgListColumn(
                                 hasReminder = isReminderSet(program),
                                 onClick = { onProgramClick(program) },
                                 onSelect = { onProgramSelect(program) },
+                                onExitToChannels = onExitToChannels,
                                 focusRequester = if (index == entryIndex) landingFocus else null
                             )
                         }
@@ -1804,6 +1864,8 @@ private fun TvEpgItem(
     /** 正在回看/时移的正是这一条：压过「当前时段在播」那一条的高亮 */
     isReplay: Boolean = false,
     replayLabel: String = "回看中",
+    /** 按左：回到频道列（由频道列落回当前聚焦的频道） */
+    onExitToChannels: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null
 ) {
     // 高亮优先级：正在回看的这条 > 当前时间在播的那条。
@@ -1813,6 +1875,18 @@ private fun TvEpgItem(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .onPreviewKeyEvent { event ->
+                // 按左回频道列：几何焦点搜索在本列经常没有候选（列内条目高度与频道行不对齐），
+                // 事件不被消费就成了「按左完全没反应」，所以和频道列拦右一样，由目标列按来源落点。
+                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft &&
+                    onExitToChannels != null
+                ) {
+                    onExitToChannels.invoke()
+                    true
+                } else {
+                    false
+                }
+            }
             // 正在回看 / 当前直播：主色蓝高亮底
             .then(
                 if (highlight) Modifier.background(
