@@ -24,7 +24,7 @@ import com.iptv.scanner.editor.pro.ui.tvPalette
  *
  * 这里是玻璃外观的唯一真源：LiquidGlassSurface（采样/折射/静态三条底色路径）
  * 与 [staticGlass]（轻量部件、面板卡片、台标底板、缩微预览等）都读同一份材质，
- * 连续量（透明度、霜层、光泽、染色、描边、厚度）统一由 [GlassParams] 缩放，
+ * 连续量（整体透明度、雾面、描边）统一由 [GlassParams] 缩放，
  * 因此改一处设置，全应用玻璃一起变，不会出现「这里深一点、那里白一点」。
  */
 @Immutable
@@ -40,7 +40,7 @@ class GlassMaterial(
     val saturation: Float,
     val brightness: Float,
     val fallbackSolid: Color,
-    /** 静态玻璃霜层：alpha 由玻璃调整项（整体透明度 × 霜层强度 × 染色浓淡）缩放 */
+    /** 静态玻璃霜层：alpha 由玻璃调整项（整体透明度 × 雾面强度）缩放 */
     val frostColors: List<Color>,
     /** 顶部光泽色标：alpha 绘制时再乘整体透明度淡出系数，透明度 100 时整层消失 */
     val glossStops: List<Pair<Float, Color>>,
@@ -50,27 +50,21 @@ class GlassMaterial(
     val borderMid: Float,
     val borderBottom: Float,
     val innerHighlight: Float,
-    /** 顶部内阴影强度：面板上沿向下的暗带，模拟玻璃被边框遮挡的厚度 */
-    val innerTopShadow: Float,
-    /** 底部内阴影强度：下沿向上的暗带，把面板"压"在视频上 */
-    val innerBottomShadow: Float,
     /** 顶部内侧细高光线强度：玻璃厚度的第二道反光 */
     val innerTopSheen: Float,
-    /** 内圈暗边强度：紧贴外沿内侧的暗线，负责读出玻璃断面的厚度 */
-    val edgeInnerDark: Float,
     /** 描边基色：null 表示按主题取 palette 的 effect.glass_border */
     val borderTint: Color? = null
 ) {
     /** 实际描边色：调色板 token 自带 alpha，绘制前先归一化再按位置施加，避免两次相乘变淡 */
     fun resolveBorderTint(): Color = (borderTint ?: tvPalette.glassBorder).copy(alpha = 1f)
 
-    /** 静态霜层：整体透明度 × 霜层强度 × 染色浓淡，染色色值档非默认时整层换成预设色 */
-    fun frostBrush(tuning: GlassParams, toneColor: Color? = null): Brush =
-        Brush.verticalGradient(frostColors.map { scaleFrost(it, tuning, toneColor) })
+    /** 静态霜层：整体透明度 × 雾面强度 */
+    fun frostBrush(tuning: GlassParams): Brush =
+        Brush.verticalGradient(frostColors.map { scaleFrost(it, tuning) })
 
     /** 采样层为空时的厚霜层，缩放规则与霜层一致 */
-    fun noSampleBrush(tuning: GlassParams, toneColor: Color? = null): Brush =
-        Brush.verticalGradient(noSampleColors.map { scaleFrost(it, tuning, toneColor) })
+    fun noSampleBrush(tuning: GlassParams): Brush =
+        Brush.verticalGradient(noSampleColors.map { scaleFrost(it, tuning) })
 
     /** 顶部光泽：整层乘「高光强度 × 整体透明度淡出」，0 时一条高光都不画 */
     fun glossBrush(tuning: GlassParams): Brush = Brush.verticalGradient(
@@ -88,10 +82,8 @@ class GlassMaterial(
         )
     )
 
-    private fun scaleFrost(base: Color, tuning: GlassParams, toneColor: Color?): Color {
-        val tinted = toneColor?.let { base.copy(red = it.red, green = it.green, blue = it.blue) } ?: base
-        return tinted.copy(alpha = tuning.scaledFrostAlpha(base.alpha))
-    }
+    private fun scaleFrost(base: Color, tuning: GlassParams): Color =
+        base.copy(alpha = tuning.mistAlpha(base.alpha))
 }
 
 /**
@@ -140,12 +132,7 @@ object GlassMaterials {
         borderMid = RIM_MID,
         borderBottom = RIM_BOTTOM,
         innerHighlight = 0f,
-        // 厚度层（「厚度与内圈暗边」滑块）取视频覆盖层那一档：普通深色玻璃默认不画
-        // （默认 0），滑块拉满时才出现，所以这里的绝对值就是「完全呈现」那一档。
-        innerTopShadow = 0.18f,
-        innerBottomShadow = 0.22f,
-        innerTopSheen = 0f,
-        edgeInnerDark = 0.14f
+        innerTopSheen = 0f
     )
 
     /** 播放器覆盖层专用：暗色玻璃（覆盖条上多为白色文字，亮玻璃会让白字不可读） */
@@ -172,10 +159,7 @@ object GlassMaterials {
         borderMid = 0.10f,
         borderBottom = 0.24f,
         innerHighlight = 0.24f,
-        innerTopShadow = 0.16f,
-        innerBottomShadow = 0.22f,
-        innerTopSheen = 0.14f,
-        edgeInnerDark = 0.16f
+        innerTopSheen = 0.14f
     )
 
     /**
@@ -210,12 +194,7 @@ object GlassMaterials {
         borderBottom = 0.20f,
         // 内侧白高光压到最低，避免叠出奶白边
         innerHighlight = 0.10f,
-        // 厚度层同样是「默认 0、100 才画」：浅色玻璃上给它比深色轻一档的绝对值，
-        // 拉满时看得见上下暗带与内圈暗边，又不会把浅底压灰。
-        innerTopShadow = 0.10f,
-        innerBottomShadow = 0.12f,
-        innerTopSheen = 0f,
-        edgeInnerDark = 0.10f
+        innerTopSheen = 0f
     )
 
     /** 按当前主题取材质；[overlay] 表示压在视频上的覆盖层（仅深色主题成立） */
@@ -227,23 +206,10 @@ object GlassMaterials {
 }
 
 /**
- * 染色色值档 → 实际染色基色。
- *
- * 0（默认）返回 null，表示沿用各材质自带的染色基色：不给默认值额外叠一层色，
- * 保证不动设置的人观感完全不变。其余档位取现有主题里已经用过的几个色值。
- */
-internal fun glassTintTone(tone: Int): Color? = when (tone) {
-    GlassTuning.TINT_TONE_WHITE -> Color.White
-    GlassTuning.TINT_TONE_SLATE -> Color(0xFF46536B)
-    GlassTuning.TINT_TONE_INK -> Color(0xFF0D1016)
-    else -> null
-}
-
-/**
  * 静态玻璃的唯一绘制入口（轻量部件、面板卡片、台标底板、缩微预览都走这里）。
  *
  * 与 [LiquidGlassSurface] 的静态底色路径共用 [drawStaticGlassLayers] 与同一份
- * [GlassMaterial]：霜层、顶部光泽、断面描边、外投影都由玻璃设置里的滑块缩放，
+ * [GlassMaterial]：雾面、顶部光泽、断面描边、外投影都由玻璃设置缩放，
  * 因此小按钮与整块面板的材质完全一致，不会各调各的。
  *
  * @param material 材质；null 表示按当前主题取（深色压暗玻璃 / 浅色薄白玻璃），
@@ -263,9 +229,7 @@ fun Modifier.staticGlass(
     val darkTheme = LocalGlassDarkOverride.current ?: isDarkTheme()
     val resolved = material ?: GlassMaterials.of(darkTheme)
     val tuning = GlassTuning.params(darkTheme)
-    val frostBrush = remember(resolved, tuning, tuning.tintTone) {
-        resolved.frostBrush(tuning, glassTintTone(tuning.tintTone))
-    }
+    val frostBrush = remember(resolved, tuning) { resolved.frostBrush(tuning) }
     val glossBrush = remember(resolved, tuning) { resolved.glossBrush(tuning) }
     val shadowAlpha = resolved.outerShadowAlpha * tuning.borderGain
     val fillColor = fill?.let { it.copy(alpha = it.alpha * tuning.scaledAlpha(1f)) }
@@ -284,10 +248,7 @@ fun Modifier.staticGlass(
                 tuning = tuning,
                 frostBrush = if (fillColor == null) frostBrush else null,
                 glossBrush = glossBrush,
-                borderWidth = borderWidth,
-                // 厚度层默认不画（深度 0），只有把「厚度与内圈暗边」拖起来才出现：
-                // 暗带与内圈暗线都按圆角形状落笔，不会在圆角玻璃里勾出方板。
-                drawDepth = tuning.depth > 0
+                borderWidth = borderWidth
             )
         }
 }
@@ -320,8 +281,8 @@ private fun Shape.cornerRadiusPx(size: Size, layoutDirection: LayoutDirection, d
  */
 @Composable
 fun glassBaseScrim(alpha: Float, base: Color = MaterialTheme.colorScheme.surface): Color {
-    // 先按主题折算调优基准，再由该主题那套「整体透明度 × 衬底遮罩强度」映射：
-    // 默认 35 时不变、0 完全不透、100 全透；衬底遮罩 0 时完全不铺
+    // 先按主题折算调优基准，再由该主题那套「整体透明度」映射：
+    // 默认 35 时不变、0 完全不透、100 全透（衬底遮罩强度已固定为调优档）
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val tuned = if (dark) alpha else alpha * LIGHT_SCRIM_SCALE
     val scaled = GlassTuning.params(dark).scrimAlpha(tuned)
@@ -336,8 +297,8 @@ fun glassBaseScrim(alpha: Float, base: Color = MaterialTheme.colorScheme.surface
  * 调用方必须先把 Modifier 裁成弹窗圆角，否则衬底会画成方角。
  *
  * 与装饰性玻璃（[glassBaseScrim]、卡片、胶囊、底栏）的区别：浮层衬底走
- * [GlassParams.modalScrimAlpha]，只允许比调优基线更实，不允许被「整体透明度 /
- * 衬底遮罩」滑块收薄 —— 收薄后浮层失去本体，页面文字会透上来压在弹层标题与菜单项上
+ * [GlassParams.modalScrimAlpha]，只允许比调优基线更实，不允许被「整体透明度」
+ * 滑块收薄 —— 收薄后浮层失去本体，页面文字会透上来压在弹层标题与菜单项上
  * （手机上表现为整屏只剩遮罩的一层灰，弹层和页面的文字互相压字）。
  */
 @Composable

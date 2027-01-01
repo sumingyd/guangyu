@@ -44,6 +44,9 @@ internal fun isGlassLayerFallbackSupported(): Boolean =
 
 private const val GLASS_TAG = "GlassRefraction"
 
+/** RGB 色散比例（±）：Glasswork 的标准档，三通道位移倍率 1.15 / 1.0 / 0.85 */
+private const val DISPERSION_AMOUNT = 0.15f
+
 /**
  * 玻璃折射底色：把 Haze 采样到的背景录制进一个 GraphicsLayer，
  * 通过 RenderEffect(RuntimeShader) 做「圆角距离场边缘弯折 + RGB 色散 + 饱和/亮度 + 染色」。
@@ -68,10 +71,6 @@ internal fun GlassRefractionBackdrop(
     /** 采样层为空时用的静态厚霜层：不能用死实底，也不能薄到让下层文字透出来 */
     noSampleBrush: androidx.compose.ui.graphics.Brush,
     refractionScale: Float,
-    /** 折射边缘宽度系数：0 时 rim 为 0，完全不做位移 */
-    rimWidthScale: Float,
-    /** RGB 色散比例（±）：0 时三通道用同一个采样偏移 */
-    dispersion: Float,
     blurScale: Float,
     /** 整体透明度淡出系数：100 时归零，染色/色偏/兜底色随之收干净 */
     fadeScale: Float,
@@ -128,12 +127,12 @@ internal fun GlassRefractionBackdrop(
                 // 8.0/9/10/11/12 一律走下面的 Canvas 回流兜底，不能碰这些类。
                 if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     val rim = computeRimPx(size.width, size.height, cornerRadiusPx, density) *
-                        rimWidthScale * refractionScale
+                        refractionScale
                     shader.setFloatUniform("uSize", size.width, size.height)
                     shader.setFloatUniform("uRadius", cornerRadiusPx)
                     shader.setFloatUniform("uRim", rim)
-                    // RGB 色散：三通道位移倍率 1+d / 1 / 1-d，d 为 0 时三通道完全一致
-                    shader.setFloatUniform("uDispersion", dispersion)
+                    // RGB 色散：三通道位移倍率 1+d / 1 / 1-d
+                    shader.setFloatUniform("uDispersion", DISPERSION_AMOUNT)
                     // 模糊半径滑块：0 时 uBlur 为 0，着色器直接取原像素（不进权重计算，
                     // 避免 sigma=0 时出现 0/0 的 NaN）
                     shader.setFloatUniform("uBlur", max(0f, 2f * density * blurScale))
@@ -150,7 +149,7 @@ internal fun GlassRefractionBackdrop(
                     // Canvas 回流兜底（API 29~32）：环带内放大，中心保持原样
                     layer.renderEffect = null
                     val rim = computeRimPx(size.width, size.height, cornerRadiusPx, density) *
-                        rimWidthScale * refractionScale
+                        refractionScale
                     // 回流没有逐像素弯折，用整体放大近似折射强度：0 时完全不放大
                     val zoom = 1f + 0.06f * refractionScale
                     clipPath(roundedPath(size.width, size.height, cornerRadiusPx)) {
@@ -175,7 +174,7 @@ internal fun GlassRefractionBackdrop(
 private fun computeRimPx(w: Float, h: Float, radiusPx: Float, density: Float): Float {
     val maxRim = 40f * density
     val limited = min(w, h) / 3.5f
-    // 边缘宽度系数在调用方乘在返回值上（0 时整体为 0），这里仍是调优基准值
+    // 折射强度在调用方乘在返回值上（0 时整体为 0），这里仍是调优基准值
     return max(1f, min(maxRim, limited)).coerceAtMost(max(1f, min(w, h) / 2f))
 }
 
