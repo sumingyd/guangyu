@@ -1,9 +1,6 @@
 package com.iptv.scanner.editor.pro.ui
 
-import android.content.Intent
-import android.net.Uri
 import android.os.Environment
-import android.provider.Settings
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -96,6 +93,8 @@ fun FileBrowserPanel(viewModel: AppViewModel) {
     // 共享存储权限：Android 11+ 是「所有文件访问」，8.0~10 是旧的写外部存储运行时权限。
     // 之前直接调 Environment.isExternalStorageManager()（API 30），8.0/9 上是 NoSuchMethodError。
     var hasStoragePermission by remember { mutableStateOf(AppStorage.hasStoragePermission(context)) }
+    // 系统没有任何可跳的权限设置页时（电视常见）改弹手动指引，不再是转瞬即逝的「无法打开」
+    var manualPermissionHint by remember { mutableStateOf<Pair<String, String>?>(null) }
     // 整目录播放/添加时是否包含子文件夹（默认不递归）
     var includeSubfolders by remember { mutableStateOf(false) }
     var currentPath by remember {
@@ -313,27 +312,13 @@ Surface(
                                         android.Manifest.permission.WRITE_EXTERNAL_STORAGE
                                     )
                                 } else {
-                                    // Android TV 上 Composable 的 LocalContext 可能不是 Activity，
-                                    // 需要添加 FLAG_ACTIVITY_NEW_TASK 确保能启动系统设置 Activity。
-                                    // 某些 Android TV ROM 不支持 ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION，
-                                    // 回退到 ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION 通用设置页。
-                                    try {
-                                        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                                            data = Uri.parse("package:${context.packageName}")
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                        context.startActivity(intent)
-                                    } catch (e: Exception) {
-                                        Log.w("FileBrowserPanel", "MANAGE_APP_ALL_FILES failed: ${e.message}")
-                                        try {
-                                            val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
-                                            context.startActivity(intent)
-                                        } catch (e2: Exception) {
-                                            Log.e("FileBrowserPanel", "MANAGE_ALL_FILES also failed: ${e2.message}")
-                                            viewModel.showOsd("无法打开权限设置", "请手动在系统设置中授予权限")
-                                        }
+                                    // 电视设置应用不实现「所有文件访问」页，跳转链按
+                                    // 应用专属页 → 应用详情 → 全部文件列表 → 存储 → 设置首页
+                                    // 逐级探测，一级都没有时改给手动指引（见下方弹窗）。
+                                    val target = AppStorage.openStoragePermissionSettings(context)
+                                    if (target == AppStorage.StorageSettingsTarget.NONE) {
+                                        manualPermissionHint =
+                                            AppStorage.storagePermissionManualHint(context)
                                     }
                                 }
                             },
@@ -510,6 +495,20 @@ Surface(
                 }
             }
         }
+    }
+
+    manualPermissionHint?.let { (title, detail) ->
+        GlassAlertDialog(
+            onDismissRequest = { manualPermissionHint = null },
+            title = { Text(title, fontWeight = FontWeight.Bold) },
+            text = { Text(detail, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+            confirmButton = {
+                TextButton(
+                    onClick = { manualPermissionHint = null },
+                    modifier = Modifier.tvFocusBorder()
+                ) { Text("知道了") }
+            }
+        )
     }
 }
 

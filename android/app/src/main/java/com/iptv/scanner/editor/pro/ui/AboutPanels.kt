@@ -351,13 +351,20 @@ fun StoragePermissionDialog(viewModel: AppViewModel) {
             TextButton(
                 onClick = {
                     if (isR) {
-                        val ok = AppStorage.openAllFilesAccessSettings(context)
+                        val target = AppStorage.openStoragePermissionSettings(context)
                         viewModel.dismissStoragePermissionDialog()
-                        if (ok) {
+                        when (target) {
                             // 系统设置页没有回调：回到应用时由 onResume 的权限检查自动切目录
-                            viewModel.showOsd("授予后返回应用", "会自动把数据切到共享目录")
-                        } else {
-                            viewModel.showOsd("无法打开权限设置", "请到系统设置手动授予「所有文件访问权限」")
+                            AppStorage.StorageSettingsTarget.ALL_FILES_APP ->
+                                viewModel.showOsd("授予后返回应用", "会自动把数据切到共享目录")
+                            AppStorage.StorageSettingsTarget.NONE -> {
+                                val (title, detail) = AppStorage.storagePermissionManualHint(context)
+                                viewModel.showOsd(title, detail)
+                            }
+                            else -> viewModel.showOsd(
+                                "已打开设置页",
+                                "在应用详情里找到存储权限，授予后返回应用"
+                            )
                         }
                     } else {
                         legacyLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
