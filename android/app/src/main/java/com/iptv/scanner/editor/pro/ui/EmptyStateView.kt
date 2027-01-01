@@ -1,11 +1,13 @@
 package com.iptv.scanner.editor.pro.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,16 +26,14 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SyncAlt
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -43,6 +43,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
+import com.iptv.scanner.editor.pro.ui.theme.staticGlass
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 
 /**
@@ -271,23 +273,39 @@ private fun EmptyStateActionCard(
         big -> 12.dp
         else -> 8.dp
     }
-    // 次级入口用"描边 + 透明底"，主入口用实底：七张卡里一眼能分出主力操作与补充入口
-    val cardColor =
-        if (action.secondary) Color.Transparent
-        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f)
-    Surface(
-        color = cardColor,
-        shape = RoundedCornerShape(corner.dp),
-        border = BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outline.copy(alpha = if (action.secondary) 0.32f else 0.22f)
-        ),
+    // 入口卡接入全应用玻璃：玻璃开启时走 [staticGlass]（霜层 + 顶部高光 + 断面描边，
+    // 透明度 / 霜层 / 高光 / 描边 / 厚度 / 染色都读「设置 → 外观 → 玻璃效果」那套参数，
+    // 与面板卡片、底栏按钮同一份材质）；关闭或 API29 以下回落原来的实底 + 细描边。
+    // 焦点反馈仍走 [tvFocusBorder]，不经过玻璃描边，描边拖到 0 时焦点框不会消失。
+    val glass = LocalLiquidGlass.current && isLiquidGlassSupported()
+    val shape = RoundedCornerShape(corner.dp)
+    // 次级入口（同步 / WEB 管理 / 设置）玻璃描边收一档，卡片上仍能读出"补充入口"的层级
+    val glassBorder = if (action.secondary) 0.5.dp else 1.dp
+    Box(
         modifier = modifier
             .tvFocusBorder(cornerRadius = corner)
+            .then(
+                if (glass) {
+                    Modifier.staticGlass(shape, borderWidth = glassBorder)
+                } else {
+                    // 关闭/降级：保留原来的「主入口实底、次级入口透明 + 描边」观感
+                    val outline = MaterialTheme.colorScheme.outline
+                        .copy(alpha = if (action.secondary) 0.32f else 0.22f)
+                    Modifier
+                        .clip(shape)
+                        .background(
+                            if (action.secondary) Color.Transparent
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f)
+                        )
+                        .border(1.dp, outline, shape)
+                }
+            )
             .clickable(onClick = action.onClick)
+            .padding(horizontal = padH, vertical = padV),
+        // 与原来的 Surface 一致：内容至少占满卡片宽度，卡片之间的左边缘才对得齐
+        propagateMinConstraints = true
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = padH, vertical = padV),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(

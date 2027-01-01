@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.DisposableEffect
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -104,6 +104,8 @@ import com.iptv.scanner.editor.pro.player.ProgressHelper
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.GlassPanel
+import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
+import com.iptv.scanner.editor.pro.ui.theme.staticGlass
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.tv.SafeInitialFocus
 import com.iptv.scanner.editor.pro.ui.tv.TvZeroChannel
@@ -412,11 +414,22 @@ private fun TvEmptyGuide(viewModel: AppViewModel, modifier: Modifier = Modifier)
         // 卡片够宽时排三列：八个入口从五行压到三行，整张卡矮一截，
         // 上下能留出明显空白；窄屏（手机横屏）仍按两列，字号不变不挤字
         val columns = if (cardWidth >= 560.dp) 3 else 2
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f),
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
-            modifier = Modifier.width(cardWidth)
+        // 引导卡本体与里面的入口卡一起走全应用玻璃：同一份材质、同一组「玻璃效果」参数，
+        // 避免出现「外层实底、内层玻璃」的两套观感。关闭或 API29 以下回落原来的半透实底。
+        val shape = RoundedCornerShape(20.dp)
+        Box(
+            modifier = Modifier
+                .width(cardWidth)
+                .then(
+                    if (LocalLiquidGlass.current && isLiquidGlassSupported()) {
+                        Modifier.staticGlass(shape)
+                    } else {
+                        Modifier
+                            .clip(shape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f))
+                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f), shape)
+                    }
+                )
         ) {
             Column(
                 modifier = Modifier
@@ -478,16 +491,25 @@ private fun TvQuickSettingsRow(onOpen: (String) -> Unit) {
             maxLines = 1
         )
         entries.forEach { (label, sectionId, icon) ->
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+            // 与引导卡、入口卡同一份玻璃材质：小胶囊走静态玻璃，描边收一档不抢主入口
+            val chipShape = RoundedCornerShape(10.dp)
+            Box(
                 modifier = Modifier
                     .tvFocusBorder(cornerRadius = 10)
+                    .then(
+                        if (LocalLiquidGlass.current && isLiquidGlassSupported()) {
+                            Modifier.staticGlass(chipShape, borderWidth = 0.5.dp)
+                        } else {
+                            Modifier
+                                .clip(chipShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f), chipShape)
+                        }
+                    )
                     .clickable { onOpen(sectionId) }
+                    .padding(horizontal = 11.dp, vertical = 7.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
