@@ -167,6 +167,34 @@ class GlassParamsTest {
     }
 
     @Test
+    fun `modal scrim keeps the tuned body at any transparency setting`() {
+        // 浮层衬底（底部弹窗 / 侧栏面板）：默认参数下原样返回基线
+        assertEquals(0.64f, GlassParams().modalScrimAlpha(0.64f), eps)
+        assertEquals(0.78f, GlassParams().modalScrimAlpha(0.78f), eps)
+        // 整体透明度 / 衬底遮罩往大调（更透）时，浮层本体不允许跟着收薄，
+        // 否则页面文字透上来压在弹层文字上，整屏只剩遮罩的一层灰
+        val thinning = listOf(
+            GlassParams(opacity = 45), GlassParams(opacity = 60), GlassParams(opacity = 80),
+            GlassParams(opacity = 100), GlassParams(scrim = 0), GlassParams(scrim = 40),
+            GlassParams(opacity = 100, scrim = 0)
+        )
+        thinning.forEach { p ->
+            assertEquals("opacity=${p.opacity} scrim=${p.scrim} 时浮层本体被收薄", 0.64f, p.modalScrimAlpha(0.64f), eps)
+            assertEquals(0.78f, p.modalScrimAlpha(0.78f), eps)
+        }
+        // 往实了调（整体透明度 0）仍然允许更实，浮层可以比基线更不透
+        assertEquals(1f, GlassParams(opacity = 0).modalScrimAlpha(0.64f), eps)
+        // 单调：任何档位下浮层都不薄于基线，也不会超过 1
+        for (o in 0..100) {
+            for (s in 0..100 step 10) {
+                val a = GlassParams(opacity = o, scrim = s).modalScrimAlpha(0.64f)
+                assertTrue("opacity=$o scrim=$s 时浮层低于基线：$a", a >= 0.64f - eps)
+                assertTrue("alpha 越界：$a", a <= 1f + eps)
+            }
+        }
+    }
+
+    @Test
     fun `any non default field breaks isDefault`() {
         assertTrue(GlassParams().isDefault)
         assertTrue(!GlassParams(scrim = 99).isDefault)

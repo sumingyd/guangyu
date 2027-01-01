@@ -95,6 +95,17 @@ data class GlassParams(
     /** 衬底 scrim 的 alpha：整体透明度 × 衬底遮罩强度，0 时完全不铺 */
     fun scrimAlpha(base: Float): Float = (scaledAlpha(base) * scrimScale).coerceIn(0f, 1f)
 
+    /**
+     * 浮层（底部弹窗 / 侧栏面板）衬底的 alpha。
+     *
+     * 浮层衬底的职责是把页面内容挡在弹层文字之外（见 glassPanelScrim），因此这一档允许比
+     * 调优基线更实（整体透明度往 0 调），但不允许比基线更薄：透明度 / 衬底遮罩往大调时，
+     * 衬底会跟着收薄，页面文字直接透上来压在弹层标题与菜单项上，整屏只剩遮罩的一层灰。
+     * 装饰性玻璃（卡片、胶囊、底栏）仍按 [scrimAlpha] 字面缩放，只有浮层本体保底。
+     */
+    fun modalScrimAlpha(base: Float): Float =
+        scrimAlpha(base).coerceAtLeast(base.coerceIn(0f, 1f))
+
     /** 采样/折射路径的染色 alpha：整体透明度 × 染色浓淡 */
     fun tintAlphaScaled(base: Float): Float = (scaledAlpha(base) * tintScale).coerceIn(0f, 1f)
 

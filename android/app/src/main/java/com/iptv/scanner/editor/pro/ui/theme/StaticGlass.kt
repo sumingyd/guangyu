@@ -326,13 +326,18 @@ fun glassBaseScrim(alpha: Float, base: Color = MaterialTheme.colorScheme.surface
  * 深色沿用原来的压暗衬底；浅色给一层低透明度浅色磨砂，
  * 让弹窗和背后的频道墙拉开层级，但不会变成死白。
  * 调用方必须先把 Modifier 裁成弹窗圆角，否则衬底会画成方角。
+ *
+ * 与装饰性玻璃（[glassBaseScrim]、卡片、胶囊、底栏）的区别：浮层衬底走
+ * [GlassParams.modalScrimAlpha]，只允许比调优基线更实，不允许被「整体透明度 /
+ * 衬底遮罩」滑块收薄 —— 收薄后浮层失去本体，页面文字会透上来压在弹层标题与菜单项上
+ * （手机上表现为整屏只剩遮罩的一层灰，弹层和页面的文字互相压字）。
  */
 @Composable
 fun glassPanelScrim(alpha: Float): Color {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val tuned = if (dark) alpha else alpha * LIGHT_SCRIM_SCALE
-    // 与 glassBaseScrim 同一套映射：整体透明度 × 衬底遮罩强度
-    val scaled = GlassTuning.params(dark).scrimAlpha(tuned)
+    // 浮层本体保底：与 glassBaseScrim 同一套映射，但下限钉在调优基线
+    val scaled = GlassTuning.params(dark).modalScrimAlpha(tuned)
     return if (dark) {
         Color(0xFF10131A).copy(alpha = scaled)
     } else {
