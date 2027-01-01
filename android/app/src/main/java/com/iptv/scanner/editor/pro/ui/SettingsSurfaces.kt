@@ -54,7 +54,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
+import com.iptv.scanner.editor.pro.ui.theme.staticGlassInner
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import kotlinx.coroutines.delay
 
@@ -70,6 +72,20 @@ import kotlinx.coroutines.delay
 
 /** 二级页的键：段标题即折叠段的 id（同一面板内标题唯一）。 */
 private typealias SettingsSectionId = String
+
+/**
+ * 设置页内层玻璃是否启用：只给单个选项行用。
+ *
+ * 与页面玻璃同一个开关（液态玻璃总开关 + API29+）：关掉时这些行原样不加底，
+ * 观感回到改造前，不会在实底页面上多出一层半透霜。
+ * 行玻璃走 [staticGlassInner]（StaticGlass 里同一份材质收薄一档），
+ * 叠在页面玻璃上仍能看出下面那层材质，浅色主题下行内文字对比度不下降。
+ */
+@Composable
+private fun innerGlassOn(): Boolean = LocalLiquidGlass.current && isLiquidGlassSupported()
+
+/** 单个选项行的圆角 */
+private val SettingsRowShape = RoundedCornerShape(9.dp)
 
 /**
  * 折叠段状态：只记「哪些段被收起」，不写偏好、不新增持久化键。
@@ -185,6 +201,8 @@ internal fun SettingsCollapsibleSection(
             }
             if (expanded) {
                 Spacer(modifier = Modifier.height(6.dp))
+                // 分组不单独铺底：外面已经是页面玻璃，分组之间靠段标题与间距区分，
+                // 选项行各自带自己的玻璃，层次由「页面玻璃 + 行玻璃」两层构成。
                 content()
             } else {
                 Spacer(modifier = Modifier.height(14.dp))
@@ -404,6 +422,8 @@ internal fun SettingsOptionPage(
 ) {
     val rowFocuses = remember(options) { List(options.size) { FocusRequester() } }
     val currentIndex = options.indexOfFirst { it.first == selectedKey }.coerceAtLeast(0)
+    // 这一页的选项行同样带自己的玻璃底（第三层），选中项再加一层选中底
+    val glass = innerGlassOn()
     // 打开后焦点直接落在当前选项上：遥控器一进来就能上下逐项比较，不用先找路
     LaunchedEffect(Unit) {
         delay(320)
@@ -420,7 +440,15 @@ internal fun SettingsOptionPage(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(if (glass) Modifier.padding(vertical = 2.dp) else Modifier)
                         .focusRequester(rowFocuses[index])
+                        .then(if (glass) Modifier.clip(SettingsRowShape) else Modifier)
+                        .then(
+                            if (glass) Modifier.staticGlassInner(
+                                shape = SettingsRowShape,
+                                enabled = true
+                            ) else Modifier
+                        )
                         .tvFocusBorder(cornerRadius = 8)
                         .clickable {
                             if (!isCurrent) onSelect(key)
@@ -471,7 +499,9 @@ internal fun SettingsOptionPage(
                         )
                     }
                 }
-                if (index != options.lastIndex) {
+                // 行自带玻璃底时不再画分隔线：两块玻璃之间靠 2dp 间距和断面描边分界，
+                // 再压一条细线会像把玻璃切开
+                if (index != options.lastIndex && !glass) {
                     HorizontalDivider(
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
@@ -535,10 +565,22 @@ internal fun SettingsNavRow(
     val controller = LocalSettingsPage.current
     val requester = remember { FocusRequester() }
     val aptv = LocalAptvStyle.current
+    val glass = innerGlassOn()
     Row(
         modifier = modifier
             .fillMaxWidth()
+            // 行间距 2dp：相邻两行的玻璃面不贴在一起，选中/焦点框之间也留出均匀缝隙
+            .then(if (glass) Modifier.padding(vertical = 2.dp) else Modifier)
             .heightIn(min = if (aptv) 44.dp else 40.dp)
+            // 选项行（第三层）：落在分组容器之上；焦点环仍由下面的 tvFocusBorder 画在同一层，
+            // 位置与 2.5dp 粗细都不变
+            .then(if (glass) Modifier.clip(SettingsRowShape) else Modifier)
+            .then(
+                if (glass) Modifier.staticGlassInner(
+                    shape = SettingsRowShape,
+                    enabled = true
+                ) else Modifier
+            )
             .then(if (enabled) Modifier.tvFocusBorder(cornerRadius = 8) else Modifier)
             .then(
                 if (!enabled || controller == null) Modifier
@@ -552,7 +594,7 @@ internal fun SettingsNavRow(
                         }
                     }
             )
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = if (glass) 10.dp else 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(

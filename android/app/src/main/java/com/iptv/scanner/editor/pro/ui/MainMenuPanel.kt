@@ -110,6 +110,8 @@ import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvGlassSelected
 import com.iptv.scanner.editor.pro.ui.theme.GlassDialogCard
 import com.iptv.scanner.editor.pro.ui.theme.GlassPanel
+import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
+import com.iptv.scanner.editor.pro.ui.theme.staticGlassInner
 
 // 强调色一律在用到处直接读 tvPalette（getter 每次求值），
 // 不能在顶层 val 里缓存：缓存值在类加载时定型，运行时切主题不会刷新。
@@ -538,6 +540,10 @@ fun MainMenuPanel(viewModel: AppViewModel) {
                         )
                     }
                     Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(tvPalette.borderSubtle))
+                    // 窗口里的两层玻璃：窗口本身（GlassPanel）→ 每个选项行自己的玻璃。
+                    // 中间不再给左右两列铺底，列宽、内边距与列间分隔线保持原样。
+                    val innerGlass = liquidGlass && isLiquidGlassSupported()
+                    val rowShape = RoundedCornerShape(8.dp)
                     Row(modifier = Modifier.fillMaxSize()) {
                     // 左列：分组（上下切换，当前分组带焦点框）
                     LazyColumn(
@@ -551,8 +557,15 @@ fun MainMenuPanel(viewModel: AppViewModel) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    // 行玻璃：叠在窗口玻璃之上，选中态与焦点框仍压在它上面
                                     .padding(vertical = 2.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(rowShape)
+                                    .then(
+                                        Modifier.staticGlassInner(
+                                            shape = rowShape,
+                                            enabled = innerGlass
+                                        )
+                                    )
                                     .then(
                                         if (isSelected) Modifier.tvGlassSelected(8)
                                         else Modifier.background(Color.Transparent)
@@ -601,8 +614,15 @@ fun MainMenuPanel(viewModel: AppViewModel) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        // 行玻璃：叠在窗口玻璃之上，选中底色与焦点框压在它上面
                                         .padding(vertical = 2.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(rowShape)
+                                        .then(
+                                            Modifier.staticGlassInner(
+                                                shape = rowShape,
+                                                enabled = innerGlass
+                                            )
+                                        )
                                         .then(
                                             when {
                                                 isRightSelected -> Modifier.tvGlassSelected(8)

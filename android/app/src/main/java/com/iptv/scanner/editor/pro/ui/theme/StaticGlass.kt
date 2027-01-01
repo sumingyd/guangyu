@@ -73,6 +73,35 @@ class GlassMaterial(
         }.toTypedArray()
     )
 
+    /**
+     * 同一套材质的「内层」版本。
+     *
+     * 设置页要叠三层玻璃（页面 → 分组容器 → 单个选项行）。三层都按页面那份霜层画，
+     * 叠到最里层就成了一块近乎实心的板，行里的字反而被压灰。
+     * 这里只把霜层、顶部光泽与断面描边按比例收薄，色值 / 饱和度 / 亮度仍与页面层同源：
+     * 「玻璃效果」里改一次透明度、雾面、描边，三层一起变，不会各调各的。
+     */
+    fun thinner(frostScale: Float, glossScale: Float, rimScale: Float): GlassMaterial = GlassMaterial(
+        tintColor = tintColor,
+        tintAlpha = (tintAlpha * frostScale).coerceIn(0f, 1f),
+        canvasTintAlpha = (canvasTintAlpha * frostScale).coerceIn(0f, 1f),
+        noSampleColors = noSampleColors.map { it.copy(alpha = (it.alpha * frostScale).coerceIn(0f, 1f)) },
+        saturation = saturation,
+        brightness = brightness,
+        fallbackSolid = fallbackSolid,
+        frostColors = frostColors.map { it.copy(alpha = (it.alpha * frostScale).coerceIn(0f, 1f)) },
+        glossStops = glossStops.map { (at, color) ->
+            at to color.copy(alpha = (color.alpha * glossScale).coerceIn(0f, 1f))
+        },
+        outerShadowAlpha = (outerShadowAlpha * rimScale).coerceIn(0f, 1f),
+        borderTop = (borderTop * rimScale).coerceIn(0f, 1f),
+        borderMid = (borderMid * rimScale).coerceIn(0f, 1f),
+        borderBottom = (borderBottom * rimScale).coerceIn(0f, 1f),
+        innerHighlight = (innerHighlight * rimScale).coerceIn(0f, 1f),
+        innerTopSheen = (innerTopSheen * rimScale).coerceIn(0f, 1f),
+        borderTint = borderTint
+    )
+
     /** 镜面外沿（linear 三段：左上受光 / 中间弱 / 右下回光），给不走断面描边的场合用 */
     fun rimBrush(gain: Float): Brush = Brush.linearGradient(
         listOf(
@@ -197,6 +226,17 @@ object GlassMaterials {
         innerTopSheen = 0f
     )
 
+    /**
+     * 内层玻璃（选项行）从上面那两份页面材质派生，不另立色值：
+     * 它叠在页面玻璃之上，比页面再薄一档，两层叠起来仍能看出下面那层的材质，
+     * 也不会把行内文字压成灰底。
+     */
+    val darkInner = dark.thinner(frostScale = 0.40f, glossScale = 0.60f, rimScale = 0.70f)
+    val lightInner = light.thinner(frostScale = 0.40f, glossScale = 0.60f, rimScale = 0.70f)
+
+    /** 内层玻璃材质（分组里的单个选项行）：深浅主题各一套 */
+    fun inner(darkTheme: Boolean): GlassMaterial = if (darkTheme) darkInner else lightInner
+
     /** 按当前主题取材质；[overlay] 表示压在视频上的覆盖层（仅深色主题成立） */
     fun of(darkTheme: Boolean, overlay: Boolean = false): GlassMaterial = when {
         overlay && darkTheme -> overlayDark
@@ -251,6 +291,31 @@ fun Modifier.staticGlass(
                 borderWidth = borderWidth
             )
         }
+}
+
+/**
+ * 内层玻璃：叠在页面玻璃之上的单个选项行。
+ *
+ * 与 [staticGlass] 同一个绘制入口、同一份材质，只取收薄后的那一档材质：
+ * 页面（最外层，[staticGlass] / GlassPanel）之上只有「选项行自己的玻璃」这一层，
+ * 中间不再给分组铺底——分组之间靠间距、分隔线与小标题区分。
+ *
+ * @param enabled 跟随液态玻璃总开关：关闭或 API29 以下原样返回，
+ *   不会在实底页面上多出一层半透霜
+ */
+@Composable
+fun Modifier.staticGlassInner(
+    shape: Shape,
+    enabled: Boolean,
+    borderWidth: Dp = 0.5.dp
+): Modifier {
+    if (!enabled) return this
+    val darkTheme = LocalGlassDarkOverride.current ?: isDarkTheme()
+    return staticGlass(
+        shape = shape,
+        material = GlassMaterials.inner(darkTheme),
+        borderWidth = borderWidth
+    )
 }
 
 /**
