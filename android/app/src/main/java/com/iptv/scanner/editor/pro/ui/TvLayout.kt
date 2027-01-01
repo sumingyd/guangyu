@@ -98,6 +98,7 @@ import coil.compose.AsyncImage
 import com.iptv.scanner.editor.pro.MainActivityCompose
 import com.iptv.scanner.editor.pro.data.IptvChannel
 import com.iptv.scanner.editor.pro.data.IptvEpgProgram
+import com.iptv.scanner.editor.pro.diagnostics.TraceLog
 import com.iptv.scanner.editor.pro.player.PlayMode
 import com.iptv.scanner.editor.pro.player.probe.resolutionBadgeLabel
 import com.iptv.scanner.editor.pro.player.PlaybackState
@@ -112,7 +113,6 @@ import com.iptv.scanner.editor.pro.ui.tv.SafeInitialFocus
 import com.iptv.scanner.editor.pro.ui.tv.TvZeroChannel
 import com.iptv.scanner.editor.pro.ui.tv.TvZeroChannelInput
 import com.iptv.scanner.editor.pro.ui.tv.openTvSettings
-import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
@@ -384,6 +384,13 @@ fun TvPlayerLayout(
 }
 
 /**
+ * 引导页返焦的重试节奏：电视上单帧可能几百毫秒（主线程常被解码/换台占住），
+ * 留够两帧余量，遮挡层退场的同一帧清焦点也不会把这一次返焦一起吃掉。
+ */
+private const val GUIDE_FOCUS_RETURN_ATTEMPTS = 6
+private const val GUIDE_FOCUS_RETURN_DELAY_MS = 150L
+
+/**
  * 电视端零频道首启引导。
  *
  * 原来这里只有一行「还没有频道 / 按 OK 添加订阅源」，整屏黑基本没法用；
@@ -408,14 +415,46 @@ private fun TvEmptyGuide(viewModel: AppViewModel, modifier: Modifier = Modifier)
     // 遮挡层在场时不能抢焦点：屏保、侧栏/主菜单/统一面板弹层压在上面时，焦点属于它们。
     val screenSaverVisible by viewModel.screenSaverVisible.collectAsState()
     val panelOpen by viewModel.anyPanelOpenFlow.collectAsState()
-    val blocked = screenSaverVisible || panelOpen
-    // 进入页面、遮挡层退场、焦点丢了，都要把落点还给首张入口卡。
-    // 原来只在首次组合时请求一次：屏保那一下按键在最前面被吞掉用于退出屏保，
-    // 面板关闭也不保证焦点回到卡片组，结果焦点脱离引导页后方向键整页没反应、
-    // 卡片再也选不中。已经在引导页上时不重复请求，避免和用户的移动打架。
+    // 闸门判的是「引导页现在是不是最上面的可交互层」，而不是「某几种遮挡在不在场」。
+    // 屏保与面板之外还有两类会压住引导页、退场时却不动面板布尔：
+    // - 整页二级页 / 推入页（SettingsFullPage、SettingsPageHost，按 HomePageLayer 计数）：
+    //   从引导页进设置、外观之后打开的那些页面属于这一层，关掉时只减自己的层数，
+    //   面板若先关、页面后撤，闸门就整段时间看不到它，退场也不会有任何重新返焦；
+    // - 同窗口浮层（对话框 / 底部弹层）：在场时 OverlayContentGate 会把整棵 chrome 的
+    //   canFocus 关掉，这期间发出的焦点请求一律落空。
+    // 两类读进来之后，「遮挡层全部退场」这件事本身就会翻转这个状态，返焦跟着它走，
+    // 不必再给每个具体的遮挡来源各打一次补丁。
+    val overlayLayers = LocalOverlayLayer.current
+    val blocked by remember(overlayLayers) {
+        derivedStateOf {
+            screenSaverVisible || panelOpen || HomePageLayer.isOpen || overlayLayers?.isOpen == true
+        }
+    }
+    // 引导页重新成为可交互层（进场、遮挡层全部退场）就把落点还给首张入口卡；
+    // 焦点已经在引导页上时立刻返回，不打断用户正在移动的焦点。
+    // 只请求一次靠不住：遮挡层退场与引导页重新组合可能落在同一帧，退场那一层持有的焦点
+    // 在焦点变更阶段被清掉，会把这一下请求一起吞掉；requestFocus() 又没有返回值，
+    // 拦不住也没法判断这一次到底成没成。所以按帧复查 guideFocused，没拿到就再来一次。
     LaunchedEffect(blocked, guideFocused, actions.size) {
         if (blocked || guideFocused || actions.isEmpty()) return@LaunchedEffect
-        requestFocusWithRetry(firstFocus, attempts = 8)
+        TraceLog.event(
+            "guide",
+            "引导页返焦 panel=$panelOpen ss=$screenSaverVisible " +
+                "page=${HomePageLayer.isOpen} overlay=${overlayLayers?.isOpen == true}"
+        )
+        var attempt = 0
+        while (attempt < GUIDE_FOCUS_RETURN_ATTEMPTS && !blocked && !guideFocused) {
+            if (attempt > 0) delay(GUIDE_FOCUS_RETURN_DELAY_MS)
+            attempt++
+            runCatching { firstFocus.requestFocus() }
+        }
+        if (!guideFocused) {
+            TraceLog.warn(
+                "guide",
+                "引导页返焦失败 attempts=$attempt " +
+                    "page=${HomePageLayer.isOpen} overlay=${overlayLayers?.isOpen == true}"
+            )
+        }
     }
     BoxWithConstraints(
         modifier = modifier.onFocusChanged { guideFocused = it.hasFocus },
