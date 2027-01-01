@@ -56,11 +56,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -77,7 +79,9 @@ import com.iptv.scanner.editor.pro.data.IptvEpgSource
 import com.iptv.scanner.editor.pro.data.IptvLocalSource
 import com.iptv.scanner.editor.pro.data.IptvSource
 import com.iptv.scanner.editor.pro.ui.theme.LocalTvRemoteInput
+import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
 import com.iptv.scanner.editor.pro.ui.theme.rememberTvFieldEditState
+import com.iptv.scanner.editor.pro.ui.theme.staticGlass
 import com.iptv.scanner.editor.pro.ui.theme.tvFieldEditKeys
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvTextField
@@ -136,16 +140,16 @@ internal fun SourceManageSplitLayout(
     // ---------------- 左列条目模型 ----------------
     val railItems = remember(localSources, sources, epgSources) {
         val items = mutableListOf<RailItem>()
-        items.add(RailItem.Section("g:local", "本地列表"))
+        items.add(RailItem.Section(RailItem.GROUP_LOCAL, "本地列表"))
         items.add(RailItem.AddLocal)
         localSources.forEach { items.add(RailItem.Local(it)) }
-        items.add(RailItem.Section("g:sub", "订阅源"))
+        items.add(RailItem.Section(RailItem.GROUP_SUB, "订阅源"))
         items.add(RailItem.AddSub)
         sources.forEachIndexed { idx, src -> items.add(RailItem.Sub(idx, src)) }
-        items.add(RailItem.Section("g:epg", "EPG 源"))
+        items.add(RailItem.Section(RailItem.GROUP_EPG, "EPG 源"))
         items.add(RailItem.AddEpg)
         epgSources.forEachIndexed { idx, src -> items.add(RailItem.Epg(idx, src)) }
-        items.add(RailItem.Section("g:svc", "服务"))
+        items.add(RailItem.Section(RailItem.GROUP_SERVICE, "服务"))
         items.add(RailItem.WebAdmin)
         items.add(RailItem.Backup)
         items.toList()
@@ -187,6 +191,10 @@ internal fun SourceManageSplitLayout(
             is RailItem.Sub, RailItem.AddSub -> viewModel.setSourceTab(SourceTab.PLAYLIST)
             else -> Unit
         }
+    }
+    // 当前选中条目落在哪一组：四个分组项据此区分选中态，加玻璃后仍看得出遥控器在哪一组
+    val activeSectionKey = remember(railItems, selectedKey) {
+        railItems.firstOrNull { it.key == selectedKey }?.groupKey().orEmpty()
     }
 
     // ---------------- 焦点 ----------------
@@ -481,7 +489,10 @@ internal fun SourceManageSplitLayout(
                         items(count = railItems.size, key = { railItems[it].key }) { idx ->
                             val item = railItems[idx]
                             when (item) {
-                                is RailItem.Section -> RailSectionLabel(item.title)
+                                is RailItem.Section -> RailSectionLabel(
+                                    title = item.title,
+                                    active = item.key == activeSectionKey
+                                )
                                 is RailItem.Local -> RailRow(
                                     title = item.source.name.ifEmpty { "本地列表" },
                                     subtitle = "${item.source.channelCount} 个频道",
@@ -769,26 +780,80 @@ private sealed class RailItem(val key: String) {
     object AddEpg : RailItem("add:epg")
     object WebAdmin : RailItem("svc:web")
     object Backup : RailItem("svc:backup")
+
+    /** 条目所属分组的 key：四个分组项据此区分选中态（哪一组里有当前选中条目） */
+    fun groupKey(): String = when (this) {
+        is Section -> key
+        is Local, AddLocal -> GROUP_LOCAL
+        is Sub, AddSub -> GROUP_SUB
+        is Epg, AddEpg -> GROUP_EPG
+        WebAdmin, Backup -> GROUP_SERVICE
+    }
+
+    companion object {
+        const val GROUP_LOCAL = "g:local"
+        const val GROUP_SUB = "g:sub"
+        const val GROUP_EPG = "g:epg"
+        const val GROUP_SERVICE = "g:svc"
+    }
 }
 
 private fun Set<String>.toggle(key: String): Set<String> =
     if (key in this) this - key else this + key
 
-/** 组标题：一行灰字，不可聚焦（上下键直接跨过它到下一组的条目） */
+/**
+ * 左列行的玻璃底座（分组项、源条目、添加入口共用一份）。
+ *
+ * 玻璃开启且设备支持时走 [staticGlass]：霜层、顶部光泽、断面描边全部读
+ * GlassMaterials / GlassTuning，与「编辑 / 完成」胶囊、工具栏图标按钮、右列分组卡片
+ * 是同一份材质，不另写一套绘制。关闭或 API29 以下回落到 [fallback]（原来那套实底 /
+ * 半透底 + 圆角裁切），观感不回退。
+ *
+ * @param tint 选中态的染色层：非 null 时铺在玻璃之上，加玻璃后仍一眼认出当前选中项
+ */
 @Composable
-private fun RailSectionLabel(title: String) {
-    Text(
-        text = title,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 10.dp, bottom = 2.dp)
+private fun Modifier.railGlass(shape: Shape, tint: Color?, fallback: Modifier): Modifier =
+    then(
+        if (LocalLiquidGlass.current && isLiquidGlassSupported()) {
+            Modifier
+                .staticGlass(shape)
+                .then(if (tint != null) Modifier.background(tint, shape) else Modifier)
+        } else {
+            fallback
+        }
     )
+
+/** 组标题：玻璃条 + 组名，不可聚焦（上下键直接跨过它到下一组的条目） */
+@Composable
+private fun RailSectionLabel(title: String, active: Boolean) {
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp)
+            .railGlass(
+                shape = shape,
+                tint = if (active) tvPalette.accentFill.copy(alpha = 0.16f) else null,
+                // 关闭/降级：原来就是一行灰字，不加底
+                fallback = Modifier
+            )
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = title,
+            color = if (active) tvPalette.accentText else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }
 
 /**
  * 左列条目行：标题 + 副标题 + 启用状态点，选中/聚焦都视觉可辨。
- * 行本身可聚焦（点击与焦点都挂在这一整行上）。
+ * 行本身可聚焦（点击与焦点都挂在这一整行上）。行底是左列共用的玻璃底座，
+ * 焦点环仍画在 `clickable` 外层（[tvFocusBorder] 位置与粗细不变）。
  */
 @Composable
 private fun RailRow(
@@ -802,12 +867,19 @@ private fun RailRow(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Surface(
-        color = if (selected) tvPalette.accentFill.copy(alpha = 0.16f) else tvPalette.borderSubtle,
-        shape = RoundedCornerShape(10.dp),
+    val shape = RoundedCornerShape(10.dp)
+    val wash = tvPalette.accentFill.copy(alpha = 0.16f)
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .tvFocusBorder(cornerRadius = 10)
+            .railGlass(
+                shape = shape,
+                tint = if (selected) wash else null,
+                fallback = Modifier
+                    .clip(shape)
+                    .background(if (selected) wash else tvPalette.borderSubtle, shape)
+            )
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -872,12 +944,20 @@ private fun RailActionRow(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Surface(
-        color = if (selected) tvPalette.accentFill.copy(alpha = 0.16f) else Color.Transparent,
-        shape = RoundedCornerShape(10.dp),
+    val shape = RoundedCornerShape(10.dp)
+    val wash = tvPalette.accentFill.copy(alpha = 0.16f)
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .tvFocusBorder(cornerRadius = 10)
+            .railGlass(
+                shape = shape,
+                tint = if (selected) wash else null,
+                // 关闭/降级：原来未选中是透明底、选中才铺主色薄染
+                fallback = Modifier
+                    .clip(shape)
+                    .background(if (selected) wash else Color.Transparent, shape)
+            )
             .clickable(onClick = onClick)
     ) {
         Row(
