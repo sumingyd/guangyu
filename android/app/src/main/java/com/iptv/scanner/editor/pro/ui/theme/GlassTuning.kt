@@ -14,12 +14,15 @@ import androidx.compose.runtime.setValue
  *   35 是浅色弹窗衬底 0.65 的调优值，因此默认观感不变。它是「整体」层面的主控：
  *   衬底、霜层、染色、顶部高光、内阴影、采样补光与兜底色都随它一起归零，
  *   描边类（外沿、内高光、外投影）也乘同一个淡出系数，保证 100 时整块玻璃什么都不剩。
- * - [frost]：霜层强度，0 = 不画霜层，100 = 调优霜层 alpha。
- * - [gloss]：顶部高光强度，0 = 一条高光都没有，100 = 调优光泽。
+ * - [frost]：霜层强度，0 = 不画霜层（采样路径的染色雾面也一起消失），100 = 调优霜层 alpha。
+ * - [gloss]：顶部高光强度，0 = 一条高光都没有，[GlassTuning.DEFAULT_GLOSS] = 调优光泽，
+ *   100 = 调优值的 [GlassTuning.GLOSS_MAX_GAIN] 倍（用来让端点差别看得出来）。
  * - [tintStrength]：染色浓淡，0 = 不染色（静态玻璃的霜层也一起消失，见 [scaledFrostAlpha]）。
- * - [border]：描边强度，0 = 不画任何描边（1dp 镜面外沿、顶/底沿回光、内圈暗边、
- *   内侧高光、外投影），100 = 调优描边。
- * - [depth]：厚度与内圈暗边强度，0 = 顶/底内阴影暗带与内圈暗边都不画。
+ * - [border]：描边强度，0 = 不画任何描边（镜面外沿、顶/底沿回光、内圈暗边、
+ *   内侧高光、外投影），[GlassTuning.DEFAULT_BORDER] = 调优的 1dp 描边，
+ *   100 = 线宽与 alpha 一起放大到调优值的 [GlassTuning.BORDER_MAX_GAIN] 倍。
+ * - [depth]：厚度与内圈暗边强度，0 = 顶/底内阴影暗带与内圈暗边都不画（默认，与改动前一致），
+ *   100 = 暗带高度与 alpha 都取调优上限。
  * - [blur]：模糊半径，0 = 完全不模糊（不做低清采样放大、也不进 AGSL 权重计算），
  *   100 = 调优高斯半径（仅 API31+）。
  * - [refraction]：折射强度，0 = 不弯折也不放大（并直接关掉实时折射采样），
@@ -106,13 +109,24 @@ data class GlassParams(
     fun modalScrimAlpha(base: Float): Float =
         scrimAlpha(base).coerceAtLeast(base.coerceIn(0f, 1f))
 
-    /** 采样/折射路径的染色 alpha：整体透明度 × 染色浓淡 */
-    fun tintAlphaScaled(base: Float): Float = (scaledAlpha(base) * tintScale).coerceIn(0f, 1f)
+    /** 采样/折射路径的染色 alpha：整体透明度 × 染色浓淡 × 霜层强度（采样路径的染色就是那层雾面） */
+    fun tintAlphaScaled(base: Float): Float =
+        (scaledAlpha(base) * tintScale * frostScale).coerceIn(0f, 1f)
 
     val frostScale: Float get() = frost / 100f
-    val glossScale: Float get() = gloss / 100f
+    val glossScale: Float
+        get() = gain(gloss, GlassTuning.DEFAULT_GLOSS, GlassTuning.GLOSS_MAX_GAIN)
     val tintScale: Float get() = tintStrength / 100f
-    val borderScale: Float get() = border / 100f
+    val borderScale: Float
+        get() = gain(border, GlassTuning.DEFAULT_BORDER, GlassTuning.BORDER_MAX_GAIN)
+
+    /**
+     * 描边线宽的倍率：与 [borderScale] 同一个升档曲线。
+     *
+     * 只改 alpha 的描边在 1dp 上几乎看不出强弱（1dp 线本身太细，0.30 与 0.50 的 alpha
+     * 在手机上都不显眼），因此线宽跟着强度一起变：0 时为 0、默认 1dp、100 时 1.8dp。
+     */
+    val borderWidthScale: Float get() = borderScale
     val depthScale: Float get() = depth / 100f
     val blurScale: Float get() = blur / 100f
     val refractionScale: Float get() = refraction / 100f
@@ -134,6 +148,23 @@ data class GlassParams(
             sampledTier == GlassTuning.DEFAULT_SAMPLE_TIER &&
             dispersion == GlassTuning.DEFAULT_DISPERSION &&
             tintTone == GlassTuning.DEFAULT_TINT_TONE
+
+    /**
+     * 强度升档曲线：0 → 0，[defaultValue] → 1（调优档，默认画面不变），100 → [maxGain]。
+     * 两段各自线性，整体严格单调递增，端点取字面值。
+     *
+     * 「基数太小」的几项（描边、高光）用这条曲线：它们的调优档绝对值本来就很低
+     * （1dp 线、0.10~0.12 的白），只按 0~100 线性缩 alpha 时拖到头也看不出变化；
+     * 把 100 定义成调优档的若干倍，才能真正做到「100 = 完全呈现」。
+     */
+    private fun gain(value: Int, defaultValue: Int, maxGain: Float): Float {
+        val v = value.coerceIn(0, 100)
+        return when {
+            v <= 0 -> 0f
+            v <= defaultValue -> v.toFloat() / defaultValue
+            else -> 1f + (maxGain - 1f) * (v - defaultValue).toFloat() / (100 - defaultValue)
+        }
+    }
 }
 
 /**
@@ -144,15 +175,30 @@ data class GlassParams(
  */
 object GlassTuning {
     const val DEFAULT_OPACITY = 35
+
+    /**
+     * 各项默认值 = 改动前的观感，不等于「满档」。
+     *
+     * 霜层 / 染色 / 模糊 / 折射 / 边缘宽度 / 衬底这几项的调优档本身就是可见的上限，
+     * 默认仍是 100；描边与高光的调优档绝对值太低（1dp 线、0.10~0.12 的白），
+     * 100 留给「完全呈现」，默认取中点保持原观感；厚度层在改动前对所有普通玻璃都是
+     * 不画的（材质里的内阴影 alpha 为 0），因此默认 0，100 才画出厚度。
+     */
     const val DEFAULT_FROST = 100
-    const val DEFAULT_GLOSS = 100
+    const val DEFAULT_GLOSS = 50
     const val DEFAULT_TINT = 100
-    const val DEFAULT_BORDER = 100
-    const val DEFAULT_DEPTH = 100
+    const val DEFAULT_BORDER = 50
+    const val DEFAULT_DEPTH = 0
     const val DEFAULT_BLUR = 100
     const val DEFAULT_REFRACTION = 100
     const val DEFAULT_RIM_WIDTH = 100
     const val DEFAULT_SCRIM = 100
+
+    /** 描边强度 100 相对默认 1dp 调优档的增益：alpha 与线宽一起放大 */
+    const val BORDER_MAX_GAIN = 1.8f
+
+    /** 顶部高光 100 相对调优档的增益：0.12 的白在上沿拖到 0.24，端点才分得出来 */
+    const val GLOSS_MAX_GAIN = 2.0f
 
     // -----------------------------------------------------------------
     // 档位项：低清采样分辨率 / RGB 色散 / 染色色值

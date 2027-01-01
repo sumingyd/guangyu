@@ -2263,8 +2263,9 @@ private fun LogLevelPage(current: String, onPick: (String) -> Unit, onBack: () -
  * 玻璃效果：材质微调页（外观 → 玻璃效果）。
  *
  * - 连续量是 0~100 滑块，档位量是二级页单选行，浅色 / 深色各存一套；
- * - 默认值就是调优后的最终取值（透明度 35，其余 100；采样中、色散标准、染色跟随材质），
- *   不动的人观感不变；
+ * - 默认值就是改动后的原有观感（透明度 35、高光与描边 50、厚度 0、其余 100；
+ *   采样中、色散标准、染色跟随材质），不动的人观感不变；
+ * - 每项端点都按字面语义：0 = 该项完全没有，100 = 完全呈现（描边与高光比默认更宽更亮）；
  * - 调整直接写全局 [GlassTuning] + 偏好，绘制层读快照状态，实时生效；
  * - 能力分级：模糊半径仅 API31+、折射强度与边缘宽度仅 API33+，低版本置灰并写明原因。
  */
@@ -2343,7 +2344,7 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                 value = params.frost.toFloat(),
                 range = 0f..100f,
                 valueText = "${params.frost}%",
-                hint = "磨砂霜层的浓度。0 时完全没有霜层，100 为最浓。",
+                hint = "磨砂霜层的浓度。0 时霜层与采样路径的雾面都不画，100 为最浓。",
                 onValueChange = { v -> apply { it.copy(frost = v.roundToInt()) } }
             )
             CompactSlider(
@@ -2351,7 +2352,8 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                 value = params.gloss.toFloat(),
                 range = 0f..100f,
                 valueText = "${params.gloss}%",
-                hint = "面板上沿那层受光高光的强度。0 时完全没有高光，100 为最亮。",
+                hint = "面板上沿那层受光高光的强度。0 时一条高光都没有，默认 50% 是原有光泽，" +
+                    "100% 比默认更亮。",
                 onValueChange = { v -> apply { it.copy(gloss = v.roundToInt()) } }
             )
             CompactSlider(
@@ -2377,7 +2379,8 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                 value = params.border.toFloat(),
                 range = 0f..100f,
                 valueText = "${params.border}%",
-                hint = "玻璃边缘受光描边、顶/底沿回光与内侧高光的强度。0 时完全不画描边与高光。",
+                hint = "玻璃边缘受光描边、顶/底沿回光与内侧高光的强度。0 时完全不画描边与高光，" +
+                    "默认 50% 是原有 1dp 细线，100% 线更宽也更亮。",
                 onValueChange = { v -> apply { it.copy(border = v.roundToInt()) } }
             )
             CompactSlider(
@@ -2385,7 +2388,8 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                 value = params.depth.toFloat(),
                 range = 0f..100f,
                 valueText = "${params.depth}%",
-                hint = "上沿/下沿那条厚度暗带与紧贴外沿的内圈暗线。0 时两者都不画。",
+                hint = "上沿/下沿那条厚度暗带与紧贴外沿的内圈暗线。0 时两者都不画（默认），" +
+                    "100 时最厚。",
                 onValueChange = { v -> apply { it.copy(depth = v.roundToInt()) } }
             )
             CompactSlider(
@@ -2430,7 +2434,8 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                 value = params.blur.toFloat(),
                 range = 0f..100f,
                 valueText = "${params.blur}%",
-                hint = "背景实时模糊的半径。0 时完全不模糊，背后的内容清晰可见。",
+                hint = "背景实时模糊的半径。0 时完全不模糊，背后的内容清晰可见。" +
+                    "只有能采到背景的浮层、底栏与上方预览会模糊，卡片走静态玻璃。",
                 enabled = blurSupported,
                 onValueChange = { v -> apply { it.copy(blur = v.roundToInt()) } }
             )
@@ -2484,7 +2489,7 @@ private fun GlassEffectPage(viewModel: AppViewModel, onBack: () -> Unit) {
                         fontSize = 14.sp
                     )
                     Text(
-                        text = "透明度 35%、其余强度 100%；采样中、色散标准、染色跟随材质",
+                        text = "透明度 35%、高光与描边 50%、厚度 0，其余 100%；采样中、色散标准、染色跟随材质",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 11.sp
                     )

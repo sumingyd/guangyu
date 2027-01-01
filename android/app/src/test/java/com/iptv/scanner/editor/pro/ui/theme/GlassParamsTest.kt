@@ -5,8 +5,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 玻璃效果五项参数的端点语义：0 = 该项彻底没有，100 = 该项调优上限，
- * 默认值（35/100/100/100/100）下每一项都必须原样返回调优值，观感不变。
+ * 玻璃效果各参数的端点语义：0 = 该项彻底没有，100 = 完全呈现，
+ * 默认值（透明度 35 / 高光与描边 50 / 厚度 0 / 其余 100）下每一项都必须还原改动前的观感。
  *
  * 只测纯映射逻辑（不碰绘制、不碰 Android API），因此是普通 JVM 单测。
  */
@@ -20,7 +20,7 @@ class GlassParamsTest {
     @Test
     fun `default params keep every tuned value untouched`() {
         val p = GlassParams()
-        // 五个开关在默认值下都是满档
+        // 霜层 / 描边 / 模糊 / 折射在默认值下都是「原有调优档」
         assertEquals(1f, p.frostScale, eps)
         assertEquals(1f, p.borderScale, eps)
         assertEquals(1f, p.blurScale, eps)
@@ -101,13 +101,16 @@ class GlassParamsTest {
     fun `border blur and refraction are literal at both ends`() {
         assertEquals(0f, GlassParams(border = 0).borderScale, eps)
         assertEquals(0f, GlassParams(border = 0).borderGain, eps)
-        assertEquals(1f, GlassParams(border = 100).borderScale, eps)
+        // 描边：默认 50 = 原有 1dp 细线，100 = 线宽与 alpha 都放大到 1.8 倍
+        assertEquals(1f, GlassParams(border = 50).borderScale, eps)
+        assertEquals(1f, GlassParams(border = 50).borderWidthScale, eps)
+        assertEquals(GlassTuning.BORDER_MAX_GAIN, GlassParams(border = 100).borderScale, eps)
+        assertEquals(GlassTuning.BORDER_MAX_GAIN, GlassParams(border = 100).borderWidthScale, eps)
         assertEquals(0f, GlassParams(blur = 0).blurScale, eps)
         assertEquals(1f, GlassParams(blur = 100).blurScale, eps)
         assertEquals(0f, GlassParams(refraction = 0).refractionScale, eps)
         assertEquals(1f, GlassParams(refraction = 100).refractionScale, eps)
         // 中间线性
-        assertEquals(0.5f, GlassParams(border = 50).borderScale, eps)
         assertEquals(0.5f, GlassParams(blur = 50).blurScale, eps)
         assertEquals(0.5f, GlassParams(refraction = 50).refractionScale, eps)
         assertEquals(0.5f, GlassParams(frost = 50).frostScale, eps)
@@ -116,10 +119,10 @@ class GlassParamsTest {
     @Test
     fun `second batch defaults keep the tuned look untouched`() {
         val p = GlassParams()
-        // 新增的五项连续量默认都是满档
+        // 新增的五项连续量：高光 / 描边默认取中点（= 改动前的调优档），厚度默认 0（改动前不画）
         assertEquals(1f, p.scrimScale, eps)
         assertEquals(1f, p.glossScale, eps)
-        assertEquals(1f, p.depthScale, eps)
+        assertEquals(0f, p.depthScale, eps)
         assertEquals(1f, p.rimWidthScale, eps)
         assertEquals(1f, p.tintScale, eps)
         assertEquals(1f, p.glossGain, eps)
@@ -222,4 +225,96 @@ class GlassParamsTest {
             GlassTuning.set(true, GlassParams())
         }
     }
+
+    /**
+     * 每一项连续量的端点都是字面语义、中间严格单调。
+     *
+     * 这是用户反馈「挨个从最小拉到最大几乎看不出区别」的回归护栏：
+     * - 0 必须真的等于「该项完全没有」（映射值 0，不是被别的系数兜住的小正数）；
+     * - 100 必须落在该项定义的满档上（描边 / 高光比默认档更大，其余等于调优档）；
+     * - 任何相邻两档都必须有可测的差异，不能出现「0~35 恒为某值」的平台段。
+     */
+    @Test
+    fun `every strength slider is literal at both ends and strictly monotonic`() {
+        val items = listOf(
+            SliderCase("霜层强度", { v -> GlassParams(frost = v) }, { p -> p.frostScale }, 1f),
+            SliderCase(
+                "顶部高光强度", { v -> GlassParams(gloss = v) }, { p -> p.glossScale },
+                GlassTuning.GLOSS_MAX_GAIN
+            ),
+            SliderCase("染色浓淡", { v -> GlassParams(tintStrength = v) }, { p -> p.tintScale }, 1f),
+            SliderCase(
+                "描边强度", { v -> GlassParams(border = v) }, { p -> p.borderScale },
+                GlassTuning.BORDER_MAX_GAIN
+            ),
+            SliderCase(
+                "描边线宽", { v -> GlassParams(border = v) }, { p -> p.borderWidthScale },
+                GlassTuning.BORDER_MAX_GAIN
+            ),
+            SliderCase("厚度与内圈暗边", { v -> GlassParams(depth = v) }, { p -> p.depthScale }, 1f),
+            SliderCase("模糊半径", { v -> GlassParams(blur = v) }, { p -> p.blurScale }, 1f),
+            SliderCase("折射强度", { v -> GlassParams(refraction = v) }, { p -> p.refractionScale }, 1f),
+            SliderCase("折射边缘宽度", { v -> GlassParams(rimWidth = v) }, { p -> p.rimWidthScale }, 1f),
+            SliderCase("衬底遮罩强度", { v -> GlassParams(scrim = v) }, { p -> p.scrimScale }, 1f)
+        )
+        items.forEach { item ->
+            assertEquals("${item.name} 在 0 时必须完全没有", 0f, item.value(item.build(0)), eps)
+            assertEquals("${item.name} 在 100 时必须到满档", item.full, item.value(item.build(100)), eps)
+            var last = item.value(item.build(0))
+            for (v in 1..100) {
+                val cur = item.value(item.build(v))
+                assertTrue(
+                    "${item.name} 在 $v 处没有继续增强（上一档 $last，本档 $cur）",
+                    cur > last + eps
+                )
+                last = cur
+            }
+        }
+    }
+
+    /**
+     * 采样 / 折射路径的雾面（染色层）也受「霜层强度」控制。
+     *
+     * 改动前这两条路径根本不画霜层，手机上霜层滑块的 0~100 完全无效。
+     */
+    @Test
+    fun `frost zero removes the sampled mist as well`() {
+        for (o in 0..100) {
+            val p = GlassParams(opacity = o, frost = 0)
+            tunedAlphas.forEach {
+                assertEquals("opacity=$o 时采样路径仍留下雾面", 0f, p.tintAlphaScaled(it), eps)
+            }
+        }
+        // 默认（霜层 100）下采样路径的染色仍是调优值，观感不变
+        tunedAlphas.forEach {
+            assertEquals(it, GlassParams().tintAlphaScaled(it), eps)
+        }
+        // 单调：霜层越大雾面越浓
+        var last = -1f
+        for (f in 0..100) {
+            val a = GlassParams(frost = f).tintAlphaScaled(0.40f)
+            assertTrue("frost=$f 时雾面没有变浓：$a <= $last", a > last)
+            last = a
+        }
+    }
+
+    /**
+     * 厚度层默认不画：这与改动前的普通玻璃一致（材质里的内阴影 alpha 原本就是 0），
+     * 因此「默认画面不变」和「滑块 100 才出现厚度」可以同时成立。
+     */
+    @Test
+    fun `depth defaults to nothing and reaches full thickness at hundred`() {
+        assertEquals(0f, GlassParams().depthScale, eps)
+        assertEquals(0f, GlassParams(depth = 0).depthScale, eps)
+        assertEquals(1f, GlassParams(depth = 100).depthScale, eps)
+        assertEquals(0.5f, GlassParams(depth = 50).depthScale, eps)
+    }
+
+    /** 一项连续滑块：名称、由滑块值构造参数、取映射后的强度、100 时应到的值 */
+    private data class SliderCase(
+        val name: String,
+        val build: (Int) -> GlassParams,
+        val value: (GlassParams) -> Float,
+        val full: Float
+    )
 }

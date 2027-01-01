@@ -778,7 +778,7 @@ class PlayerSettingsStore(
     fun setGlassFrost(dark: Boolean, value: Int) =
         writeGlass(if (dark) KEY_GLASS_FROST_DARK else KEY_GLASS_FROST_LIGHT, value)
 
-    /** 描边强度：100 = 1dp 镜面外沿与内高光的 100% */
+    /** 描边强度：50 = 原有 1dp 镜面外沿与内高光，100 = 线宽与 alpha 放大到 1.8 倍，0 = 不画 */
     fun getGlassBorder(dark: Boolean): Int = readGlass(
         if (dark) KEY_GLASS_BORDER_DARK else KEY_GLASS_BORDER_LIGHT,
         KEY_GLASS_BORDER,
@@ -822,7 +822,7 @@ class PlayerSettingsStore(
         if (dark) KEY_GLASS_SCRIM_DARK else KEY_GLASS_SCRIM_LIGHT, value
     )
 
-    /** 顶部高光强度：100 = 现有光泽 alpha 的 100%，0 = 一条都没有 */
+    /** 顶部高光强度：50 = 原有光泽 alpha，100 = 其两倍，0 = 一条都没有 */
     fun getGlassGloss(dark: Boolean): Int = prefs.getInt(
         if (dark) KEY_GLASS_GLOSS_DARK else KEY_GLASS_GLOSS_LIGHT, DEFAULT_GLASS_GLOSS
     )
@@ -831,7 +831,7 @@ class PlayerSettingsStore(
         if (dark) KEY_GLASS_GLOSS_DARK else KEY_GLASS_GLOSS_LIGHT, value
     )
 
-    /** 厚度与内圈暗边强度：100 = 现有暗带/内暗边的 100%，0 = 完全不画 */
+    /** 厚度与内圈暗边强度：0 = 完全不画（默认，与改动前一致），100 = 暗带与内暗边取满档 */
     fun getGlassDepth(dark: Boolean): Int = prefs.getInt(
         if (dark) KEY_GLASS_DEPTH_DARK else KEY_GLASS_DEPTH_LIGHT, DEFAULT_GLASS_DEPTH
     )
@@ -1119,13 +1119,16 @@ class PlayerSettingsStore(
         private const val KEY_GLASS_TINT_TONE_DARK = "glass_dark_tint_tone"
         private const val DEFAULT_GLASS_OPACITY = 35
         private const val DEFAULT_GLASS_FROST = 100
-        private const val DEFAULT_GLASS_BORDER = 100
+        // 描边与高光的调优档绝对值太低（1dp 细线、0.10~0.12 的白），100 留给「完全呈现」，
+        // 默认取中点保持改动前的观感
+        private const val DEFAULT_GLASS_BORDER = 50
         private const val DEFAULT_GLASS_BLUR = 100
         private const val DEFAULT_GLASS_REFRACTION = 100
-        // 第二批默认值：全部是「保持改动前观感」的那一档
+        // 第二批默认值：全部是「保持改动前观感」的那一档；
+        // 厚度层改动前对所有普通玻璃都不画，因此默认 0（100 才画出厚度）
         private const val DEFAULT_GLASS_SCRIM = 100
-        private const val DEFAULT_GLASS_GLOSS = 100
-        private const val DEFAULT_GLASS_DEPTH = 100
+        private const val DEFAULT_GLASS_GLOSS = 50
+        private const val DEFAULT_GLASS_DEPTH = 0
         private const val DEFAULT_GLASS_RIM_WIDTH = 100
         private const val DEFAULT_GLASS_TINT = 100
         private const val DEFAULT_GLASS_SAMPLE_TIER = 1      // 中：384px

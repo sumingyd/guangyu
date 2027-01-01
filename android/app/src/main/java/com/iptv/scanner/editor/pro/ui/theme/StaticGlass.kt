@@ -74,16 +74,17 @@ class GlassMaterial(
 
     /** 顶部光泽：整层乘「高光强度 × 整体透明度淡出」，0 时一条高光都不画 */
     fun glossBrush(tuning: GlassParams): Brush = Brush.verticalGradient(
-        *glossStops.map { (at, color) -> at to color.copy(alpha = color.alpha * tuning.glossGain) }
-            .toTypedArray()
+        *glossStops.map { (at, color) ->
+            at to color.copy(alpha = (color.alpha * tuning.glossGain).coerceIn(0f, 1f))
+        }.toTypedArray()
     )
 
     /** 镜面外沿（linear 三段：左上受光 / 中间弱 / 右下回光），给不走断面描边的场合用 */
     fun rimBrush(gain: Float): Brush = Brush.linearGradient(
         listOf(
-            resolveBorderTint().copy(alpha = borderTop * gain),
-            resolveBorderTint().copy(alpha = borderMid * gain),
-            resolveBorderTint().copy(alpha = borderBottom * gain)
+            resolveBorderTint().copy(alpha = (borderTop * gain).coerceIn(0f, 1f)),
+            resolveBorderTint().copy(alpha = (borderMid * gain).coerceIn(0f, 1f)),
+            resolveBorderTint().copy(alpha = (borderBottom * gain).coerceIn(0f, 1f))
         )
     )
 
@@ -139,10 +140,12 @@ object GlassMaterials {
         borderMid = RIM_MID,
         borderBottom = RIM_BOTTOM,
         innerHighlight = 0f,
-        innerTopShadow = 0f,
-        innerBottomShadow = 0f,
+        // 厚度层（「厚度与内圈暗边」滑块）取视频覆盖层那一档：普通深色玻璃默认不画
+        // （默认 0），滑块拉满时才出现，所以这里的绝对值就是「完全呈现」那一档。
+        innerTopShadow = 0.18f,
+        innerBottomShadow = 0.22f,
         innerTopSheen = 0f,
-        edgeInnerDark = 0f
+        edgeInnerDark = 0.14f
     )
 
     /** 播放器覆盖层专用：暗色玻璃（覆盖条上多为白色文字，亮玻璃会让白字不可读） */
@@ -207,10 +210,12 @@ object GlassMaterials {
         borderBottom = 0.20f,
         // 内侧白高光压到最低，避免叠出奶白边
         innerHighlight = 0.10f,
-        innerTopShadow = 0.03f,
-        innerBottomShadow = 0.04f,
+        // 厚度层同样是「默认 0、100 才画」：浅色玻璃上给它比深色轻一档的绝对值，
+        // 拉满时看得见上下暗带与内圈暗边，又不会把浅底压灰。
+        innerTopShadow = 0.10f,
+        innerBottomShadow = 0.12f,
         innerTopSheen = 0f,
-        edgeInnerDark = 0f
+        edgeInnerDark = 0.10f
     )
 
     /** 按当前主题取材质；[overlay] 表示压在视频上的覆盖层（仅深色主题成立） */
@@ -279,7 +284,10 @@ fun Modifier.staticGlass(
                 tuning = tuning,
                 frostBrush = if (fillColor == null) frostBrush else null,
                 glossBrush = glossBrush,
-                borderWidth = borderWidth
+                borderWidth = borderWidth,
+                // 厚度层默认不画（深度 0），只有把「厚度与内圈暗边」拖起来才出现：
+                // 暗带与内圈暗线都按圆角形状落笔，不会在圆角玻璃里勾出方板。
+                drawDepth = tuning.depth > 0
             )
         }
 }
