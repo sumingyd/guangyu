@@ -12,7 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -110,9 +110,11 @@ import com.iptv.scanner.editor.pro.mpv.MPVViewLike
 import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.player.ProgressHelper
 import com.iptv.scanner.editor.pro.ui.ChannelTab
+import com.iptv.scanner.editor.pro.ui.theme.GlassMaterials
 import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
 import com.iptv.scanner.editor.pro.ui.theme.PlayerOverlayColors
 import com.iptv.scanner.editor.pro.ui.theme.rememberPlayerOverlayColors
+import com.iptv.scanner.editor.pro.ui.theme.staticGlass
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import androidx.media3.ui.PlayerView
 import androidx.compose.foundation.lazy.LazyColumn
@@ -695,7 +697,12 @@ internal fun VideoQuickActions(
     }
 }
 
-/** 视频层快捷动作按钮：半透明深底 + 白描边，亮/暗主题下都压在画面上可读 */
+/**
+ * 视频层快捷动作按钮：玻璃圆底 + 白描边，亮/暗主题下都压在画面上可读。
+ *
+ * 一直浮在视频上，因此固定用覆盖层材质（暗压玻璃）：底色是半透明黑（保白图标对比），
+ * 顶部光泽与断面描边走玻璃调整参数，和播放器其它覆盖层玻璃一致。
+ */
 @Composable
 private fun QuickActionButton(
     icon: ImageVector,
@@ -703,23 +710,23 @@ private fun QuickActionButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Surface(
-        color = Color.Black.copy(alpha = 0.42f),
-        shape = CircleShape,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.30f)),
+    Box(
         modifier = modifier
             .size(40.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = description,
-                tint = Color.White,
-                modifier = Modifier.size(20.dp)
+            .staticGlass(
+                shape = CircleShape,
+                material = GlassMaterials.overlayDark,
+                fill = Color.Black.copy(alpha = 0.42f)
             )
-        }
+            .clickable(onClick = onClick),
+        contentAlignment = androidx.compose.ui.Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = Color.White,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
