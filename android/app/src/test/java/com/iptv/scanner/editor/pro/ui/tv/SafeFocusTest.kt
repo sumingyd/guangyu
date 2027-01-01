@@ -192,4 +192,41 @@ class SafeFocusTest {
     fun `empty epg has no earlier coverage`() {
         assertFalse(epgHasProgramBeforeToday(emptyList(), nowMs))
     }
+
+    // -----------------------------------------------------------------
+    // 节目单列 key：整批换数据时同一节目必须是同一个 key，否则行被重建、焦点被丢
+    // -----------------------------------------------------------------
+
+    @Test
+    fun `epg key does not depend on list index`() {
+        val yesterday = program("昨天的球赛", nowMs - 26 * 3600_000L, nowMs - 25 * 3600_000L)
+        val live = program("正在播出", nowMs - 600_000L, nowMs + 600_000L)
+        // 裁剪投影里正在播的那条在下标 0，完整数据里前面多了昨天的节目 → 下标变成 1
+        val trimmedKey = buildEpgItemKeys(listOf(live)).single()
+        val fullKeys = buildEpgItemKeys(listOf(yesterday, live))
+        assertEquals(trimmedKey, fullKeys[1])
+    }
+
+    @Test
+    fun `epg keys stay unique for identical programs`() {
+        val duplicated = program("同名节目", nowMs, nowMs + 600_000L)
+        val keys = buildEpgItemKeys(listOf(duplicated, duplicated, duplicated))
+        assertEquals(3, keys.size)
+        // LazyColumn 遇到重复 key 会直接抛异常，重复条目必须靠出现序号区分
+        assertEquals(3, keys.distinct().size)
+    }
+
+    @Test
+    fun `epg key falls back to time text when stamps missing`() {
+        val noStamp = IptvEpgProgram(
+            title = "无时间戳",
+            start = "2023-11-14 20:00",
+            stop = "2023-11-14 21:00"
+        )
+        assertEquals(1, buildEpgItemKeys(listOf(noStamp)).size)
+        assertEquals(
+            buildEpgItemKeys(listOf(noStamp)),
+            buildEpgItemKeys(listOf(noStamp.copy(desc = "描述变化不影响身份")))
+        )
+    }
 }

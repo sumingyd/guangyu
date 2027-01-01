@@ -1185,6 +1185,9 @@ internal fun AppViewModel.fetchEpgForChannel(idx: Int) {
         job.join()
         _focusedEpg.value = trimEpgNearNow(epgCache[idx] ?: emptyList())
         _focusedEpgLoading.value = false
+        // 这一频道的节目单确实落到了缓存里：自增版本号通知按频道读完整缓存的 UI
+        // （电视节目单列）。没有这一步时，面板打开后数据到位也不会重组，列里一直空着。
+        if (epgCache.containsKey(idx)) _epgCacheVersion.value++
     }
 }
 

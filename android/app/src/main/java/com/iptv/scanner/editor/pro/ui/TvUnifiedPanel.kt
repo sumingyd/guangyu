@@ -102,6 +102,7 @@ import com.iptv.scanner.editor.pro.ui.theme.GlassPanel
 import com.iptv.scanner.editor.pro.ui.theme.DarkOverlayTheme
 import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
 import com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported
+import com.iptv.scanner.editor.pro.ui.tv.buildEpgItemKeys
 import com.iptv.scanner.editor.pro.ui.tv.epgHasProgramBeforeToday
 import com.iptv.scanner.editor.pro.ui.tv.indexOfEpgProgram
 import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
@@ -156,8 +157,7 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
     val favorites by viewModel.favorites.collectAsState()
     val isFavorite = currentIdx >= 0 && favorites.contains(currentIdx)
 
-    // EPG 数据（使用焦点频道的 EPG，而非当前播放频道的 EPG）
-    val focusedEpg by viewModel.focusedEpg.collectAsState()
+    // EPG 加载态（数据本身按频道从完整缓存里取，见下方 columnEpg）
     val focusedEpgLoading by viewModel.focusedEpgLoading.collectAsState()
     // EPG 整体是否仍在下载/解析：用来区分「加载中」与「本来就没有节目单」
     val epgDataLoading by viewModel.epgDataLoading.collectAsState()
@@ -231,11 +231,13 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
         channels.getOrNull(epgChannelIdx)
     }
 
-    // 节目单列的节目数据：读**未裁剪**的完整节目单。
-    // focusedEpg 是 trimEpgNearNow 之后的投影（只保留约 2 小时前到 12 小时后的窗口），
-    // 昨天/前天的节目会被裁掉，回看列表根本滚不到；缓存命中时以完整数据为准。
-    val columnEpg = remember(epgChannelIdx, focusedEpg, epgCacheVersion) {
-        viewModel.getFullEpgForChannel(epgChannelIdx).ifEmpty { focusedEpg }
+    // 节目单列的节目数据：读**未裁剪**的完整节目单，而且只读本列正在显示的那个频道自己的。
+    // 以前缓存未命中时回退到 focusedEpg（播放区那份裁剪投影），而那份投影在切频道后
+    // 要等防抖 + 请求落地才换过来，于是同一个频道有时显示自己的节目、有时显示上一个
+    // 聚焦频道的节目——这正是「节目单偶尔错乱」的来源。投影本身也裁掉了要回看的更早
+    // 节目，对回看毫无帮助，所以这里只认完整缓存，没命中就按「还在加载」处理。
+    val columnEpg = remember(epgChannelIdx, epgCacheVersion) {
+        viewModel.getFullEpgForChannel(epgChannelIdx)
     }
 
     // 回看/时移态：只有"节目单列正在看的频道"就是"正在回看的频道"时才算，
@@ -295,13 +297,18 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
     }
 
     // 焦点频道变化时刷新 EPG（防抖 300ms，避免快速滚动时大量 EPG 请求堆积导致卡死）
+    // 节目单列只认本频道的完整缓存，所以这段防抖窗口里数据确实"还没到"：
+    // 标成加载中，避免切到未缓存的频道时先闪一下「还没有节目单数据」。
+    var epgPending by remember { mutableStateOf(false) }
     LaunchedEffect(epgChannelIdx, channels) {
         selectedProgram = null
         if (epgChannelIdx >= 0 && channels.getOrNull(epgChannelIdx) != null) {
             // 防抖：快速滚动时 LaunchedEffect 会被下次焦点变化取消，
             // 只有停留超过 300ms 的频道才会真正触发 EPG 请求
+            epgPending = true
             kotlinx.coroutines.delay(300)
             viewModel.fetchEpgForChannel(epgChannelIdx)
+            epgPending = false
         }
     }
 
@@ -477,7 +484,7 @@ fun TvUnifiedPanel(viewModel: AppViewModel) {
                                     EpgListColumn(
                                         channel = focusedChannel,
                                         epg = columnEpg,
-                                        loading = focusedEpgLoading,
+                                        loading = focusedEpgLoading || epgPending,
                                         epgDataLoading = epgDataLoading,
                                         selectedProgram = selectedProgram,
                                         onProgramSelect = { program -> selectedProgram = program },
@@ -1670,40 +1677,46 @@ private fun EpgListColumn(
     val landingIndex = remember(epg, replayProgram) {
         resolveEpgLandingIndex(epg, System.currentTimeMillis(), replayProgram)
     }
+    // 挂焦点请求器的那一条：就是落点这条；落点算不出来（整份节目单都不覆盖当前时间）
+    // 时退到首条——不能一条都不挂，否则按右进来时焦点无处可落，按键看起来像没反应。
+    val entryIndex = if (epg.isEmpty()) -1 else landingIndex.coerceAtLeast(0)
     // 正在回看的那条（与"当前时间在播"分开：回看历史节目时不能高亮到当前时段那条）
     val replayIndex = remember(epg, replayProgram) {
         indexOfEpgProgram(epg, replayProgram)
     }
+    // 列表 key 用节目身份而非下标：数据整批刷新时保留行的组合状态与焦点，见 buildEpgItemKeys
+    val itemKeys = remember(epg) { buildEpgItemKeys(epg) }
     val landingFocus = remember { FocusRequester() }
+    // 已经满足过的「按右进入」请求：同一个请求只落一次
+    var handledFocusRequest by remember { mutableIntStateOf(0) }
     // 源里有没有今天之前的节目：没有时在列表上方说明一句，避免被当成数据缺失
     val hasEarlierPrograms = remember(epg) {
         epgHasProgramBeforeToday(epg, System.currentTimeMillis())
     }
 
-    // 自动滚动到落点节目（居中显示）
-    LaunchedEffect(epg, landingIndex) {
-        if (epg.isNotEmpty()) {
-            val targetIdx = if (landingIndex >= 0) landingIndex else 0
-            if (targetIdx < epg.size) {
-                // 第一阶段：先跳到目标项（无动画），强制列表布局更新
-                listState.scrollToItem(targetIdx)
-                // 第二阶段：等待布局完成后获取准确的视口和列表项尺寸
-                kotlinx.coroutines.delay(50)
-                val layoutInfo = listState.layoutInfo
-                val viewportHeight = layoutInfo.viewportSize.height
-                val itemHeight = layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 64
-                val visibleCount = if (itemHeight > 0) viewportHeight / itemHeight else 5
-                val centeredIdx = (targetIdx - visibleCount / 2).coerceAtLeast(0)
-                listState.animateScrollToItem(centeredIdx)
-            }
+    // 落位与抢焦点只在两种情况下执行：换了频道，或用户从频道列按右进来。
+    // 键里放 `epg.isNotEmpty()` 而不是 `epg` 本身：节目单晚到时补做一次落位，
+    // 但同一份数据的后续刷新（后台预载、缓存换代）不再把用户已经移动到的位置拽回去。
+    // 以前的键是整份 epg + 落点下标，任何一次数据变化都会重跑并滚回落点，
+    // 用户按下去的位置和焦点就这样被反复重置。
+    LaunchedEffect(channel, focusRequest, epg.isNotEmpty()) {
+        if (epg.isEmpty()) return@LaunchedEffect
+        val targetIdx = (if (landingIndex >= 0) landingIndex else 0).coerceIn(0, epg.lastIndex)
+        // 第一阶段：先跳到目标项（无动画），同时强制列表完成一次布局
+        listState.scrollToItem(targetIdx)
+        // 第二阶段：按视口高度把落点挪到中间，别贴在栏顶
+        val layoutInfo = listState.layoutInfo
+        val viewportHeight = layoutInfo.viewportSize.height
+        val itemHeight = layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 64
+        val visibleCount = if (itemHeight > 0) viewportHeight / itemHeight else 5
+        val centeredIdx = (targetIdx - visibleCount / 2).coerceAtLeast(0)
+        if (centeredIdx != targetIdx) listState.scrollToItem(centeredIdx)
+        // 从频道列按右进来：焦点直接落到落点这条；节目单还没到位时上面的 return 会等
+        // 数据到达后重跑（键里有 isNotEmpty），请求不会因为数据晚到被丢掉
+        if (focusRequest > handledFocusRequest) {
+            handledFocusRequest = focusRequest
+            requestFocusWithRetry(landingFocus)
         }
-    }
-
-    // 从频道列按右进入：把焦点直接放到落点节目上（落点算不出来时不动，交给默认焦点搜索）
-    LaunchedEffect(focusRequest) {
-        if (focusRequest <= 0 || landingIndex < 0) return@LaunchedEffect
-        listState.scrollToItem(landingIndex.coerceAtMost(epg.size - 1))
-        requestFocusWithRetry(landingFocus)
     }
 
     Surface(
@@ -1757,7 +1770,7 @@ private fun EpgListColumn(
                     ) {
                         itemsIndexed(
                             items = epg,
-                            key = { index, p -> "$index:${p.start + p.title}" }
+                            key = { index, _ -> itemKeys[index] }
                         ) { index, program ->
                             TvEpgItem(
                                 program = program,
@@ -1769,7 +1782,7 @@ private fun EpgListColumn(
                                 hasReminder = isReminderSet(program),
                                 onClick = { onProgramClick(program) },
                                 onSelect = { onProgramSelect(program) },
-                                focusRequester = if (index == landingIndex) landingFocus else null
+                                focusRequester = if (index == entryIndex) landingFocus else null
                             )
                         }
                     }

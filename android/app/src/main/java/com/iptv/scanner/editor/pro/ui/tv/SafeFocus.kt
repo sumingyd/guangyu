@@ -144,6 +144,32 @@ fun resolveEpgLandingIndex(
 }
 
 /**
+ * 为节目单列生成稳定的 LazyColumn key（纯逻辑，便于单测）。
+ *
+ * 不能用列表下标：节目单在加载过程中会整批换一份（播放区的裁剪投影 → 完整缓存、
+ * EPG 换代后重拉），同一个节目的下标会整体位移，带下标的 key 每次都不一样，
+ * Lazy 列表会把所有行当成新条目重建，正在聚焦的那一行连同焦点一起被丢掉，
+ * 遥控器接着按左/按右就没有任何反应。
+ *
+ * 用「开始时间戳 + 标题」做身份：同一节目在任何一份数据里都是同一个 key，
+ * 数据刷新只会做增量更新。完全重复的条目追加出现序号，保证 key 唯一
+ * （LazyColumn 遇到重复 key 会直接抛异常）。
+ */
+fun buildEpgItemKeys(programs: List<IptvEpgProgram>): List<String> {
+    val seen = HashMap<String, Int>()
+    return programs.map { p ->
+        val base = if (p.startTs > 0) {
+            "${p.startTs}|${p.title}"
+        } else {
+            "${p.start}|${p.stop}|${p.title}"
+        }
+        val hits = (seen[base] ?: 0) + 1
+        seen[base] = hits
+        if (hits == 1) base else "$base#$hits"
+    }
+}
+
+/**
  * 该频道节目单里有没有"今天之前"的节目（纯逻辑，便于单测）。
  *
  * 用来区分两种"看起来缺数据"的情况：EPG 源本身就只给当天的节目，
