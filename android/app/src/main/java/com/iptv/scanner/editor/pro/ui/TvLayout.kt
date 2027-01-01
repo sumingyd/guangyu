@@ -60,6 +60,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -111,6 +112,7 @@ import com.iptv.scanner.editor.pro.ui.tv.SafeInitialFocus
 import com.iptv.scanner.editor.pro.ui.tv.TvZeroChannel
 import com.iptv.scanner.editor.pro.ui.tv.TvZeroChannelInput
 import com.iptv.scanner.editor.pro.ui.tv.openTvSettings
+import com.iptv.scanner.editor.pro.ui.tv.requestFocusWithRetry
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
@@ -400,12 +402,25 @@ private fun TvEmptyGuide(viewModel: AppViewModel, modifier: Modifier = Modifier)
         includeSettings = true
     )
     val firstFocus = remember { FocusRequester() }
-    // 遥控器没有触摸，进页面必须自己把焦点落到第一张卡片，否则方向键永远找不到落点
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(60)
-        runCatching { firstFocus.requestFocus() }
+    // 引导页（入口宫格 + 设置直达胶囊）当前是否还有焦点：遥控器方向键能不能在卡片间走，
+    // 全看这一份状态。
+    var guideFocused by remember { mutableStateOf(false) }
+    // 遮挡层在场时不能抢焦点：屏保、侧栏/主菜单/统一面板弹层压在上面时，焦点属于它们。
+    val screenSaverVisible by viewModel.screenSaverVisible.collectAsState()
+    val panelOpen by viewModel.anyPanelOpenFlow.collectAsState()
+    val blocked = screenSaverVisible || panelOpen
+    // 进入页面、遮挡层退场、焦点丢了，都要把落点还给首张入口卡。
+    // 原来只在首次组合时请求一次：屏保那一下按键在最前面被吞掉用于退出屏保，
+    // 面板关闭也不保证焦点回到卡片组，结果焦点脱离引导页后方向键整页没反应、
+    // 卡片再也选不中。已经在引导页上时不重复请求，避免和用户的移动打架。
+    LaunchedEffect(blocked, guideFocused, actions.size) {
+        if (blocked || guideFocused || actions.isEmpty()) return@LaunchedEffect
+        requestFocusWithRetry(firstFocus, attempts = 8)
     }
-    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+    BoxWithConstraints(
+        modifier = modifier.onFocusChanged { guideFocused = it.hasFocus },
+        contentAlignment = Alignment.Center
+    ) {
         // 居中的正常尺寸卡片：宽度按屏幕比例收窄（带上下限），高度也给上限。
         // 十尺视距下字号要读得清，但不能像之前那样几乎占满整屏 —— 四边留出明显空白，
         // 矮屏（手机横屏）放不下时卡内自己滚动，不会把最后几行入口裁掉。
