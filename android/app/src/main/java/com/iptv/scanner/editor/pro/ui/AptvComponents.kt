@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import com.iptv.scanner.editor.pro.ui.theme.GlassDialogCard
 import com.iptv.scanner.editor.pro.ui.theme.LiquidGlassSurface
+import com.iptv.scanner.editor.pro.ui.theme.staticGlass
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import com.iptv.scanner.editor.pro.ui.theme.tvGlassSelected
 import androidx.compose.material3.Switch
@@ -82,32 +83,18 @@ internal val LocalAptvStyle = compositionLocalOf { false }
 internal val LocalLiquidGlass = compositionLocalOf { false }
 
 /**
- * 轻量玻璃小部件的描边：跟随「设置 → 外观 → 玻璃效果 → 描边强度」。
+ * 轻量玻璃小部件（玻璃底座、胶囊按钮、圆形图标按钮、标题栏返回键、台标底板、缩微预览）
+ * 统一走 [staticGlass]：与面板卡片读同一份材质、同一段绘制代码，
+ * 玻璃设置里的透明度 / 霜层 / 光泽 / 描边 / 染色一起生效。
  *
- * 这些组件（玻璃底座、胶囊按钮、圆形图标按钮、标题栏返回键）是手搓的单层玻璃，
- * 以前边框写死 1dp，描边拖到 0 它们还剩一圈线。这里统一乘描边增益，为 0 时整条边框不画。
- *
- * 注意：焦点框走 [tvFocusBorder]（palette 的焦点色），不经过这里，描边归零不会让焦点框消失。
+ * 注意：焦点框走 [tvFocusBorder]（palette 的焦点色），不经过玻璃描边，描边归零不会让焦点框消失。
  */
-@Composable
-internal fun glassRimBorder(
-    color: Color,
-    shape: androidx.compose.ui.graphics.Shape,
-    width: androidx.compose.ui.unit.Dp = 1.dp
-): Modifier {
-    val gain = com.iptv.scanner.editor.pro.ui.theme.GlassTuning
-        .params(com.iptv.scanner.editor.pro.ui.theme.isDarkTheme()).borderGain
-    if (gain <= 0f) return Modifier
-    return Modifier.border(width, color.copy(alpha = color.alpha * gain), shape)
-}
-
-
 /**
  * APTV 头部动作按钮：玻璃圆底 + 图标（返回 / 关闭 / 刷新 / 更多等头部按钮统一用它）。
  *
  * 二级页、推入页、全屏页的头部按钮不再出现「只有一个裸图标」的按钮：
- * - 圆底是固定绘制项（palette 的 glass_fill_soft 填充 + 顶部高光），不跟随液态玻璃开关；
- *   描边单独走 [glassRimBorder]，描边强度拖到 0 只是不画那一圈线，圆底本身仍在；
+ * - 圆底是固定绘制项（玻璃材质的霜层 + 顶部光泽 + 断面描边），跟随液态玻璃开关与玻璃调整；
+ *   描边强度拖到 0 只是不画那一圈线，圆底本身仍在；
  * - 默认 40dp，手指与遥控器都按得到；焦点环仍走 [tvFocusBorder]，
  *   与玻璃描边无关，描边归零时焦点反馈不会消失。
  */
@@ -126,16 +113,7 @@ internal fun AptvGlassIconButton(
             .size(size)
             // 焦点环必须在外层：放大与描边都不该被下面的圆角裁掉
             .tvFocusBorder(cornerRadius = (size.value / 2f).toInt(), focusedScale = 1.10f)
-            .clip(shape)
-            .background(tvPalette.glassFillSoft, shape)
-            .then(glassRimBorder(tvPalette.glassBorder, shape))
-            .background(
-                androidx.compose.ui.graphics.Brush.verticalGradient(
-                    0f to tvPalette.glassGloss,
-                    1f to Color.Transparent
-                ),
-                shape
-            )
+            .staticGlass(shape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -183,7 +161,7 @@ internal fun AptvSectionHeader(title: String) {
 }
 
 /**
- * 玻璃底座容器：液态玻璃开启时把内容包成静态玻璃（磨砂+描边+高光），
+ * 玻璃底座容器：液态玻璃开启时把内容包成静态玻璃（霜层 + 描边 + 顶部高光），
  * 关闭/降级时原样透传（无任何背景）。用于头部按钮、搜索框、Mini 播放条等小部件。
  */
 @Composable
@@ -194,23 +172,11 @@ internal fun AptvGlassChip(
 ) {
     val liquidGlass = LocalLiquidGlass.current
     if (liquidGlass && com.iptv.scanner.editor.pro.ui.theme.isLiquidGlassSupported()) {
-        // 轻量单层玻璃（与玻璃按钮同风格）：小部件上叠加厚霜/双描边会出现「两层玻璃」观感
-        // 浅色主题：白底上白描边不可见，描边改用深灰蓝低透明度提供轮廓（与 LightGlass 一致）
-        // 亮玻璃 / 暗玻璃两套材质全部取自 palette token（effect.glass_*），
-        // 由 palette.json 的深/浅两套值决定，不在代码里写死白/黑 alpha。
+        // 与面板卡片同一份材质、同一段绘制：霜层染色、顶部光泽、断面描边全部按
+        // 「设置 → 外观 → 玻璃效果」缩放，小部件和整块玻璃不会各调各的。
         val shape = androidx.compose.foundation.shape.RoundedCornerShape(cornerRadius)
         androidx.compose.foundation.layout.Box(
-            modifier = modifier
-                .clip(shape)
-                .background(tvPalette.glassFill, shape)
-                .then(glassRimBorder(tvPalette.glassBorder, shape))
-                .background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        0f to tvPalette.glassGloss,
-                        1f to Color.Transparent
-                    ),
-                    shape
-                ),
+            modifier = modifier.staticGlass(shape),
             content = content
         )
     } else {
@@ -219,7 +185,7 @@ internal fun AptvGlassChip(
 }
 
 /**
- * 玻璃胶囊按钮：液态玻璃开启时为半透明磨砂 + 白描边 + 顶部高光（iOS 拟态玻璃按钮），
+ * 玻璃胶囊按钮：液态玻璃开启时为玻璃材质胶囊（霜层 + 断面描边 + 顶部高光），
  * 关闭/降级时回落到 Material3 OutlinedButton 原样式。
  * 与 material3.OutlinedButton 同签名，面板文件删除 import 即可零改动切换。
  */
@@ -236,17 +202,7 @@ internal fun OutlinedButton(
         val shape = RoundedCornerShape(50)
         Box(
             modifier = modifier
-                .clip(shape)
-                .background(tvPalette.glassFillSoft, shape)
-                .then(glassRimBorder(tvPalette.glassBorder, shape))
-                .background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        0f to tvPalette.glassGloss,
-                        0.5f to Color.Transparent,
-                        1f to tvPalette.glassShadow
-                    ),
-                    shape
-                )
+                .staticGlass(shape)
                 .clickable(enabled = enabled) { onClick() }
                 .padding(horizontal = 18.dp, vertical = 9.dp),
             contentAlignment = androidx.compose.ui.Alignment.Center
@@ -272,7 +228,8 @@ internal fun OutlinedButton(
 }
 
 /**
- * 玻璃主按钮：与 material3.Button 同签名。液态玻璃开启时为品牌色半透明胶囊 + 白描边 + 高光，
+ * 玻璃主按钮：与 material3.Button 同签名。液态玻璃开启时为品牌色胶囊 + 玻璃描边 + 顶部高光
+ * （底色是品牌色实底，因此不复用霜层染色，只共用光泽与断面描边这套玻璃参数），
  * 关闭/降级时回落 Material3 Button 原样式。
  */
 @Composable
@@ -287,16 +244,9 @@ internal fun Button(
         val shape = RoundedCornerShape(50)
         Box(
             modifier = modifier
-                .clip(shape)
-                .background(tvPalette.accentFill.copy(alpha = if (enabled) 1f else 0.35f), shape)
-                .then(glassRimBorder(tvPalette.accentOn.copy(alpha = 0.42f), shape))
-                .background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        0f to tvPalette.accentOn.copy(alpha = 0.22f),
-                        0.5f to Color.Transparent,
-                        1f to tvPalette.glassShadow
-                    ),
-                    shape
+                .staticGlass(
+                    shape = shape,
+                    fill = tvPalette.accentFill.copy(alpha = if (enabled) 1f else 0.35f)
                 )
                 .clickable(enabled = enabled) { onClick() }
                 .padding(horizontal = 18.dp, vertical = 9.dp),
@@ -323,7 +273,7 @@ internal fun Button(
 }
 
 /**
- * 玻璃圆形图标按钮：与 material3.IconButton 同签名。液态玻璃开启时为圆形磨砂底 + 白描边，
+ * 玻璃圆形图标按钮：与 material3.IconButton 同签名。液态玻璃开启时为圆形玻璃底，
  * 关闭/降级时回落 Material3 IconButton 原样式。
  */
 @Composable
@@ -338,24 +288,7 @@ internal fun IconButton(
         Box(
             modifier = modifier
                 .size(34.dp)
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(
-                    tvPalette.glassFillSoft,
-                    androidx.compose.foundation.shape.CircleShape
-                )
-                .then(
-                    glassRimBorder(
-                        tvPalette.glassBorder,
-                        androidx.compose.foundation.shape.CircleShape
-                    )
-                )
-                .background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        0f to tvPalette.glassGloss,
-                        1f to Color.Transparent
-                    ),
-                    androidx.compose.foundation.shape.CircleShape
-                )
+                .staticGlass(androidx.compose.foundation.shape.CircleShape)
                 .clickable(enabled = enabled, onClick = onClick),
             contentAlignment = androidx.compose.ui.Alignment.Center,
             content = content
@@ -992,16 +925,15 @@ internal fun UiModePickerDialog(
 @Composable
 internal fun BottomBarStyleMiniPreview(style: Int, modifier: Modifier = Modifier) {
     // 底座与示意线全部取 token：深色主题为深灰玻璃 + 白线，浅色主题为浅灰底 + 深灰线，
-    // 不再固定暗底 + 白色半透明（浅色下白线会消失在浅底里）
+    // 不再固定暗底 + 白色半透明（浅色下白线会消失在浅底里）。
+    // 底板走统一玻璃入口：底色用面板控制色保对比，光泽与断面描边跟随玻璃调整。
     val barBg = tvPalette.panelControlBackground
     val line = tvPalette.textPrimary.copy(alpha = 0.80f)
     val lineDim = tvPalette.textPrimary.copy(alpha = 0.35f)
     Box(
         modifier = modifier
             .height(26.dp)
-            .clip(RoundedCornerShape(5.dp))
-            .background(barBg)
-            .border(0.5.dp, tvPalette.glassBorder, RoundedCornerShape(5.dp))
+            .staticGlass(RoundedCornerShape(5.dp), borderWidth = 0.5.dp, fill = barBg)
             .padding(horizontal = 5.dp, vertical = 4.dp)
     ) {
         when (style) {
@@ -1060,8 +992,7 @@ internal fun BottomBarStyleMiniPreview(style: Int, modifier: Modifier = Modifier
             ) {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(tvPalette.glassFillSoft)
+                        .staticGlass(RoundedCornerShape(8.dp), borderWidth = 0.5.dp)
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
