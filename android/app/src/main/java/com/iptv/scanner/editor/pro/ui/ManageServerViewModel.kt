@@ -61,6 +61,7 @@ import com.iptv.scanner.editor.pro.player.PlayerCapabilities
 import com.iptv.scanner.editor.pro.player.PlayerType
 import com.iptv.scanner.editor.pro.player.ProgressHelper
 import com.iptv.scanner.editor.pro.player.probe.ProbeOutcome
+import com.iptv.scanner.editor.pro.ui.tv.ExitConfirmBack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
@@ -883,10 +884,33 @@ internal fun AppViewModel.cancelApkDownload() {
 
 internal fun AppViewModel.showExitConfirm() {
     _exitConfirmOpen.value = true
+    // 每次弹出都从现在重新计时：时间窗只属于「这一次弹窗」，上一次的时间戳不延续，
+    // 否则「取消后过一会儿再按 BACK」会一弹出来就处在可直退的状态
+    exitConfirmBackGate.show()
 }
 
 internal fun AppViewModel.dismissExitConfirm() {
     _exitConfirmOpen.value = false
+    // 弹窗被取消 / 关闭：计时一并作废
+    exitConfirmBackGate.dismiss()
+}
+
+/**
+ * 退出确认弹窗里的 BACK：三个入口（Activity 按键链、平板分发分支、弹窗内 BackHandler）
+ * 共用这一份判定，避免同一按键在不同焦点状态下表现不同。
+ *
+ * - 时间窗内：直接退出；
+ * - 时间窗外：弹窗保持、重新计时（等同于再弹一次），绝不一按就退；
+ * - 同一次按键的抬起事件：吞掉。
+ */
+internal fun AppViewModel.onExitConfirmBack(activity: android.app.Activity?): ExitConfirmBack {
+    val decision = exitConfirmBackGate.onBack()
+    when (decision) {
+        ExitConfirmBack.ExitNow -> exitAppNow(activity)
+        ExitConfirmBack.RestartWindow -> showExitConfirm()
+        ExitConfirmBack.Ignore -> Unit
+    }
+    return decision
 }
 
 /**

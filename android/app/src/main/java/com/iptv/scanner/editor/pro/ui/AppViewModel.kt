@@ -19,6 +19,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.iptv.scanner.editor.pro.data.IptvChannel
+import com.iptv.scanner.editor.pro.ui.tv.ExitConfirmBackGate
 import com.iptv.scanner.editor.pro.ui.tv.TvOverlay
 import com.iptv.scanner.editor.pro.ui.tv.TvOverlayState
 import com.iptv.scanner.editor.pro.ui.tv.TvOverlays
@@ -1437,6 +1438,15 @@ internal var _channelInputJob: kotlinx.coroutines.Job? = null
     /** 退出确认对话框是否显示（BACK 键退出时提示：立即退出 / 进入 PiP） */
     internal val _exitConfirmOpen = MutableStateFlow(false)
     val exitConfirmOpen: StateFlow<Boolean> = _exitConfirmOpen.asStateFlow()
+
+    /**
+     * 退出确认弹窗「再按一次 BACK 直接退出」的时间窗。
+     *
+     * 只记"弹窗开着没有"是不够的：那样弹窗一出现就永久解锁，隔多久再按都会直退。
+     * 计时起点由 [showExitConfirm] 写入、[dismissExitConfirm] 清空，
+     * 所有 BACK 入口（遥控器按键链、弹窗内 BackHandler）共用这一份时间。
+     */
+    internal val exitConfirmBackGate = ExitConfirmBackGate { android.os.SystemClock.uptimeMillis() }
 
     /** 打开网络流 URL 输入对话框 */
     internal val _openUrlDialogOpen = MutableStateFlow(false)

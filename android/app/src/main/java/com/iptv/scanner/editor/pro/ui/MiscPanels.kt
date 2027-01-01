@@ -345,17 +345,9 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
     // 电视端打开后焦点仍留在背后的播放页，遥控器无法确认/取消。
     val cancelFocusRequester = remember { FocusRequester() }
 
-    // 弹窗内再按一次 BACK 直接退出应用（替代点「立即退出」）。
-    // 延后一小段时间才武装：弹出弹窗的那一次 BACK 的「抬起」事件可能晚于弹窗窗口获得焦点，
-    // 若此时回调已就绪，会被误判成第二次返回而直接退出应用。
-    var backToExitArmed by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(300)
-        backToExitArmed = true
-    }
     // iOS 风格玻璃退出弹窗：圆角玻璃卡片 + 居中标题 + 竖排选项。
     // 同窗口浮层：卡片玻璃能采样背景；BACK 在浮层里仍由下面自己的 BackHandler 处理
-    // （= 立即退出），宿主兜底的那一手被 dismissOnBack=false 关掉，与原来
+    // （= 「再按一次退出」的判定），宿主兜底的那一手被 dismissOnBack=false 关掉，与原来
     // 「dismissOnBackPress=false + 弹窗内 BackHandler」的组合一致。
     // 电视：常规尺寸的居中确认卡（定宽 ~400dp），不再横向拉满整屏
     val tvMode = viewModel.uiMode.collectAsState().value.isTV
@@ -371,7 +363,10 @@ fun ExitConfirmDialog(viewModel: AppViewModel) {
                 Modifier.fillMaxWidth().padding(horizontal = 24.dp)
             }
         ) {
-            BackHandler(enabled = backToExitArmed) { viewModel.exitAppNow(activity) }
+            // 「再按一次即退出」带时间窗：只有弹窗弹出后 2 秒内再按才直退，
+            // 超时的那一下只让弹窗保持并重新计时（判定见 ExitConfirmBackGate）。
+            // 同一次按键的抬起事件由时间窗的武装延时吞掉，不再需要这里额外的就绪开关。
+            BackHandler { viewModel.onExitConfirmBack(activity) }
             LaunchedEffect(Unit) {
                 kotlinx.coroutines.delay(50)
                 runCatching { cancelFocusRequester.requestFocus() }

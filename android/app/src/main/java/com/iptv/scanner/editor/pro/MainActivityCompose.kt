@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 import com.iptv.scanner.editor.pro.ui.InitState
 import com.iptv.scanner.editor.pro.ui.*
 import com.iptv.scanner.editor.pro.ui.tv.BackAction
+import com.iptv.scanner.editor.pro.ui.tv.ExitConfirmBack
 import com.iptv.scanner.editor.pro.ui.tv.FocusRecovery
 import com.iptv.scanner.editor.pro.ui.tv.FocusRecoveryAction
 import com.iptv.scanner.editor.pro.ui.tv.FocusRecoveryInput
@@ -163,6 +164,7 @@ class MainActivityCompose : ComponentActivity() {
      */
     private fun tvBackInput(): TvBackInput = TvBackInput(
         exitConfirmOpen = viewModel.exitConfirmOpen.value,
+        exitConfirmInWindow = viewModel.exitConfirmBackGate.isInWindow(),
         stylePickerOpen = viewModel.stylePickerOpen.value,
         pageLayerOpen = isPageLayerOpen(),
         menuEntriesFocused = viewModel.menuPanelOpen.value && TvMenuWindowLayer.columnOnEntries.value,
@@ -1074,9 +1076,10 @@ class MainActivityCompose : ComponentActivity() {
             // 详情面板 → 弹窗/抽屉/EPG 面板 → 多画面 → 回看 → 返回首页 → 退出确认 分层实现）；
             // 没有可用回调时退回 Activity 的兜底链，避免按键被吞。
             if (kc == KeyEvent.KEYCODE_BACK) {
-                // 退出确认弹窗已打开：与弹窗内 BackHandler / onKeyDown 兜底保持一致，BACK = 立即退出
+                // 退出确认弹窗已打开：与弹窗内 BackHandler / onKeyDown 兜底共用同一份
+                // 「时间窗内才直退」判定，窗口外只重新计时
                 if (viewModel.exitConfirmOpen.value) {
-                    viewModel.exitAppNow(this)
+                    viewModel.onExitConfirmBack(this)
                     return true
                 }
                 // 频道上下文菜单 / 批量选择态只盖在列表上：BACK 先退出它们，
@@ -1156,12 +1159,19 @@ class MainActivityCompose : ComponentActivity() {
             // 只写日志，不改行为；match=false 即代表策略表与 if 链漂移。
             val backInput = tvBackInput()
             val policyAction = TvKeyPolicy.decideBack(backInput)
-            // 退出确认弹窗已打开时，BACK = 立即退出（等同点「立即退出」）：
-            // 弹窗窗口未拿到焦点时按键会落到 Activity，这里必须与弹窗内的 BackHandler 行为一致，
-            // 否则同一次返回在两种焦点状态下表现不同（一个退出、一个关弹窗）
+            // 退出确认弹窗已打开时，BACK 与弹窗内的 BackHandler 共用同一份时间窗判定：
+            // 弹窗窗口未拿到焦点时按键会落到 Activity，两个入口必须一致，
+            // 否则同一次返回在两种焦点状态下表现不同（一个退出、一个只是重新计时）
             if (viewModel.exitConfirmOpen.value) {
-                shadowBackDecision(policyAction, BackAction.ExitAppNow)
-                viewModel.exitAppNow(this)
+                when (viewModel.onExitConfirmBack(this)) {
+                    ExitConfirmBack.ExitNow ->
+                        shadowBackDecision(policyAction, BackAction.ExitAppNow)
+                    ExitConfirmBack.RestartWindow ->
+                        shadowBackDecision(policyAction, BackAction.ShowExitConfirm)
+                    // 弹出弹窗的那一下按键，其 ACTION_UP 也会走到这里：吞掉，不改状态
+                    ExitConfirmBack.Ignore ->
+                        Log.i(TAG, "BACK: release of the press that opened exit confirm, ignored")
+                }
                 return true
             }
             // 主菜单内的「全屏底栏样式」选择弹窗打开时：BACK 仅关闭弹窗，保留主菜单

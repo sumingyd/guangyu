@@ -12,6 +12,13 @@ package com.iptv.scanner.editor.pro.ui.tv
 data class TvBackInput(
     /** 退出确认弹窗已打开 */
     val exitConfirmOpen: Boolean = false,
+    /**
+     * 退出确认弹窗仍处于「再按一次即退出」的时间窗内（见 [ExitConfirmBackGate]）。
+     *
+     * 弹窗只是打开还不够：窗口外的 BACK 只让弹窗保持并重新计时，
+     * 不能因为"曾经弹过一次"就一按直退。
+     */
+    val exitConfirmInWindow: Boolean = true,
     /** 底栏样式选择弹窗已打开 */
     val stylePickerOpen: Boolean = false,
     /**
@@ -101,7 +108,10 @@ object TvKeyPolicy {
      * 退出确认 → 样式弹窗 → 页面层 → 设置窗口条目列 → 面板 → 底栏 → 多画面 → 回看 → 竖屏全屏 → 首页/分屏。
      */
     fun decideBack(input: TvBackInput): BackAction = when {
-        input.exitConfirmOpen -> BackAction.ExitAppNow
+        // 退出确认在最上层，但「再按一次即退出」只在时间窗内成立；
+        // 窗外落到「显示退出确认」——弹窗保持、重新计时，与实现里调用 showExitConfirm() 一致
+        input.exitConfirmOpen ->
+            if (input.exitConfirmInWindow) BackAction.ExitAppNow else BackAction.ShowExitConfirm
         input.stylePickerOpen -> BackAction.CloseStylePicker
         input.pageLayerOpen -> BackAction.PopPageLayer
         input.menuEntriesFocused -> BackAction.MenuBackToGroups

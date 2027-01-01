@@ -1537,7 +1537,9 @@ internal fun AppViewModel.resetAllPanelStates() {
         _aboutPanelOpen.value = false
         _bottomBarStylePickerOpen.value = false
         _updateDialogOpen.value = false
-        _exitConfirmOpen.value = false
+        // 走 dismissExitConfirm 而不是直接置 false：换台/换页会一次性收掉所有层，
+        // 退出确认的「再按一次即退出」计时也必须跟着作废
+        dismissExitConfirm()
         _dlnaPanelOpen.value = false
         _openUrlDialogOpen.value = false
         _mappingPanelOpen.value = false

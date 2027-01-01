@@ -28,6 +28,21 @@ class TvKeyPolicyTest {
         assertEquals(BackAction.ExitAppNow, TvKeyPolicy.decideBack(input))
     }
 
+    /**
+     * 退出确认弹窗打开但已超出「再按一次即退出」的时间窗：
+     * BACK 只让弹窗保持并重新计时，不能直接退出。
+     */
+    @Test
+    fun `exit confirm after window restarts instead of exiting`() {
+        val input = base().copy(exitConfirmOpen = true, exitConfirmInWindow = false)
+        assertEquals(BackAction.ShowExitConfirm, TvKeyPolicy.decideBack(input))
+        // 重新计时后窗口内的那一下才是直退
+        assertEquals(
+            BackAction.ExitAppNow,
+            TvKeyPolicy.decideBack(input.copy(exitConfirmInWindow = true))
+        )
+    }
+
     @Test
     fun `style picker wins over panels`() {
         val input = base().copy(stylePickerOpen = true, panelOpen = true, controlsVisible = true)
