@@ -97,7 +97,7 @@ import com.iptv.scanner.editor.pro.data.AudioFileMetadata
 import com.iptv.scanner.editor.pro.data.AudioMetadataReader
 import com.iptv.scanner.editor.pro.data.MusicPlayMode
 import com.iptv.scanner.editor.pro.data.cleanMediaTitle
-import com.iptv.scanner.editor.pro.ui.theme.StaticGlass
+import com.iptv.scanner.editor.pro.ui.theme.GlassMaterials
 import com.iptv.scanner.editor.pro.ui.theme.staticGlass
 import com.iptv.scanner.editor.pro.ui.theme.tvFocusBorder
 import kotlinx.coroutines.Dispatchers
@@ -172,7 +172,7 @@ private fun GlassCircleButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .staticGlass(CircleShape)
+            .staticGlass(CircleShape, material = GlassMaterials.dark)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -215,9 +215,7 @@ private fun VisualizerStyleSwitcher(
         modifier = modifier
             .staticGlass(
                 shape = RoundedCornerShape(50),
-                tintAlpha = 0.34f,
-                glossAlpha = 0.10f,
-                rimAlphaScale = 0.85f
+                material = GlassMaterials.dark
             )
             .focusRequester(focusRequester)
             .onKeyEvent { event ->
@@ -1113,7 +1111,7 @@ private fun PlayerDock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .staticGlass(RoundedCornerShape(22.dp))
+            .staticGlass(RoundedCornerShape(22.dp), material = GlassMaterials.dark)
             .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
         if (error.isNotEmpty()) {
@@ -1155,8 +1153,15 @@ private fun CoverArt(cover: ImageBitmap?, size: Dp, cornerRadius: Dp) {
                     listOf(Color(0xFF3A4C6B), Color(0xFF1B2433))
                 )
             )
-            // 封面不做玻璃叠层，只补一圈外沿高光
-            .border(1.2.dp, StaticGlass.rimBrush(1.1f), shape),
+            // 封面不做玻璃叠层，只补一圈外沿高光（描边强度跟玻璃设置一起走）
+            .border(
+                1.2.dp,
+                GlassMaterials.dark.rimBrush(
+                    com.iptv.scanner.editor.pro.ui.theme.GlassTuning
+                        .params(true).borderGain * 1.1f
+                ),
+                shape
+            ),
         contentAlignment = Alignment.Center
     ) {
         if (cover != null) {
@@ -1286,9 +1291,7 @@ private fun LyricsBlock(
                         .padding(horizontal = 8.dp)
                         .staticGlass(
                             shape = RoundedCornerShape(50),
-                            tintAlpha = 0.18f,
-                            glossAlpha = 0.06f,
-                            rimAlphaScale = 0.50f
+                            material = GlassMaterials.dark
                         )
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     contentAlignment = Alignment.Center
