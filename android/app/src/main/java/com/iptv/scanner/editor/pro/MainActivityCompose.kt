@@ -471,6 +471,12 @@ class MainActivityCompose : ComponentActivity() {
         // 下面的分区路由是电视语义（点空白=唤醒控制层、左右边缘=呼出面板），
         // 会把浮层按钮上的点击当成「点空白」吞掉；点遮罩关闭仍由浮层自己处理。
         if (OverlayLayerDepth.isOpen) return super.dispatchTouchEvent(ev)
+        // 零频道首启引导（TV 模式的首启页）：整屏就是可点的入口卡片组，此时没有任何
+        // 视频 chrome 可唤醒。下面的分区路由是遥控器语义（点空白=唤醒控制层、左右边缘=
+        // 呼出面板），会把卡片上的点击当成「点空白」：DOWN 已经交给 Compose，UP 却被这里
+        // 消费掉，一次点击永远凑不齐一对，表现为遥控器 OK 正常、手指点卡片没反应。
+        // 判据与按键路由的 isZeroChannelGuideVisible() 同源，引导页在场时整段手势交给 Compose。
+        if (isZeroChannelGuideVisible()) return super.dispatchTouchEvent(ev)
         // 本函数在未命中 Compose 控件时，末尾还要自己再派发一次，这里记住是否已经派发过
         var deliveredToCompose = false
         // 伪全屏（如大屏设备不跟随 requestedOrientation）物理仍是竖屏，
